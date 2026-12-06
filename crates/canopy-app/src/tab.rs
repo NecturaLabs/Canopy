@@ -7738,6 +7738,33 @@ mod tests {
     }
 
     #[test]
+    fn gitlab_details_are_reused_until_expiry_or_refresh() {
+        let (mut tab, _, _) = tab_on_a_fresh_host();
+        let forge = Forge::parse("https://gitlab.com/owner/project.git", &[]).expect("GitLab");
+        let (host, host_events, host_jobs) = HostWorker::detached(forge);
+        tab.host = Some(host);
+        open_request(&mut tab, &host_events, &host_jobs, 9);
+        open_request(&mut tab, &host_events, &host_jobs, 4);
+
+        tab.select_request(9);
+        assert!(jobs_of(&host_jobs).is_empty());
+        assert!(matches!(&tab.requests.details, Some(Ok(d)) if d.summary.number == 9));
+
+        let expired = Instant::now() - REQUEST_DETAILS_CACHE_TTL * 2;
+        for entry in &mut tab.requests.details_cache {
+            if entry.number == 4 {
+                entry.loaded_at = expired;
+            }
+        }
+        open_request(&mut tab, &host_events, &host_jobs, 4);
+
+        tab.load_requests();
+        // Refresh schedules the list and may refresh the currently selected request too.
+        drop(jobs_of(&host_jobs));
+        open_request(&mut tab, &host_events, &host_jobs, 9);
+    }
+
+    #[test]
     fn a_failed_load_is_not_cached() {
         let (mut tab, host_events, host_jobs) = tab_on_a_fresh_host();
         tab.select_request(9);
