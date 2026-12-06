@@ -102,6 +102,37 @@ def run_text(step):
 
 
 class ReleaseGateTests(unittest.TestCase):
+    def test_feed_publish_requires_both_release_secrets(self):
+        script = step_script(job("release.yml", "publish-update"), "Check release secrets")
+        for token, key, missing in (
+            ("false", "true", "APP_UPDATES_TOKEN"),
+            ("false", "false", "APP_UPDATES_TOKEN"),
+            ("true", "false", "MANIFEST_SIGNING_KEY"),
+            ("true", "true", None),
+        ):
+            with self.subTest(token=token, key=key):
+                result = subprocess.run(
+                    ["bash", "-eu", "-c", script],
+                    env={"HAS_TOKEN": token, "HAS_KEY": key},
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, 1 if missing else 0, result.stderr)
+                if missing:
+                    self.assertIn(f"::error::{missing} is not set", result.stdout)
+
+    def test_prune_fails_before_using_an_empty_feed_token(self):
+        script = step_script(job("release.yml", "prune"), "Keep the notes and remove the previous releases")
+        # With RUNNER_TEMP unset and nounset on, the rest of the step cannot run.
+        env = {k: v for k, v in os.environ.items() if k != "RUNNER_TEMP"}
+        result = subprocess.run(
+            ["bash", "-eu", "-c", script],
+            env={**env, "APP_UPDATES_TOKEN": ""},
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("::error::APP_UPDATES_TOKEN is not set", result.stdout)
+        self.assertEqual(result.stderr, "")
+
     def test_setup_rust_uses_an_exact_toolchain(self):
         setup = (ROOT / ".github/actions/setup-rust/action.yml").read_text()
         self.assertNotRegex(setup, r"(?m)^\s*toolchain:\s*['\"]?stable\b")
