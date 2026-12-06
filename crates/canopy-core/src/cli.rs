@@ -640,23 +640,14 @@ pub fn run_streaming(
     run_streaming_env(workdir, args, &[], progress)
 }
 
-/// [`run_streaming`] with extra environment variables for the command (`GIT_LFS_FORCE_PROGRESS`
-/// for git-lfs, which shows no progress unless it writes to a terminal).
+/// [`run_streaming`] with extra environment variables for the command.
 pub fn run_streaming_env(
     workdir: Option<&Path>,
     args: &[&str],
     env: &[(&str, &str)],
-    mut progress: impl FnMut(&str),
+    progress: impl FnMut(&str),
 ) -> Result<String> {
-    let started = Instant::now();
-    tracing::info!(command = %subcommand(args), args = ?loggable(args), "git started");
-    let mut child = with_args(&mut command(workdir), args)
-        .envs(env.iter().copied())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(Error::GitMissing)?;
-
+    let (mut child, started) = start_streaming(workdir, args, env)?;
     let mut stdout = child.stdout.take();
     let stdout_reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -665,56 +656,148 @@ pub fn run_streaming_env(
         }
         buf
     });
+    let stderr = read_progress(child.stderr.take(), progress)?;
+    let status = child.wait()?;
+    let stdout = stdout_reader.join().unwrap_or_default();
+    finish_streaming(args, started, status, &stdout, &stderr)
+}
 
-    // Standard error as a terminal would show it: a carriage return starts the line over, so
-    // git's progress ("Receiving objects: 40%", "Rebasing (1/3)") is replaced by what follows
-    // it on the same line instead of being glued to it.
-    let mut stderr_all = Vec::new();
-    if let Some(mut err) = child.stderr.take() {
-        let mut segment = Vec::new();
-        let mut shown = Vec::new();
-        let mut chunk = [0u8; STDERR_CHUNK];
-        loop {
-            let n = match err.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e.into()),
-            };
-            for &b in &chunk[..n] {
-                if b == b'\r' || b == b'\n' {
-                    if !segment.is_empty() {
-                        progress(String::from_utf8_lossy(&segment).trim());
-                        shown = std::mem::take(&mut segment);
-                    }
-                    if b == b'\n' {
-                        stderr_all.append(&mut shown);
-                        stderr_all.push(b'\n');
-                    }
-                } else {
-                    segment.push(b);
+/// Git LFS can send transfer status to stdout even when forced to show progress. Forward both
+/// streams but keep them separate so stderr still takes precedence on failure.
+pub(crate) fn run_lfs_streaming(
+    workdir: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    progress: impl FnMut(&str),
+) -> Result<String> {
+    let (mut child, started) = start_streaming(Some(workdir), args, env)?;
+    let (stdout, stderr) = read_lfs_progress(child.stdout.take(), child.stderr.take(), progress)?;
+    let status = child.wait()?;
+    finish_streaming(args, started, status, &stdout, &stderr)
+}
+
+fn start_streaming(
+    workdir: Option<&Path>,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Result<(Child, Instant)> {
+    let started = Instant::now();
+    tracing::info!(command = %subcommand(args), args = ?loggable(args), "git started");
+    let child = with_args(&mut command(workdir), args)
+        .envs(env.iter().copied())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(Error::GitMissing)?;
+    Ok((child, started))
+}
+
+/// Allow each pipe reader to stay ahead of the progress callback by only a few lines.
+const LFS_PROGRESS_QUEUE: usize = 16;
+
+fn read_lfs_progress(
+    stdout: Option<impl Read + Send>,
+    stderr: Option<impl Read + Send>,
+    mut progress: impl FnMut(&str),
+) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+    std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::sync_channel::<String>(LFS_PROGRESS_QUEUE);
+        let send_stdout = send.clone();
+        let out = scope.spawn(move || {
+            read_progress(stdout, |line| {
+                // stdout is new to the UI. Keep its reference/transfer status, not arbitrary
+                // diagnostics or a URL that may contain credentials outside its user info.
+                if !line.contains("://")
+                    && ["fetch: Fetching reference ", "Downloading LFS objects:"]
+                        .iter()
+                        .any(|prefix| line.starts_with(prefix))
+                {
+                    let _ = send_stdout.send(lfs_progress_text(line));
                 }
+            })
+        });
+        let err = scope.spawn(move || {
+            read_progress(stderr, |line| {
+                let _ = send.send(lfs_progress_text(line));
+            })
+        });
+        for line in receive {
+            progress(&line);
+        }
+        let out = out
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        let err = err
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        Ok((out, err))
+    })
+}
+
+/// The activity banner needs plain status text; the original output stays available to errors.
+fn lfs_progress_text(line: &str) -> String {
+    let text: String = line.chars().filter(|c| !c.is_control()).collect();
+    redact_url(&text)
+}
+
+/// Read progress as a terminal would show it. A carriage return starts the line over, so the
+/// final transcript contains only the most recent update on each line.
+fn read_progress(
+    stream: Option<impl Read>,
+    mut progress: impl FnMut(&str),
+) -> std::io::Result<Vec<u8>> {
+    let mut all = Vec::new();
+    let Some(mut stream) = stream else {
+        return Ok(all);
+    };
+    let mut segment = Vec::new();
+    let mut shown = Vec::new();
+    let mut chunk = [0u8; STDERR_CHUNK];
+    loop {
+        let n = match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        for &b in &chunk[..n] {
+            if b == b'\r' || b == b'\n' {
+                if !segment.is_empty() {
+                    progress(String::from_utf8_lossy(&segment).trim());
+                    shown = std::mem::take(&mut segment);
+                }
+                if b == b'\n' {
+                    all.append(&mut shown);
+                    all.push(b'\n');
+                }
+            } else {
+                segment.push(b);
             }
         }
-        if !segment.is_empty() {
-            progress(String::from_utf8_lossy(&segment).trim());
-            shown = segment;
-        }
-        stderr_all.append(&mut shown);
     }
+    if !segment.is_empty() {
+        progress(String::from_utf8_lossy(&segment).trim());
+        shown = segment;
+    }
+    all.append(&mut shown);
+    Ok(all)
+}
 
-    let status = child.wait()?;
-    record(args, started, status.code(), &stderr_all);
+fn finish_streaming(
+    args: &[&str],
+    started: Instant,
+    status: std::process::ExitStatus,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<String> {
+    record(args, started, status.code(), stderr);
     if status.success() {
         tracing::info!(command = %subcommand(args), ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), "git succeeded");
-    }
-    let stdout = stdout_reader.join().unwrap_or_default();
-    if status.success() {
-        let text = String::from_utf8_lossy(&stderr_all);
+        let text = String::from_utf8_lossy(stderr);
         let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         Ok(lines.join("\n"))
     } else {
-        Err(failure(args, &stdout, &stderr_all))
+        Err(failure(args, stdout, stderr))
     }
 }
 
@@ -793,6 +876,72 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn lfs_reports_both_streams_before_the_pipes_close() {
+        let (stdout, mut write_out) = std::io::pipe().expect("stdout pipe");
+        let (stderr, mut write_err) = std::io::pipe().expect("stderr pipe");
+        let (ack, seen) = std::sync::mpsc::channel();
+
+        let diagnostic = "diagnostic from https://example.invalid/?token=fixture-secret";
+        let warning = "LFS warning at https://name:fixture-secret@example.invalid";
+        let summary = "Downloading LFS objects: 100%, done";
+        std::thread::scope(|scope| {
+            let child = scope.spawn(move || {
+                writeln!(write_out, "{diagnostic}").expect("stdout diagnostic");
+                write!(
+                    write_out,
+                    "Downloading LFS objects: \x071%\rDownloading LFS objects: 90%\r"
+                )
+                .expect("stdout progress");
+                writeln!(write_err, "{warning}").expect("stderr warning");
+                seen.recv_timeout(Duration::from_secs(5))
+                    .expect("callbacks must run before either pipe closes");
+                writeln!(write_out, "{summary}").expect("stdout summary");
+            });
+            let mut lines = Vec::new();
+            let (out, err) = read_lfs_progress(Some(stdout), Some(stderr), |line| {
+                lines.push(line.to_owned());
+                if lines.len() == 3 {
+                    ack.send(()).expect("signal progress was reported");
+                }
+            })
+            .expect("pipe readers");
+            child.join().expect("producer");
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line == "Downloading LFS objects: 1%")
+            );
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line == "Downloading LFS objects: 90%")
+            );
+            assert!(lines.iter().any(|line| {
+                line.starts_with("LFS warning at https://") && line.ends_with("example.invalid")
+            }));
+            assert_eq!(lines.last().map(String::as_str), Some(summary));
+            assert_eq!(lines.len(), 4);
+            assert!(lines.iter().all(
+                |line| !line.contains("fixture-secret") && !line.chars().any(char::is_control)
+            ));
+            assert_eq!(out, format!("{diagnostic}\n{summary}\n").as_bytes());
+            assert_eq!(err, format!("{warning}\n").as_bytes());
+            let Error::Cli { stderr, .. } = failure(&["lfs", "fetch"], &out, &err) else {
+                panic!("expected LFS error");
+            };
+            assert_eq!(stderr, warning, "stderr keeps precedence over stdout");
+            let Error::Cli { stderr, .. } = failure(&["lfs", "fetch"], &out, b" \n") else {
+                panic!("expected LFS error");
+            };
+            assert_eq!(
+                stderr,
+                format!("{diagnostic}\n{summary}"),
+                "stdout is still the fallback"
+            );
+        });
+    }
 
     /// Output that is parsed is asked for in the C locale, whatever the user's language is.
     #[test]
