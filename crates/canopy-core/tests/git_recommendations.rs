@@ -247,12 +247,17 @@ fn use_recommended_writes_exactly_these_keys_to_the_global_file_and_git_reads_th
         );
     }
 
-    // Unset line endings and signing stay unset.
+    // Unset line endings, signing and hooks stay unset.
     fs::write(global(), "").expect("empty global");
     identity();
     apply(&clone);
     let after = global_entries(&clone);
-    for key in ["core.autocrlf", "commit.gpgsign", "gpg.format"] {
+    for key in [
+        "core.autocrlf",
+        "commit.gpgsign",
+        "gpg.format",
+        "core.hookspath",
+    ] {
         assert!(!after.contains_key(key), "{key} was written");
     }
 }
