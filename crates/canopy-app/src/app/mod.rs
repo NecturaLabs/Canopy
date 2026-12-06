@@ -1173,6 +1173,7 @@ impl eframe::App for CanopyApp {
         let compact = ctx.content_rect().width() < theme::COMPACT_WIDTH;
         self.poll(&ctx);
         self.report_settings_write_failures(&ctx);
+        crate::number_format::set_for_frame(&ctx, self.settings.number_format);
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.diff_default = self.settings.diff;
         }

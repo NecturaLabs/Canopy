@@ -448,6 +448,8 @@ pub struct Settings {
     pub relative_dates: bool,
     /// ISO calendar dates in History and the commit inspector.
     pub iso_dates: bool,
+    /// Digit grouping for counts shown in the interface.
+    pub number_format: crate::number_format::NumberFormat,
     /// Avatars next to authors.
     pub show_avatars: bool,
     /// Fetch account pictures after consent; initials remain when disabled.
@@ -636,6 +638,7 @@ impl Default for Settings {
             zoom: 1.0,
             relative_dates: true,
             iso_dates: false,
+            number_format: crate::number_format::NumberFormat::default(),
             show_avatars: true,
             download_avatars: true,
             style: Style::Standard,

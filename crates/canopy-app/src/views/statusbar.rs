@@ -141,8 +141,10 @@ fn left(ui: &mut Ui, tab: Option<&RepoTab>, bar_width: f32, actions: &mut Vec<Ac
                         }
                     }
                     Some(u) => {
-                        let spoken = format!("{} ahead, {} behind {u}", b.ahead, b.behind);
-                        let before = format!("↑{} ↓{}  ", b.ahead, b.behind);
+                        let ahead = crate::number_format::count(ui, b.ahead);
+                        let behind = crate::number_format::count(ui, b.behind);
+                        let spoken = format!("{ahead} ahead, {behind} behind {u}");
+                        let before = format!("↑{ahead} ↓{behind}  ");
                         let (shown, cut) = fit(ui, &font, upstream_max, &before, u, "");
                         let label = spoken_label(ui, small(shown, p.accent2), &spoken);
                         if cut {
@@ -189,8 +191,9 @@ fn left(ui: &mut Ui, tab: Option<&RepoTab>, bar_width: f32, actions: &mut Vec<Ac
             let n = s.status.len();
             if n > 0 {
                 whole(ui, "changed", |ui| {
+                    let changed = crate::number_format::count(ui, n);
                     without_icons(ui.label(small(
-                        format!("{}  {n} changed", icon::PENCIL_SIMPLE_LINE),
+                        format!("{}  {changed} changed", icon::PENCIL_SIMPLE_LINE),
                         p.text_faint,
                     )));
                 });
@@ -581,6 +584,49 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn number_format_applies_to_the_status_bars_spoken_sync_count() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let mut snapshot = canopy_core::RepoSnapshot::default();
+        snapshot.head.branch = Some("main".into());
+        snapshot.branches.push(canopy_core::BranchInfo {
+            name: "main".into(),
+            is_head: true,
+            upstream: Some("origin/main".into()),
+            ahead: 1_234,
+            behind: 5_678,
+            target: None,
+            worktree: None,
+        });
+        tab.snap = Some(Arc::new(snapshot));
+        crate::number_format::set_for_frame(&ctx, crate::number_format::NumberFormat::Dot);
+
+        let nodes = crate::ui::kit::testkit::spoken(&ctx, |ui| {
+            show(
+                ui,
+                Some(&tab),
+                "git",
+                &UpdateState::default(),
+                &InstallState::default(),
+                &mut Toasts::default(),
+                &mut Vec::new(),
+            );
+        });
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.value.as_deref() == Some("1.234 ahead, 5.678 behind origin/main")),
+            "{nodes:?}"
+        );
+    }
+
     /// A branch name too long for the bar is cut in its middle to its share of the bar, and the
     /// rest of the bar, the bell included, stays on screen (audit F1).
     #[test]

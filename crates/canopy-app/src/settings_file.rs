@@ -406,6 +406,28 @@ mod tests {
     use crate::settings::{CloneProtocol, PullMode, PushMode};
     use crate::ui::theme::ThemeId;
 
+    #[test]
+    fn number_format_round_trips_and_an_unknown_format_is_refused() {
+        use crate::number_format::NumberFormat;
+
+        let settings = Settings {
+            number_format: NumberFormat::Dot,
+            ..Settings::default()
+        };
+        let text = export(&settings).expect("export");
+        assert_eq!(
+            import(&Settings::default(), &text)
+                .expect("import")
+                .settings
+                .number_format,
+            NumberFormat::Dot,
+        );
+
+        let mut invalid: Value = serde_json::from_str(&text).expect("settings JSON");
+        invalid["settings"]["number_format"] = Value::String("unknown".to_owned());
+        assert!(import(&settings, &invalid.to_string()).is_err());
+    }
+
     /// A folder trusted on this machine. Settings keep only absolute folders, and `/srv/trusted`
     /// is not one on Windows.
     fn trusted_folder() -> PathBuf {
