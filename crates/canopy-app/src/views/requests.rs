@@ -343,7 +343,9 @@ impl Signals {
         let total = d.checks.len();
         let count = |state| d.checks.iter().filter(|c| c.state == state).count();
         let (failed, pending) = (count(CheckState::Failure), count(CheckState::Pending));
-        let ci = if failed > 0 {
+        let ci = if d.incomplete.checks {
+            None
+        } else if failed > 0 {
             Some(Ci::Failing { failed, total })
         } else if pending > 0 {
             Some(Ci::Running { pending, total })
@@ -351,7 +353,9 @@ impl Signals {
             (total > 0).then_some(Ci::Passing { total })
         };
         let said = |verdict: &str| d.reviews.iter().any(|r| r.state == verdict);
-        let review = if said(CHANGES_REQUESTED) {
+        let review = if d.incomplete.reviews {
+            None
+        } else if said(CHANGES_REQUESTED) {
             Some(Verdict::ChangesRequested)
         } else if said("Approved") {
             Some(Verdict::Approved)
@@ -1700,6 +1704,9 @@ fn merge_blocker(tab: &RepoTab, r: &RequestSummary, d: Option<&RequestDetails>) 
 /// asking for changes, a conflict check still running. Each with how serious it is.
 fn merge_risks(d: &RequestDetails) -> Vec<(Tone, String)> {
     let mut risks = Vec::new();
+    if d.incomplete.checks || d.incomplete.reviews {
+        risks.push((Tone::Warning, "Some checks or reviews are missing".into()));
+    }
     let total = d.checks.len();
     let count = |state| d.checks.iter().filter(|c| c.state == state).count();
     let failed = count(CheckState::Failure);
@@ -2187,6 +2194,26 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
     });
     ui.add_space(theme::LG);
 
+    let incomplete: Vec<_> = [
+        (d.incomplete.checks, "checks"),
+        (d.incomplete.reviews, "reviews"),
+        (d.incomplete.comments, "comments"),
+    ]
+    .into_iter()
+    .filter_map(|(missing, name)| missing.then_some(name))
+    .collect();
+    if !incomplete.is_empty() {
+        ui.label(
+            RichText::new(format!(
+                "Incomplete lists: {}. Open this request on its host to see the full lists.",
+                incomplete.join(", ")
+            ))
+            .size(m.meta_size)
+            .color(p.warning),
+        );
+        ui.add_space(theme::SM);
+    }
+
     // Checks.
     if !d.checks.is_empty() {
         let failed = d
@@ -2199,7 +2226,15 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
             .iter()
             .filter(|c| c.state == CheckState::Pending)
             .count();
-        let (glyph, tone, text) = checks_summary(failed, pending, d.checks.len());
+        let (glyph, tone, text) = if d.incomplete.checks {
+            (
+                icon::WARNING_CIRCLE,
+                Tone::Warning,
+                format!("{} checks loaded", d.checks.len()),
+            )
+        } else {
+            checks_summary(failed, pending, d.checks.len())
+        };
         // Open at first when something failed; then as the reviewer left it.
         let open_id = ui.id().with(("checks-open", d.summary.number));
         let mut open = ui.data(|data| data.get_temp(open_id)).unwrap_or(failed > 0);
@@ -2374,6 +2409,7 @@ mod tests {
             checks: vec![],
             reviews: vec![],
             comments: vec![],
+            incomplete: canopy_hosting::DetailsIncomplete::default(),
         }
     }
 

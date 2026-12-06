@@ -2942,3 +2942,160 @@ fn a_stopped_gitlab_client_sends_no_search() {
     assert!(matches!(err, Error::Stopped), "{err:?}");
     assert!(server.requests().is_empty());
 }
+
+#[test]
+fn github_details_folds_reviews_from_the_next_page() {
+    let server = Server::start();
+    let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+    server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+    let reviews = "/repos/octo/hello/pulls/5/reviews";
+    server.route_with_headers(
+        "GET",
+        reviews,
+        200,
+        &[(
+            "Link",
+            "</repositories/42/pulls/5/reviews?page=2&per_page=100>; rel=\"next\"",
+        )],
+        r#"[{"user":{"login":"cy"},"state":"CHANGES_REQUESTED"}]"#,
+    );
+    server.route(
+        "GET",
+        &format!("{reviews}?per_page=100&page=2"),
+        200,
+        r#"[{"user":{"login":"cy"},"state":"APPROVED"}]"#,
+    );
+    let d = github(&server, Some(TOKEN)).details(5).expect("details");
+    assert_eq!(d.reviews[0].state, "Approved");
+}
+
+#[test]
+fn gitlab_details_fetches_another_page_of_notes_before_filtering_system_notes() {
+    let server = Server::start();
+    let mr = gl_mr(4, "opened", "2024-02-03T00:00:00Z");
+    server.route(
+        "GET",
+        &format!("{GL}/merge_requests/4"),
+        200,
+        &mr.to_string(),
+    );
+    let notes = format!("{GL}/merge_requests/4/notes");
+    server.route_with_headers(
+        "GET",
+        &notes,
+        200,
+        &[("X-Next-Page", "2")],
+        r#"[{"system":true,"body":"Automatically updated"}]"#,
+    );
+    server.route(
+        "GET",
+        &format!("{notes}?sort=asc&order_by=created_at&per_page=100&page=2"),
+        200,
+        r#"[{"body":"Human comment","author":{"username":"eve"}}]"#,
+    );
+    let d = gitlab(&server, Some(TOKEN)).details(4).expect("details");
+    assert_eq!(d.comments.len(), 1);
+    assert_eq!(d.comments[0].author, "eve");
+}
+
+#[test]
+fn github_long_review_lists_keep_a_bounded_recent_suffix_and_mark_it_incomplete() {
+    let server = Server::start();
+    let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+    server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+    let reviews = "/repos/octo/hello/pulls/5/reviews";
+    let first = format!("<{reviews}?page=2>; rel=\"next\", <{reviews}?page=8>; rel=\"last\"");
+    server.route_with_headers(
+        "GET",
+        reviews,
+        200,
+        &[("Link", &first)],
+        r#"[{"user":{"login":"cy"},"state":"CHANGES_REQUESTED"}]"#,
+    );
+    for page in 5..8 {
+        let next = format!("<{reviews}?page={}>; rel=\"next\"", page + 1);
+        server.route_with_headers(
+            "GET",
+            &format!("{reviews}?per_page=100&page={page}"),
+            200,
+            &[("Link", &next)],
+            "[]",
+        );
+    }
+    server.route(
+        "GET",
+        &format!("{reviews}?per_page=100&page=8"),
+        200,
+        r#"[{"user":{"login":"cy"},"state":"APPROVED"}]"#,
+    );
+    let d = github(&server, Some(TOKEN)).details(5).expect("details");
+    assert!(d.incomplete.reviews);
+    assert_eq!(d.reviews[0].state, "Approved");
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.target.starts_with(reviews))
+            .count(),
+        5
+    );
+}
+
+#[test]
+fn a_rate_limit_on_a_later_detail_page_is_reported_without_requesting_other_lists() {
+    let server = Server::start();
+    let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+    server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+    let reviews = "/repos/octo/hello/pulls/5/reviews";
+    server.route_with_headers(
+        "GET",
+        reviews,
+        200,
+        &[(
+            "Link",
+            "</repos/octo/hello/pulls/5/reviews?page=2>; rel=\"next\"",
+        )],
+        "[]",
+    );
+    server.route_with_headers(
+        "GET",
+        &format!("{reviews}?per_page=100&page=2"),
+        429,
+        &[("Retry-After", "120")],
+        r#"{"message":"Rate limit exceeded"}"#,
+    );
+    let err = github(&server, Some(TOKEN))
+        .details(5)
+        .expect_err("page rate limit");
+    assert!(matches!(err, Error::RateLimited { reset: Some(_) }));
+    assert_eq!(server.requests().len(), 3);
+}
+
+#[test]
+fn a_noncontiguous_next_page_does_not_make_comments_look_complete() {
+    let server = Server::start();
+    let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+    server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+    let comments = "/repos/octo/hello/issues/5/comments";
+    server.route_with_headers(
+        "GET",
+        comments,
+        200,
+        &[(
+            "Link",
+            "</repos/octo/hello/issues/5/comments?page=3>; rel=\"next\"",
+        )],
+        r#"[{"body":"First comment","user":{"login":"cy"}}]"#,
+    );
+    let d = github(&server, Some(TOKEN)).details(5).expect("details");
+    assert!(d.incomplete.comments);
+    assert_eq!(d.comments.len(), 1);
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.target.starts_with(comments))
+            .count(),
+        1
+    );
+}

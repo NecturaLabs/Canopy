@@ -102,6 +102,130 @@ impl Method {
     }
 }
 
+/// Request details read at most this many 100-item pages per list.
+pub(crate) const DETAIL_PAGE_LIMIT: u32 = 5;
+/// The initial probe and the last page are already counted in the review window.
+const REVIEW_WINDOW_OVERHEAD: u32 = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetailPageOrder {
+    Forward,
+    /// GitHub reviews are oldest first. When the list is longer than the budget, start
+    /// close to the end instead of showing stale verdicts from the oldest pages.
+    LatestReviews,
+}
+
+pub(crate) struct DetailPages<T> {
+    pub items: Vec<T>,
+    pub incomplete: bool,
+}
+
+impl<T> Default for DetailPages<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            incomplete: false,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum NextPage {
+    End,
+    Number(u32),
+    Invalid,
+}
+
+/// Only the number in a pagination header is data used for the next request. The URL is
+/// reconstructed from Canopy's original request, so other paths and query parameters cannot
+/// select a different API endpoint or address.
+fn numeric_page(value: &str) -> Option<u32> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok().filter(|&page| page > 0)
+}
+
+fn canonical_path(kind: ForgeKind, expected: &str, supplied: &str) -> bool {
+    if expected == supplied {
+        return true;
+    }
+    // GitHub's pagination links can use a repository ID rather than the requested owner/name;
+    // GitLab can likewise put a project ID in place of the encoded project path.
+    let (prefix, suffix) = match kind {
+        ForgeKind::GitHub => {
+            let Some((root, repo)) = expected.split_once("/repos/") else {
+                return false;
+            };
+            let Some((_, route)) = repo
+                .split_once('/')
+                .and_then(|(_, rest)| rest.split_once('/'))
+            else {
+                return false;
+            };
+            (format!("{root}/repositories/"), route)
+        }
+        ForgeKind::GitLab => {
+            let Some((root, project)) = expected.split_once("/projects/") else {
+                return false;
+            };
+            let Some((_, route)) = project.split_once('/') else {
+                return false;
+            };
+            (format!("{root}/projects/"), route)
+        }
+    };
+    supplied
+        .strip_prefix(&prefix)
+        .and_then(|path| path.split_once('/'))
+        .is_some_and(|(id, route)| route == suffix && id.parse::<u64>().is_ok())
+}
+
+fn link_page(kind: ForgeKind, base: &str, path: &str, target: &str) -> Option<u32> {
+    let base = base.parse::<ureq::http::Uri>().ok()?;
+    let target = target.parse::<ureq::http::Uri>().ok()?;
+    if target.scheme().is_some() || target.authority().is_some() {
+        if target.scheme() != base.scheme() || target.authority() != base.authority() {
+            return None;
+        }
+    } else if !target.path().starts_with('/') || target.path().starts_with("//") {
+        return None;
+    }
+    let expected = format!("{}{}", base.path().trim_end_matches('/'), path);
+    if !canonical_path(kind, &expected, target.path()) {
+        return None;
+    }
+    let mut pages = target
+        .query()?
+        .split('&')
+        .filter_map(|p| p.strip_prefix("page="));
+    let page = numeric_page(pages.next()?)?;
+    pages.next().is_none().then_some(page)
+}
+
+fn link_for<'a>(headers: &'a HeaderMap, rel: &str) -> Option<&'a str> {
+    headers
+        .get_all("link")
+        .iter()
+        .filter_map(|header| header.to_str().ok())
+        .flat_map(|header| header.split('<').skip(1))
+        .filter_map(|member| member.split_once('>'))
+        .find_map(|(target, parameters)| {
+            let relations = parameters
+                .split(',')
+                .next()?
+                .split(';')
+                .filter_map(|parameter| {
+                    let (key, value) = parameter.trim().split_once('=')?;
+                    (key.eq_ignore_ascii_case("rel")).then_some(value.trim().trim_matches('"'))
+                });
+            relations
+                .flat_map(str::split_ascii_whitespace)
+                .any(|relation| relation.eq_ignore_ascii_case(rel))
+                .then_some(target)
+        })
+}
+
 /// An authenticated connection to one provider's API.
 pub(crate) struct Http {
     agent: Agent,
@@ -305,6 +429,90 @@ impl Http {
         self.parse(&bytes, path)
     }
 
+    /// Fetch bounded detail-list pages through the existing response and rate-limit handling.
+    pub(crate) fn detail_pages<ResponsePage: DeserializeOwned, Item>(
+        &self,
+        initial: &str,
+        order: DetailPageOrder,
+        items: impl Fn(ResponsePage) -> Vec<Item>,
+    ) -> Result<DetailPages<Item>> {
+        let path = initial.split_once('?').map_or(initial, |(path, _)| path);
+        let mut aggregate = DetailPages::default();
+        let mut page: u32 = 1;
+        let mut final_review_page = None;
+        for request in 1..=DETAIL_PAGE_LIMIT {
+            let target = if page == 1 {
+                initial.to_owned()
+            } else {
+                format!("{initial}&page={page}")
+            };
+            let fetched = self
+                .send_with_headers(Method::Get, &target, None)
+                .and_then(|(headers, bytes)| Ok((headers, self.parse(&bytes, &target)?)));
+            let (headers, data) = match fetched {
+                Ok(response) => response,
+                Err(e @ (Error::RateLimited { .. } | Error::Stopped)) => return Err(e),
+                Err(e) if request == 1 => return Err(e),
+                Err(_) => {
+                    aggregate.incomplete = true;
+                    break;
+                }
+            };
+
+            let next = self.detail_next(&headers, path);
+            if request == 1 && order == DetailPageOrder::LatestReviews {
+                let last = link_for(&headers, "last")
+                    .and_then(|target| link_page(self.kind, &self.base, path, target));
+                if matches!(next, NextPage::Number(next) if page.checked_add(1) == Some(next))
+                    && let Some(last) = last.filter(|last| *last > DETAIL_PAGE_LIMIT)
+                {
+                    final_review_page = Some(last);
+                    // Count the initial probe against the same budget. Do not mix the very first
+                    // page into the newest suffix: a missing middle page can overturn its verdicts.
+                    page = last - (DETAIL_PAGE_LIMIT - REVIEW_WINDOW_OVERHEAD);
+                    aggregate.incomplete = true;
+                    continue;
+                }
+            }
+            aggregate.items.extend(items(data));
+            match next {
+                NextPage::End if final_review_page.is_none_or(|last| page >= last) => {
+                    return Ok(aggregate);
+                }
+                NextPage::Number(next)
+                    if page.checked_add(1) == Some(next)
+                        && final_review_page.is_none_or(|last| next <= last) =>
+                {
+                    page = next;
+                }
+                _ => break,
+            }
+        }
+        // Without reaching the end, GitHub's old review verdicts are not usable.
+        if order == DetailPageOrder::LatestReviews {
+            aggregate.items.clear();
+        }
+        aggregate.incomplete = true;
+        Ok(aggregate)
+    }
+
+    fn detail_next(&self, headers: &HeaderMap, path: &str) -> NextPage {
+        if let Some(target) = link_for(headers, "next") {
+            return link_page(self.kind, &self.base, path, target)
+                .map_or(NextPage::Invalid, NextPage::Number);
+        }
+        if self.kind == ForgeKind::GitLab
+            && let Some(value) = headers.get("x-next-page")
+        {
+            return match value.to_str().map(str::trim) {
+                Ok("") => NextPage::End,
+                Ok(raw) => numeric_page(raw).map_or(NextPage::Invalid, NextPage::Number),
+                Err(_) => NextPage::Invalid,
+            };
+        }
+        NextPage::End
+    }
+
     /// Sends a request whose response body does not matter.
     pub(crate) fn call(&self, method: Method, path: &str, body: Option<&Value>) -> Result<()> {
         self.send(method, path, body).map(drop)
@@ -313,6 +521,16 @@ impl Http {
     /// Sends `method path` (path relative to the API root, query included) and returns the body
     /// of a 2xx response, or the mapped error. Sends nothing while the switch is off.
     fn send(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Vec<u8>> {
+        self.send_with_headers(method, path, body)
+            .map(|(_, bytes)| bytes)
+    }
+
+    fn send_with_headers(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(HeaderMap, Vec<u8>)> {
         if self.stopped() {
             return Err(Error::Stopped);
         }
@@ -329,7 +547,6 @@ impl Http {
             Method::Patch => self.send_with_body(self.agent.patch(&url), payload.as_deref()),
         };
         self.receive(method, path, started, result)
-            .map(|(_, bytes)| bytes)
     }
 
     /// Reads the response to `method path`, sent at `started`: the headers and body of a 2xx
