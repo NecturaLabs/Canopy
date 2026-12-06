@@ -987,7 +987,8 @@ fn synonyms(title: &str) -> &'static str {
             "backup file json move computer copy transfer save load"
         }
         "Reset all settings" => "defaults factory start over restore clear",
-        "Check for updates" | "Include beta builds" => "update upgrade version release beta",
+        "Check for updates" => "update upgrade version release",
+        "Include pre-release builds" => "update upgrade version release prerelease beta",
         "Sign-in" => "account sign in login github gitlab gh glab cli credential",
         "Version" => "update upgrade version release check now what's new",
         _ => "",
@@ -1498,13 +1499,33 @@ fn run_control(ui: &mut Ui, control: impl FnOnce(&mut Ui)) {
 /// the row's control (to its left) and so is drawn, and met by Tab and by a screen reader, before
 /// it: call it first in the row's control. Returns true when it was clicked.
 fn revert<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, default: &T, name: &str) -> bool {
-    if value == default {
+    revert_to(ui, value, default, name, "default")
+}
+
+/// The Canopy choices with a Git recommendation documented in ADR 0012.
+fn revert_recommended<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    value: &mut T,
+    recommended: &T,
+    name: &str,
+) -> bool {
+    revert_to(ui, value, recommended, name, "recommended")
+}
+
+fn revert_to<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    value: &mut T,
+    target: &T,
+    name: &str,
+    kind: &str,
+) -> bool {
+    if value == target {
         return false;
     }
     let side = crate::ui::kit::button::icon_button_side(Size::Sm);
     let button = IconButton::new(
         icon::ARROW_COUNTER_CLOCKWISE,
-        format!("Reset {name} to recommended"),
+        format!("Reset {name} to {kind}"),
     )
     .size(Size::Sm)
     .id_salt(("revert", name));
@@ -1536,7 +1557,7 @@ fn revert<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, default: &T, name: &
         _ => button.show(ui).clicked(),
     };
     if clicked {
-        value.clone_from(default);
+        value.clone_from(target);
     }
     clicked
 }
@@ -3441,7 +3462,7 @@ fn git(
             "How a pull combines the remote's commits with yours.",
             f.and_then(|f| pull_note(f, s.pull_default())).as_ref(),
             |ui| {
-                revert(ui, &mut s.pull_mode, &DEFAULTS.pull_mode, "Pull strategy");
+                revert_recommended(ui, &mut s.pull_mode, &DEFAULTS.pull_mode, "Pull strategy");
                 let options = PullMode::ALL.map(|m| (m, m.label()));
                 Select::new(&mut s.pull_mode, &options)
                     .width(select_width(ui, options.iter().map(|(_, l)| *l)))
@@ -3458,7 +3479,7 @@ fn git(
             f.and_then(|f| prune_note(f, s.prune_on_fetch, follow))
                 .as_ref(),
             |ui| {
-                revert(
+                revert_recommended(
                     ui,
                     &mut s.prune_on_fetch,
                     &DEFAULTS.prune_on_fetch,
@@ -3474,7 +3495,7 @@ fn git(
             f.and_then(|f| prune_tags_note(f, s.prune_tags, follow))
                 .as_ref(),
             |ui| {
-                revert(
+                revert_recommended(
                     ui,
                     &mut s.prune_tags,
                     &DEFAULTS.prune_tags,
@@ -3490,7 +3511,7 @@ fn git(
             f.and_then(|f| autostash_note(f, s.autostash, follow))
                 .as_ref(),
             |ui| {
-                revert(ui, &mut s.autostash, &DEFAULTS.autostash, "Autostash");
+                revert_recommended(ui, &mut s.autostash, &DEFAULTS.autostash, "Autostash");
                 switch(ui, &mut s.autostash, "Autostash");
             },
         );
@@ -3508,7 +3529,7 @@ fn git(
             })
             .as_ref(),
             |ui| {
-                revert(
+                revert_recommended(
                     ui,
                     &mut s.follow_tags,
                     &DEFAULTS.follow_tags,
@@ -3531,7 +3552,7 @@ fn git(
             })
             .as_ref(),
             |ui| {
-                revert(
+                revert_recommended(
                     ui,
                     &mut s.recurse_submodules,
                     &DEFAULTS.recurse_submodules,
@@ -3555,7 +3576,7 @@ fn git(
             })
             .as_ref(),
             |ui| {
-                revert(ui, &mut s.push_default, &DEFAULTS.push_default, "Push to");
+                revert_recommended(ui, &mut s.push_default, &DEFAULTS.push_default, "Push to");
                 let options = PushMode::ALL.map(|m| (m, m.label()));
                 Select::new(&mut s.push_default, &options)
                     .width(select_width(ui, options.iter().map(|(_, l)| *l)))
@@ -3639,7 +3660,7 @@ fn git(
             })
             .as_ref(),
             |ui| {
-                revert(
+                revert_recommended(
                     ui,
                     &mut s.conflict_style,
                     &DEFAULTS.conflict_style,
@@ -3672,7 +3693,7 @@ fn git(
             })
             .as_ref(),
             |ui| {
-                revert(ui, &mut s.cleanup, &DEFAULTS.cleanup, "Message cleanup");
+                revert_recommended(ui, &mut s.cleanup, &DEFAULTS.cleanup, "Message cleanup");
                 let options = CleanupMode::ALL.map(|m| (m, m.label()));
                 Select::new(&mut s.cleanup, &options)
                     .width(select_width(ui, options.iter().map(|(_, l)| *l)))
@@ -3697,7 +3718,7 @@ fn git(
             })
             .as_ref(),
             |ui| {
-                revert(
+                revert_recommended(
                     ui,
                     &mut s.initial_branch,
                     &DEFAULTS.initial_branch,
@@ -5942,16 +5963,16 @@ fn updates(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &mut Ve
     );
     row(
         ui,
-        "Include beta builds",
-        "Also offer beta builds, which are less tested than stable ones.",
+        "Include pre-release builds",
+        "Also offer pre-release builds, which are less tested than stable ones.",
         |ui| {
             revert(
                 ui,
                 &mut s.include_prereleases,
                 &DEFAULTS.include_prereleases,
-                "Include beta builds",
+                "Include pre-release builds",
             );
-            switch(ui, &mut s.include_prereleases, "Include beta builds");
+            switch(ui, &mut s.include_prereleases, "Include pre-release builds");
         },
     );
 }
@@ -7382,11 +7403,29 @@ mod tests {
                         .then(|| (i, node.bounds().expect("bounds")))
                 })
             };
+            for label in if section == Section::Git {
+                [
+                    "Reset Prune on fetch to recommended",
+                    "Reset First branch of a new repository to recommended",
+                    "Reset Add Signed-off-by to default",
+                ]
+            } else {
+                [
+                    "Reset Dates to default",
+                    "Reset Style to default",
+                    "Reset High contrast to default",
+                ]
+            } {
+                assert!(place(label).is_some(), "{section:?}: missing {label}");
+            }
             for node in nodes.values() {
                 let Some(name) = node
                     .label()
                     .and_then(|l| l.strip_prefix("Reset "))
-                    .and_then(|l| l.strip_suffix(" to recommended"))
+                    .and_then(|l| {
+                        l.strip_suffix(" to default")
+                            .or_else(|| l.strip_suffix(" to recommended"))
+                    })
                 else {
                     continue;
                 };
@@ -7960,6 +7999,51 @@ mod tests {
         assert_eq!(defaults.count(Section::Data), 1, "{defaults:?}");
         let consent = found("consent", &mut settings);
         assert!(consent.count(Section::Privacy) >= 2, "{consent:?}");
+    }
+
+    #[test]
+    fn pre_release_builds_are_found_by_both_names() {
+        if !Updater::enabled() {
+            return;
+        }
+        let mut settings = Settings::default();
+        for query in ["pre-release", "prerelease", "beta"] {
+            let found = draw_screen(SettingsScreen::searching(query), &mut settings);
+            assert_eq!(
+                found.search.count(Section::Updates),
+                1,
+                "{query}: {:?}",
+                found.search
+            );
+        }
+    }
+
+    #[test]
+    fn pre_release_builds_reset_to_default_and_do_not_say_beta() {
+        if !Updater::enabled() {
+            return;
+        }
+        let ctx = crate::ui::kit::testkit::ctx();
+        let mut settings = Settings {
+            include_prereleases: true,
+            ..Settings::default()
+        };
+        let nodes = settled(&ctx, |ui| {
+            updates(ui, &mut settings, &UpdateState::Idle, &mut Vec::new());
+        });
+        let labels: Vec<_> = nodes
+            .iter()
+            .filter_map(|node| node.label.as_deref())
+            .collect();
+        assert!(labels.contains(&"Include pre-release builds"), "{labels:?}");
+        assert!(
+            labels.contains(&"Reset Include pre-release builds to default"),
+            "{labels:?}"
+        );
+        assert!(
+            labels.iter().all(|label| !label.contains("beta")),
+            "{labels:?}"
+        );
     }
 
     #[test]

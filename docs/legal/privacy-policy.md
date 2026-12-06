@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 18 November 2026
+Last updated: 6 December 2026
 
 This policy explains what Canopy sends over the internet, who receives it and what you can do about it.
 
@@ -68,7 +68,7 @@ To turn crash reports on or off, use Send crash reports in the Privacy section o
 
 When Canopy starts, it checks for a new version if it has not checked in the last 24 hours. It also checks when you choose Check for updates in the About dialog or the command palette, or Check now in the Updates section of Settings. The first automatic check waits until you have accepted the terms and answered about crash reports.
 
-To check, Canopy downloads a small file that names the latest version, and the file's signature, from the NecturaLabs/app-updates repository on GitHub (raw.githubusercontent.com). If Include beta builds is on, it downloads the same two files for beta builds. The request reveals your IP address to GitHub and names your Canopy build number in its User-Agent header. It contains nothing else about you. NecturaLabs does not receive the request or any record of it. GitHub's privacy statement covers what GitHub does with it.
+To check, Canopy downloads a small file that names the latest version, and the file's signature, from the NecturaLabs/app-updates repository on GitHub (raw.githubusercontent.com). If Include pre-release builds is on, it downloads the same two files for pre-release builds. The request reveals your IP address to GitHub and names your Canopy build number in its User-Agent header. It contains nothing else about you. NecturaLabs does not receive the request or any record of it. GitHub's privacy statement covers what GitHub does with it.
 
 Canopy checks for updates so that you learn about bug and security fixes. Our legal basis is this legitimate interest (Article 6(1)(f) of the GDPR). To object, turn off Check for updates in the Updates section of Settings. Canopy never downloads or installs an update by itself.
 
