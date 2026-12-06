@@ -216,6 +216,7 @@ fn header(
                 .icon(glyph)
                 .id_salt("commit-pane-expand")
                 .enabled(tab.selected_commit.is_some())
+                .disabled_reason("Select a commit first.")
                 .show(&mut buttons);
             let mut summary = Rect::from_min_max(
                 top.min,
@@ -1327,6 +1328,38 @@ mod tests {
             nodes.contains(&("src/views/history.rs".to_owned(), true)),
             "{nodes:?}"
         );
+    }
+
+    #[test]
+    fn expanding_commit_details_explains_why_it_is_unavailable() {
+        use crate::ui::kit::testkit::spoken;
+
+        for (expanded, label) in [(false, "Expand"), (true, "Back to history")] {
+            let ctx = ctx(Density::Comfortable);
+            let (worker, _, _) = crate::worker::Worker::detached();
+            let mut tab = crate::tab::RepoTab::with_worker(
+                "fixture".into(),
+                100,
+                crate::settings::DiffPrefs::default(),
+                worker,
+            );
+            tab.history_layout.expanded = expanded;
+            let settings = crate::settings::Settings::default();
+            let nodes = spoken(&ctx, |ui| {
+                super::header(ui, &mut tab, &settings, &mut Vec::new());
+            });
+            assert!(
+                nodes.iter().any(|node| {
+                    node.disabled
+                        && node
+                            .label
+                            .as_deref()
+                            .is_some_and(|name| name.starts_with(label))
+                        && node.description.as_deref() == Some("Select a commit first.")
+                }),
+                "{nodes:?}"
+            );
+        }
     }
 
     #[test]

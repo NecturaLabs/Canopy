@@ -526,7 +526,16 @@ fn clean_home(
         state = state.link("Amend last commit");
     }
     let clicked = ui
-        .add_enabled_ui(tab.running.is_none(), |ui| state.show(ui).value)
+        .add_enabled_ui(tab.running.is_none(), |ui| {
+            if tab.running.is_some() {
+                crate::ui::kit::a11y::group(
+                    ui,
+                    egui::accesskit::Role::Group,
+                    "Wait for the current Git operation to finish.",
+                );
+            }
+            state.show(ui).value
+        })
         .inner;
     match clicked {
         Some(EmptyAction::Primary) => actions.push(action),
@@ -1945,6 +1954,41 @@ mod tests {
             nodes
                 .iter()
                 .any(|n| n.label.as_deref() == Some("Commit subject"))
+        );
+    }
+
+    #[test]
+    fn clean_tree_actions_announce_why_they_are_unavailable() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        let ctx = ctx();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        tab.running = Some("Fetching".into());
+        let snap = canopy_core::RepoSnapshot::default();
+        let nodes = spoken(&ctx, |ui| clean_home(ui, &mut tab, &snap, &mut Vec::new()));
+        assert!(
+            nodes.iter().any(|node| {
+                node.role == egui::accesskit::Role::Group
+                    && node.label.as_deref()
+                        == Some("Wait for the current Git operation to finish.")
+            }),
+            "{nodes:?}"
+        );
+        assert!(
+            nodes.iter().any(|node| {
+                node.disabled
+                    && node
+                        .label
+                        .as_deref()
+                        .is_some_and(|name| name.starts_with("Publish…"))
+            }),
+            "{nodes:?}"
         );
     }
 

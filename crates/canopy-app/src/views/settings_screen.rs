@@ -2597,12 +2597,25 @@ fn notifications(ui: &mut Ui, n: &mut crate::settings::NotificationPrefs) {
     // One scope for every topic row: a scope per row added a gap between scopes, so these rows
     // stood taller than the first.
     ui.add_enabled_ui(cards, |ui| {
+        if !cards {
+            a11y::group(
+                ui,
+                egui::accesskit::Role::Group,
+                "Notification cards are off.",
+            );
+        }
         for topic in crate::ui::toast::Topic::ALL {
             let default = *DEFAULTS.notifications.clone().topic_mut(topic);
             let on = n.topic_mut(topic);
             row(ui, topic.label(), topic.help(), |ui| {
                 revert(ui, on, &default, topic.label());
-                switch(ui, on, topic.label());
+                let topic_switch = Switch::new(on, topic.label()).show_label(false);
+                let topic_switch = if cards {
+                    topic_switch
+                } else {
+                    topic_switch.disabled_reason("Turn on Notification cards first.")
+                };
+                topic_switch.show(ui);
             });
         }
     });
@@ -3110,6 +3123,16 @@ fn identity_group(
     );
 }
 
+fn git_config_disabled_reason(facts_loaded: bool, saving: bool) -> Option<&'static str> {
+    if saving {
+        Some("Wait for the Git configuration to finish saving.")
+    } else if !facts_loaded {
+        Some("Wait for the Git configuration to load.")
+    } else {
+        None
+    }
+}
+
 /// Edits the selected Git file; inherited and included values remain visible and removable
 /// only from their own source. All writes go through the serial background worker.
 fn git_config_editor(
@@ -3147,7 +3170,7 @@ fn git_config_editor(
         ui.add_space(theme::SM);
     }
     // A read error stays editable: saving a valid value is how the user repairs it.
-    let ready = editable && facts.is_some() && !screen.git_config_pending;
+    let disabled_reason = git_config_disabled_reason(facts.is_some(), screen.git_config_pending);
     if screen.git_config_pending && !Filter::searching(ui.ctx()) {
         help_label(ui, "Saving Git configuration…");
     }
@@ -3193,7 +3216,7 @@ fn git_config_editor(
                 ));
                 return;
             }
-            ui.add_enabled_ui(ready, |ui| {
+            ui.add_enabled_ui(disabled_reason.is_none(), |ui| {
                 let mut selected = value.map(|value| value.value.clone());
                 if setting == Setting::InitialBranch {
                     let id = ui
@@ -3215,10 +3238,18 @@ fn git_config_editor(
                     if marked {
                         field = field.helper("(Recommended)");
                     }
+                    if let Some(reason) = disabled_reason {
+                        field = field.disabled_reason(reason);
+                    }
                     field.error(problem).id_salt("git-first-branch").show(ui);
                     if Button::new("Save")
                         .enabled(!text.trim().is_empty() && problem.is_none())
                         .id_salt("save-git-first-branch")
+                        .disabled_reason(
+                            disabled_reason
+                                .or(problem)
+                                .unwrap_or("Enter a branch name first."),
+                        )
                         .show(ui)
                         .clicked()
                     {
@@ -3254,6 +3285,11 @@ fn git_config_editor(
                         ))
                         .id_salt(("git-setting", setting, scope == Scope::Global))
                         .recommended(Some(recommended.to_owned()));
+                    let select = if let Some(reason) = disabled_reason {
+                        select.disabled_reason(reason)
+                    } else {
+                        select
+                    };
                     if select.show(ui).changed() {
                         actions.push(Action::SaveGitConfig {
                             repo: repo.map(Path::to_path_buf),
@@ -3272,24 +3308,27 @@ fn git_config_editor(
                 });
                 // A repository's own value can go back to the global one; a global value is
                 // changed by choosing another, never cleared.
-                if direct
-                    && scope == Scope::Local
-                    && IconButton::new(
+                if direct && scope == Scope::Local {
+                    let reset = IconButton::new(
                         icon::ARROW_COUNTER_CLOCKWISE,
                         format!("Reset {} to the global value", setting.label()),
                     )
                     .size(Size::Sm)
-                    .id_salt(("unset-git", setting))
-                    .show(ui)
-                    .clicked()
-                {
-                    actions.push(Action::SaveGitConfig {
-                        repo: repo.map(Path::to_path_buf),
-                        scope,
-                        setting,
-                        value: None,
-                    });
-                    screen.git_config_pending = true;
+                    .id_salt(("unset-git", setting));
+                    let reset = if let Some(reason) = disabled_reason {
+                        reset.disabled_reason(reason)
+                    } else {
+                        reset
+                    };
+                    if reset.show(ui).clicked() {
+                        actions.push(Action::SaveGitConfig {
+                            repo: repo.map(Path::to_path_buf),
+                            scope,
+                            setting,
+                            value: None,
+                        });
+                        screen.git_config_pending = true;
+                    }
                 }
             });
         });
@@ -3415,7 +3454,11 @@ fn git(
             "Recommended settings",
             "Writes the recommended values to your global git config. Signing and line endings stay.",
             |ui| {
-                ui.add_enabled_ui(!screen.git_config_pending && f.is_some(), |ui| {
+                let reason = git_config_disabled_reason(f.is_some(), screen.git_config_pending);
+                ui.add_enabled_ui(reason.is_none(), |ui| {
+                    if let Some(reason) = reason {
+                        a11y::group(ui, egui::accesskit::Role::Group, reason);
+                    }
                     if confirm_button(
                         ui,
                         "use-recommended-git",
@@ -9043,6 +9086,69 @@ mod tests {
                 matches!(lines.as_slice(), [line] if line.starts_with(start) && line.ends_with(end)),
                 "{key}={value}: {lines:?}"
             );
+        }
+    }
+
+    #[test]
+    fn notification_topics_explain_why_they_are_unavailable() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        let ctx = ctx();
+        let mut prefs = crate::settings::NotificationPrefs {
+            cards: false,
+            ..Default::default()
+        };
+        let nodes = spoken(&ctx, |ui| notifications(ui, &mut prefs));
+        for topic in crate::ui::toast::Topic::ALL {
+            assert!(
+                nodes.iter().any(|node| {
+                    node.disabled
+                        && node.label.as_deref() == Some(topic.label())
+                        && node.description.as_deref() == Some("Turn on Notification cards first.")
+                }),
+                "{topic:?}: {nodes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn git_configuration_controls_explain_why_they_are_unavailable() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        for (saving, reason) in [
+            (false, "Wait for the Git configuration to load."),
+            (true, "Wait for the Git configuration to finish saving."),
+        ] {
+            let ctx = ctx();
+            let mut screen = SettingsScreen {
+                git_config_pending: saving,
+                ..Default::default()
+            };
+            let facts = GitFacts::default();
+            let nodes = spoken(&ctx, |ui| {
+                git_config_editor(
+                    ui,
+                    &mut screen,
+                    None,
+                    Scope::Global,
+                    saving.then_some(&facts),
+                    true,
+                    &mut Vec::new(),
+                );
+            });
+            for setting in [Setting::PullRebase, Setting::InitialBranch] {
+                assert!(
+                    nodes.iter().any(|node| {
+                        node.disabled
+                            && node
+                                .label
+                                .as_deref()
+                                .is_some_and(|label| label.starts_with(setting.label()))
+                            && node.description.as_deref() == Some(reason)
+                    }),
+                    "{setting:?}: {nodes:?}"
+                );
+            }
         }
     }
 
