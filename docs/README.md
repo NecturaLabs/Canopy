@@ -9,6 +9,8 @@ in a document no longer exists.
 | You want to know | Read |
 |---|---|
 | What to work on next; what is open | [GitHub Issues](https://github.com/NecturaLabs/Canopy/issues?q=is%3Aissue+is%3Aopen) ([migration record](backlog.md)) |
+| Learn Canopy with a local practice commit | [First run](guides/first-run.md) |
+| Get through a guarded Git or hosting task | [Diverged pull](guides/pull-diverged.md), [repository trust](guides/repository-trust.md), [hosting sign-in](guides/hosting-sign-in.md), [conflict resolution](guides/resolve-conflicts.md) |
 | Which module owns what, how data and threads flow, where a common change goes | [architecture.md](architecture.md) |
 | Why something was decided the way it was | [adr/](adr/README.md) |
 | What Canopy does today, what is planned, how it compares | [features.md](features.md) |
@@ -33,7 +35,7 @@ in a document no longer exists.
 
 - **Kept true with the code, in the same change as the code** (a stale line is a defect):
   `architecture.md`, `design.md`, `features.md`, `keybindings.md`, `playbook.md`, `legal/`,
-  `roadmap.md`, `../tools/README.md`, `../packaging/README.md`, `../site/README.md` and
+  `roadmap.md`, `guides/`, `../tools/README.md`, `../packaging/README.md`, `../site/README.md` and
   `../AGENTS.md`.
   `tools/check-docs.py` checks the parts a script can: that every source module is in its crate's
   section of `architecture.md`, that every path in backticks or link exists (in every Markdown
