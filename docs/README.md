@@ -44,8 +44,9 @@ in a document no longer exists.
 - **The queue**: GitHub Issues holds the open tasks and their verification status. Update
   issue descriptions and close verified work there, not in `backlog.md`, which is now a static
   migration record and tracker link. See `../AGENTS.md` for issue workflow rules.
-- **Research, dated, may lag the code**: [specs/ui-spec.md](specs/ui-spec.md),
-  [specs/lfs-flow-spec.md](specs/lfs-flow-spec.md) and
+- **Historical UI research**: [specs/ui-spec.md](specs/ui-spec.md) records earlier proposals;
+  [design.md](design.md) is the current UI standard.
+- **Research, dated, may lag the code**: [specs/lfs-flow-spec.md](specs/lfs-flow-spec.md) and
   [specs/git-identity.md](specs/git-identity.md) (findings and design of the shipped identity
   settings). Where one disagrees with the code, the code is right: fix or delete the sentence.
 - **Temporary, delete when the status line says so** (check `git log` before trusting any state in
