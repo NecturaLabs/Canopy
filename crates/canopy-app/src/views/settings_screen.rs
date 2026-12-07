@@ -924,6 +924,50 @@ fn matches_all(words: &[String], texts: &[&str]) -> bool {
     words.iter().all(|w| haystack.contains(w.as_str()))
 }
 
+/// Search keys that do not depend on the words used for a row's label.
+#[derive(Clone, Copy)]
+enum SettingSearchKey {
+    Dates,
+    CommitDateFormat,
+}
+
+impl SettingSearchKey {
+    fn keywords(self) -> &'static str {
+        match self {
+            Self::Dates | Self::CommitDateFormat => "time relative calendar iso",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RowSearch<'a> {
+    title: &'a str,
+    key: Option<SettingSearchKey>,
+}
+
+impl<'a> RowSearch<'a> {
+    /// Existing rows keep their English-title lookup until they move to a stable key.
+    fn legacy(title: &'a str) -> Self {
+        Self { title, key: None }
+    }
+
+    fn keyed(title: &'a str, key: SettingSearchKey) -> Self {
+        Self {
+            title,
+            key: Some(key),
+        }
+    }
+
+    fn matches(self, words: &[String], section: &str, text: &[&str]) -> bool {
+        let keywords = self
+            .key
+            .map_or_else(|| synonyms(self.title), SettingSearchKey::keywords);
+        let mut texts = vec![self.title, keywords, section];
+        texts.extend_from_slice(text);
+        matches_all(words, &texts)
+    }
+}
+
 /// Other words people use for a setting, so a search finds it by them too.
 fn synonyms(title: &str) -> &'static str {
     match title {
@@ -937,7 +981,6 @@ fn synonyms(title: &str) -> &'static str {
         "Graph lines" => "commit graph curves metro circuit lines edges branches history",
         "Motion" => "animation animations reduce reduced motion",
         "Zoom" => "scale size bigger smaller font text",
-        "Dates" | "Commit date format" => "time relative calendar iso",
         "Author avatars" | "Download profile pictures" => {
             "avatar picture photo gravatar image profile"
         }
@@ -998,14 +1041,16 @@ fn synonyms(title: &str) -> &'static str {
 /// while searching, when the query matches it, its group heading or its section. A match first
 /// draws the section header and group heading it sits under.
 fn reveal(ui: &mut Ui, title: &str, text: &[&str]) -> bool {
+    reveal_row(ui, RowSearch::legacy(title), text)
+}
+
+fn reveal_row(ui: &mut Ui, row: RowSearch<'_>, text: &[&str]) -> bool {
     let mut f = Filter::get(ui.ctx());
     if f.words.is_empty() {
         return true;
     }
     let section = f.section.map_or("", |s| s.label().1);
-    let mut texts = vec![title, synonyms(title), section];
-    texts.extend_from_slice(text);
-    let shown = f.group_matches || matches_all(&f.words, &texts);
+    let shown = f.group_matches || row.matches(&f.words, section, text);
     f.shown = shown;
     if shown {
         f.count += 1;
@@ -1336,6 +1381,32 @@ fn row_explained(
     control: impl FnOnce(&mut Ui),
 ) {
     row_more(ui, title, help, detail, control);
+    row_end(ui);
+}
+
+/// Preference row with search words attached to a stable key rather than its label.
+fn keyed_row(
+    ui: &mut Ui,
+    key: SettingSearchKey,
+    title: &str,
+    help: &str,
+    detail: &str,
+    control: impl FnOnce(&mut Ui),
+) {
+    laid_out_row(
+        ui,
+        RowSearch::keyed(title, key),
+        None,
+        help,
+        &|ui| {
+            if !help.is_empty() {
+                help_label(ui, help);
+            }
+        },
+        detail,
+        None,
+        control,
+    );
     row_end(ui);
 }
 
@@ -1972,9 +2043,36 @@ fn noted_row_layout(
     note: Option<&Note>,
     control: impl FnOnce(&mut Ui),
 ) {
-    if !reveal(ui, title, &[text, detail]) {
+    laid_out_row(
+        ui,
+        RowSearch::legacy(title),
+        tag,
+        text,
+        help,
+        detail,
+        note,
+        control,
+    );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the row's search, text, note and control"
+)]
+fn laid_out_row(
+    ui: &mut Ui,
+    search: RowSearch<'_>,
+    tag: Option<&str>,
+    text: &str,
+    help: &dyn Fn(&mut Ui),
+    detail: &str,
+    note: Option<&Note>,
+    control: impl FnOnce(&mut Ui),
+) {
+    if !reveal_row(ui, search, &[text, detail]) {
         return;
     }
+    let title = search.title;
     let p = palette(ui.ctx());
     let m = theme::metrics();
     let words = Filter::get(ui.ctx()).words;
@@ -2486,10 +2584,12 @@ fn appearance(ui: &mut Ui, s: &mut Settings, preview: &mut Option<f32>) {
             zoom_slider(ui, s, preview);
         },
     );
-    row(
+    keyed_row(
         ui,
+        SettingSearchKey::Dates,
         "Dates",
         "How the history shows when a commit was made.",
+        "",
         |ui| {
             revert(ui, &mut s.relative_dates, &DEFAULTS.relative_dates, "Dates");
             Segmented::new(
@@ -2500,8 +2600,9 @@ fn appearance(ui: &mut Ui, s: &mut Settings, preview: &mut Option<f32>) {
             .show(ui);
         },
     );
-    row_explained(
+    keyed_row(
         ui,
+        SettingSearchKey::CommitDateFormat,
         "Commit date format",
         "How calendar dates appear in History and commit details.",
         "Older commits shown with relative dates use it too. Exact-time tooltips always include the author's UTC offset.",
@@ -8537,6 +8638,22 @@ mod tests {
             "{}",
             off.text
         );
+    }
+
+    #[test]
+    fn date_search_does_not_depend_on_the_display_label() {
+        let words = search_words("calendar iso");
+        for key in [SettingSearchKey::Dates, SettingSearchKey::CommitDateFormat] {
+            assert!(RowSearch::keyed("Changed label", key).matches(&words, "Appearance", &[]));
+            assert!(RowSearch::keyed("Changed label", key).matches(
+                &search_words("changed iso"),
+                "Appearance",
+                &[]
+            ));
+        }
+        let mut settings = Settings::default();
+        let found = draw_screen(SettingsScreen::searching("calendar iso"), &mut settings).search;
+        assert_eq!(found.count(Section::Appearance), 2, "{found:?}");
     }
 
     #[test]
