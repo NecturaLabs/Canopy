@@ -74,10 +74,12 @@ anyone who trusts a large folder trusts everything that is later put in it.
   [Windows CI](https://github.com/NecturaLabs/Canopy/actions/runs/47757699236/job/146424751326)
   and [macOS CI](https://github.com/NecturaLabs/Canopy/actions/runs/47757699236/job/146424751389).
   Those logs do not show whether the temporary folder was case-insensitive. The
-  linked-worktree test (`cargo test -p canopy-core --test trust_worktree_spelling -- --nocapture`)
-  reports that explicitly. On Linux, its case-sensitive fixture refused the alternate spelling
-  when it named a different folder. Native case-insensitive worktree and dialog checks remain
-  open in #37.
+  linked-worktree test passed on
+  [Windows CI](https://github.com/NecturaLabs/Canopy/actions/runs/47770938066/job/146467026794)
+  and [macOS CI](https://github.com/NecturaLabs/Canopy/actions/runs/47770938066/job/146467026806).
+  Those runs did not report case behavior either. A dedicated Windows and macOS CI step
+  runs the test with `--nocapture` to report it. On Linux, its case-sensitive fixture refused the alternate spelling when it
+  named a different folder. Manual native dialog checks remain open in #37.
 - Screenshot mode trusts the repositories it opens unless the overlay is about trust
   (`tools/screenshot.sh -h`).
 
