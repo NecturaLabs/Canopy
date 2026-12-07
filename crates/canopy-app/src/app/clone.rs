@@ -141,6 +141,7 @@ mod tests {
             frame_stats: crate::frame_stats::FrameStats::default(),
             fetch_waiting: 0,
             settings_writer: None,
+            settings_save_blocked: false,
         }
     }
 

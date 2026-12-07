@@ -481,15 +481,17 @@ for (a folder holding someone else's file is used but left unmarked, and `--purg
 repositories) are `settings.json` in the config folder, `{"schema": 1, "settings": {…}}`
 (`settings_store.rs`). A frame that saves only serialises them; the `settings-writer` thread
 writes a temporary file, flushes it, renames it over the real one and flushes the folder, so an
-interrupted write leaves the previous file. An unreadable file is moved to `settings.json.bad`,
-defaults load and the notification center says so once. eframe's `app.ron` (same folder) keeps
+interrupted write leaves the previous file. Canopy starts with defaults and shows a recovery
+notice if it cannot read the file. It moves the original to `settings.json.bad` when possible;
+otherwise it leaves the file in place and does not save settings for that session. eframe's `app.ron` (same folder) keeps
 the window's place and size and the notifications. No hosting token is saved (ADR 0017; an earlier
 build's `tokens.json` is deleted at start from its old folder, and the move leaves it there),
 `logs/` and `crashes/` in the state folder hold the per-run logs and local crash reports, and
 `avatars/` in the cache folder the profile pictures. The data folder is created and marked but
 holds nothing yet. At start, `storage::migrate` moves what the two folders of earlier builds held
 (`eframe::storage_dir("canopy")` and the one named after the app id) a file at a time, never
-overwriting. Repository state is never cached on disk; it is always read from the repository.
+overwriting. If the destination cannot publish the file without replacing another one, Canopy
+keeps the source and reports the error. Repository state is never cached on disk; it is always read from the repository.
 
 ## Error handling
 

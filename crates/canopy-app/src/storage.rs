@@ -118,6 +118,7 @@ pub struct Layout {
     pub logs: PathBuf,
     pub crashes: PathBuf,
     pub avatars: PathBuf,
+    app_owned_parents: Vec<PathBuf>,
 }
 
 impl Layout {
@@ -159,6 +160,17 @@ impl Layout {
             Os::Linux | Os::Windows => (state.join("logs"), state.join("crashes")),
         };
         let avatars = cache.join("avatars");
+        // The Windows vendor folders are app-owned. The OS-selected profile bases above
+        // them are not, and may legitimately be redirected.
+        let app_owned_parents = if os == Os::Windows {
+            [config.parent(), state.parent()]
+                .into_iter()
+                .flatten()
+                .map(Path::to_path_buf)
+                .collect()
+        } else {
+            Vec::new()
+        };
         Some(Self {
             config,
             data,
@@ -167,7 +179,12 @@ impl Layout {
             logs,
             crashes,
             avatars,
+            app_owned_parents,
         })
+    }
+
+    pub(crate) fn has_linked_app_parent(&self, path: &Path) -> bool {
+        below_linked_root(path, self.app_owned_parents.iter().map(PathBuf::as_path))
     }
 
     /// Canopy's settings.
@@ -200,6 +217,7 @@ pub struct Legacy {
     pub data: PathBuf,
     /// `eframe::storage_dir("io.necturalabs.Canopy")`: `app.ron`.
     pub settings: PathBuf,
+    app_owned_parents: Vec<PathBuf>,
 }
 
 impl Legacy {
@@ -219,10 +237,26 @@ impl Legacy {
                 .join("Application Support"),
             Os::Windows => env.appdata.clone()?,
         };
+        let data = at(base.clone(), "canopy");
+        let settings = at(base, APP_ID);
+        let app_owned_parents = if os == Os::Windows {
+            [data.parent(), settings.parent()]
+                .into_iter()
+                .flatten()
+                .map(Path::to_path_buf)
+                .collect()
+        } else {
+            Vec::new()
+        };
         Some(Self {
-            data: at(base.clone(), "canopy"),
-            settings: at(base, APP_ID),
+            data,
+            settings,
+            app_owned_parents,
         })
+    }
+
+    fn has_linked_app_parent(&self, path: &Path) -> bool {
+        below_linked_root(path, self.app_owned_parents.iter().map(PathBuf::as_path))
     }
 }
 
@@ -310,6 +344,10 @@ pub fn prepare_folders(layout: &Layout) -> io::Result<Vec<PathBuf>> {
     let mut result = Ok(());
     let mut unmarked = Vec::new();
     for folder in layout.folders() {
+        if layout.has_linked_app_parent(folder) {
+            unmarked.push(folder.to_path_buf());
+            continue;
+        }
         match create_private_dir(folder).and_then(|()| claim(folder, folder == layout.logs)) {
             Ok(true) => {}
             Ok(false) => unmarked.push(folder.to_path_buf()),
@@ -335,8 +373,14 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
 /// it owner-only on Unix; `false` when it holds someone else's files and is left as it is, so
 /// the installers' `--purge` leaves it too.
 fn claim(dir: &Path, holds_logs: bool) -> io::Result<bool> {
-    if dir.join(MARKER).exists() {
-        return Ok(true);
+    let metadata = fs::symlink_metadata(dir)?;
+    if !metadata.is_dir() || is_link_or_reparse(&metadata) {
+        return Ok(false);
+    }
+    match fs::symlink_metadata(dir.join(MARKER)) {
+        Ok(marker) => return Ok(marker.is_file() && !is_link_or_reparse(&marker)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     if !holds_only_canopy_files(dir, holds_logs)? {
         return Ok(false);
@@ -437,13 +481,22 @@ pub fn migrate(legacy: &Legacy, layout: &Layout) -> Migration {
         (legacy.data.join("crashes"), layout.crashes.clone()),
         (legacy.data.join("avatars"), layout.avatars.clone()),
     ];
+    let folders = layout.folders();
     for (from, to) in &items {
+        if legacy.has_linked_app_parent(from)
+            || layout.has_linked_app_parent(to)
+            || below_linked_root(from, [legacy.settings.as_path(), legacy.data.as_path()])
+            || below_linked_root(to, folders.iter().copied())
+        {
+            report.kept += 1;
+            continue;
+        }
         move_item(from, to, &mut report);
     }
     // A folder the move emptied goes; one with anything else in it stays. On Windows the old
     // folders sit inside `<name>\data`.
     for old in [&legacy.settings, &legacy.data] {
-        if layout.folders().contains(&old.as_path()) {
+        if folders.contains(&old.as_path()) || legacy.has_linked_app_parent(old) {
             continue;
         }
         if remove_if_empty(old)
@@ -456,8 +509,50 @@ pub fn migrate(legacy: &Legacy, layout: &Layout) -> Migration {
     report
 }
 
+fn below_linked_root<'a>(path: &Path, roots: impl IntoIterator<Item = &'a Path>) -> bool {
+    roots.into_iter().any(|root| {
+        path.starts_with(root)
+            && fs::symlink_metadata(root).is_ok_and(|metadata| is_link_or_reparse(&metadata))
+    })
+}
+
 fn remove_if_empty(dir: &Path) -> bool {
-    fs::remove_dir(dir).is_ok()
+    fs::symlink_metadata(dir)
+        .is_ok_and(|metadata| metadata.is_dir() && !is_link_or_reparse(&metadata))
+        && fs::remove_dir(dir).is_ok()
+}
+
+/// Includes Windows directory junctions, which are not always reported as symlinks.
+pub(crate) fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+/// Migration creates real directories but does not traverse a linked destination.
+fn migration_dir(dir: &Path) -> io::Result<()> {
+    let metadata = match fs::symlink_metadata(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            create_private_dir(dir)?;
+            fs::symlink_metadata(dir)?
+        }
+        result => result?,
+    };
+    if metadata.is_dir() && !is_link_or_reparse(&metadata) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "migration destination is not a regular directory",
+        ))
+    }
 }
 
 fn move_item(from: &Path, to: &Path, report: &mut Migration) {
@@ -468,7 +563,7 @@ fn move_item(from: &Path, to: &Path, report: &mut Migration) {
         return;
     };
     let kind = meta.file_type();
-    if kind.is_symlink() {
+    if is_link_or_reparse(&meta) {
         report.kept += 1;
     } else if kind.is_dir() {
         move_dir(from, to, report);
@@ -480,7 +575,7 @@ fn move_item(from: &Path, to: &Path, report: &mut Migration) {
 }
 
 fn move_dir(from: &Path, to: &Path, report: &mut Migration) {
-    if let Err(e) = create_private_dir(to) {
+    if let Err(e) = migration_dir(to) {
         report.failed.push((from.to_path_buf(), e.to_string()));
         return;
     }
@@ -503,7 +598,7 @@ fn move_file(from: &Path, to: &Path, report: &mut Migration) {
         return;
     }
     if let Some(parent) = to.parent()
-        && let Err(e) = create_private_dir(parent)
+        && let Err(e) = migration_dir(parent)
     {
         report.failed.push((from.to_path_buf(), e.to_string()));
         return;
@@ -574,7 +669,7 @@ fn copy_into_place(
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let temp = to.with_file_name(format!("{name}.{}.moving", std::process::id()));
     let placed = copy_flushed(from, &temp).and_then(|()| publish(&temp, to, link));
-    // After a link the temporary name is still there; after a rename this finds nothing.
+    // Publishing a hard link leaves its temporary name in place.
     let _ = fs::remove_file(&temp);
     placed
 }
@@ -603,10 +698,10 @@ fn publish(
     match link(temp, to) {
         Ok(()) => Ok(Placed::Moved),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Placed::Exists),
-        // No links here either: look once more, then rename. Only a file created in the instant
-        // between the two can be replaced, and only where the file system has no links at all.
         Err(_) if fs::symlink_metadata(to).is_ok() => Ok(Placed::Exists),
-        Err(_) => fs::rename(temp, to).map(|()| Placed::Moved),
+        // A replacing rename cannot give the same guarantee. Leave the source in place
+        // and report the error if the destination filesystem cannot publish a hard link.
+        Err(e) => Err(e),
     }
 }
 
@@ -947,6 +1042,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn migration_keeps_the_source_when_it_cannot_publish_without_replacing() {
+        let root = tempfile::tempdir().expect("tmp");
+        let from = root.path().join("original");
+        let to = root.path().join("migrated");
+        fs::write(&from, "keep").expect("original");
+        let no_link = |_: &Path, _: &Path| {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "hard links unavailable",
+            ))
+        };
+
+        let result = place_with(&from, &to, &no_link);
+        assert_eq!(
+            result.expect_err("must not replace").kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(fs::read_to_string(&from).expect("original"), "keep");
+        assert!(!to.exists());
+        assert_eq!(fs::read_dir(root.path()).expect("directory").count(), 1);
     }
 
     #[test]

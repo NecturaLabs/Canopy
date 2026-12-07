@@ -290,6 +290,8 @@ pub struct CanopyApp {
     /// Writes the settings file off the UI thread; `None` in a screenshot run and where the
     /// platform has no folder for it (eframe's storage keeps the settings then).
     settings_writer: Option<crate::settings_store::Writer>,
+    /// The unreadable settings file is still in place. Do not save over it or into legacy storage.
+    settings_save_blocked: bool,
     /// How many tabs the limit on background fetches held back at the last look, to log only when
     /// that changes.
     fetch_waiting: usize,
@@ -327,7 +329,17 @@ impl CanopyApp {
         let Some(layout) = layout else {
             return (legacy(), None);
         };
-        match crate::settings_store::load(&layout.settings_file()) {
+        let path = layout.settings_file();
+        if layout.has_linked_app_parent(&path) {
+            return (
+                Settings::default(),
+                Some((
+                    "the settings folder is inside a linked app folder".into(),
+                    None,
+                )),
+            );
+        }
+        match crate::settings_store::load(&path) {
             crate::settings_store::Loaded::Settings(settings) => (*settings, None),
             crate::settings_store::Loaded::Missing => (legacy(), None),
             crate::settings_store::Loaded::Unreadable { reason, kept } => {
@@ -356,6 +368,9 @@ impl CanopyApp {
     pub fn new(cc: &eframe::CreationContext<'_>, launch: Launch) -> Self {
         let shooting = launch.screenshot.is_some();
         let (mut settings, unreadable_settings) = Self::load_settings(cc.storage, shooting);
+        let settings_save_blocked = unreadable_settings
+            .as_ref()
+            .is_some_and(|(_, kept)| kept.is_none());
         settings.migrate();
         if shooting {
             cc.egui_ctx
@@ -478,8 +493,9 @@ impl CanopyApp {
                 .map(|n| crate::ui::kit::glass::Soak::new(n, crate::ui::kit::glass::Soak::CYCLE)),
             frame_stats: crate::frame_stats::FrameStats::default(),
             fetch_waiting: 0,
+            settings_save_blocked,
             settings_writer: crate::storage::layout()
-                .filter(|_| !shooting && launch.glass_soak.is_none())
+                .filter(|_| !shooting && launch.glass_soak.is_none() && !settings_save_blocked)
                 .map(|layout| crate::settings_store::Writer::spawn(layout.settings_file())),
         };
         app.apply_look(&cc.egui_ctx);
@@ -1571,7 +1587,7 @@ impl eframe::App for CanopyApp {
                 // The file has them now; the copy in eframe's storage is from before the move.
                 storage.remove_string(settings::KEY);
             }
-        } else {
+        } else if !self.settings_save_blocked {
             eframe::set_value(storage, settings::KEY, &self.settings);
         }
         storage.set_string(
@@ -1877,6 +1893,7 @@ pub(super) fn test_app() -> CanopyApp {
         frame_stats: crate::frame_stats::FrameStats::default(),
         fetch_waiting: 0,
         settings_writer: None,
+        settings_save_blocked: false,
     }
 }
 
@@ -1910,7 +1927,7 @@ fn push_unreadable_settings_notice(
         ),
         None => format!(
             "Canopy started with its default settings because the file was unreadable: {reason}. \
-             The file could not be moved aside, and the next save replaces it."
+             The file could not be moved aside. Settings changes will not be saved during this session."
         ),
     };
     toasts.push(
@@ -1986,6 +2003,24 @@ mod tests {
     }
 
     #[test]
+    fn a_session_with_blocked_settings_saving_leaves_legacy_settings_alone() {
+        let mut storage = MemoryStorage::default();
+        let old = Settings {
+            seen_intro: true,
+            ..Settings::default()
+        };
+        eframe::set_value(&mut storage, settings::KEY, &old);
+        let original = storage.0.get(settings::KEY).cloned();
+
+        let mut app = test_app();
+        app.settings_save_blocked = true;
+        eframe::App::save(&mut app, &mut storage);
+
+        assert_eq!(storage.0.get(settings::KEY).cloned(), original);
+        assert!(!app.settings.seen_intro, "use current defaults in memory");
+    }
+
+    #[test]
     fn an_unreadable_settings_file_is_announced_once_with_where_it_is_kept() {
         let ctx = egui::Context::default();
         let mut toasts = Toasts::default();
@@ -2000,7 +2035,9 @@ mod tests {
         assert!(json.contains("settings.json.bad"), "{json}");
         let mut unmoved = Toasts::default();
         push_unreadable_settings_notice(&mut unmoved, &ctx, "bad", None);
-        assert!(unmoved.to_json().contains("could not be moved aside"));
+        let json = unmoved.to_json();
+        assert!(json.contains("could not be moved aside"));
+        assert!(json.contains("will not be saved during this session"));
     }
 
     /// What the center keeps on disk carries no password, and keeps the rest.

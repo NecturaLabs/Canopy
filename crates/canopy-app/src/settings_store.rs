@@ -85,7 +85,32 @@ fn decode(bytes: &[u8]) -> Result<Settings, String> {
 /// Reads the settings at `path`. An unreadable file is moved to `<path>.bad` (replacing an older
 /// one) so the next write cannot destroy it.
 pub fn load(path: &Path) -> Loaded {
+    if let Some(parent) = path.parent()
+        && fs::symlink_metadata(parent)
+            .is_ok_and(|metadata| crate::storage::is_link_or_reparse(&metadata))
+    {
+        return Loaded::Unreadable {
+            reason: "the settings folder is a link".into(),
+            kept: None,
+        };
+    }
     sweep_stale_temps(path);
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !crate::storage::is_link_or_reparse(&metadata) => {}
+        Ok(_) => {
+            return Loaded::Unreadable {
+                reason: "it is not a regular file".into(),
+                kept: None,
+            };
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Loaded::Missing,
+        Err(error) => {
+            return Loaded::Unreadable {
+                reason: format!("it cannot be inspected ({error})"),
+                kept: None,
+            };
+        }
+    }
     let bytes = match read_capped(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Loaded::Missing,
@@ -139,13 +164,20 @@ fn sweep_stale_temps(path: &Path) {
     for entry in entries.flatten() {
         let file = entry.file_name();
         let file = file.to_string_lossy();
+        let is_our_temp = file
+            .strip_prefix(&prefix)
+            .and_then(|suffix| suffix.strip_suffix(".tmp"))
+            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()));
+        if !is_our_temp || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
         let old = entry
             .metadata()
             .and_then(|m| m.modified())
             .ok()
             .and_then(|modified| SystemTime::now().duration_since(modified).ok())
             .is_some_and(|age| age > STALE_TEMP);
-        if file.starts_with(&prefix) && file.ends_with(".tmp") && old {
+        if old {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -448,6 +480,16 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_in_place_of_the_settings_file_stays_in_place() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let path = store(dir.path());
+        fs::create_dir(&path).expect("folder");
+        assert!(matches!(load(&path), Loaded::Unreadable { kept: None, .. }));
+        assert!(path.is_dir());
+        assert!(!aside_path(&path).exists());
+    }
+
+    #[test]
     fn a_newer_unreadable_file_replaces_an_older_one_kept_aside() {
         let dir = tempfile::tempdir().expect("tmp");
         let path = store(dir.path());
@@ -480,16 +522,21 @@ mod tests {
         let fresh = dir.path().join("settings.json.222.tmp");
         fs::write(&stale, "x").expect("stale");
         fs::write(&fresh, "x").expect("fresh");
+        let unrelated = dir.path().join("settings.json.notes.tmp");
+        fs::write(&unrelated, "keep").expect("unrelated");
         let old = SystemTime::now() - Duration::from_hours(2);
-        fs::File::options()
-            .write(true)
-            .open(&stale)
-            .expect("open")
-            .set_modified(old)
-            .expect("mtime");
+        for file in [&stale, &unrelated] {
+            fs::File::options()
+                .write(true)
+                .open(file)
+                .expect("open")
+                .set_modified(old)
+                .expect("mtime");
+        }
         assert!(matches!(load(&path), Loaded::Missing));
         assert!(!stale.exists());
         assert!(fresh.exists());
+        assert_eq!(fs::read_to_string(&unrelated).expect("unrelated"), "keep");
     }
 
     #[test]
