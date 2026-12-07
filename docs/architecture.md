@@ -359,7 +359,17 @@ Offline and denied status reads reported that the tree was not downloaded withou
 the object packs. Trusted status fetched the tree and matched Git's staged paths and status
 codes: three on GitHub, seven on GitLab, and no unstaged changes on either.
 
-Live Retry on the other clone modes and platforms was not checked.
+The Linux app also recovered a selected diff on a fresh GitLab blobless clone. When the test
+restored origin, no fetch started until Retry was clicked. The file's not-downloaded marker
+cleared, and the displayed one deletion and one addition matched Git's first-parent diff.
+
+On fresh treeless clones from both hosts, Changes failed to load with origin unavailable.
+Restoring origin refreshed the view without fetching. Retry fetched the `HEAD` tree and restored
+Changes. Canopy matched Git's staged deletion counts: 231 on GitHub, 2,052 on GitLab. The
+selected diffs matched Git at 26 and eight deletions respectively. Both clones had an empty
+index because they were made without a checkout, so these deletions were expected.
+
+Live Retry was not checked on platforms other than Linux.
 
 ## Window and rendering
 
