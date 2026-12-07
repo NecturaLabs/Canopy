@@ -1758,13 +1758,10 @@ mod tests {
             .iter()
             .filter_map(|node| node.label.as_deref())
             .collect();
-        let expected = WhitespaceMode::ALL.map(WhitespaceMode::label);
-        let choices: Vec<_> = labels
-            .iter()
-            .copied()
-            .filter(|label| expected.contains(label))
-            .collect();
-        assert_eq!(choices.len(), expected.len(), "{labels:?}");
+        for expected in WhitespaceMode::ALL.map(WhitespaceMode::label) {
+            let appearances = labels.iter().filter(|&&label| label == expected).count();
+            assert_eq!(appearances, 1, "{expected}: {labels:?}");
+        }
         assert!(!labels.contains(&"Ignore trailing"), "{labels:?}");
     }
 
