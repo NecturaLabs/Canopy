@@ -290,7 +290,7 @@ pub enum Op {
 }
 
 impl Op {
-    /// What finishing this operation means for the tab, whatever its label says.
+    /// The request that owns a Finish result, if this operation is a Flow Finish.
     pub fn flow_finish_request(&self) -> Option<FlowFinishRequest> {
         match self {
             Self::FlowFinish { request, .. } => Some(*request),
@@ -298,6 +298,7 @@ impl Op {
         }
     }
 
+    /// What finishing this operation means for the tab, whatever its label says.
     pub fn kind(&self) -> OpKind {
         match self {
             Self::FlowFinish { request, .. } => OpKind::FlowFinish(*request),
