@@ -1519,6 +1519,19 @@ impl eframe::App for CanopyApp {
                 Offer::InstallGitLfs => {
                     actions.push(Action::OpenUrl("https://git-lfs.com".into()));
                 }
+                Offer::InstallOpenSsh => {
+                    let address = if cfg!(target_os = "macos") {
+                        "https://formulae.brew.sh/formula/openssh"
+                    } else if cfg!(windows) {
+                        "https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse"
+                    } else {
+                        "https://www.openssh.org/portable.html"
+                    };
+                    actions.push(Action::OpenUrl(address.into()));
+                }
+                Offer::InstallGnuPg => {
+                    actions.push(Action::OpenUrl("https://www.gnupg.org/download/".into()));
+                }
             }
         }
         if let Some(page) = self.gallery {

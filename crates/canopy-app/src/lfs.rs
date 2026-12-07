@@ -181,7 +181,7 @@ mod tests {
             in_use: true,
             files: Vec::new(),
             missing: Some(MissingTool {
-                git_lfs: true,
+                guide: Some(canopy_core::ToolGuide::GitLfs),
                 program: "git-lfs".into(),
                 needed_for: "Git LFS files",
                 install: vec!["Install git-lfs.".into(), "Restart.".into()],

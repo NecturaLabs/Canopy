@@ -451,8 +451,8 @@ pub enum Delivery {
     /// Something waits on the user (conflicts to resolve, a program to install), so it is an
     /// attention notice and not an error.
     Attention,
-    /// Git LFS is missing; offer its official installation page on a user click.
-    InstallGitLfs,
+    /// A stock tool is missing; offer its fixed installation page on a user click.
+    InstallGuide(canopy_core::ToolGuide),
     /// Work the user did not start failed, or changed something: the center and the bell hold
     /// it, no card.
     Quiet,
@@ -3010,11 +3010,9 @@ impl RepoTab {
                     for tool in tools.into_iter().filter(|t| first_report(&t.program)) {
                         notices.push(Notice {
                             ok: false,
-                            delivery: if tool.git_lfs {
-                                Delivery::InstallGitLfs
-                            } else {
-                                Delivery::Attention
-                            },
+                            delivery: tool
+                                .guide
+                                .map_or(Delivery::Attention, Delivery::InstallGuide),
                             title: format!("{} is not installed", tool.program),
                             body: format!("{}. {}", tool.needed_for, tool.install.join(" ")),
                         });
@@ -6400,12 +6398,15 @@ mod tests {
             program: "git-lfs".into(),
             needed_for: "this repository stores files with Git LFS",
             install: vec!["Install Git LFS first.".into()],
-            git_lfs: true,
+            guide: Some(canopy_core::ToolGuide::GitLfs),
         };
         events.send(Event::ToolsMissing(vec![missing()]))?;
         let notices = tab.poll(&[]);
         assert_eq!(notices.len(), 1);
-        assert_eq!(notices[0].delivery, Delivery::InstallGitLfs);
+        assert_eq!(
+            notices[0].delivery,
+            Delivery::InstallGuide(canopy_core::ToolGuide::GitLfs)
+        );
         events.send(Event::ToolsMissing(vec![missing()]))?;
         assert!(tab.poll(&[]).is_empty(), "already reported");
         Ok(())
@@ -6422,7 +6423,7 @@ mod tests {
             program: program.into(),
             needed_for: "this repository stores files with Git LFS",
             install: vec!["Run brew install git-lfs.".into()],
-            git_lfs: false,
+            guide: None,
         };
         events.send(Event::ToolsMissing(vec![missing("git-lfs-test-tool")]))?;
         let notices = tab.poll(&[]);

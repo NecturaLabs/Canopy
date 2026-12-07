@@ -159,6 +159,10 @@ pub enum Offer {
     Restart(PathBuf),
     /// Open Git LFS's official installation page.
     InstallGitLfs,
+    /// Open the fixed OpenSSH installation guide for this OS.
+    InstallOpenSsh,
+    /// Open `GnuPG`'s official download page.
+    InstallGnuPg,
 }
 
 impl Offer {
@@ -171,7 +175,9 @@ impl Offer {
             Self::GitSettings => ("Open Git settings", icon::GIT_BRANCH, "Later"),
             Self::ReviewUpdate => ("Review update", icon::DOWNLOAD_SIMPLE, "Later"),
             Self::Restart(_) => ("Restart now", icon::ARROW_CLOCKWISE, "Later"),
-            Self::InstallGitLfs => ("Open install guide", icon::DOWNLOAD_SIMPLE, "Later"),
+            Self::InstallGitLfs | Self::InstallOpenSsh | Self::InstallGnuPg => {
+                ("Open install guide", icon::DOWNLOAD_SIMPLE, "Later")
+            }
         };
         Choice {
             confirm,
@@ -579,6 +585,8 @@ enum SavedOffer {
     Accounts,
     GitSettings,
     InstallGitLfs,
+    InstallOpenSsh,
+    InstallGnuPg,
 }
 
 impl Toasts {
@@ -608,6 +616,8 @@ impl Toasts {
                                 | Offer::Accounts
                                 | Offer::GitSettings
                                 | Offer::InstallGitLfs
+                                | Offer::InstallOpenSsh
+                                | Offer::InstallGnuPg
                         )
                     ) && self.items.iter().any(|t| t.id == e.id)),
                 offer: match &e.offer {
@@ -616,6 +626,8 @@ impl Toasts {
                     Some(Offer::Accounts) => Some(SavedOffer::Accounts),
                     Some(Offer::GitSettings) => Some(SavedOffer::GitSettings),
                     Some(Offer::InstallGitLfs) => Some(SavedOffer::InstallGitLfs),
+                    Some(Offer::InstallOpenSsh) => Some(SavedOffer::InstallOpenSsh),
+                    Some(Offer::InstallGnuPg) => Some(SavedOffer::InstallGnuPg),
                     Some(Offer::ReviewUpdate | Offer::Restart(_)) | None => None,
                 },
             })
@@ -653,6 +665,8 @@ impl Toasts {
                     SavedOffer::Accounts => Offer::Accounts,
                     SavedOffer::GitSettings => Offer::GitSettings,
                     SavedOffer::InstallGitLfs => Offer::InstallGitLfs,
+                    SavedOffer::InstallOpenSsh => Offer::InstallOpenSsh,
+                    SavedOffer::InstallGnuPg => Offer::InstallGnuPg,
                 }),
             });
         }
@@ -848,14 +862,20 @@ impl Toasts {
         );
     }
 
-    /// The missing Git LFS notice keeps its repository label in the center.
-    pub fn push_git_lfs_install(
+    /// The missing stock tool notice keeps its repository label in the center.
+    pub fn push_tool_install(
         &mut self,
         ctx: &egui::Context,
         title: String,
         body: String,
         repo: &Path,
+        guide: canopy_core::ToolGuide,
     ) {
+        let offer = match guide {
+            canopy_core::ToolGuide::GitLfs => Offer::InstallGitLfs,
+            canopy_core::ToolGuide::OpenSsh => Offer::InstallOpenSsh,
+            canopy_core::ToolGuide::GnuPg => Offer::InstallGnuPg,
+        };
         self.notify(
             ctx,
             ToastKind::Attention,
@@ -863,7 +883,7 @@ impl Toasts {
             title,
             body,
             None,
-            Some(Offer::InstallGitLfs),
+            Some(offer),
             repo.file_name()
                 .map(|name| name.to_string_lossy().into_owned()),
             true,
@@ -3031,22 +3051,31 @@ mod tests {
     }
 
     #[test]
-    fn git_lfs_help_is_kept_in_the_center_without_being_taken() {
+    fn stock_tool_guides_are_kept_in_the_center_without_opening_them() {
+        use canopy_core::ToolGuide;
+
         let ctx = egui::Context::default();
-        let mut before = Toasts::default();
-        before.push_git_lfs_install(
-            &ctx,
-            "git-lfs is not installed".into(),
-            "This repository uses Git LFS.".into(),
-            Path::new("workspace/showcase"),
-        );
-        let mut after = Toasts::default();
-        after.restore_json(&before.to_json());
-        assert!(after.items.is_empty(), "a restart does not replay cards");
-        assert_eq!(after.unread, 1);
-        assert_eq!(after.history[0].offer, Some(Offer::InstallGitLfs));
-        assert_eq!(after.history[0].kind, ToastKind::Attention);
-        assert_eq!(after.history[0].source.as_deref(), Some("showcase"));
+        for (program, guide, offer) in [
+            ("git-lfs", ToolGuide::GitLfs, Offer::InstallGitLfs),
+            ("ssh", ToolGuide::OpenSsh, Offer::InstallOpenSsh),
+            ("gpg", ToolGuide::GnuPg, Offer::InstallGnuPg),
+        ] {
+            let mut before = Toasts::default();
+            before.push_tool_install(
+                &ctx,
+                format!("{program} is not installed"),
+                "Required by this repository.".into(),
+                Path::new("workspace/showcase"),
+                guide,
+            );
+            let mut after = Toasts::default();
+            after.restore_json(&before.to_json());
+            assert!(after.items.is_empty(), "a restart does not replay cards");
+            assert_eq!(after.unread, 1);
+            assert_eq!(after.history[0].offer, Some(offer));
+            assert_eq!(after.history[0].kind, ToastKind::Attention);
+            assert_eq!(after.history[0].source.as_deref(), Some("showcase"));
+        }
     }
 
     #[test]
