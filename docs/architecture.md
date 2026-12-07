@@ -334,9 +334,19 @@ clone. Line counts agreed with Git's first-parent diff. Before downloading, tree
 was unavailable; after fetching the HEAD tree, Canopy could read it. These clones had no checked
 out files, so that status was not a clean working-tree check.
 
-This checked Canopy Core with the application's trust rule. It did not check the running UI,
-a clean or edited checkout, blame and file history, or the Retry button after a network failure.
-The optional Git checkout used to prepare the clean GitHub case did not finish within 65 seconds.
+The first Git checkout timed out. Fetching the missing HEAD blobs in one batch let Git check out
+all four working trees. Canopy and Git then agreed on clean status, one unstaged file after an
+edit, and its one-line addition on each clone.
+
+The Linux app was also tested on a fresh GitHub blobless clone. When the test made its origin
+unavailable, the selected diff showed Retry and the file carried a not-downloaded marker.
+Restoring origin caused a refresh but no new fetch until Retry was clicked. The diff then
+appeared and the marker cleared. After opening both changed files and restarting, the commit
+details showed both line counts even with origin unavailable again. Switching to the second
+uncached file briefly showed the previous file's diff below the new filename; that display
+problem is separate from downloading and Retry.
+
+Blame, file history, and live Retry on the other clone modes and platforms were not checked.
 
 ## Window and rendering
 
