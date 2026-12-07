@@ -70,8 +70,14 @@ anyone who trusts a large folder trusts everything that is later put in it.
   with a control fixture. Writing the repository's own `git config` (the identity of a repository,
   say) is not an operation on the repository's content and is not refused.
 - Case-insensitive volumes are compared by identity, which relies on the operating system giving
-  both spellings the same file number. Tested on Linux with links and aliases; not tested on a
-  case-insensitive volume of macOS or Windows (#37 owns that verification).
+  both spellings the same file number. The spelling test passed on
+  [Windows CI](https://github.com/NecturaLabs/Canopy/actions/runs/47757699236/job/146424751326)
+  and [macOS CI](https://github.com/NecturaLabs/Canopy/actions/runs/47757699236/job/146424751389).
+  Those logs do not show whether the temporary folder was case-insensitive. The
+  linked-worktree test (`cargo test -p canopy-core --test trust_worktree_spelling -- --nocapture`)
+  reports that explicitly. On Linux, its case-sensitive fixture refused the alternate spelling
+  when it named a different folder. Native case-insensitive worktree and dialog checks remain
+  open in #37.
 - Screenshot mode trusts the repositories it opens unless the overlay is about trust
   (`tools/screenshot.sh -h`).
 
