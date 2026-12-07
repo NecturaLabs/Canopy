@@ -780,7 +780,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
         },
         "confirm-danger" => Dialog::Confirm {
             title: "Delete branch feature/dark-mode?".into(),
-            body: "feature/dark-mode has 1 commit that is on no other branch. You can restore it from the reflog for 90 days.".into(),
+            body: "Only the local branch is deleted. If it has commits that are not merged, Git refuses and Canopy asks before forcing it.".into(),
             confirm: "Delete branch".into(),
             danger: true,
             repo: PathBuf::new(),
@@ -1051,6 +1051,25 @@ mod tests {
                 .starts_with("This replaces origin/topic, which your last fetch saw at")
         );
         assert!(body("force-push-new").starts_with("Your last fetch did not see origin/topic."));
+    }
+
+    #[test]
+    fn the_delete_branch_overlay_explains_safe_deletion() {
+        let settings = Settings::default();
+        let Some(Dialog::Confirm {
+            body,
+            danger: true,
+            op: Op::DeleteBranch { force: false, .. },
+            ..
+        }) = dialog_overlay("confirm-danger", &settings)
+        else {
+            panic!("the overlay shows a safe branch-deletion confirmation");
+        };
+        assert!(
+            body.contains("Git refuses") && body.contains("asks before forcing"),
+            "{body}"
+        );
+        assert!(!body.contains("reflog"), "{body}");
     }
 
     #[test]
