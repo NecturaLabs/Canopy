@@ -343,9 +343,10 @@ mod tests {
             .join(format!("{}.new", "b".repeat(AVATAR_KEY_LEN)));
         let saved = stale.with_extension("json");
         let unknown = layout.avatars.join("notes.new");
+        // Use a different key so this cannot alias `stale` on a case-insensitive filesystem.
         let wrong_case = layout
             .avatars
-            .join(format!("{}.new", "A".repeat(AVATAR_KEY_LEN)));
+            .join(format!("{}.new", "C".repeat(AVATAR_KEY_LEN)));
         for path in [&stale, &fresh, &saved, &unknown, &wrong_case] {
             std::fs::write(path, "fixture").expect("write");
         }
