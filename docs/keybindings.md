@@ -57,7 +57,9 @@ Rules, each guarded by a test in `keymap.rs`:
 - **Ctrl+Space is not a default**, nor is Cmd+Space on macOS. Canopy leaves them available for
   input methods or the system launcher; a custom shortcut can still use that chord.
 - **One owner per chord.** A test fails if two bindings in overlapping scopes share one.
-- Ctrl is Cmd on macOS (the Control key is accepted there too). A chord written as a character
+- Ctrl is Cmd on macOS (the Control key is accepted there too), except for Ctrl+Tab and
+  Ctrl+Shift+Tab. Those use the physical Control key on every platform. On macOS, Cmd+Tab
+  and Cmd+Shift+Tab belong to the system app switcher. A bare character shortcut
   (`?`, `/`, `[`, `]`, `=`) matches whatever keys the layout needs to type it.
 
 Chords marked "also" are alternatives for the same command.
@@ -92,7 +94,7 @@ Works also while typing.
 | Ctrl+Shift+N | Clone a repository |
 | Ctrl+Shift+I | Initialize a new repository |
 | Ctrl+W | Close the tab (not while typing) |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab. On macOS, also Cmd+Shift+] / Cmd+Shift+[ (unless a custom shortcut uses it). |
 | Ctrl+1 … Ctrl+9 | Go to tab 1–9 |
 | F5, also Ctrl+R | Refresh |
 | Ctrl+Shift+F | Fetch |

@@ -188,6 +188,8 @@ impl Section {
 pub struct Binding {
     pub command: Command,
     pub chords: &'static [Chord],
+    /// A macOS-only default that yields to existing custom shortcuts.
+    mac_alias: Option<Chord>,
     /// What the cheatsheet shows for the keys; derived from `chords` when empty.
     pub keys_label: &'static str,
     pub description: &'static str,
@@ -207,6 +209,7 @@ const fn b(
     Binding {
         command,
         chords,
+        mac_alias: None,
         keys_label: "",
         description,
         section,
@@ -284,13 +287,19 @@ pub const BINDINGS: &[Binding] = &[
         &[ctrl(Key::W)],
         "Close the tab (not while typing)",
     ),
-    b(
-        S::Anywhere,
-        C::PrevTab,
-        &[ctrl_shift(Key::Tab)],
-        "Previous tab",
-    ),
-    b(S::Anywhere, C::NextTab, &[ctrl(Key::Tab)], "Next tab"),
+    Binding {
+        mac_alias: Some(ctrl_shift(Key::OpenBracket)),
+        ..b(
+            S::Anywhere,
+            C::PrevTab,
+            &[ctrl_shift(Key::Tab)],
+            "Previous tab",
+        )
+    },
+    Binding {
+        mac_alias: Some(ctrl_shift(Key::CloseBracket)),
+        ..b(S::Anywhere, C::NextTab, &[ctrl(Key::Tab)], "Next tab")
+    },
     Binding {
         keys_label: "Ctrl+1…9",
         ..b(S::Anywhere, C::JumpTab, &JUMP, "Go to tab 1–9")
@@ -580,12 +589,13 @@ pub fn widget_key(key: Key) -> bool {
     )
 }
 
+#[cfg(test)]
 fn mod_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Cmd"
-    } else {
-        "Ctrl"
-    }
+    mod_label_for(cfg!(target_os = "macos"))
+}
+
+fn mod_label_for(macos: bool) -> &'static str {
+    if macos { "Cmd" } else { "Ctrl" }
 }
 
 fn key_name(key: Key) -> &'static str {
@@ -615,9 +625,13 @@ fn key_name(key: Key) -> &'static str {
 impl Chord {
     /// Human-readable form, e.g. `Ctrl+Shift+F` or `G` for Shift+G.
     pub fn label(self) -> String {
+        self.label_for(cfg!(target_os = "macos"))
+    }
+
+    fn label_for(self, macos: bool) -> String {
         let mut s = String::new();
         if self.ctrl {
-            s.push_str(mod_label());
+            s.push_str(mod_label_for(macos && self.key != Key::Tab));
             s.push('+');
         }
         let name = key_name(self.key);
@@ -638,9 +652,13 @@ impl Chord {
         s
     }
 
-    fn matches(self, key: Key, m: Modifiers) -> bool {
+    fn matches_for(self, key: Key, m: Modifiers, macos: bool) -> bool {
         if key != self.key {
             return false;
+        }
+        if macos && key == Key::Tab {
+            // Cmd+Tab belongs to the system, even when the event reaches Canopy.
+            return self.ctrl && m.ctrl && !m.mac_cmd && !m.alt && m.shift == self.shift;
         }
         // Ctrl on Linux and Windows; Cmd, or the Control key, on macOS.
         let ctrl = m.command || m.ctrl;
@@ -658,25 +676,94 @@ impl Chord {
         }
         !m.alt && ctrl == self.ctrl && m.shift == self.shift
     }
+
+    #[cfg(test)]
+    fn matches(self, key: Key, m: Modifiers) -> bool {
+        self.matches_for(key, m, cfg!(target_os = "macos"))
+    }
+
+    // egui may report the bracket itself or the brace produced by Shift.
+    fn shifted_bracket(self) -> Key {
+        match self.key {
+            Key::OpenBracket => Key::OpenCurlyBracket,
+            Key::CloseBracket => Key::CloseCurlyBracket,
+            key => key,
+        }
+    }
+
+    fn matches_mac_alias(self, key: Key, m: Modifiers) -> bool {
+        (key == self.key || key == self.shifted_bracket())
+            && m.mac_cmd
+            && !m.ctrl
+            && !m.alt
+            && m.shift == self.shift
+    }
 }
 
 impl Binding {
     /// The chords that fire this binding: the ones the user chose in Settings, else the table's.
     pub fn current_chords(&self) -> Vec<Chord> {
-        custom(self).unwrap_or_else(|| self.chords.to_vec())
+        self.current_chords_for(cfg!(target_os = "macos"))
+    }
+
+    fn current_chords_for(&self, macos: bool) -> Vec<Chord> {
+        if let Some(chord) = custom(self) {
+            return vec![chord];
+        }
+        self.chords
+            .iter()
+            .copied()
+            .chain(self.available_mac_alias(macos))
+            .collect()
+    }
+
+    // A new alternate must not invalidate a legal saved chord or make its label misleading.
+    fn available_mac_alias(&self, macos: bool) -> Option<Chord> {
+        self.mac_alias.filter(|alias| {
+            macos
+                && !CUSTOM.with_borrow(|settings| {
+                    let shifted = Chord {
+                        key: alias.shifted_bracket(),
+                        ..*alias
+                    };
+                    settings.chords.iter().any(|(_, _, chord)| {
+                        chord.same_key_as(*alias) || chord.same_key_as(shifted)
+                    })
+                })
+        })
+    }
+
+    fn matching_chord(&self, key: Key, m: Modifiers, macos: bool) -> Option<(usize, Chord)> {
+        if let Some(chord) = custom(self) {
+            return chord.matches_for(key, m, macos).then_some((0, chord));
+        }
+        self.chords
+            .iter()
+            .copied()
+            .enumerate()
+            .find(|(_, chord)| chord.matches_for(key, m, macos))
+            .or_else(|| {
+                let alias = self.available_mac_alias(macos)?;
+                alias
+                    .matches_mac_alias(key, m)
+                    .then_some((self.chords.len(), alias))
+            })
     }
 
     /// Keys as the cheatsheet and menus show them, e.g. `Ctrl+K  ·  Ctrl+Shift+P`.
     pub fn keys(&self) -> String {
+        self.keys_for(cfg!(target_os = "macos"))
+    }
+
+    fn keys_for(&self, macos: bool) -> String {
         if !self.keys_label.is_empty() && custom(self).is_none() {
-            // Written with "Ctrl"; macOS says Cmd.
             return self
                 .keys_label
-                .replace("Ctrl+", &format!("{}+", mod_label()));
+                .replace("Ctrl+", &format!("{}+", mod_label_for(macos)));
         }
-        self.current_chords()
+        self.current_chords_for(macos)
             .into_iter()
-            .map(Chord::label)
+            .map(|chord| chord.label_for(macos))
             .collect::<Vec<_>>()
             .join("  ·  ")
     }
@@ -763,11 +850,10 @@ pub fn consume(input: &mut egui::InputState, command: Command) -> bool {
             return true;
         };
         let owned = !found
-            && BINDINGS
-                .iter()
-                .filter(|b| b.command == command)
-                .flat_map(Binding::current_chords)
-                .any(|c| c.matches(*key, *modifiers));
+            && BINDINGS.iter().filter(|b| b.command == command).any(|b| {
+                b.matching_chord(*key, *modifiers, cfg!(target_os = "macos"))
+                    .is_some()
+            });
         found |= owned;
         !owned
     });
@@ -787,14 +873,14 @@ thread_local! {
 }
 
 /// The chord the user gave `binding`, if any.
-fn custom(binding: &Binding) -> Option<Vec<Chord>> {
+fn custom(binding: &Binding) -> Option<Chord> {
     CUSTOM.with_borrow(|c| {
         c.chords
             .iter()
             .find(|(command, section, _)| {
                 *command == binding.command && *section == binding.section
             })
-            .map(|(_, _, chord)| vec![*chord])
+            .map(|(_, _, chord)| *chord)
     })
 }
 
@@ -914,7 +1000,11 @@ pub fn rebind_problem(binding: &Binding, chord: Chord) -> Option<String> {
     BINDINGS
         .iter()
         .filter(|other| (other.command, other.section) != (binding.command, binding.section))
-        .find(|other| other.current_chords().iter().any(|c| c.same_key_as(chord)))
+        .find(|other| {
+            let custom = custom(other);
+            let chords = custom.as_ref().map_or(other.chords, std::slice::from_ref);
+            chords.iter().any(|c| c.same_key_as(chord))
+        })
         .map(|other| format!("{} already uses {}.", other.description, chord.label()))
 }
 
@@ -1105,6 +1195,9 @@ pub fn capture_key(ctx: &egui::Context) {
             else {
                 return !matches!(e, egui::Event::Text(_));
             };
+            if cfg!(target_os = "macos") && *key == Key::Tab && modifiers.mac_cmd {
+                return true;
+            }
             if is_modifier_key(*key) {
                 // Pressing a chord sends the modifier's own press first; the key it
                 // modifies comes next, and a modifier alone is never a binding.
@@ -1136,12 +1229,20 @@ const DOUBLE_PRESS_SECONDS: f64 = 1.0;
 /// focused widget needs, and turns most bindings off while a dialog is open; keys of inactive
 /// bindings reach the widgets untouched.
 pub fn dispatch(ctx: &egui::Context, active: impl Fn(&Binding, &Chord) -> bool) -> Vec<Fired> {
+    dispatch_for(ctx, active, cfg!(target_os = "macos"))
+}
+
+fn dispatch_for(
+    ctx: &egui::Context,
+    active: impl Fn(&Binding, &Chord) -> bool,
+    macos: bool,
+) -> Vec<Fired> {
     let mut fired = Vec::new();
     // Outside macOS egui's modifiers do not carry Super, so a window-manager shortcut such as
     // Super+H would also arrive as a bare `h`. Super belongs to the window manager: while it is
     // held nothing fires. (egui forgets held keys when the window loses focus, so a release the
     // window manager swallowed cannot leave the keyboard dead.)
-    if !cfg!(target_os = "macos") && super_held(ctx) {
+    if !macos && super_held(ctx) {
         return fired;
     }
     let pending_id = egui::Id::new("keymap-double-press");
@@ -1164,11 +1265,10 @@ pub fn dispatch(ctx: &egui::Context, active: impl Fn(&Binding, &Chord) -> bool) 
                 if *repeat && !binding.repeat {
                     continue;
                 }
-                let chords = binding.current_chords();
-                let Some(index) = chords.iter().position(|c| c.matches(*key, *modifiers)) else {
+                let Some((index, chord)) = binding.matching_chord(*key, *modifiers, macos) else {
                     continue;
                 };
-                if !active(binding, &chords[index]) {
+                if !active(binding, &chord) {
                     continue;
                 }
                 if binding.double && index == 0 && custom(binding).is_none() {
@@ -1379,6 +1479,146 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(consumed, (true, false), "the Shift+F10 press, once");
         assert_eq!(left, 1, "the bare F10 press is left alone");
+    }
+
+    fn platform_press(key: Key, modifiers: Modifiers, macos: bool) -> (Vec<Fired>, bool) {
+        let ctx = egui::Context::default();
+        let press = egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let mut result = (Vec::new(), false);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![press.clone()],
+                ..Default::default()
+            },
+            |ui| {
+                result.0 = dispatch_for(ui.ctx(), |b, _| b.section == S::Anywhere, macos);
+                result.1 = ui.input(|i| i.events.contains(&press));
+            },
+        );
+        output.textures_delta.clear();
+        result
+    }
+
+    const MAC_CMD: Modifiers = Modifiers {
+        mac_cmd: true,
+        command: true,
+        ..Modifiers::NONE
+    };
+
+    #[test]
+    fn mac_tab_switching_uses_physical_control_and_leaves_the_app_switcher_alone() {
+        for (shift, expected) in [(false, C::NextTab), (true, C::PrevTab)] {
+            let control = Modifiers {
+                shift,
+                ..Modifiers::CTRL
+            };
+            let command = Modifiers { shift, ..MAC_CMD };
+            assert_eq!(
+                platform_press(Key::Tab, control, true),
+                (
+                    vec![Fired {
+                        command: expected,
+                        chord: 0
+                    }],
+                    false
+                ),
+            );
+            assert_eq!(platform_press(Key::Tab, command, true), (Vec::new(), true));
+            assert_eq!(
+                platform_press(Key::Tab, control | command, true),
+                (Vec::new(), true)
+            );
+            assert_eq!(
+                platform_press(Key::Tab, control | Modifiers::COMMAND, false),
+                (
+                    vec![Fired {
+                        command: expected,
+                        chord: 0
+                    }],
+                    false
+                ),
+            );
+        }
+        let next = binding_by_id("NextTab.Anywhere").expect("next tab");
+        let prev = binding_by_id("PrevTab.Anywhere").expect("previous tab");
+        assert_eq!(next.keys_for(true), "Ctrl+Tab  ·  Cmd+Shift+]");
+        assert_eq!(prev.keys_for(true), "Ctrl+Shift+Tab  ·  Cmd+Shift+[");
+        assert_eq!(next.keys_for(false), "Ctrl+Tab");
+        assert_eq!(prev.keys_for(false), "Ctrl+Shift+Tab");
+    }
+
+    #[test]
+    fn mac_tab_bracket_alternates_accept_shifted_braces_and_yield_to_custom_shortcuts() {
+        let cmd_shift = MAC_CMD | Modifiers::SHIFT;
+        for (bracket, brace, expected) in [
+            (Key::OpenBracket, Key::OpenCurlyBracket, C::PrevTab),
+            (Key::CloseBracket, Key::CloseCurlyBracket, C::NextTab),
+        ] {
+            for key in [bracket, brace] {
+                assert_eq!(
+                    platform_press(key, cmd_shift, true),
+                    (
+                        vec![Fired {
+                            command: expected,
+                            chord: 1
+                        }],
+                        false
+                    ),
+                );
+                for ignored in [
+                    MAC_CMD,
+                    Modifiers::CTRL | Modifiers::SHIFT,
+                    cmd_shift | Modifiers::ALT,
+                ] {
+                    assert_eq!(platform_press(key, ignored, true), (Vec::new(), true));
+                }
+                assert_eq!(
+                    platform_press(
+                        key,
+                        Modifiers::CTRL | Modifiers::COMMAND | Modifiers::SHIFT,
+                        false
+                    ),
+                    (Vec::new(), true),
+                );
+            }
+        }
+
+        let next = binding_by_id("NextTab.Anywhere").expect("next tab");
+        let prev = binding_by_id("PrevTab.Anywhere").expect("previous tab");
+        let settings = binding_by_id("Settings.Anywhere").expect("settings");
+        let custom_brace = ctrl_symbol(Key::CloseCurlyBracket);
+        assert_eq!(rebind_problem(settings, custom_brace), None);
+        let saved = BTreeMap::from([
+            (binding_id(settings), custom_brace.to_text()),
+            (binding_id(prev), ctrl_shift(Key::F2).to_text()),
+        ]);
+        let mut round_trip = saved.clone();
+        assert_eq!(drop_ignored(&mut round_trip), 0);
+        assert_eq!(round_trip, saved);
+        apply_saved(&round_trip);
+        assert_eq!(next.keys_for(true), "Ctrl+Tab");
+        assert_eq!(prev.keys_for(true), "Cmd+Shift+F2");
+        assert_eq!(
+            platform_press(Key::CloseCurlyBracket, cmd_shift, true),
+            (
+                vec![Fired {
+                    command: C::Settings,
+                    chord: 0
+                }],
+                false
+            ),
+        );
+        assert_eq!(
+            platform_press(Key::OpenBracket, cmd_shift, true),
+            (Vec::new(), true)
+        );
+        apply_saved(&BTreeMap::new());
     }
 
     #[test]
