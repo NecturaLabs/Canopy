@@ -590,6 +590,13 @@ Tab leaves the list. A click puts focus on the clicked row, so the arrows and Sh
 from it. A row's actions stay revealed while one of them has focus; a tree row's chevron
 is no Tab stop. Containers are named groups holding their parts in the order shown: a list, a tree,
 a menu, a radio group, a segmented control, a tab list, a select's open list, a callout, a dialog.
+Unfiltered History uses a focused header when scrolling hides the focused commit, keeping its
+identity by SHA across refreshes. Its offscreen menu only copies that commit's SHA or message. Arrow keys
+reveal the selection, even at either end of the list.
+In a long, unfiltered History pane, the minimap sits in its own gutter. Its outline shows the
+visible range. A click or drag scrolls without picking a commit or taking a Tab stop. The
+miniature graph combines nearby rows to keep painting bounded even for large histories.
+
 Linux's adapter drops two states, so there the name carries them: a disclosure's ", expanded" or
 ", collapsed", and a disabled control's ", unavailable" (roles it reports as read-only excepted);
 a disabled control's reason is its description everywhere. Overlays (the palette, the cheatsheet,

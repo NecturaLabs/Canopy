@@ -162,6 +162,7 @@ thread.
 | `branch_tree.rs` | The sidebar's Branches as a tree: names grouped into folders by their `/` prefixes, built once per snapshot (`SnapIndex::branch_tree`), and the rows the open folders show. |
 | `views/sidebar.rs` | Branches (a tree of prefix folders with merged markers), worktrees, remotes, tags, stashes and submodules; expansion changes are persisted per shared Git directory, supplied by the repository worker snapshot. |
 | `views/history.rs` | Virtualised commit-graph table. |
+| `views/history_minimap.rs` | Pointer-only scroll gutter and cached, bounded overview of loaded History rows. |
 | `views/commit_detail.rs` | Selected commit: metadata, parents, changed files, diff. Also the views' shared file rows and screen-reader helpers: `without_icons` (keeps icon glyphs out of a label's spoken name) and `say_unavailable` (a disabled button says ", unavailable" and why, which the Linux AT-SPI adapter does not). |
 | `views/changes.rs` | Staging area and commit composer. |
 | `views/blame.rs` | The blame of the selected file, drawn in place of its diff (`RepoTab::blame`, read by `Job::Blame`): virtualised rows with commit id, author, date, line number and the code, coloured by language like the diff once `Event::BlameHighlight` arrives; a click on a line's commit sends `Action::Reveal`. |

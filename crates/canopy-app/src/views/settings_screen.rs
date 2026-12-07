@@ -938,6 +938,7 @@ fn synonyms(title: &str) -> &'static str {
         "Motion" => "animation animations reduce reduced motion",
         "Zoom" => "scale size bigger smaller font text",
         "Dates" | "Commit date format" => "time relative calendar iso",
+        "History minimap" => "commit graph overview navigation",
         "Author avatars" | "Download profile pictures" => {
             "avatar picture photo gravatar image profile"
         }
@@ -2518,6 +2519,20 @@ fn appearance(ui: &mut Ui, s: &mut Settings, preview: &mut Option<f32>) {
             )
             .label("Commit date format")
             .show(ui);
+        },
+    );
+    row(
+        ui,
+        "History minimap",
+        "Show a scrollable overview beside long commit lists.",
+        |ui| {
+            revert(
+                ui,
+                &mut s.history_minimap,
+                &DEFAULTS.history_minimap,
+                "History minimap",
+            );
+            switch(ui, &mut s.history_minimap, "History minimap");
         },
     );
     row(
@@ -8565,6 +8580,16 @@ mod tests {
         let none = found("theme rebase", &mut settings);
         assert_eq!(none.total(), 0, "{none:?}");
         assert_eq!(found("qqqzzz", &mut settings).total(), 0);
+    }
+
+    #[test]
+    fn history_minimap_is_searchable_in_appearance() {
+        let mut settings = Settings::default();
+        for query in ["history minimap", "commit graph overview"] {
+            let found = draw_screen(SettingsScreen::searching(query), &mut settings).search;
+            assert_eq!(found.count(Section::Appearance), 1, "{query}: {found:?}");
+            assert_eq!(found.total(), 1, "{query}: {found:?}");
+        }
     }
 
     /// #229: the Diagnostics rows are found by the words their new copy and synonyms use.
