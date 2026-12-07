@@ -605,6 +605,19 @@ impl CanopyApp {
                         start,
                     ));
                 }
+                if let Some(target) = tab.bisect_mark_target() {
+                    for (mark, label, _) in crate::views::state_banner::BISECT_MARKS {
+                        v.push((
+                            e(
+                                icon::GIT_BRANCH,
+                                &format!("Bisect: {label}"),
+                                "Repository",
+                                None,
+                            ),
+                            crate::views::state_banner::mark_bisect(&tab.path, target, mark),
+                        ));
+                    }
+                }
                 if let Some(op) = s.state.command().map(|_| s.state) {
                     v.push((
                         e(

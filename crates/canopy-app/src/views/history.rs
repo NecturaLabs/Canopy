@@ -807,6 +807,16 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                         }
                         m.separator();
                     }
+                    if let Some(target) =
+                        tab.bisect_mark_target().filter(|target| target.oid == oid)
+                    {
+                        for (mark, label, _) in state_banner::BISECT_MARKS {
+                            if m.item(icon::GIT_BRANCH, label).show(m.ui).clicked() {
+                                actions.push(state_banner::mark_bisect(&tab.path, target, mark));
+                            }
+                        }
+                        m.separator();
+                    }
                     commit_menu(m, oid, &summary, merge, forge.as_ref(), actions);
                 });
             });

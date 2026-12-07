@@ -156,6 +156,10 @@ pub enum Op {
         expected: canopy_core::HeadInfo,
         good: Option<Oid>,
     },
+    MarkBisect {
+        candidate: canopy_core::BisectCandidate,
+        mark: canopy_core::BisectMark,
+    },
     RenameBranch {
         old: String,
         new: String,
@@ -397,6 +401,12 @@ impl Op {
             Self::CheckoutRemote { remote, branch } => format!("Checking out {remote}/{branch}"),
             Self::CheckoutDetached(o) => format!("Checking out {}", canopy_core::short_id(*o)),
             Self::StartBisect { .. } => "Starting bisect".into(),
+            Self::MarkBisect { mark, .. } => match mark {
+                canopy_core::BisectMark::Good => "Marking bisect commit good",
+                canopy_core::BisectMark::Bad => "Marking bisect commit bad",
+                canopy_core::BisectMark::Skip => "Skipping bisect commit",
+            }
+            .into(),
             Self::RenameBranch { new, .. } => format!("Renaming to {new}"),
             Self::DeleteBranch { name, .. } => format!("Deleting {name}"),
             Self::Merge(t, canopy_core::MergeMode::Squash) => format!("Squashing {t}"),
@@ -1862,9 +1872,11 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                             {
                                 *checked = tip;
                             }
-                            perform(&repo, op, progress).map_err(|e| e.to_string())
+                            perform_authorized(&repo, op, progress, &allowed)
+                                .map_err(|e| e.to_string())
                         }
-                        None => perform(&repo, op, progress).map_err(|e| e.to_string()),
+                        None => perform_authorized(&repo, op, progress, &allowed)
+                            .map_err(|e| e.to_string()),
                     };
                     if let Some((prune, quiet)) = fetched
                         && result.is_ok()
@@ -2263,6 +2275,14 @@ fn snapshot_completing(
     failure: &mut Option<canopy_core::StatusUnavailable>,
 ) -> canopy_core::Result<RepoSnapshot> {
     let mut snap = repo.snapshot(limit)?;
+    if snap.state == RepoState::Bisect && allowed() {
+        // The optional controls are only available after the trusted worker has confirmed
+        // Git's candidate. A failed read does not hide History or run anything untrusted.
+        match repo.bisect_view(allowed) {
+            Ok(view) => snap.bisect = view,
+            Err(error) => tracing::debug!(error = %redacted(&error), "bisect candidate not read"),
+        }
+    }
     if snap.status_unavailable.is_none() {
         *failure = None;
     }
@@ -2305,7 +2325,17 @@ fn snapshot_completing(
     Ok(snap)
 }
 
-fn perform(repo: &Repo, op: Op, mut progress: impl FnMut(&str)) -> canopy_core::Result<String> {
+#[cfg(test)]
+fn perform(repo: &Repo, op: Op, progress: impl FnMut(&str)) -> canopy_core::Result<String> {
+    perform_authorized(repo, op, progress, &|| true)
+}
+
+fn perform_authorized(
+    repo: &Repo,
+    op: Op,
+    mut progress: impl FnMut(&str),
+    allowed: &impl Fn() -> bool,
+) -> canopy_core::Result<String> {
     // A pull, rebase or checkout moves what the submodules should be at.
     let moves = matches!(
         op,
@@ -2320,20 +2350,32 @@ fn perform(repo: &Repo, op: Op, mut progress: impl FnMut(&str)) -> canopy_core::
     let continuing = matches!(op, Op::ContinueOrAbort { abort: false, .. });
     let bisect_before = match &op {
         Op::StartBisect { expected, .. } => expected.oid,
+        Op::MarkBisect { candidate, .. } => Some(candidate.oid),
         _ => None,
     };
-    let out = perform_op(repo, op, &mut progress)?;
+    let out = perform_op(repo, op, &mut progress, allowed)?;
     let bisect_moved = match bisect_before {
         Some(bad) => repo.head()?.oid != Some(bad),
         None => false,
     };
+    if bisect_moved && !allowed() {
+        return Err(canopy_core::Error::Invalid(
+            "Git moved the checkout, but trust was withdrawn before submodules could update."
+                .into(),
+        ));
+    }
     if moves || bisect_moved || (continuing && repo.git().state() == git2::RepositoryState::Clean) {
         repo.follow_submodules(&mut progress)?;
     }
     Ok(out)
 }
 
-fn perform_op(repo: &Repo, op: Op, progress: impl FnMut(&str)) -> canopy_core::Result<String> {
+fn perform_op(
+    repo: &Repo,
+    op: Op,
+    progress: impl FnMut(&str),
+    allowed: &impl Fn() -> bool,
+) -> canopy_core::Result<String> {
     let done = |r: canopy_core::Result<()>| r.map(|()| String::new());
     match op {
         Op::FlowInit(config) => repo.flow_init(&config).map(|()| {
@@ -2501,7 +2543,8 @@ fn perform_op(repo: &Repo, op: Op, progress: impl FnMut(&str)) -> canopy_core::R
             done(repo.checkout_remote_branch(&remote, &branch))
         }
         Op::CheckoutDetached(oid) => done(repo.checkout_detached(oid)),
-        Op::StartBisect { expected, good } => done(repo.start_bisect(&expected, good)),
+        Op::StartBisect { expected, good } => done(repo.start_bisect(&expected, good, allowed)),
+        Op::MarkBisect { candidate, mark } => repo.mark_bisect(&candidate, mark, allowed),
         Op::RenameBranch { old, new } => done(repo.rename_branch(&old, &new)),
         Op::DeleteBranch { name, force: true } => done(repo.force_delete_branch(&name)),
         Op::DeleteBranch { name, force: false } => done(repo.delete_merged_branch(&name)),

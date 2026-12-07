@@ -648,6 +648,7 @@ impl Repo {
             common_dir: self.git.commondir().to_path_buf(),
             name: self.name(),
             state: self.state(),
+            bisect: None,
             head,
             branches,
             remote_branches,

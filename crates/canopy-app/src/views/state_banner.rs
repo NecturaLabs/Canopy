@@ -29,12 +29,19 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     }
     let state = snap.state;
     if state == canopy_core::RepoState::Bisect {
+        if let Some(canopy_core::BisectView::FirstBad(result)) = &snap.bisect {
+            bisect_result(ui, result, actions);
+            return;
+        }
         bisect(
             ui,
             snap.head.oid,
             tab.snap_index.bisect_checkout_in_history,
             actions,
         );
+        if let Some(target) = tab.bisect_mark_target() {
+            bisect_marks(ui, &tab.path, target, actions);
+        }
         return;
     }
     let conflicts = snap.status.conflicted.len();
@@ -134,6 +141,90 @@ fn bisect(
             {
                 actions.push(Action::Reveal(oid));
             }
+        });
+}
+
+fn bisect_result(ui: &mut Ui, result: &canopy_core::BisectResult, actions: &mut Vec<Action>) {
+    let body = match (&result.subject, &result.author) {
+        (Some(subject), Some(author)) => format!("{subject} · {author}"),
+        (Some(subject), None) => subject.clone(),
+        (None, _) => "Commit details are not available locally.".to_owned(),
+    };
+    egui::Panel::top("repository-operation-state")
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| {
+            let mut banner = Banner::new(
+                Tone::Success,
+                format!("First bad commit {}", canopy_core::short_id(result.oid)),
+            )
+            .body(body)
+            .id_salt("repository-operation-state");
+            if result.subject.is_some() {
+                banner = banner.action(NoticeAction::new("Show in History").icon(icon::GIT_COMMIT));
+            }
+            if banner.show(ui).value == Some(0) {
+                actions.push(Action::Reveal(result.oid));
+            }
+        });
+}
+
+pub(crate) const BISECT_MARKS: [(canopy_core::BisectMark, &str, &str); 3] = [
+    (
+        canopy_core::BisectMark::Good,
+        "Mark good",
+        "The bug is absent",
+    ),
+    (
+        canopy_core::BisectMark::Bad,
+        "Mark bad",
+        "The bug is present",
+    ),
+    (
+        canopy_core::BisectMark::Skip,
+        "Skip commit",
+        "This commit cannot be tested",
+    ),
+];
+
+pub(crate) fn mark_bisect(
+    repo: &std::path::Path,
+    target: &canopy_core::BisectCandidate,
+    mark: canopy_core::BisectMark,
+) -> Action {
+    Action::OpIn {
+        repo: repo.to_path_buf(),
+        op: Op::MarkBisect {
+            candidate: target.clone(),
+            mark,
+        },
+    }
+}
+
+fn bisect_marks(
+    ui: &mut Ui,
+    repo: &std::path::Path,
+    target: &canopy_core::BisectCandidate,
+    actions: &mut Vec<Action>,
+) {
+    egui::Panel::top("bisect-mark-actions")
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(
+            crate::ui::points_i8(theme::MD),
+            crate::ui::points_i8(theme::XS),
+        )))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Test result");
+                for (mark, label, tip) in BISECT_MARKS {
+                    if Button::new(label)
+                        .size(Size::Sm)
+                        .tooltip(tip)
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(mark_bisect(repo, target, mark));
+                    }
+                }
+            });
         });
 }
 

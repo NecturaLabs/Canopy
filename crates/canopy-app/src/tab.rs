@@ -1532,6 +1532,19 @@ impl RepoTab {
         })
     }
 
+    /// The mark target last confirmed by this worktree's trusted worker.
+    pub fn bisect_mark_target(&self) -> Option<&canopy_core::BisectCandidate> {
+        if self.trust != RepoTrust::Trusted || self.running.is_some() {
+            return None;
+        }
+        let snap = self.snap.as_ref()?;
+        let canopy_core::BisectView::Candidate(target) = snap.bisect.as_ref()? else {
+            return None;
+        };
+        (snap.state == canopy_core::RepoState::Bisect && snap.head.oid == Some(target.oid))
+            .then_some(target)
+    }
+
     /// Queues a mutation.
     pub fn op(&mut self, op: Op) {
         self.send_op(op, false);

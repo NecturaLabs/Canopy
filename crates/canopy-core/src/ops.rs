@@ -864,7 +864,12 @@ impl Repo {
 
     /// Starts an ordinary checkout bisect with the current commit as known bad.
     /// Refuses when another operation started or the checkout changed after confirmation.
-    pub fn start_bisect(&self, expected: &crate::HeadInfo, good: Option<Oid>) -> Result<()> {
+    pub fn start_bisect(
+        &self,
+        expected: &crate::HeadInfo,
+        good: Option<Oid>,
+        allowed: &impl Fn() -> bool,
+    ) -> Result<()> {
         let bad = expected
             .oid
             .ok_or_else(|| Error::Invalid("There is no commit to bisect.".into()))?;
@@ -909,6 +914,7 @@ impl Repo {
                 "The checkout changed. Open Start bisect again.".into(),
             ));
         }
+        crate::bisect::ensure_trusted(allowed)?;
         self.git_cmd(&command).map(drop)
     }
 
