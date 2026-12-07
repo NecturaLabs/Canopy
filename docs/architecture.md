@@ -400,6 +400,36 @@ octopus merges, multiple roots and lane reuse.
 - Hunk staging builds a single-hunk patch in `diff.rs` and applies it with
   `git apply --cached`, which handles context and whitespace the same way `git add -p` does.
 
+### History walker evaluation ([#102](https://github.com/NecturaLabs/Canopy/issues/102))
+
+Keep libgit2 for History. None of the tested gitoxide orderings preserved Canopy's existing
+commit order on every fixture. Its closest mode, `DateOrder`, returned the same commits and
+parent lists on 24 generated histories but put commits in a different order in 21 of them.
+Since the graph assigns lanes in the order it receives commits, this is not a drop-in change.
+
+The Linux release probe compared the exact ordered IDs and per-commit parents from
+`Repo::commits` on `dev` (`0f4c62da`) with [gix 0.91.0](https://docs.rs/gix/0.91.0/gix/)
+(`sha1` only, default features disabled) and Git 2.56.1. The 24 seeded histories used 18 commits
+each, up to three parents per commit, and a 12-second timestamp range to exercise ties and
+clock skew. Counts below are histories in which the order changed, not counts of wrong commits:
+
+| Order | gitoxide, graph off | gitoxide, graph on | Git CLI |
+| --- | ---: | ---: | ---: |
+| Topological | 24/24 | 24/24 | 24/24 |
+| Date | 21/24 | 21/24 | 21/24 |
+
+Both gitoxide modes matched the full order and parents on the 5,300-commit fixture and its
+blobless clone, including the first 2,000 rows. On the shallow clone, all 106 positions matched,
+but a direct gitoxide object read retained the parent of the shallow boundary where Canopy
+and `git rev-list --parents` omitted it. An unborn repository returned no rows. A separate
+nine-commit fixture with a detached tip, multiple roots, a merge and a tag matched in date order;
+topological order first differed at row three.
+
+This was an order and parent check, not a speed, memory or platform comparison. The probe did not
+enable gitoxide network clients, and the Linux binary linked neither OpenSSL nor libssh2. If
+a future adapter preserves the same ordered rows and shallow behavior, compare equal metadata
+work and first-page time with and without a commit-graph file before revisiting the choice.
+
 ### Repository configuration that runs programs (audit, issue #28)
 
 The rule (owner decision, #228): a repository that is not trusted is read-only and starts no
