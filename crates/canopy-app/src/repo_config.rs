@@ -541,27 +541,53 @@ fn parse_remotes(out: &str) -> Vec<Remote> {
 /// private, empty global one, so the developer's own settings cannot decide the result. True in
 /// the child, where the test body runs; false in the parent once the child has passed.
 #[cfg(test)]
+pub(crate) fn in_isolated_git_env(test: &str) -> bool {
+    in_isolated_git_env_with_config(test, "")
+}
+
+/// Like `in_isolated_git_env`, with a Git CLI configuration owned by the fixture.
+#[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
     reason = "the test runs itself again in a child process"
 )]
-pub(crate) fn in_isolated_git_env(test: &str) -> bool {
-    if std::env::var_os("CANOPY_TEST_ISOLATED_GIT").is_some_and(|v| v == "1") {
+pub(crate) fn in_isolated_git_env_with_config(test: &str, config: &str) -> bool {
+    const ISOLATED: &str = "CANOPY_TEST_ISOLATED_GIT";
+    if std::env::var_os(ISOLATED).is_some_and(|v| v == test) {
         return true;
     }
     let home = tempfile::tempdir().expect("tempdir");
-    let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+    let gitconfig = home.path().join("gitconfig");
+    std::fs::write(&gitconfig, config).expect("fixture Git configuration");
+    // libgit2 does not use GIT_CONFIG_GLOBAL; keep it out of the real profile too.
+    std::fs::write(home.path().join(".gitconfig"), "").expect("fixture libgit2 config");
+    let xdg_git = home.path().join("git");
+    std::fs::create_dir(&xdg_git).expect("fixture XDG config directory");
+    std::fs::write(xdg_git.join("config"), "").expect("fixture XDG config");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"));
+    for (name, _) in std::env::vars_os() {
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        if upper.starts_with("GIT_") || upper == "EMAIL" {
+            child.env_remove(name);
+        }
+    }
+    let out = child
         .args([test, "--exact", "--test-threads=1"])
-        .env("CANOPY_TEST_ISOLATED_GIT", "1")
+        .env(ISOLATED, test)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", home.path().join("gitconfig"))
+        .env("GIT_CONFIG_GLOBAL", gitconfig)
+        .env("GIT_TERMINAL_PROMPT", "0")
         .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
         .env("XDG_CONFIG_HOME", home.path())
         .output()
         .expect("test binary runs");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        out.status.success() && stdout.contains("1 passed"),
+        out.status.success()
+            && stdout
+                .lines()
+                .any(|line| line.starts_with("test result: ok. 1 passed;")),
         "{test} in an isolated git environment:\n{stdout}{}",
         String::from_utf8_lossy(&out.stderr)
     );
