@@ -377,7 +377,7 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Observatory theme (the previous Midnight) | Done | ? | ? | ? |
 | High contrast switch for every theme (keeps the theme's backgrounds and colours, raises text, outlines and focus) | Done | ? | ? | ? |
 | History graph options: commit marks (dots, rings, squares, diamonds) and lines (curves, metro, circuit) | Done | ? | ? | ? |
-| Number format (Appearance): grouping applies to Status and Changes counts, Pull and Push badges, and repository Insights totals and branch comparisons. Counts can read as `1000`, `1,000` (default), or `1.000`. Other badges and identifiers are unchanged. | Implemented (#177); other views and live verification pending | ? | ? | ? |
+| Number format (Appearance): grouping applies to Status and Changes counts, Pull and Push badges, repository Insights totals and branch comparisons, and commit and file diff totals. Counts can read as `1000`, `1,000` (default), or `1.000`. Other badges and identifiers are unchanged. | Implemented (#177); other views and live verification pending | ? | ? | ? |
 | Appearance options: Style (Standard, Deeper), Density (Comfortable, Dense), Motion (match system, reduced, full); Translucent surfaces (off by default; menus, select lists, popovers, dialogs, toasts, the command palette and the cheatsheet) | Done | ? | ? | ? |
 | Command palette entries for Style, Density, Translucent surfaces, High contrast and Motion; High contrast also in the toolbar's theme menu | Done | ? | ? | ? |
 | Custom theme: Midnight or Daylight recoloured from an accent (swatches, hue, intensity) and a tint (swatches, hue, strength); text and lines keep their contrast; works with High contrast | Done | No | Yes | No |
