@@ -79,9 +79,30 @@ impl CanopyApp {
                         ))));
                 }
                 Action::FlowFinish(branch) => {
-                    let snap = self.tab().and_then(|t| t.snap.clone());
-                    let form = dialogs::FlowFinishForm::new(branch, snap.as_deref());
+                    let tab = self.tabs.get(self.active);
+                    let form = dialogs::FlowFinishForm::for_tab(branch, tab);
                     self.dialogs.open(Dialog::FlowFinish(Box::new(form)));
+                }
+                Action::SubmitFlowFinish(op) => {
+                    let Some(request) = op.flow_finish_request() else {
+                        continue;
+                    };
+                    if !matches!(self.dialogs.current(), Some(Dialog::FlowFinish(form))
+                        if form.waiting_for(request) && form.belongs_to(self.tabs.get(self.active)))
+                    {
+                        continue;
+                    }
+                    if self
+                        .tab()
+                        .is_some_and(|tab| tab.tracks_flow_finish(request))
+                    {
+                        continue;
+                    }
+                    if !self.tab().is_some_and(|tab| tab.submit_flow_finish(op))
+                        && let Some(Dialog::FlowFinish(form)) = self.dialogs.current_mut()
+                    {
+                        form.reject_submission();
+                    }
                 }
                 Action::ReadIgnore { repo, query } => {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.path == repo) {
@@ -999,6 +1020,144 @@ mod tests {
             .expect("new reply");
         app.tabs[0].poll(&[]);
         assert!(matches!(&app.tabs[0].stale_result, Some(Ok(rows)) if rows.is_empty()));
+    }
+
+    #[test]
+    fn finish_dispatch_rechecks_dialog_request_repository_and_worker() {
+        use crate::worker::{FlowFinishRequest, Worker};
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let snap = canopy_core::RepoSnapshot::default();
+        let (first, _, first_jobs) = Worker::detached();
+        let mut first_tab = test_tab(snap.clone());
+        first_tab.worker = first;
+        app.tabs.push(first_tab);
+        let (second, _, second_jobs) = Worker::detached();
+        let mut second_tab = test_tab(snap);
+        second_tab.path = PathBuf::from("other");
+        second_tab.worker = second;
+        app.tabs.push(second_tab);
+
+        let begin = |app: &mut CanopyApp| {
+            app.apply(
+                &ctx,
+                vec![Action::FlowFinish(Some("feature/example".into()))],
+            );
+            let Some(Dialog::FlowFinish(form)) = app.dialogs.current_mut() else {
+                panic!("missing Finish form");
+            };
+            form.begin_submission()
+        };
+        let submit = |app: &mut CanopyApp, request| {
+            app.apply(
+                &ctx,
+                vec![Action::SubmitFlowFinish(Op::FlowFinish {
+                    request,
+                    kind: canopy_core::FlowKind::Feature,
+                    name: "example".into(),
+                    options: canopy_core::FlowFinish::default(),
+                    push: None,
+                })],
+            );
+        };
+        let from_first = begin(&mut app);
+        app.active = 1;
+        submit(&mut app, from_first);
+        assert!(
+            first_jobs.is_empty() && second_jobs.is_empty(),
+            "a switch cannot retarget Finish"
+        );
+        app.active = 0;
+        let (replacement, events, replacement_jobs) = Worker::detached();
+        app.tabs[0].worker = replacement;
+        submit(&mut app, from_first);
+        assert!(
+            replacement_jobs.is_empty(),
+            "the same path with a new worker is not the original tab"
+        );
+
+        app.dialogs.close();
+        let fresh = begin(&mut app);
+        submit(&mut app, from_first);
+        assert!(
+            replacement_jobs.is_empty(),
+            "the old action cannot submit a replacement form"
+        );
+        submit(&mut app, fresh);
+        submit(&mut app, fresh);
+        assert!(
+            matches!(replacement_jobs.try_recv(), Ok(Job::Op(Op::FlowFinish { request, .. })) if request == fresh)
+        );
+        assert!(
+            replacement_jobs.is_empty(),
+            "one click queues at most one finish"
+        );
+        assert!(
+            matches!(app.dialogs.current(), Some(Dialog::FlowFinish(form)) if form.waiting_for(fresh))
+        );
+
+        app.dialogs.close();
+        let reopened = begin(&mut app);
+        submit(&mut app, reopened);
+        assert!(
+            replacement_jobs.is_empty(),
+            "closing a form did not cancel the queued operation"
+        );
+        events
+            .send(crate::worker::Event::OpFinished {
+                label: "Finishing feature example".into(),
+                kind: crate::worker::OpKind::FlowFinish(FlowFinishRequest::new()),
+                announce: true,
+                result: Err("unrelated refusal".into()),
+            })
+            .expect("old result");
+        app.tabs[0].poll(&[]);
+        assert!(app.tabs[0].flow_finish_pending());
+        let without_open = "repository could not be opened";
+        events
+            .send(crate::worker::Event::OpFinished {
+                label: "Finishing feature example".into(),
+                kind: crate::worker::OpKind::FlowFinish(fresh),
+                announce: true,
+                result: Err(without_open.into()),
+            })
+            .expect("answer for the first operation");
+        let notices = app.tabs[0].poll(&[]);
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.body.contains(without_open)),
+            "keep the original failure toast"
+        );
+        assert!(!app.tabs[0].flow_finish_pending());
+        assert_eq!(
+            app.tabs[0].flow_finish_result(fresh),
+            Some(&Err(without_open.into()))
+        );
+        assert!(
+            app.tabs[0].flow_finish_result(reopened).is_none(),
+            "the reopened form cannot receive the old refusal"
+        );
+
+        app.dialogs.close();
+        let accepted = begin(&mut app);
+        submit(&mut app, accepted);
+        assert!(matches!(
+            replacement_jobs.try_recv(),
+            Ok(Job::Op(Op::FlowFinish { request, .. })) if request == accepted
+        ));
+        app.dialogs.close();
+        app.tabs[0].worker.end_thread_for_test();
+        let after_death = begin(&mut app);
+        assert!(
+            !app.tabs[0].flow_finish_pending(),
+            "a dead worker cannot leave new forms waiting"
+        );
+        submit(&mut app, after_death);
+        assert!(
+            replacement_jobs.is_empty(),
+            "no finish may queue on the dead worker"
+        );
     }
 
     /// #90: removing a worktree asks the repository thread what it would delete (a fresh answer

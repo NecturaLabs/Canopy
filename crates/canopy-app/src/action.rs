@@ -46,6 +46,8 @@ pub enum Action {
     FlowStart(Option<canopy_core::FlowKind>),
     /// Finish a git-flow branch: this one, else the checked-out one.
     FlowFinish(Option<String>),
+    /// Submit the current Finish form, if its request and repository still match.
+    SubmitFlowFinish(Op),
     RememberSidebar {
         repo: PathBuf,
         closed: std::collections::BTreeSet<String>,
