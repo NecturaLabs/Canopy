@@ -17,6 +17,7 @@ mod hostile;
 mod hosting;
 mod housekeeping;
 mod identity_worker;
+mod image_diff;
 mod keymap;
 mod lfs;
 mod logging;

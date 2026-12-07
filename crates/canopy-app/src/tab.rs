@@ -1183,6 +1183,7 @@ pub struct RepoTab {
     /// "Stage selected" (see [`Self::stage_targets`]).
     pub marked: BTreeSet<String>,
     pub diff: Option<Arc<FileDiff>>,
+    pub(crate) image_diff: Option<(crate::image_diff::Preview, crate::image_diff::Textures)>,
     /// Row layout of `diff` for the diff view, rebuilt only when the diff or layout changes.
     pub diff_layout: Option<crate::views::diff::DiffLayout>,
     pub diff_error: Option<String>,
@@ -1430,6 +1431,7 @@ impl RepoTab {
             details_error: None,
             file: None,
             diff: None,
+            image_diff: None,
             diff_layout: None,
             diff_error: None,
             failed_diff: None,
@@ -2217,6 +2219,7 @@ impl RepoTab {
         self.close_blame();
         self.marked.clear();
         self.diff = None;
+        self.image_diff = None;
         self.diff_error = None;
         self.pending_diff = None;
         self.awaiting_diff = false;
@@ -2361,6 +2364,9 @@ impl RepoTab {
         }
         if self.file.as_ref() != Some(&sel) {
             self.line_sel = None;
+            if self.image_diff.take().is_some() || key.image_candidate() {
+                self.diff = None;
+            }
             self.close_blame();
         }
         if !self.file.as_ref().is_some_and(|f| {
@@ -2424,8 +2430,16 @@ impl RepoTab {
 
     /// Asks again for the diff that could not be downloaded (the Retry button of the diff pane).
     pub fn retry_diff(&mut self) {
-        self.failed_diff = None;
-        self.reload_diff();
+        if let Some(key) = self.failed_diff.take()
+            && key.image_candidate()
+            && self.pending_diff.as_ref() == Some(&key)
+        {
+            self.diff_error = None;
+            self.awaiting_diff = true;
+            self.worker.send(Job::RetryImageDiff(key));
+        } else {
+            self.reload_diff();
+        }
     }
 
     /// Commits in display order (filtered or all).
@@ -2812,6 +2826,7 @@ impl RepoTab {
                 Event::Diff(key, result) => {
                     if self.pending_diff.as_ref() == Some(&key) {
                         self.awaiting_diff = false;
+                        self.image_diff = None;
                         match result {
                             Ok(d) => {
                                 self.not_downloaded.remove(&(key.source, key.path));
@@ -2833,6 +2848,23 @@ impl RepoTab {
                     }
                     // The refusal that came with this result, if any, explains it only while it
                     // is on screen.
+                    self.clear_obsolete_refusal();
+                }
+                Event::ImageDiff(key, preview) => {
+                    if self.pending_diff.as_ref() == Some(&key) {
+                        self.awaiting_diff = false;
+                        self.not_downloaded.remove(&(key.source, key.path.clone()));
+                        self.diff = Some(Arc::new(FileDiff {
+                            path: key.path,
+                            old_path: key.old_path,
+                            binary: true,
+                            ..FileDiff::default()
+                        }));
+                        self.diff_error = None;
+                        self.line_sel = None;
+                        self.highlights = None;
+                        self.image_diff = Some((*preview, crate::image_diff::Textures::default()));
+                    }
                     self.clear_obsolete_refusal();
                 }
                 Event::DiffNotDownloaded(key) => {
@@ -4587,6 +4619,57 @@ mod tests {
         assert_eq!(i.remote_branches, vec![vec![1, 3], vec![0], vec![]]);
         assert_eq!(i.graph_lanes, 5);
         assert_eq!(SnapIndex::new(&RepoSnapshot::default()).graph_lanes, 1);
+    }
+
+    #[test]
+    fn stale_image_diff_does_not_replace_a_new_selection() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use canopy_core::image_diff::{ImageSide, ImageSides};
+
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir()?;
+        let mut tab = RepoTab::new(dir.path().to_path_buf(), &ctx, 100, DiffPrefs::default());
+        let (worker, events, _jobs) = Worker::detached();
+        tab.worker = worker;
+        let old = DiffKey {
+            source: DiffSource::Unstaged,
+            path: "old.png".into(),
+            old_path: None,
+            conflicted: false,
+            context: 3,
+            whitespace: canopy_core::Whitespace::default(),
+            highlight: false,
+        };
+        let new = DiffKey {
+            path: "new.png".into(),
+            ..old.clone()
+        };
+        let preview = || {
+            Box::new(crate::image_diff::Preview::from_sides(ImageSides {
+                old: ImageSide::Absent,
+                new: ImageSide::Bytes(include_bytes!("../../../assets/icon-64.png").to_vec()),
+            }))
+        };
+        tab.pending_diff = Some(new.clone());
+        events.send(Event::ImageDiff(old, preview()))?;
+        tab.poll(&[]);
+        assert!(tab.image_diff.is_none());
+        events.send(Event::ImageDiff(new.clone(), preview()))?;
+        tab.poll(&[]);
+        assert_eq!(
+            tab.diff.as_deref().map(|d| d.path.as_str()),
+            Some("new.png")
+        );
+        assert!(tab.image_diff.is_some());
+
+        tab.deselect_file();
+        events.send(Event::ImageDiff(new, preview()))?;
+        tab.poll(&[]);
+        assert!(
+            tab.image_diff.is_none(),
+            "closing a file discards its image"
+        );
+        Ok(())
     }
 
     #[test]
