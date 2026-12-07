@@ -317,6 +317,27 @@ repository and update the submodule pointer here.
   `Details` is kept in the tab (`details_error`) and shown in the details pane, with a Retry
   button when downloading can fix it.
 
+### Partial clones from public remotes ([#117](https://github.com/NecturaLabs/Canopy/issues/117))
+
+A Linux probe on `dev` (`0f4c62da`, Git 2.56.1) read four disposable, single-branch clones made
+with `--no-checkout`: both `blob:none` and `tree:0` on GitHub and GitLab. The clones contained real
+missing objects, not just a filter setting.
+
+| Remote and commit | Missing after blobless clone | Missing after treeless clone | First 50 History rows |
+| --- | ---: | ---: | --- |
+| [GitHub · ripgrep](https://github.com/BurntSushi/ripgrep), `3e85c6c1` | 5,207 | 2,337 | Matches Git topo order |
+| [GitLab · CLI](https://gitlab.com/gitlab-org/cli), `871809a9` | 28,928 | 6,118 | Matches Git date order; differs from topo order |
+
+The missing counts did not change after offline reads or after a download refused by the trust
+gate. Trusted reads fetched the objects for the selected diff and two changed files in each
+clone. Line counts agreed with Git's first-parent diff. Before downloading, treeless status
+was unavailable; after fetching the HEAD tree, Canopy could read it. These clones had no checked
+out files, so that status was not a clean working-tree check.
+
+This checked Canopy Core with the application's trust rule. It did not check the running UI,
+a clean or edited checkout, blame and file history, or the Retry button after a network failure.
+The optional Git checkout used to prepare the clean GitHub case did not finish within 65 seconds.
+
 ## Window and rendering
 
 eframe draws with OpenGL (glow). The build uses a patched copy of eframe (`vendor/eframe`,
