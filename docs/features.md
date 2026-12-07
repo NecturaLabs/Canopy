@@ -113,6 +113,9 @@ In a trusted repository git runs these as in a terminal.
 | Signature verification badges | Done: distinct verified, invalid, unavailable, untrusted and expired/revoked marks in commit details and the author card; only verified signatures use the trusted mark; checked by git in trusted folders only | ? | Yes | ? |
 | Commit identity card and parent links in commit details | Done: the author name opens a card (email, committer when different, signature, profile or forge search link, picture hint); parents select their commit | ? | Yes |
 
+In unfiltered History, scrolling or refreshing keeps keyboard focus on the same commit if it is
+still loaded. When it is offscreen, Shift+F10 offers Copy SHA and Copy message for that commit.
+
 Operation state and guarded Continue/Abort actions stay visible in History, Changes and Requests.
 The merge composer names the conclusion and prefills Git's merge message without replacing a draft.
 

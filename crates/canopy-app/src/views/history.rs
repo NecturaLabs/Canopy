@@ -467,6 +467,28 @@ struct FocusedCommit {
     row: usize,
     oid: Oid,
     widget: egui::Id,
+    generation: u64,
+    reveal_selection: bool,
+}
+
+impl FocusedCommit {
+    fn for_snapshot(
+        mut self,
+        generation: u64,
+        commits: &[canopy_core::CommitSummary],
+    ) -> Option<Self> {
+        if commits
+            .get(self.row)
+            .is_none_or(|commit| commit.oid != self.oid)
+        {
+            if self.generation == generation {
+                return None;
+            }
+            self.row = commits.iter().position(|commit| commit.oid == self.oid)?;
+        }
+        self.generation = generation;
+        Some(self)
+    }
 }
 
 fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<Action>) -> bool {
@@ -623,21 +645,22 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
         let proxy_popup = ui.data(|data| data.get_temp::<egui::Id>(proxy_id));
         let proxy_menu_open =
             proxy_popup.is_some_and(|popup| egui::Popup::is_id_open(ui.ctx(), popup));
-        let offscreen = previously_focused.filter(|f| {
-            filtered.is_none()
-                && !tab.history_filter_open
-                && snap.commits.get(f.row).is_some_and(|c| c.oid == f.oid)
-                && (proxy_focused
-                    || proxy_menu_open
-                    || ui.memory(|memory| memory.has_focus(f.widget)))
-        });
+        let offscreen = previously_focused
+            .filter(|f| {
+                filtered.is_none()
+                    && !tab.history_filter_open
+                    && (proxy_focused
+                        || proxy_menu_open
+                        || ui.memory(|memory| memory.has_focus(f.widget)))
+            })
+            .and_then(|f| f.for_snapshot(generation, &snap.commits));
         let restore = offscreen
             .filter(|_| proxy_focused && !proxy_menu_open)
             .and_then(|f| {
-                let target = if tab.selected_commit == f.selected {
-                    Some(f.oid)
-                } else {
+                let target = if f.reveal_selection || tab.selected_commit != f.selected {
                     tab.selected_commit
+                } else {
+                    Some(f.oid)
                 };
                 range.clone().find(|&ri| {
                     commit_at(ri)
@@ -871,6 +894,8 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                         row: ri,
                         oid: c.oid,
                         widget: response.id,
+                        generation,
+                        reveal_selection: false,
                     });
                 }
                 // Over a cut pill or the "+N" badge, the tooltip names what they hide.
@@ -948,6 +973,13 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
         });
     });
     ui.spacing_mut().item_spacing.y = row_spacing;
+    if let Some(delta) = proxy_move {
+        tab.move_commit(delta);
+        if let Some(focused) = &mut active_row {
+            // Even a clamped Arrow reveals the selection, unlike a passive scroll back.
+            focused.reveal_selection = true;
+        }
+    }
     ui.data_mut(|data| {
         if let Some(focused) = active_row {
             data.insert_temp(focus_id, focused);
@@ -955,9 +987,6 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
             data.remove::<FocusedCommit>(focus_id);
         }
     });
-    if let Some(delta) = proxy_move {
-        tab.move_commit(delta);
-    }
 
     paint::scroll_fade(ui, &list, s.pane);
 
@@ -1400,6 +1429,20 @@ mod tests {
         );
         let proxy_id = egui::Id::new(("history-focus", &tab.path)).with("offscreen");
         let popup_id = proxy_id.with("popup");
+        // A refresh can prepend while the commit with logical focus is still offscreen.
+        let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+        let mut arrived = snap.commits[0].clone();
+        arrived.oid = Oid::from_bytes(&[0xff; 20]).expect("new fixture oid");
+        arrived.summary = "Recently arrived".into();
+        snap.commits.insert(0, arrived);
+        tab.generation += 1;
+        let _ = frame(&mut tab, vec![]);
+        let (_, name) = frame(&mut tab, vec![]);
+        assert!(
+            name.is_some_and(|name| name.contains("Commit subject 2")),
+            "a prepended row must not orphan the offscreen commit or retarget it"
+        );
+        assert_eq!(tab.selected_commit, Some(selected));
         let _ = frame(
             &mut tab,
             vec![egui::Event::Key {
@@ -1511,6 +1554,36 @@ mod tests {
         let _ = frame(&mut tab, press(egui::Key::ArrowDown));
         let (_, name) = frame(&mut tab, vec![]);
         assert!(name.is_some_and(|n| n.contains(", Commit subject 4, by ")));
+
+        // Arrowing at the selection boundary is still an explicit request to return to the
+        // selection, even though it cannot change. A passive return above was different.
+        let first = tab.snap.as_ref().expect("snapshot").commits[0].oid;
+        tab.selected_commit = Some(first);
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        return_to.store(&ctx, id);
+        let _ = frame(&mut tab, vec![]);
+        let _ = frame(&mut tab, press(egui::Key::Tab));
+        let _ = frame(&mut tab, press(egui::Key::Tab));
+        let (_, name) = frame(&mut tab, vec![]);
+        assert!(
+            name.is_some_and(|n| n.starts_with("Commit ") && !n.contains("Recently arrived")),
+            "a different row has focus while the first commit is selected"
+        );
+        farther.store(&ctx, id);
+        let _ = frame(&mut tab, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(proxy_id)));
+        let _ = frame(&mut tab, press(egui::Key::ArrowUp));
+        let _ = frame(&mut tab, vec![]);
+        let (_, name) = frame(&mut tab, vec![]);
+        assert_eq!(tab.selected_commit, Some(first));
+        assert!(
+            name.is_some_and(|n| n.starts_with("Commit ") && n.contains("Recently arrived")),
+            "a clamped Arrow must return keyboard focus to the selected row"
+        );
     }
 
     /// The id of the history filter's text field, once it has been shown.
