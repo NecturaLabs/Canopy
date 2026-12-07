@@ -1355,9 +1355,9 @@ pub fn show(
                 .unwrap_or_default();
             let problem = remote_name_problem(name.trim(), &remotes);
             let needs_commit = *publish
-                && !tab
+                && tab
                     .and_then(|t| t.snap.as_ref())
-                    .is_some_and(|s| s.head.oid.is_some());
+                    .is_none_or(|s| s.head.oid.is_none());
             let first_commit = "Create the first commit before publishing.";
             let ok = !needs_commit && problem.is_none() && builder.resolve().is_some();
             let reason = if needs_commit {
@@ -3222,10 +3222,12 @@ mod tests {
     fn publish_needs_a_first_commit_but_adding_a_remote_does_not() {
         use crate::ui::kit::testkit::{ctx, spoken};
 
-        for (publish, has_commit, disabled) in [
-            (true, false, true),
-            (true, true, false),
-            (false, false, false),
+        for (publish, snapshot_has_commit, disabled) in [
+            (true, Some(false), true),
+            (true, Some(true), false),
+            (true, None, true),
+            (false, Some(false), false),
+            (false, None, false),
         ] {
             let ctx = ctx();
             let (worker, _, _) = crate::worker::Worker::detached();
@@ -3235,10 +3237,12 @@ mod tests {
                 crate::settings::DiffPrefs::default(),
                 worker,
             );
-            let mut snap = canopy_core::RepoSnapshot::default();
-            snap.head.branch = Some("main".into());
-            snap.head.oid = has_commit.then_some(Oid::ZERO_SHA1);
-            tab.snap = Some(std::sync::Arc::new(snap));
+            tab.snap = snapshot_has_commit.map(|has_commit| {
+                let mut snap = canopy_core::RepoSnapshot::default();
+                snap.head.branch = Some("main".into());
+                snap.head.oid = has_commit.then_some(Oid::ZERO_SHA1);
+                std::sync::Arc::new(snap)
+            });
             let mut dialog = Dialog::add_remote(&crate::settings::Settings::default());
             if publish {
                 dialog = dialog.publishing();
@@ -3277,7 +3281,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{label}: {nodes:?}"));
             assert_eq!(
                 confirm.disabled, disabled,
-                "publish={publish}, commit={has_commit}"
+                "publish={publish}, snapshot_has_commit={snapshot_has_commit:?}"
             );
             let hint = "Create the first commit before publishing.";
             assert_eq!(
