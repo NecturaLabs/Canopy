@@ -97,7 +97,9 @@ Screenshots are rendered by Canopy itself from the deterministic fixture reposit
 
 ## Install
 
-These commands install the latest [stable build](https://github.com/NecturaLabs/app-updates/releases/latest).
+By default, these commands select the latest stable build listed in
+[Canopy’s stable manifest](https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy/latest.json).
+They do not replace a newer installed build unless you request a specific build number.
 
 One command installs Canopy for the current user, with no `sudo` or administrator rights, and
 running it again upgrades in place.
