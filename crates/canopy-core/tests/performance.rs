@@ -6,6 +6,9 @@ use std::time::{Duration, Instant};
 
 use canopy_core::{DiffSource, MissingObjects, Repo, Whitespace, graph};
 
+mod support;
+use support::isolate_git;
+
 const PAGE: usize = 2_000;
 const DIFF_CONTEXT: u32 = 3;
 const MERGE_PATH: &str = "src/merge.rs";
@@ -19,8 +22,8 @@ fn sample<T>(run: &mut impl FnMut() -> T, check: &mut impl FnMut(&T)) -> Duratio
 }
 
 #[expect(
-    clippy::print_stdout,
-    reason = "the benchmark driver reads these measurement rows"
+    clippy::print_stderr,
+    reason = "the isolation wrapper forwards stderr to the benchmark driver"
 )]
 fn measure<T>(name: &str, samples: usize, mut run: impl FnMut() -> T, mut check: impl FnMut(&T)) {
     let first = sample(&mut run, &mut check);
@@ -28,7 +31,7 @@ fn measure<T>(name: &str, samples: usize, mut run: impl FnMut() -> T, mut check:
     warm.sort_unstable();
     let median = warm[samples / 2];
     let p95 = warm[(samples * 95).div_ceil(100) - 1];
-    println!(
+    eprintln!(
         "CANOPY_PERF {name} {} {} {}",
         first.as_nanos(),
         median.as_nanos(),
@@ -47,6 +50,7 @@ fn open(path: &Path) -> Repo {
 #[test]
 #[ignore = "runs only through tools/benchmark-core.py against generated fixtures"]
 fn core_performance() {
+    isolate_git!(core_performance);
     let path = PathBuf::from(std::env::var_os("CANOPY_PERF_REPO").expect("fixture from driver"));
     let total: usize = std::env::var("CANOPY_PERF_COMMITS")
         .expect("total commits from driver")

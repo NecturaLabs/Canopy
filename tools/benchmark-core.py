@@ -90,7 +90,7 @@ def results_for(size: int, samples: int, scratch: Path, env: dict[str, str]) -> 
         [*CARGO_TEST, "--", "--ignored", "--exact", "core_performance", "--nocapture"],
         cwd=ROOT, env=dict(env, CANOPY_PERF_REPO=str(path), CANOPY_PERF_COMMITS=str(total),
                            CANOPY_PERF_SAMPLES=str(samples)),
-        stdout=subprocess.PIPE, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     if run.returncode:
         print(run.stdout, file=sys.stderr)
