@@ -27,7 +27,7 @@ use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::{ListRow, Roving, RowKind, caps_galley};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{EmptyState, HeaderKind, PaneHeader};
-use crate::ui::kit::{Button, IconButton, paint};
+use crate::ui::kit::{Button, IconButton, Tone, paint};
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets::forge_icon;
 use crate::ui::{art, widgets};
@@ -651,13 +651,25 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                     .map(egui::TextureHandle::id)
             });
 
-            // Ref pills, then the summary after them.
+            // Bisect mark, ref pills, then the summary.
             let desc_right = author_x - CELL_PAD;
+            let desc_left = desc_x + CELL_PAD;
+            let bisect_mark = snap.bisect_marks.get(&c.oid).copied();
+            let bisect_badge = bisect_mark.and_then(|mark| {
+                let (label, tone) = bisect_mark_style(mark);
+                let badge = Badge::new(label).tone(tone);
+                let size = badge.measure(ui);
+                (desc_left + size.x + PILL_GAP + SUMMARY_MIN <= desc_right).then_some((badge, size))
+            });
+            let refs_left = desc_left
+                + bisect_badge
+                    .as_ref()
+                    .map_or(0.0, |(_, size)| size.x + PILL_GAP);
             let pills = place_pills(
                 ui,
                 snap.refs.get(&c.oid).map_or(&[], Vec::as_slice),
                 lane,
-                desc_x + CELL_PAD,
+                refs_left,
                 desc_right,
             );
             let summary_x = pills.summary_x;
@@ -737,6 +749,13 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                             );
                         }
                     });
+                if let Some((badge, size)) = &bisect_badge {
+                    let rect = Rect::from_min_size(
+                        pos2(desc_left, response.rect.center().y - size.y / 2.0),
+                        *size,
+                    );
+                    badge.paint(ui, rect);
+                }
                 // Over a cut pill or the "+N" badge, the tooltip names what they hide.
                 let mut pill_tip = None;
                 if !pills.shown.is_empty() || pills.overflow.is_some() {
@@ -768,6 +787,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                 let info = commit_name(
                     c,
                     snap.refs.get(&c.oid).map_or(&[], Vec::as_slice),
+                    bisect_mark,
                     &widgets::relative_time_format(c.author.time, now, settings.iso_dates),
                 );
                 ui.ctx()
@@ -867,17 +887,30 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     false
 }
 
+fn bisect_mark_style(mark: canopy_core::BisectMark) -> (&'static str, Tone) {
+    match mark {
+        canopy_core::BisectMark::Good => ("Good", Tone::Success),
+        canopy_core::BisectMark::Bad => ("Bad", Tone::Danger),
+        canopy_core::BisectMark::Skip => ("Skipped", Tone::Neutral),
+    }
+}
+
 /// What screen readers call a commit's row: its short id, summary, the branches and tags at it,
 /// author and `when`, in one sentence.
 fn commit_name(
     c: &canopy_core::CommitSummary,
     refs: &[canopy_core::RefLabel],
+    bisect_mark: Option<canopy_core::BisectMark>,
     when: &str,
 ) -> String {
     let mut name = format!("Commit {}, {}", short_id(c.oid), c.summary);
     for r in refs {
         name.push_str(", ");
         name.push_str(&r.name);
+    }
+    if let Some(mark) = bisect_mark {
+        name.push_str(", bisect: ");
+        name.push_str(bisect_mark_style(mark).0);
     }
     name.push_str(", by ");
     name.push_str(&c.author.name);

@@ -294,6 +294,33 @@ fn bisect_start_is_bound_to_the_current_worktree() {
 }
 
 #[test]
+fn bisect_history_marks_are_read_from_git_after_reopening_and_clear_on_reset() {
+    use canopy_core::BisectMark;
+    isolate_git!(bisect_history_marks_are_read_from_git_after_reopening_and_clear_on_reset);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let bad = repo.head().expect("HEAD").oid.expect("bad");
+    let good: canopy_core::Oid = git(path, &["rev-parse", "HEAD~8"])
+        .trim()
+        .parse()
+        .expect("good");
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    let skipped = repo.head().expect("candidate").oid.expect("checked out");
+    git(path, &["bisect", "skip"]);
+    let reopened = Repo::open(path).expect("reopen");
+    let seen = reopened
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("bisect");
+    assert_eq!(seen.marks.len(), 3);
+    assert_eq!(seen.marks.get(&bad), Some(&BisectMark::Bad));
+    assert_eq!(seen.marks.get(&good), Some(&BisectMark::Good));
+    assert_eq!(seen.marks.get(&skipped), Some(&BisectMark::Skip));
+    reopened.reset_bisect(&seen.reset, &|| true).expect("reset");
+    assert!(reopened.bisect_snapshot(&|| true).expect("read").is_none());
+}
+
+#[test]
 fn bisect_mark_advances_gits_candidate_then_refuses_stale_confirmation() {
     use canopy_core::BisectMark;
     isolate_git!(bisect_mark_advances_gits_candidate_then_refuses_stale_confirmation);

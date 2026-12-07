@@ -1,5 +1,6 @@
 //! Observes and advances Git's ordinary checkout bisect, with a stale-candidate check.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -46,6 +47,8 @@ pub struct BisectSnapshot {
     pub view: Option<BisectView>,
     /// Known bad commit, if Git is waiting for the first good commit.
     pub waiting_for_good: Option<Oid>,
+    /// The last logged mark per commit, including the start bounds.
+    pub marks: HashMap<Oid, BisectMark>,
 }
 
 /// What Git reported for a supported checkout bisect.
@@ -155,6 +158,7 @@ impl Repo {
             },
             view,
             waiting_for_good,
+            marks: logged_marks(&text),
         }))
     }
 
@@ -401,6 +405,28 @@ fn full_oid(text: &str) -> Option<Oid> {
     (text.len() == SHA1_HEX_LEN && text.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| text.parse().ok())
         .flatten()
+}
+
+fn logged_marks(text: &str) -> HashMap<Oid, BisectMark> {
+    let mut marks = HashMap::new();
+    for line in text.lines() {
+        let Some((mark, rest)) = line
+            .strip_prefix("# ")
+            .and_then(|line| line.split_once(": ["))
+        else {
+            continue;
+        };
+        let mark = match mark {
+            "good" => BisectMark::Good,
+            "bad" => BisectMark::Bad,
+            "skip" => BisectMark::Skip,
+            _ => continue,
+        };
+        if let Some(oid) = rest.split_once(']').and_then(|(id, _)| full_oid(id)) {
+            marks.insert(oid, mark);
+        }
+    }
+    marks
 }
 
 fn stale_good() -> Error {

@@ -572,6 +572,8 @@ pub struct RepoSnapshot {
     pub bisect_reset: Option<crate::BisectReset>,
     /// The bad commit, when Git is waiting for the first good one.
     pub bisect_waiting_for_good: Option<Oid>,
+    /// Last logged good, bad or skip mark on each commit.
+    pub bisect_marks: HashMap<Oid, crate::BisectMark>,
     /// Local branches, current first, then by name.
     pub branches: Vec<BranchInfo>,
     /// Remote-tracking branches by remote then name.

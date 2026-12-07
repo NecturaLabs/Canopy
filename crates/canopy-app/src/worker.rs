@@ -2290,6 +2290,7 @@ fn snapshot_completing(
                 snap.bisect = bisect.view;
                 snap.bisect_reset = Some(bisect.reset);
                 snap.bisect_waiting_for_good = bisect.waiting_for_good;
+                snap.bisect_marks = bisect.marks;
             }
             Ok(_) => {}
             Err(error) => tracing::debug!(error = %redacted(&error), "bisect state not read"),
