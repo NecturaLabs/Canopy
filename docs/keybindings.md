@@ -62,7 +62,7 @@ Chords marked "also" are alternatives for the same command.
 
 ## Changing a key
 
-Settings → Keyboard lists every row of the table with its keys. **Change** listens for the next key
+Settings → Keyboard lists every row of the table with its keys. The bisect commands start unbound. Use **Set** to assign a key, without changing any default shortcuts. **Change** listens for the next key
 press and gives the row that one key, replacing the row's others (Esc cancels). Hold the modifiers
 and press the key, as in use (Ctrl+Shift+G); a modifier alone is never taken. **Reset** returns
 the row to the table, and **Reset all** every row. The tab jumps (Ctrl+1…9) are positions and stay.

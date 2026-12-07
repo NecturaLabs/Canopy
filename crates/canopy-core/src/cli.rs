@@ -385,6 +385,25 @@ pub(crate) fn output_within(cmd: Command, args: &[&str], limit: Duration) -> Res
     output_within_input(cmd, args, limit, None)
 }
 
+/// An English Git read that refuses output larger than `bytes` on either stream.
+pub(crate) fn output_bounded(
+    workdir: &Path,
+    args: &[&str],
+    limit: Duration,
+    bytes: usize,
+) -> Result<Output> {
+    let mut cmd = command(Some(workdir));
+    english(&mut cmd);
+    let out = output_within_inner(cmd, args, limit, None, Some(bytes))?;
+    if out.stdout.len() > bytes || out.stderr.len() > bytes {
+        return Err(Error::invalid(format!(
+            "git {} returned too much data.",
+            subcommand(args)
+        )));
+    }
+    Ok(out)
+}
+
 /// A git child whose standard output and error are each drained by a thread of its own, so that
 /// no pipe waits on another: git may answer while it still reads (`check-ignore --stdin`), and a
 /// caller writing everything before reading anything would block once the answer fills the pipe.
@@ -398,12 +417,27 @@ struct Piped {
 
 /// Starts `cmd` (a git command built with [`command`]) with `args`, giving it a pipe for standard
 /// input when `feed` is set and the null device otherwise.
-fn spawn_piped(mut cmd: Command, args: &[&str], feed: bool) -> Result<Piped> {
-    fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+fn spawn_piped(
+    mut cmd: Command,
+    args: &[&str],
+    feed: bool,
+    max_output: Option<usize>,
+) -> Result<Piped> {
+    fn drain<R: Read + Send + 'static>(
+        pipe: Option<R>,
+        max_output: Option<usize>,
+    ) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut buf);
+                if let Some(max) = max_output {
+                    // Keep one extra byte to distinguish an exact fit from a truncated answer.
+                    let max = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+                    let _ = (&mut pipe).take(max).read_to_end(&mut buf);
+                    let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+                } else {
+                    let _ = pipe.read_to_end(&mut buf);
+                }
             }
             buf
         })
@@ -416,8 +450,8 @@ fn spawn_piped(mut cmd: Command, args: &[&str], feed: bool) -> Result<Piped> {
         .map_err(Error::GitMissing)?;
     Ok(Piped {
         stdin: child.stdin.take(),
-        stdout: drain(child.stdout.take()),
-        stderr: drain(child.stderr.take()),
+        stdout: drain(child.stdout.take(), max_output),
+        stderr: drain(child.stderr.take(), max_output),
         child,
     })
 }
@@ -432,13 +466,23 @@ pub(crate) fn output_within_input(
     limit: Duration,
     input: Option<Vec<u8>>,
 ) -> Result<Output> {
+    output_within_inner(cmd, args, limit, input, None)
+}
+
+fn output_within_inner(
+    cmd: Command,
+    args: &[&str],
+    limit: Duration,
+    input: Option<Vec<u8>>,
+    max_output: Option<usize>,
+) -> Result<Output> {
     let started = Instant::now();
     let Piped {
         mut child,
         stdin,
         stdout,
         stderr,
-    } = spawn_piped(cmd, args, input.is_some())?;
+    } = spawn_piped(cmd, args, input.is_some(), max_output)?;
     if let (Some(input), Some(mut stdin)) = (input, stdin) {
         // A git that exits early closes its end; its exit status and stderr say why. A writer
         // still blocked on a git that timed out is left to end when the pipe closes.
@@ -570,7 +614,7 @@ fn output_with_input(cmd: Command, args: &[&str], input: &[u8]) -> Result<Output
         stdin,
         stdout,
         stderr,
-    } = spawn_piped(cmd, args, !input.is_empty())?;
+    } = spawn_piped(cmd, args, !input.is_empty(), None)?;
     // No input: the null device gives git its end at once, as a pipe closed at once would.
     if let Some(mut stdin) = stdin {
         // Dropping `stdin` afterwards closes the pipe, which is git's end of the input.
@@ -793,6 +837,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn bounded_output_refuses_truncation() {
+        isolate_git!(bounded_output_refuses_truncation);
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let args = ["--version"];
+        let limit = Duration::from_secs(3);
+        let whole = output_bounded(dir.path(), &args, limit, 1024).expect("version");
+        assert_eq!(whole.code, Some(0));
+        assert!(whole.stdout.starts_with(b"git version "));
+        let error = output_bounded(dir.path(), &args, limit, 4).expect_err("oversized output");
+        assert!(error.to_string().contains("too much data"), "{error}");
+    }
 
     /// Output that is parsed is asked for in the C locale, whatever the user's language is.
     #[test]

@@ -862,6 +862,62 @@ impl Repo {
             .map(drop)
     }
 
+    /// Starts an ordinary checkout bisect with the current commit as known bad.
+    /// Refuses when another operation started or the checkout changed after confirmation.
+    pub fn start_bisect(
+        &self,
+        expected: &crate::HeadInfo,
+        good: Option<Oid>,
+        allowed: &impl Fn() -> bool,
+    ) -> Result<()> {
+        let bad = expected
+            .oid
+            .ok_or_else(|| Error::Invalid("There is no commit to bisect.".into()))?;
+        // The display model replaces invalid UTF-8. Do not bind a mutation to that spelling.
+        if expected
+            .branch
+            .as_deref()
+            .is_some_and(|branch| branch.contains(char::REPLACEMENT_CHARACTER))
+        {
+            return Err(Error::Invalid(
+                "Canopy cannot identify the checked-out branch.".into(),
+            ));
+        }
+        let bad = bad.to_string();
+        let mut args = vec!["bisect", "start", bad.as_str()];
+        let good = if let Some(good) = good {
+            self.git().find_commit(good)?;
+            Some(good.to_string())
+        } else {
+            None
+        };
+        if let Some(good) = &good {
+            if good == &bad {
+                return Err(Error::Invalid(
+                    "The good and bad commits must be different.".into(),
+                ));
+            }
+            args.push(good);
+        }
+        args.push("--");
+        let options = Self::submodule_override();
+        let mut command: Vec<&str> = options.iter().map(String::as_str).collect();
+        command.extend(args);
+        if self.git().state() != git2::RepositoryState::Clean {
+            return Err(Error::Invalid(
+                "A Git operation is already in progress. Finish it before starting a bisect."
+                    .into(),
+            ));
+        }
+        if self.head()? != *expected {
+            return Err(Error::Invalid(
+                "The checkout changed. Open Start bisect again.".into(),
+            ));
+        }
+        crate::bisect::ensure_trusted(allowed)?;
+        self.git_cmd(&command).map(drop)
+    }
+
     /// Renames a local branch.
     pub fn rename_branch(&self, old: &str, new: &str) -> Result<()> {
         self.git_cmd(&["branch", "-m", "--", old, new]).map(drop)
