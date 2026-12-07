@@ -440,6 +440,7 @@ impl Http {
         let mut aggregate = DetailPages::default();
         let mut page: u32 = 1;
         let mut final_review_page = None;
+        let mut advertised_last = None;
         for request in 1..=DETAIL_PAGE_LIMIT {
             let target = if page == 1 {
                 initial.to_owned()
@@ -460,23 +461,24 @@ impl Http {
             };
 
             let next = self.detail_next(&headers, path);
-            if request == 1 && order == DetailPageOrder::LatestReviews {
-                let last = link_for(&headers, "last")
-                    .and_then(|target| link_page(self.kind, &self.base, path, target));
-                if matches!(next, NextPage::Number(next) if page.checked_add(1) == Some(next))
-                    && let Some(last) = last.filter(|last| *last > DETAIL_PAGE_LIMIT)
-                {
-                    final_review_page = Some(last);
-                    // Count the initial probe against the same budget. Do not mix the very first
-                    // page into the newest suffix: a missing middle page can overturn its verdicts.
-                    page = last - (DETAIL_PAGE_LIMIT - REVIEW_WINDOW_OVERHEAD);
-                    aggregate.incomplete = true;
-                    continue;
-                }
+            let last = link_for(&headers, "last")
+                .and_then(|target| link_page(self.kind, &self.base, path, target));
+            advertised_last = advertised_last.max(last);
+            if request == 1
+                && order == DetailPageOrder::LatestReviews
+                && matches!(next, NextPage::Number(next) if page.checked_add(1) == Some(next))
+                && let Some(last) = last.filter(|last| *last > DETAIL_PAGE_LIMIT)
+            {
+                final_review_page = Some(last);
+                // Count the initial probe against the same budget. Do not mix the very first
+                // page into the newest suffix: a missing middle page can overturn its verdicts.
+                page = last - (DETAIL_PAGE_LIMIT - REVIEW_WINDOW_OVERHEAD);
+                aggregate.incomplete = true;
+                continue;
             }
             aggregate.items.extend(items(data));
             match next {
-                NextPage::End if final_review_page.is_none_or(|last| page >= last) => {
+                NextPage::End if advertised_last.is_none_or(|last| page >= last) => {
                     return Ok(aggregate);
                 }
                 NextPage::Number(next)

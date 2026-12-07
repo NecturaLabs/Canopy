@@ -80,7 +80,12 @@ pub(crate) fn optional_pages<T>(
 ) -> Result<crate::http::DetailPages<T>> {
     match result {
         Err(e @ (Error::RateLimited { .. } | Error::Stopped)) => Err(e),
-        other => Ok(optional(what, other).unwrap_or_default()),
+        other => Ok(
+            optional(what, other).unwrap_or_else(|| crate::http::DetailPages {
+                items: Vec::new(),
+                incomplete: true,
+            }),
+        ),
     }
 }
 

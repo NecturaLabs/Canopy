@@ -491,6 +491,9 @@ fn github_details_collects_parts_and_tolerates_failures() {
     );
 
     let d = github(&server, Some(TOKEN)).details(5).expect("details");
+    assert!(d.incomplete.checks, "the first check-runs request failed");
+    assert!(!d.incomplete.reviews);
+    assert!(!d.incomplete.comments);
     assert_eq!(d.summary.number, 5);
     assert_eq!(d.body, "Fixes the thing.");
     assert_eq!(d.head_sha.as_deref(), Some("abc123"));
@@ -537,10 +540,55 @@ fn github_details_collects_parts_and_tolerates_failures() {
     );
     let d = github(&server, Some(TOKEN)).details(5).expect("details");
     assert_eq!(d.checks.len(), 5);
+    assert!(!d.incomplete.checks);
     assert_eq!(d.checks[0].name, "build");
     assert_eq!(d.checks[0].state, CheckState::Success);
     assert_eq!(d.checks[1].state, CheckState::Pending);
     assert_eq!(d.checks[1].url.as_deref(), Some("https://ci.example/t"));
+}
+
+#[test]
+fn github_details_warns_if_an_advertised_comments_page_was_not_reached() {
+    for second in [false, true] {
+        let server = Server::start();
+        let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+        server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+        let route = "/repos/octo/hello/issues/5/comments";
+        let later = format!("{route}?per_page=100&page=2");
+        let last = format!("<{}{route}?per_page=100&page=3>; rel=\"last\"", server.base);
+        let links = if second {
+            server.route(
+                "GET",
+                &later,
+                200,
+                &json!([{ "user": { "login": "lee" }, "body": "Next comment" }]).to_string(),
+            );
+            format!("{last}, <{}{later}>; rel=\"next\"", server.base)
+        } else {
+            last
+        };
+        server.route_with_headers(
+            "GET",
+            route,
+            200,
+            &[("link", &links)],
+            &json!([{ "user": { "login": "sam" }, "body": "First comment" }]).to_string(),
+        );
+
+        let d = github(&server, Some(TOKEN)).details(5).expect("details");
+        assert_eq!(d.comments.len(), if second { 2 } else { 1 });
+        assert!(d.incomplete.comments);
+        assert!(
+            d.incomplete.reviews,
+            "the first reviews request was unavailable"
+        );
+        assert!(
+            !server
+                .requests()
+                .iter()
+                .any(|r| r.target.contains("&page=3"))
+        );
+    }
 }
 
 #[test]

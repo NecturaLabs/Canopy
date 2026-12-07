@@ -298,9 +298,10 @@ across restarts, and stay out of settings export and import. Up and Down, j and 
 the list in the order shown.
 
 Request details load up to five pages of 100 entries per list: reviews, comments, check runs
-and commit statuses on GitHub, and notes and pipeline jobs on GitLab. If a list is incomplete,
-the details name it. For a longer GitHub review history, Canopy uses the newest pages when
-GitHub supplies the last page; it does not use an incomplete list to report an overall verdict.
+and commit statuses on GitHub, and notes and pipeline jobs on GitLab. The details name
+incomplete lists, including when the first page cannot load. For a longer GitHub review
+history, Canopy uses the newest pages when GitHub supplies the last page. Reviews from an
+incomplete list do not count as a current verdict.
 
 The list loads 100 requests at a time. When the host holds more, the next page loads by itself
 once the end of the list is half a view away, with a spinner at the end; pages keep loading while
