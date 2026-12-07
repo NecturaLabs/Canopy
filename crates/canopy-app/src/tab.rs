@@ -2363,12 +2363,20 @@ impl RepoTab {
             self.line_sel = None;
             self.close_blame();
         }
-        if !self.file.as_ref().is_some_and(|f| {
+        let previous = self.file.as_ref().filter(|f| {
             f.source == sel.source
                 && f.entry.path == sel.entry.path
                 && f.conflicted == sel.conflicted
-        }) {
+        });
+        if previous.is_none() {
             self.marked.clear();
+        }
+        if previous.is_none_or(|f| f.entry.old_path != sel.entry.old_path) {
+            // The header already describes the new selection. A diff from another file or
+            // source cannot be shown or acted on under that header while the read is pending.
+            self.diff = None;
+            self.diff_layout = None;
+            self.highlights = None;
         }
         if sel.conflicted {
             if self
@@ -4587,6 +4595,70 @@ mod tests {
         assert_eq!(i.remote_branches, vec![vec![1, 3], vec![0], vec![]]);
         assert_eq!(i.graph_lanes, 5);
         assert_eq!(SnapIndex::new(&RepoSnapshot::default()).graph_lanes, 1);
+    }
+
+    #[test]
+    fn a_different_file_or_source_hides_the_old_diff_until_its_own_reply()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let first = open_unstaged_file();
+        let mut different_path = first.clone();
+        different_path.entry.path = "b.rs".into();
+        let mut different_source = first.clone();
+        different_source.source = DiffSource::Staged;
+        let mut different_old_path = first.clone();
+        different_old_path.entry.old_path = Some("before-rename.rs".into());
+
+        for next in [different_path, different_source, different_old_path] {
+            let (mut tab, events) = tab_with_detached_worker();
+            tab.select_file(first.clone());
+            let old_key = tab.diff_key(&first);
+            let old = Arc::new(FileDiff {
+                path: first.entry.path.clone(),
+                additions: 9,
+                ..Default::default()
+            });
+            events.send(Event::Diff(old_key.clone(), Ok(Arc::clone(&old))))?;
+            events.send(Event::Highlight(
+                old_key.clone(),
+                Arc::clone(&old),
+                Arc::new(Highlights {
+                    lines: Vec::new(),
+                    language: "Rust".into(),
+                }),
+            ))?;
+            tab.poll(&[]);
+            assert!(tab.highlights.is_some());
+
+            tab.reload_diff();
+            assert!(tab.diff.as_ref().is_some_and(|d| Arc::ptr_eq(d, &old)));
+
+            tab.select_file(next.clone());
+            assert!(tab.awaiting_diff);
+            assert!(
+                tab.diff.is_none(),
+                "the old file and counts must not be shown"
+            );
+            assert!(tab.highlights.is_none());
+
+            events.send(Event::Diff(old_key, Ok(old)))?;
+            tab.poll(&[]);
+            assert!(
+                tab.diff.is_none(),
+                "a late reply cannot bring back the old diff"
+            );
+
+            let new = Arc::new(FileDiff {
+                path: next.entry.path.clone(),
+                old_path: next.entry.old_path.clone(),
+                additions: 2,
+                ..Default::default()
+            });
+            events.send(Event::Diff(tab.diff_key(&next), Ok(Arc::clone(&new))))?;
+            tab.poll(&[]);
+            assert!(tab.diff.as_ref().is_some_and(|d| Arc::ptr_eq(d, &new)));
+            assert!(!tab.awaiting_diff);
+        }
+        Ok(())
     }
 
     #[test]
