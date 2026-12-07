@@ -122,13 +122,16 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_prune_fails_before_using_an_empty_feed_token(self):
         script = step_script(job("release.yml", "prune"), "Keep the notes and remove the previous releases")
-        # With RUNNER_TEMP unset and nounset on, the rest of the step cannot run.
-        env = {k: v for k, v in os.environ.items() if k != "RUNNER_TEMP"}
-        result = subprocess.run(
-            ["bash", "-eu", "-c", script],
-            env={**env, "APP_UPDATES_TOKEN": ""},
-            text=True, capture_output=True, check=False,
-        )
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash)
+        with tempfile.TemporaryDirectory() as temp:
+            # Keep credentials out of the subprocess and make external commands unavailable.
+            result = subprocess.run(
+                [bash, "-eu", "-c", script],
+                cwd=temp,
+                env={"PATH": temp, "APP_UPDATES_TOKEN": ""},
+                text=True, capture_output=True, check=False, timeout=10,
+            )
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("::error::APP_UPDATES_TOKEN is not set", result.stdout)
         self.assertEqual(result.stderr, "")
