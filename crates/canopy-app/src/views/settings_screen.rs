@@ -25,8 +25,8 @@ use crate::hosting;
 use crate::keymap::{Command, Section as KeySection};
 use crate::repo_config::{ConfigValue, GitFacts, SigningProblem};
 use crate::settings::{
-    CleanupMode, CloneProtocol, ConflictMode, PullChoice, PullMode, PushMode, Settings,
-    WhitespaceMode,
+    CleanupMode, CloneProtocol, ConflictMode, HostingRemote, PullChoice, PullMode, PushMode,
+    Settings, WhitespaceMode,
 };
 use crate::system_apps::Kind;
 use crate::ui::custom_theme::{self, CustomTheme};
@@ -598,10 +598,23 @@ pub fn show(
                             };
                             page.trust_notice(ui);
                             if words.is_empty() {
+                                // Hosting is at the end of the repository page. Both the snapshot and
+                                // asynchronously loaded Git settings above it affect the scroll range.
+                                let wait_for_hosting = page.screen.reveal == Some("Hosting")
+                                    && !page.data.identity.repo.is_some_and(|path| {
+                                        page.data
+                                            .tabs
+                                            .iter()
+                                            .any(|tab| tab.path == path && tab.snap.is_some())
+                                            && page.screen.facts.repo.path.as_deref() == Some(path)
+                                            && page.screen.facts.repo.facts.is_some()
+                                    });
                                 Filter::set(
                                     ui.ctx(),
                                     Filter {
-                                        reveal: if page.screen.awaiting_repository {
+                                        reveal: if page.screen.awaiting_repository
+                                            || wait_for_hosting
+                                        {
                                             None
                                         } else {
                                             page.screen.reveal.take()
@@ -610,6 +623,9 @@ pub fn show(
                                     },
                                 );
                                 page.section(ui, page.screen.section);
+                                if wait_for_hosting && page.screen.facts.repo.facts.is_some() {
+                                    ui.ctx().request_repaint();
+                                }
                             } else {
                                 page.results(ui, &words, body.height());
                             }
@@ -4037,13 +4053,19 @@ fn repository(
     repo_diff_rows(ui, s, path, actions);
 
     heading(ui, "Hosting");
-    if block(
-        ui,
-        "Pull and merge requests",
-        "hosting account sign in github gitlab",
-    ) && let Some(tab) = data.tabs.iter().find(|t| t.path == path)
-    {
-        hosting_account(ui, screen, s, tab);
+    if let Some(tab) = data.tabs.iter().find(|t| t.path == path) {
+        if block(
+            ui,
+            "Pull and merge requests",
+            "hosting account sign in github gitlab remote",
+        ) {
+            hosting_account(ui, screen, s, tab);
+        }
+        hosting_remote_row(ui, s, tab);
+    }
+    if Filter::get(ui.ctx()).reveal == Some("Hosting") {
+        // Show the controls, not only their heading, at the bottom of a short window.
+        ui.scroll_to_cursor_animation(Some(Align::BOTTOM), egui::style::ScrollAnimation::none());
     }
 }
 
@@ -4570,6 +4592,56 @@ fn hosting_status(
     }
 }
 
+fn hosting_remote_row(ui: &mut Ui, s: &mut Settings, tab: &crate::tab::RepoTab) {
+    let pin = s
+        .repos
+        .get(&tab.path)
+        .and_then(|prefs| prefs.hosting_remote.as_ref());
+    if tab.snap.is_none() || (tab.forges.is_empty() && pin.is_none()) {
+        return;
+    }
+
+    // The control selects an index into parsed eligible remotes, never a user-supplied address.
+    let mut captions = vec!["Automatic".to_owned()];
+    captions.extend(tab.forges.iter().map(|(name, forge)| {
+        format!(
+            "{} ({}/{})",
+            canopy_hosting::visible_name(name),
+            forge.authority(),
+            forge.path
+        )
+    }));
+    let options: Vec<_> = captions.iter().map(String::as_str).enumerate().collect();
+    let mut selected = pin.map_or(0, |pin| {
+        tab.forges
+            .iter()
+            .position(|(name, forge)| pin.matches(name, forge))
+            .map_or(captions.len(), |index| index + 1)
+    });
+    repo_row(
+        ui,
+        "Hosting remote",
+        "Sets where requests, author pictures and links come from. Automatic follows the branch’s upstream, then origin, then the first eligible remote.",
+        None,
+        |ui| {
+            if Select::new(&mut selected, &options)
+                .name("Hosting remote")
+                .placeholder("Saved remote unavailable")
+                .width(FIELD_WIDTH)
+                .id_salt("hosting-remote")
+                .show(ui)
+                .changed()
+            {
+                if selected == 0 {
+                    s.repo_mut(&tab.path).hosting_remote = None;
+                } else if let Some((name, forge)) = tab.forges.get(selected - 1) {
+                    s.repo_mut(&tab.path).hosting_remote = Some(HostingRemote::new(name, forge));
+                }
+            }
+        },
+    );
+}
+
 /// One block for the repository's requests: which host and remote, whether the API is on, which
 /// credential serves it and whether reads work now, with the one action that fits the state.
 fn hosting_account(
@@ -4581,10 +4653,12 @@ fn hosting_account(
     let p = palette(ui.ctx());
     let m = theme::metrics();
     let Some((remote, forge)) = tab.forge() else {
-        let text = if tab.snap.is_some() {
-            "No remote of this repository is on GitHub or GitLab, so there are no pull or merge requests to load."
-        } else {
+        let text = if tab.snap.is_none() {
             "Reading the repository's remotes…"
+        } else if tab.hosting_remote_unavailable() {
+            "The saved remote no longer points to the same project. Requests and author pictures are paused. Choose a remote or Automatic."
+        } else {
+            "No remote of this repository is on GitHub or GitLab, so there are no pull or merge requests to load."
         };
         help_label(ui, text);
         row_end(ui);
@@ -10530,6 +10604,47 @@ mod tests {
             })
         );
         assert_eq!(status(true, None, false, false), HostingStatus::Unknown);
+    }
+
+    #[test]
+    fn the_hosting_remote_control_pins_the_parsed_choice_and_can_clear_it() {
+        use crate::ui::kit::testkit;
+        let ctx = testkit::ctx();
+        let (worker, _events, _jobs) = crate::worker::Worker::detached();
+        let mut tab = crate::tab::RepoTab::with_worker(
+            "fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        tab.snap = Some(Arc::new(canopy_core::RepoSnapshot::default()));
+        let github = Forge::parse("https://github.com/acme/demo.git", &[]).expect("eligible");
+        let gitlab = Forge::parse("https://gitlab.com/acme/demo.git", &[]).expect("eligible");
+        tab.forges = vec![("origin".into(), github), ("review".into(), gitlab.clone())];
+        let mut settings = Settings::default();
+        let bounds = |settings: &mut Settings, label| {
+            let words = testkit::spoken(&ctx, |ui| hosting_remote_row(ui, settings, &tab));
+            words
+                .iter()
+                .find(|word| word.label.as_deref() == Some(label) && word.bounds.is_some())
+                .unwrap_or_else(|| panic!("missing {label}: {words:?}"))
+                .bounds
+                .expect("visible option")
+                .center()
+        };
+        let click = |settings: &mut Settings, label| {
+            let at = bounds(settings, label);
+            testkit::click(&ctx, at, |ui| hosting_remote_row(ui, settings, &tab));
+        };
+        click(&mut settings, "Hosting remote");
+        click(&mut settings, "review (gitlab.com/acme/demo)");
+        assert_eq!(
+            settings.repo(&tab.path).hosting_remote,
+            Some(HostingRemote::new("review", &gitlab))
+        );
+        click(&mut settings, "Hosting remote");
+        click(&mut settings, "Automatic");
+        assert_eq!(settings.repo(&tab.path).hosting_remote, None);
     }
 
     /// The words the hosting block shows for a tab whose requests are in the given state.

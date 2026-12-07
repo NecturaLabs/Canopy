@@ -64,6 +64,23 @@ pub fn show(
 ) -> Option<(Rect, Id)> {
     state_banner::show(ui, tab, actions);
     let Some((_, forge)) = tab.forge().cloned() else {
+        if tab.hosting_remote_unavailable() {
+            empty(
+                ui,
+                art::local_only(),
+                "Saved hosting remote unavailable",
+                "The remote no longer points to the same project. Choose a remote or Automatic to resume.",
+                Some((
+                    "Open Hosting settings".into(),
+                    Action::SettingsGroup(
+                        crate::views::settings_screen::Section::Repository,
+                        "Hosting",
+                    ),
+                )),
+                actions,
+            );
+            return None;
+        }
         let local = tab.snap.as_ref().is_some_and(|s| s.remotes.is_empty());
         let (body, button) = no_forge(local);
         empty(
@@ -761,9 +778,11 @@ fn tab_noun(tab: &RepoTab) -> &'static str {
 
 /// Queues the request view for the repository's saved settings.
 fn remember_view(tab: &RepoTab, actions: &mut Vec<Action>) {
-    if let Some(repo) = tab.sidebar_key() {
+    if tab.sidebar_key().is_some() {
         actions.push(Action::RememberRequestView {
-            repo: repo.to_path_buf(),
+            path: tab.path.clone(),
+            forge: tab.forge().map(|(_, forge)| forge.clone()),
+            pinned: tab.hosting_remote_is_pinned(),
             view: tab.request_view.clone(),
         });
     }

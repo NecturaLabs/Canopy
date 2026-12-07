@@ -50,9 +50,11 @@ pub enum Action {
         repo: PathBuf,
         closed: std::collections::BTreeSet<String>,
     },
-    /// The request list's filters and sort for the repository identified like the sidebar's.
+    /// A request view drawn for this worktree and parsed hosting project.
     RememberRequestView {
-        repo: PathBuf,
+        path: PathBuf,
+        forge: Option<canopy_core::forge::Forge>,
+        pinned: bool,
         view: crate::request_view::RequestView,
     },
     RepositoryInsights(PathBuf),

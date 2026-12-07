@@ -476,19 +476,43 @@ impl CanopyApp {
                         }
                     }
                 }
-                Action::RememberRequestView { repo, view } => {
+                Action::RememberRequestView {
+                    path,
+                    forge,
+                    pinned,
+                    view,
+                } => {
+                    let Some(source) = self.tabs.iter_mut().find(|tab| tab.path == path) else {
+                        continue;
+                    };
+                    if source.hosting_remote_is_pinned() != pinned
+                        || source.forge().map(|(_, forge)| forge) != forge.as_ref()
+                    {
+                        continue; // This was drawn before a project or pin-mode change.
+                    }
+                    source.request_view = view.clone();
+                    source.request_view_changed();
+                    if pinned {
+                        continue; // Pinned worktrees keep their filters only in this tab.
+                    }
+                    let Some((remote, selected_forge)) = source.forge() else {
+                        continue;
+                    };
+                    let target = settings::HostingRemote::new(remote, selected_forge);
+                    let Some(repo) = source.sidebar_key().map(std::path::Path::to_path_buf) else {
+                        continue;
+                    };
                     for tab in &mut self.tabs {
-                        if tab.sidebar_key() == Some(repo.as_path()) {
+                        if tab.path != path
+                            && !tab.hosting_remote_is_pinned()
+                            && tab.sidebar_key() == Some(repo.as_path())
+                            && tab.forge().map(|(_, forge)| forge) == forge.as_ref()
+                        {
                             tab.request_view = view.clone();
                             tab.request_view_changed();
                         }
                     }
-                    // The default needs no entry, so repositories left alone do not pile up.
-                    if view.is_default() {
-                        self.settings.repo_requests.remove(&repo);
-                    } else {
-                        self.settings.repo_requests.insert(repo.clone(), view);
-                    }
+                    self.settings.remember_request_view(&repo, target, view);
                 }
                 Action::SetRepoDiff { path, prefs } => {
                     match prefs {
@@ -505,6 +529,7 @@ impl CanopyApp {
                 }
                 Action::ResetRepoSettings => {
                     self.settings.repos.clear();
+                    self.sync_hosting_remotes();
                     self.settings.repo_diff.clear();
                     let prefs = self.settings.diff;
                     for t in &mut self.tabs {
@@ -515,6 +540,7 @@ impl CanopyApp {
                     }
                 }
                 Action::SettingsReplaced => {
+                    self.sync_hosting_remotes();
                     crate::trust::publish(&self.settings);
                     crate::logging::set_level(self.settings.log_level);
                     for t in &mut self.tabs {

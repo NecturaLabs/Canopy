@@ -80,6 +80,7 @@ pub const OVERLAYS: &[&str] = &[
     "settings-repository",
     "settings-repository-pull",
     "settings-repository-diffs",
+    "settings-repository-hosting",
     "settings-search",
     "settings-search-none",
     "about",
@@ -728,11 +729,15 @@ impl CanopyApp {
             Some("settings-repository") => {
                 app.settings_screen = Some(SettingsScreen::awaiting_repository());
             }
-            Some("settings-repository-pull" | "settings-repository-diffs") => {
-                let group = if launch.overlay.as_deref() == Some("settings-repository-pull") {
-                    "Pull and fetch"
-                } else {
-                    "Diffs"
+            Some(
+                "settings-repository-pull"
+                | "settings-repository-diffs"
+                | "settings-repository-hosting",
+            ) => {
+                let group = match launch.overlay.as_deref() {
+                    Some("settings-repository-pull") => "Pull and fetch",
+                    Some("settings-repository-hosting") => "Hosting",
+                    _ => "Diffs",
                 };
                 app.settings_screen = Some(SettingsScreen::awaiting_repository_at(group));
             }
@@ -1024,6 +1029,18 @@ impl CanopyApp {
         self.offer_identity_step();
     }
 
+    /// Apply local remote pins before workers are started and before actions can be dispatched.
+    fn sync_hosting_remotes(&mut self) {
+        for tab in &mut self.tabs {
+            let pin = self
+                .settings
+                .repos
+                .get(&tab.path)
+                .and_then(|repo| repo.hosting_remote.as_ref());
+            tab.set_hosting_remote(pin);
+        }
+    }
+
     /// Applies settings that changed in the settings screen.
     fn settings_changed(&mut self, ctx: &egui::Context, before: Watched) {
         let s = &self.settings;
@@ -1062,8 +1079,10 @@ impl CanopyApp {
                 t.set_highlight(s.syntax_highlight);
             }
         }
-        if s.hosting_api != before.hosting_api {
-            let enabled = s.hosting_api;
+        let hosting_toggled = s.hosting_api != before.hosting_api;
+        let enabled = s.hosting_api && crate::ui::legal::pending(s).is_none();
+        self.sync_hosting_remotes();
+        if hosting_toggled {
             for t in &mut self.tabs {
                 t.restart_host(ctx, enabled);
             }
@@ -1411,15 +1430,20 @@ impl eframe::App for CanopyApp {
                 },
                 &mut actions,
             );
+            // A change can leave the old worker alive; drop it before dispatching anything
+            // drawn on the previous target, including a pending hosting action.
+            let hosting_toggled = before.hosting_api != self.settings.hosting_api;
+            self.settings_changed(&ctx, before);
             // A CLI sign-in that changed since a tab asked for it: the tab asks again.
-            let enabled = self.settings.hosting_api;
+            let enabled =
+                self.settings.hosting_api && crate::ui::legal::pending(&self.settings).is_none();
             for t in &mut self.tabs {
                 let stale = t.host.as_ref().is_some_and(|h| {
                     result
                         .sign_in_changed
                         .contains(&h.forge.authority().to_lowercase())
                 });
-                if stale {
+                if stale && !hosting_toggled {
                     t.restart_host(&ctx, enabled);
                 }
             }
@@ -1427,7 +1451,6 @@ impl eframe::App for CanopyApp {
                 self.folder_picker.cancel();
                 self.settings_screen = None;
             }
-            self.settings_changed(&ctx, before);
         }
         // Dialogs draw above the settings screen (the Privacy Policy opens from there).
         if let Some(d) = self.dialogs.current_mut() {
