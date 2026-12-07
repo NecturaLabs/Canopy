@@ -70,16 +70,11 @@ anyone who trusts a large folder trusts everything that is later put in it.
   with a control fixture. Writing the repository's own `git config` (the identity of a repository,
   say) is not an operation on the repository's content and is not refused.
 - Case-insensitive volumes are compared by identity, which relies on the operating system giving
-  both spellings the same file number. The spelling test passed on
-  [Windows CI](https://github.com/NecturaLabs/Canopy/actions/runs/47757699236/job/146424751326)
-  and [macOS CI](https://github.com/NecturaLabs/Canopy/actions/runs/47757699236/job/146424751389).
-  Those logs do not show whether the temporary folder was case-insensitive. The
-  linked-worktree test passed on
-  [Windows CI](https://github.com/NecturaLabs/Canopy/actions/runs/47770938066/job/146467026794)
-  and [macOS CI](https://github.com/NecturaLabs/Canopy/actions/runs/47770938066/job/146467026806).
-  Those runs did not report case behavior either. A dedicated Windows and macOS CI step
-  runs the test with `--nocapture` to report it. On Linux, its case-sensitive fixture refused the alternate spelling when it
-  named a different folder. Manual native dialog checks remain open in #37.
+  both spellings the same file number. The linked-worktree test passed on case-insensitive temporary
+  volumes in [Windows CI](https://github.com/NecturaLabs/Canopy/actions/runs/47775187379/job/146480693984)
+  and [macOS CI](https://github.com/NecturaLabs/Canopy/actions/runs/47775187379/job/146480694050).
+  On Linux, the case-sensitive fixture refused the alternate spelling because it named a different
+  folder. Manual Windows and macOS Trust dialog checks remain open in #37.
 - Screenshot mode trusts the repositories it opens unless the overlay is about trust
   (`tools/screenshot.sh -h`).
 
