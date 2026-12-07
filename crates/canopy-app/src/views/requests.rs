@@ -1832,6 +1832,7 @@ fn action_bar(
                     .clicked()
                 {
                     actions.push(Action::OpenDialog(Dialog::ConfirmHost {
+                        target: tab.host_target(),
                         title: format!(
                             "Close {} {}?",
                             kind.request_abbrev(),
@@ -1855,7 +1856,7 @@ fn action_bar(
                     .show(menu.ui)
                     .clicked()
                 {
-                    actions.push(Action::Host(HostJob::SetOpen(r.number, true)));
+                    actions.push(Action::host(tab, HostJob::SetOpen(r.number, true)));
                 }
             }
             RequestState::Merged => {
@@ -2063,7 +2064,7 @@ pub(crate) fn approve_action(tab: &RepoTab, request: &RequestSummary) -> Option<
         && loaded
         && tab.requests.busy.is_none()
         && tab.running.is_none())
-    .then(|| Action::Host(HostJob::Approve(request.number)))
+    .then(|| Action::host(tab, HostJob::Approve(request.number)))
 }
 
 /// Shared by the pointer and keyboard paths; both confirm the reviewed head before merging.
@@ -2088,6 +2089,7 @@ pub(crate) fn merge_confirmation(
         format!("{}. ", said.join("; "))
     };
     Some(Dialog::ConfirmHost {
+        target: tab.host_target(),
         title: format!(
             "Merge {} {}?",
             kind.request_abbrev(),
@@ -2311,10 +2313,10 @@ fn comment_box(ui: &mut Ui, tab: &mut RepoTab, number: u64, actions: &mut Vec<Ac
             .show(ui)
             .clicked();
         if (clicked || submitted) && can {
-            actions.push(Action::Host(HostJob::Comment(
-                number,
-                tab.requests.comment.trim().to_owned(),
-            )));
+            actions.push(Action::host(
+                tab,
+                HostJob::Comment(number, tab.requests.comment.trim().to_owned()),
+            ));
         }
     });
 }

@@ -60,6 +60,7 @@ impl CanopyApp {
             })
             .unwrap_or_default();
         self.dialogs.open(Dialog::NewRequest {
+            target: t.host_target(),
             kind: forge.kind,
             request: NewRequest {
                 title,

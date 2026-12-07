@@ -265,6 +265,10 @@ with the same state and busy guards as the buttons.
 Without a GitHub or GitLab remote, the requests view offers Publish… for a repository with no
 remote and Add remote… for one whose remotes are elsewhere.
 
+Request actions stay tied to the repository, hosting project and sign-in session they were offered
+in. If that target is no longer active when you submit or confirm, Canopy cancels the action.
+Open the request there again to retry.
+
 Request list icons show lifecycle and draft state. A row leads with the request's number and title
 (`#154 Title`, `!154` for a merge request), which wraps to a second line before it is cut, then the
 author and when it was last updated with the labels at the right, then the first lines of its

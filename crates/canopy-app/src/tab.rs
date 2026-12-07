@@ -11,7 +11,7 @@ use canopy_hosting::{MergeMethod, RequestDetails, RequestQuery, RequestSummary, 
 
 use crate::highlight::Highlights;
 use crate::hosting::{
-    CliState, HostAction, HostEvent, HostJob, HostWorker, ListKey, rate_limit_pause,
+    CliState, HostAction, HostEvent, HostJob, HostTarget, HostWorker, ListKey, rate_limit_pause,
 };
 use crate::request_view::{RequestDensity, RequestView};
 use crate::settings::{DiffPrefs, PullChoice};
@@ -2145,6 +2145,18 @@ impl RepoTab {
         if let Some(h) = &self.host {
             h.send(job);
         }
+    }
+
+    /// Bind a mutation to the same project and worker that supplied the displayed request.
+    pub fn host_target(&self) -> Option<Box<HostTarget>> {
+        let (_, forge) = self.forge()?;
+        self.host.as_ref()?.target(&self.path, forge)
+    }
+
+    pub fn matches_host_target(&self, target: &HostTarget) -> bool {
+        self.forge()
+            .zip(self.host.as_ref())
+            .is_some_and(|((_, forge), host)| target.matches(&self.path, forge, host))
     }
 
     /// Starts a user action and records the comment whose completion may clear its draft.

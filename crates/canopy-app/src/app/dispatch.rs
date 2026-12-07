@@ -638,9 +638,23 @@ impl CanopyApp {
                     self.updater.state = UpdateState::UpToDate;
                 }
                 Action::CreateRequest { source } => self.create_request(ctx, &source),
-                Action::Host(job) => {
-                    if let Some(t) = self.tab() {
-                        t.host_action(job);
+                Action::Host { target, job } => {
+                    let enabled = self.settings.hosting_api
+                        && crate::ui::legal::pending(&self.settings).is_none();
+                    if enabled
+                        && let Some(target) = target
+                        && let Some(tab) = self.tab()
+                        && tab.matches_host_target(&target)
+                    {
+                        tab.host_action(job);
+                    } else {
+                        self.toasts.push(
+                            ctx,
+                            ToastKind::Attention,
+                            Topic::Attention,
+                            "Hosting action cancelled",
+                            "The original repository or its hosting session is no longer active. Open the request again before retrying.",
+                        );
                     }
                 }
                 Action::LoadMoreRequests => {
@@ -857,6 +871,83 @@ mod tests {
         app.tabs
             .push(test_tab(canopy_core::RepoSnapshot::default()));
         app
+    }
+
+    #[test]
+    fn a_pending_host_mutation_cannot_move_to_another_tab_project_or_worker() {
+        use crate::hosting::{HostJob, HostWorker};
+        use crate::ui::legal::{PRIVACY_VERSION, TERMS_VERSION};
+        use canopy_core::forge::Forge;
+
+        let ctx = egui::Context::default();
+        let mut app = app_with_tab();
+        app.settings.hosting_api = true;
+        app.settings.accepted_terms = TERMS_VERSION.into();
+        app.settings.accepted_privacy = PRIVACY_VERSION.into();
+        app.settings.crash_reports = Some(false);
+        let forge = Forge::parse("https://github.com/example/app.git", &[]).expect("forge");
+        let (host, _events, jobs) = HostWorker::detached(forge.clone());
+        app.tabs[0].forges = vec![("origin".into(), forge.clone())];
+        app.tabs[0].host = Some(host);
+
+        // A close was offered by the original tab's worker. No transport runs in this test.
+        let action = Action::host(&app.tabs[0], HostJob::SetOpen(7, false));
+        let mut second = test_tab(canopy_core::RepoSnapshot::default());
+        second.path = "another-checkout".into();
+        second.forges = vec![("origin".into(), forge.clone())];
+        let (second_host, _other_events, second_jobs) = HostWorker::detached(forge.clone());
+        second.host = Some(second_host);
+        app.tabs.push(second);
+
+        app.active = 1;
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(
+            second_jobs.is_empty() && jobs.is_empty(),
+            "do not retarget a confirmation"
+        );
+
+        app.active = 0;
+        let another = Forge::parse("https://gitlab.com/example/app.git", &[]).expect("other forge");
+        app.tabs[0].forges[0].1 = another.clone();
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(
+            jobs.is_empty(),
+            "the parsed remote changed before the old worker was replaced"
+        );
+        let (changed_host, _changed_events, changed_jobs) = HostWorker::detached(another);
+        let old_worker = app.tabs[0].host.replace(changed_host);
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(
+            changed_jobs.is_empty(),
+            "the new project must not get the old close"
+        );
+
+        app.tabs[0].forges[0].1 = forge.clone();
+        app.tabs[0].host = old_worker;
+        app.settings.hosting_api = false;
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(jobs.is_empty(), "the setting is checked at dispatch");
+        app.settings.hosting_api = true;
+        let consent = std::mem::take(&mut app.settings.accepted_terms);
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(jobs.is_empty(), "consent is checked at dispatch");
+        app.settings.accepted_terms = consent;
+
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(matches!(jobs.try_recv(), Ok(HostJob::SetOpen(7, false))));
+        assert!(jobs.is_empty() && second_jobs.is_empty() && changed_jobs.is_empty());
+
+        let (new_session, _new_events, new_jobs) = HostWorker::detached(forge);
+        app.tabs[0].host = Some(new_session);
+        app.apply(&ctx, vec![action]);
+        assert!(
+            new_jobs.is_empty(),
+            "re-signing in also invalidates the old action"
+        );
+        assert!(
+            format!("{:?}", app.toasts).contains("Hosting action cancelled"),
+            "the user is told the action did not run",
+        );
     }
 
     /// A saved well-known program that is no longer installed is not started: the system's runs
