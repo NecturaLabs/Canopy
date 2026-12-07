@@ -44,6 +44,8 @@ pub struct BisectSnapshot {
     pub reset: BisectReset,
     /// Current candidate or definite result, when Git identified one.
     pub view: Option<BisectView>,
+    /// Known bad commit, if Git is waiting for the first good commit.
+    pub waiting_for_good: Option<Oid>,
 }
 
 /// What Git reported for a supported checkout bisect.
@@ -134,6 +136,12 @@ impl Repo {
             return Ok(None);
         };
         let view = self.bisect_view_for(last, &head, checksum, allowed)?;
+        let waiting_for_good =
+            if last == "# status: waiting for 'good' commit(s), 'bad' commit known" {
+                self.resolve_bisect_ref("refs/bisect/bad", allowed)?
+            } else {
+                None
+            };
         if self.git().state() != git2::RepositoryState::Bisect || self.head()? != head {
             return Ok(None);
         }
@@ -146,6 +154,7 @@ impl Repo {
                 start,
             },
             view,
+            waiting_for_good,
         }))
     }
 
@@ -312,6 +321,29 @@ impl Repo {
         Ok(())
     }
 
+    /// Supplies a known good commit for the observed bisect once Git has a bad commit.
+    pub fn bisect_first_good(
+        &self,
+        seen: &BisectReset,
+        bad: Oid,
+        oid: Oid,
+        allowed: &impl Fn() -> bool,
+    ) -> Result<String> {
+        let Some(snapshot) = self.bisect_snapshot(allowed)? else {
+            return Err(stale_good());
+        };
+        if snapshot.reset != *seen || snapshot.waiting_for_good != Some(bad) {
+            return Err(stale_good());
+        }
+        if oid == bad {
+            return Err(Error::Invalid(
+                "Choose a commit other than the known bad commit.".into(),
+            ));
+        }
+        self.git().find_commit(oid)?;
+        self.run_bisect_mark(oid, BisectMark::Good, allowed)
+    }
+
     /// Marks exactly the candidate it was offered for; Git may check out the next one.
     pub fn mark_bisect(
         &self,
@@ -324,7 +356,16 @@ impl Repo {
                 "The bisect or checkout changed. Refresh before marking a commit.".to_owned(),
             ));
         }
-        let oid = seen.oid.to_string();
+        self.run_bisect_mark(seen.oid, mark, allowed)
+    }
+
+    fn run_bisect_mark(
+        &self,
+        oid: Oid,
+        mark: BisectMark,
+        allowed: &impl Fn() -> bool,
+    ) -> Result<String> {
+        let oid = oid.to_string();
         let options = Self::submodule_override();
         let mut args: Vec<&str> = options.iter().map(String::as_str).collect();
         args.extend(["bisect", mark.verb(), oid.as_str()]);
@@ -360,6 +401,10 @@ fn full_oid(text: &str) -> Option<Oid> {
     (text.len() == SHA1_HEX_LEN && text.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| text.parse().ok())
         .flatten()
+}
+
+fn stale_good() -> Error {
+    Error::Invalid("The bisect changed. Refresh before choosing a good commit.".into())
 }
 
 fn progress_counts(line: &str) -> Option<(u64, u64)> {

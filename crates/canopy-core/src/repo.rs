@@ -650,6 +650,7 @@ impl Repo {
             state: self.state(),
             bisect: None,
             bisect_reset: None,
+            bisect_waiting_for_good: None,
             head,
             branches,
             remote_branches,

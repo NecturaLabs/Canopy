@@ -807,6 +807,15 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                         }
                         m.separator();
                     }
+                    if let Some(good) = tab.bisect_first_good_action(oid) {
+                        if m.item(icon::GIT_BRANCH, FIRST_GOOD_ACTION)
+                            .show(m.ui)
+                            .clicked()
+                        {
+                            actions.push(good);
+                        }
+                        m.separator();
+                    }
                     if let Some(target) =
                         tab.bisect_mark_target().filter(|target| target.oid == oid)
                     {
@@ -899,6 +908,8 @@ fn hard_reset(oid: Oid) -> Action {
     }
 }
 
+const FIRST_GOOD_ACTION: &str = "Use as known good for bisect";
+
 /// A question tied to the worktree and commits the user chose, not the active tab at dispatch.
 pub(crate) fn start_bisect(
     repo: &std::path::Path,
@@ -914,7 +925,7 @@ pub(crate) fn start_bisect(
         )
     } else {
         format!(
-            "{} is bad. After starting, use git bisect good <commit> with a known good commit ID.",
+            "{} is bad. After starting, open a known good commit’s menu in History and choose {FIRST_GOOD_ACTION}.",
             short_id(bad),
         )
     };
@@ -1273,7 +1284,7 @@ mod tests {
                     "{body}"
                 );
             } else {
-                assert!(body.contains("git bisect good <commit>"), "{body}");
+                assert!(body.contains(FIRST_GOOD_ACTION), "{body}");
             }
         }
     }

@@ -570,6 +570,8 @@ pub struct RepoSnapshot {
     pub bisect: Option<crate::BisectView>,
     /// The ordinary bisect session the trusted worker observed.
     pub bisect_reset: Option<crate::BisectReset>,
+    /// The bad commit, when Git is waiting for the first good one.
+    pub bisect_waiting_for_good: Option<Oid>,
     /// Local branches, current first, then by name.
     pub branches: Vec<BranchInfo>,
     /// Remote-tracking branches by remote then name.

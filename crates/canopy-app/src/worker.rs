@@ -161,6 +161,11 @@ pub enum Op {
         mark: canopy_core::BisectMark,
     },
     ResetBisect(canopy_core::BisectReset),
+    BisectFirstGood {
+        seen: canopy_core::BisectReset,
+        bad: Oid,
+        oid: Oid,
+    },
     RenameBranch {
         old: String,
         new: String,
@@ -409,6 +414,7 @@ impl Op {
             }
             .into(),
             Self::ResetBisect(_) => "Resetting bisect".into(),
+            Self::BisectFirstGood { .. } => "Marking known good commit".into(),
             Self::RenameBranch { new, .. } => format!("Renaming to {new}"),
             Self::DeleteBranch { name, .. } => format!("Deleting {name}"),
             Self::Merge(t, canopy_core::MergeMode::Squash) => format!("Squashing {t}"),
@@ -2283,6 +2289,7 @@ fn snapshot_completing(
             Ok(Some(bisect)) if bisect.reset.head == snap.head => {
                 snap.bisect = bisect.view;
                 snap.bisect_reset = Some(bisect.reset);
+                snap.bisect_waiting_for_good = bisect.waiting_for_good;
             }
             Ok(_) => {}
             Err(error) => tracing::debug!(error = %redacted(&error), "bisect state not read"),
@@ -2356,7 +2363,7 @@ fn perform_authorized(
     let bisect_before = match &op {
         Op::StartBisect { expected, .. } => expected.oid,
         Op::MarkBisect { candidate, .. } => Some(candidate.oid),
-        Op::ResetBisect(seen) => seen.head.oid,
+        Op::ResetBisect(seen) | Op::BisectFirstGood { seen, .. } => seen.head.oid,
         _ => None,
     };
     let out = perform_op(repo, op, &mut progress, allowed)?;
@@ -2554,6 +2561,7 @@ fn perform_op(
         Op::ResetBisect(seen) => repo
             .reset_bisect(&seen, allowed)
             .map(|()| "Bisect reset".into()),
+        Op::BisectFirstGood { seen, bad, oid } => repo.bisect_first_good(&seen, bad, oid, allowed),
         Op::RenameBranch { old, new } => done(repo.rename_branch(&old, &new)),
         Op::DeleteBranch { name, force: true } => done(repo.force_delete_branch(&name)),
         Op::DeleteBranch { name, force: false } => done(repo.delete_merged_branch(&name)),

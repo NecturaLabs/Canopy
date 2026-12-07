@@ -134,6 +134,95 @@ fn bisect_start_with_only_bad_keeps_head_and_rejects_a_second_start() {
 }
 
 #[test]
+fn bisect_first_good_from_history_reaches_gits_candidate() {
+    isolate_git!(bisect_first_good_from_history_reaches_gits_candidate);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let head = repo.head().expect("main");
+    let bad = head.oid.expect("bad");
+    let good: canopy_core::Oid = git(path, &["rev-parse", "HEAD~8"])
+        .trim()
+        .parse()
+        .expect("good");
+    let expected = git(path, &["rev-list", "--bisect", "HEAD", "^HEAD~8"]);
+    repo.start_bisect(&head, None, &|| true)
+        .expect("start with only bad");
+    let seen = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("waiting session");
+    assert_eq!(seen.waiting_for_good, Some(bad));
+    let before = git(path, &["bisect", "log"]);
+    git(path, &["update-ref", "refs/bisect/bad", "HEAD~1"]);
+    let stale = repo
+        .bisect_first_good(&seen.reset, bad, good, &|| true)
+        .expect_err("bad commit changed");
+    assert!(stale.to_string().contains("changed"), "{stale}");
+    assert_eq!(git(path, &["bisect", "log"]), before);
+    git(path, &["update-ref", "refs/bisect/bad", "HEAD"]);
+    repo.bisect_first_good(&seen.reset, bad, bad, &|| true)
+        .expect_err("cannot use the bad commit");
+    assert_eq!(git(path, &["bisect", "log"]), before);
+
+    let message = repo
+        .bisect_first_good(&seen.reset, bad, good, &|| true)
+        .expect("set known good commit");
+    assert!(message.contains("left after this"), "{message}");
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), expected);
+    assert_eq!(git(path, &["rev-parse", "main"]).trim(), bad.to_string());
+    let active = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("active session");
+    assert_eq!(active.waiting_for_good, None);
+    assert!(matches!(
+        active.view,
+        Some(canopy_core::BisectView::Candidate(_))
+    ));
+    let after = git(path, &["bisect", "log"]);
+    let stale = repo
+        .bisect_first_good(&seen.reset, bad, good, &|| true)
+        .expect_err("stale waiting session");
+    assert!(stale.to_string().contains("changed"), "{stale}");
+    assert_eq!(git(path, &["bisect", "log"]), after);
+}
+
+#[test]
+fn bisect_first_good_works_after_terminal_start_and_keeps_edits_on_conflict() {
+    isolate_git!(bisect_first_good_works_after_terminal_start_and_keeps_edits_on_conflict);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start"]);
+    let unseen_good = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("bare start");
+    assert_eq!(unseen_good.waiting_for_good, None);
+    git(path, &["bisect", "bad"]);
+    let seen = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("waiting for good");
+    assert_eq!(seen.waiting_for_good, repo.head().expect("HEAD").oid);
+    let bad = seen.waiting_for_good.expect("known bad");
+    let good = git(path, &["rev-parse", "HEAD~8"])
+        .trim()
+        .parse()
+        .expect("good");
+    fs::write(path.join("a.txt"), "local edits\n").expect("dirty fixture");
+    let before = repo.head().expect("checkout");
+    let error = repo
+        .bisect_first_good(&seen.reset, bad, good, &|| true)
+        .expect_err("Git refuses overwrite");
+    assert!(matches!(error, canopy_core::Error::Cli { .. }), "{error}");
+    assert_eq!(repo.head().expect("checkout"), before);
+    assert_eq!(
+        fs::read_to_string(path.join("a.txt")).expect("kept"),
+        "local edits\n"
+    );
+}
+
+#[test]
 fn bisect_start_refuses_a_stale_bad_commit_and_keeps_dirty_bytes() {
     isolate_git!(bisect_start_refuses_a_stale_bad_commit_and_keeps_dirty_bytes);
     let (dir, repo) = bisect_fixture();

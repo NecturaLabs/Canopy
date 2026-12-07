@@ -38,6 +38,7 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
             ui,
             snap.head.oid,
             tab.snap_index.bisect_checkout_in_history,
+            snap.bisect_waiting_for_good.is_some(),
             reset,
             actions,
         );
@@ -122,16 +123,27 @@ fn bisect(
     ui: &mut Ui,
     head: Option<canopy_core::Oid>,
     in_history: bool,
+    waiting_for_good: bool,
     reset: Option<Action>,
     actions: &mut Vec<Action>,
 ) {
-    let body = head.map_or_else(
-        || "No commit is checked out.".to_owned(),
-        |oid| format!("Checked-out commit {}", canopy_core::short_id(oid)),
-    );
+    let (title, body) = if waiting_for_good {
+        (
+            "Bisect needs a good commit",
+            "In History, open the menu for a known good commit.".to_owned(),
+        )
+    } else {
+        (
+            "Git bisect is active",
+            head.map_or_else(
+                || "No commit is checked out.".to_owned(),
+                |oid| format!("Checked-out commit {}", canopy_core::short_id(oid)),
+            ),
+        )
+    };
     bisect_notice(
         ui,
-        Banner::new(Tone::Warning, "Git bisect is active").body(body),
+        Banner::new(Tone::Warning, title).body(body),
         head.filter(|_| in_history),
         reset,
         actions,

@@ -1545,18 +1545,36 @@ impl RepoTab {
             .then_some(target)
     }
 
-    /// The reset action for the ordinary bisect this worktree showed.
-    pub fn bisect_reset_action(&self) -> Option<crate::action::Action> {
+    fn bisect_session(&self) -> Option<&canopy_core::BisectReset> {
         if self.trust != RepoTrust::Trusted || self.running.is_some() {
             return None;
         }
         let snap = self.snap.as_ref()?;
         let seen = snap.bisect_reset.as_ref()?;
-        (snap.state == canopy_core::RepoState::Bisect && snap.head == seen.head).then(|| {
-            crate::action::Action::OpIn {
-                repo: self.path.clone(),
-                op: Op::ResetBisect(seen.clone()),
-            }
+        (snap.state == canopy_core::RepoState::Bisect && snap.head == seen.head).then_some(seen)
+    }
+
+    /// The reset action for the ordinary bisect this worktree showed.
+    pub fn bisect_reset_action(&self) -> Option<crate::action::Action> {
+        Some(crate::action::Action::OpIn {
+            repo: self.path.clone(),
+            op: Op::ResetBisect(self.bisect_session()?.clone()),
+        })
+    }
+
+    /// Marks the History commit as good only while Git is waiting for a first good commit.
+    pub fn bisect_first_good_action(&self, oid: Oid) -> Option<crate::action::Action> {
+        let bad = self.snap.as_ref()?.bisect_waiting_for_good?;
+        if bad == oid {
+            return None;
+        }
+        Some(crate::action::Action::OpIn {
+            repo: self.path.clone(),
+            op: Op::BisectFirstGood {
+                seen: self.bisect_session()?.clone(),
+                bad,
+                oid,
+            },
         })
     }
 
