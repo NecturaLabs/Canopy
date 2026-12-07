@@ -13,6 +13,8 @@ pub const PREVIEW_CHARS: usize = 600;
 const SOURCE_CHARS: usize = 8_000;
 /// The fewest characters of a horizontal rule or a table's separator row (`---`).
 const RULE_CHARS: usize = 3;
+/// The largest Markdown ATX heading level.
+const MAX_HEADING_MARKS: usize = 6;
 /// The width of a doubled emphasis mark (`**`, `__`, `~~`).
 const DOUBLE_MARK: usize = 2;
 /// What stands between two paragraphs, so the end of one sentence does not run into the start of
@@ -124,10 +126,17 @@ fn block_text(line: &str) -> Option<(&str, BlockKind)> {
         text = rest.trim_start();
     }
     let unhashed = text.trim_start_matches('#');
-    if unhashed.len() < text.len()
-        && let Some(rest) = unhashed.strip_prefix(' ')
+    if (1..=MAX_HEADING_MARKS).contains(&(text.len() - unhashed.len()))
+        && (unhashed.is_empty() || unhashed.starts_with([' ', '\t']))
     {
-        return Some((rest.trim_start(), BlockKind::Heading));
+        let heading = unhashed.trim_start();
+        let without_closer = heading.trim_end_matches('#');
+        let heading = if without_closer.is_empty() || without_closer.ends_with([' ', '\t']) {
+            without_closer.trim_end()
+        } else {
+            heading
+        };
+        return Some((heading, BlockKind::Heading));
     }
     let mut kind = BlockKind::Text;
     for mark in ["- ", "* ", "+ "] {
@@ -312,6 +321,22 @@ mod tests {
             "Summary: Adds bold and soft text, a link, an screenshot and code. · quoted · done · \
              open · first a b 1 2"
         );
+    }
+
+    #[test]
+    fn atx_heading_markers_are_not_preview_text() {
+        assert_eq!(description_preview("##\n- First item"), "First item");
+        assert_eq!(description_preview("## ##\n- First item"), "First item");
+        assert_eq!(
+            description_preview("## Changes ##\n- First item"),
+            "Changes: First item"
+        );
+        assert_eq!(
+            description_preview("##\tChanges\n- First item"),
+            "Changes: First item"
+        );
+        assert_eq!(description_preview("## C#\n- First item"), "C#: First item");
+        assert_eq!(description_preview("####### Literal"), "####### Literal");
     }
 
     #[test]
