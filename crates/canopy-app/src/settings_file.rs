@@ -425,7 +425,7 @@ mod tests {
 
         let mut invalid: Value = serde_json::from_str(&text).expect("settings JSON");
         invalid["settings"]["number_format"] = Value::String("unknown".to_owned());
-        assert!(import(&settings, &invalid.to_string()).is_err());
+        import(&settings, &invalid.to_string()).expect_err("an unknown number format is refused");
     }
 
     /// A folder trusted on this machine. Settings keep only absolute folders, and `/srv/trusted`
