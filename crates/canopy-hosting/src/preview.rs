@@ -4,7 +4,7 @@
 //! on GitLab), so a row needs no request of its own: the Markdown is flattened here, on the
 //! hosting thread, and only the first part is kept.
 
-use crate::http::{BRAILLE_BLANK, plain_text};
+use crate::http::{BRAILLE_BLANK, plain_text, visible_name};
 
 /// The most characters of a description kept for a list row.
 pub const PREVIEW_CHARS: usize = 600;
@@ -25,9 +25,9 @@ const TARGET_CHARS: usize = 512;
 /// `markdown` flattened to plain text on one line, at most [`PREVIEW_CHARS`] characters; empty
 /// when the description says nothing.
 ///
-/// Comments, HTML tags, code fences, heading, quote and list marks and emphasis are dropped,
-/// links and images reduced to their text, paragraphs told apart by [`PARAGRAPH_BREAK`], and
-/// control and invisible characters removed ([`plain_text`]).
+/// Headings and list items keep separators. Comments, HTML tags, code fences, block marks and
+/// emphasis are dropped, links and images reduced to their text, paragraphs told apart by
+/// [`PARAGRAPH_BREAK`], and control and invisible characters removed ([`plain_text`]).
 pub fn description_preview(markdown: &str) -> String {
     // The blank becomes a space before the parse, so it ends a heading or list mark like one.
     let source: String = markdown
@@ -38,6 +38,7 @@ pub fn description_preview(markdown: &str) -> String {
     let mut flat = String::new();
     let mut in_fence = false;
     let mut new_paragraph = false;
+    let mut previous = BlockKind::Text;
     for line in without_comments(&source).lines() {
         let line = line.trim();
         if line.starts_with("```") || line.starts_with("~~~") {
@@ -48,20 +49,36 @@ pub fn description_preview(markdown: &str) -> String {
             new_paragraph = true;
             continue;
         }
-        let text = if in_fence {
-            line.to_owned()
-        } else if let Some(text) = block_text(line) {
-            inline(text)
+        let (text, kind) = if in_fence {
+            (line.to_owned(), BlockKind::Text)
+        } else if let Some((text, kind)) = block_text(line) {
+            (inline(text), kind)
         } else {
             continue;
         };
-        if text.trim().is_empty() {
+        // Ignore a blank heading or item before adding punctuation for it.
+        let text = visible_name(&text);
+        if text.is_empty() {
             continue;
         }
         if !flat.is_empty() {
-            flat.push_str(if new_paragraph { PARAGRAPH_BREAK } else { " " });
+            let separator = if kind == BlockKind::Heading {
+                PARAGRAPH_BREAK
+            } else if previous == BlockKind::Heading {
+                if flat.ends_with([':', '.', '?', '!', '…']) {
+                    " "
+                } else {
+                    ": "
+                }
+            } else if new_paragraph || kind == BlockKind::ListItem {
+                PARAGRAPH_BREAK
+            } else {
+                " "
+            };
+            flat.push_str(separator);
         }
         new_paragraph = false;
+        previous = kind;
         flat.push_str(&text);
     }
     plain_text(&flat, usize::MAX)
@@ -85,9 +102,16 @@ fn without_comments(text: &str) -> String {
     out
 }
 
-/// What a line of Markdown says once its block marks are off: `None` for a rule or a table's
-/// separator row.
-fn block_text(line: &str) -> Option<&str> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockKind {
+    Text,
+    Heading,
+    ListItem,
+}
+
+/// A line without its block marks and its kind for separating it. A rule or table separator
+/// row has no text.
+fn block_text(line: &str) -> Option<(&str, BlockKind)> {
     if line.is_empty() {
         return None;
     }
@@ -103,11 +127,13 @@ fn block_text(line: &str) -> Option<&str> {
     if unhashed.len() < text.len()
         && let Some(rest) = unhashed.strip_prefix(' ')
     {
-        text = rest.trim_start();
+        return Some((rest.trim_start(), BlockKind::Heading));
     }
+    let mut kind = BlockKind::Text;
     for mark in ["- ", "* ", "+ "] {
         if let Some(rest) = text.strip_prefix(mark) {
             text = rest.trim_start();
+            kind = BlockKind::ListItem;
             break;
         }
     }
@@ -118,14 +144,16 @@ fn block_text(line: &str) -> Option<&str> {
             .or_else(|| undigited.strip_prefix(") "))
     {
         text = rest.trim_start();
+        kind = BlockKind::ListItem;
     }
     for boxed in ["[ ] ", "[x] ", "[X] "] {
         if let Some(rest) = text.strip_prefix(boxed) {
             text = rest;
+            kind = BlockKind::ListItem;
             break;
         }
     }
-    Some(text)
+    Some((text, kind))
 }
 
 /// A line's inline Markdown flattened: links and images keep their text, tags and emphasis
@@ -281,8 +309,34 @@ mod tests {
             ---\n| a | b |\n|---|---|\n| 1 | 2 |";
         assert_eq!(
             description_preview(text),
-            "Summary · Adds bold and soft text, a link, an screenshot and code. · quoted done \
-             open first a b 1 2"
+            "Summary: Adds bold and soft text, a link, an screenshot and code. · quoted · done · \
+             open · first a b 1 2"
+        );
+    }
+
+    #[test]
+    fn headings_and_list_items_keep_description_structure() {
+        let text = "## What changed\n\
+            - Hunks are loaded as needed\n\
+            - Side-by-side uses the same layout\n\
+            \nThe change was checked locally.";
+        assert_eq!(
+            description_preview(text),
+            "What changed: Hunks are loaded as needed · Side-by-side uses the same layout · \
+             The change was checked locally."
+        );
+        assert_eq!(
+            description_preview("## Why?\n\n1. First item\n   continues here\n2. Next item"),
+            "Why? First item continues here · Next item"
+        );
+        assert_eq!(description_preview("## \u{200B}\n- visible"), "visible");
+        assert_eq!(
+            description_preview("Before\n## First\n## Second\n\nAfter\n\n## At the end"),
+            "Before · First · Second: After · At the end"
+        );
+        assert_eq!(
+            description_preview("### Is it ready?\n- [x] Yes\n\n```\n## code\n- literal\n```"),
+            "Is it ready? Yes · ## code - literal"
         );
     }
 
