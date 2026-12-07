@@ -182,6 +182,7 @@ of that preview limit.
 | Rebase current onto | Done | Yes | Yes | Yes |
 | Merge, rebase, cherry-pick in progress: continue and abort | Done | Yes | Yes | Yes |
 | Interactive rebase editor | Planned | Yes | Yes | Yes |
+| **Review commits after this…** in History: a read-only, oldest-first preview on the checked-out branch, up to 200 commits. Merges, shallow or missing local history and stale checkouts stop the preview rather than showing an incomplete list. Does not start an editor or a rebase | Done (#79, preview only) | Yes | ? | ? |
 | Merge modes: fast-forward when possible, no fast-forward, fast-forward only, squash | Done | ? | ? | ? |
 | Built-in 3-way conflict resolver | Done | Yes | Yes | No |
 | Choices and unfinished edits stay with their conflicted file while another one is open in Changes, and come back when it is picked again | Done | Yes | Yes | No |

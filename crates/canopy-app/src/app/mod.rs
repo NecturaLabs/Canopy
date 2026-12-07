@@ -1440,6 +1440,7 @@ impl eframe::App for CanopyApp {
                 Dialog::Ignore(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 Dialog::Lfs(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 Dialog::CleanStale(form) => self.tabs.iter().find(|t| t.path == form.repo),
+                Dialog::ReviewCommitRange(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 Dialog::RemoveWorktree(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 Dialog::ForgetWorktrees(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 _ => self.tabs.get(self.active),
