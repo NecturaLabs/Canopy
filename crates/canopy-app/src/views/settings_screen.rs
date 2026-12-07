@@ -2524,10 +2524,7 @@ fn appearance(ui: &mut Ui, s: &mut Settings, preview: &mut Option<f32>) {
     row(
         ui,
         "Number format",
-        &format!(
-            "Status and Changes counts, when shown: {}.",
-            s.number_format.integer(1_234_567)
-        ),
+        &format!("Example: {}.", s.number_format.integer(1_234_567)),
         |ui| {
             revert(
                 ui,

@@ -449,6 +449,7 @@ pub struct Settings {
     /// ISO calendar dates in History and the commit inspector.
     pub iso_dates: bool,
     /// Digit grouping for counts shown in the interface.
+    #[serde(deserialize_with = "known")]
     pub number_format: crate::number_format::NumberFormat,
     /// Avatars next to authors.
     pub show_avatars: bool,

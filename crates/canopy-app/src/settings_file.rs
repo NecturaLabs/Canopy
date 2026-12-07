@@ -218,6 +218,11 @@ pub fn import(current: &Settings, text: &str) -> Result<Imported, String> {
     let Some(Value::Object(prefs)) = file.remove("settings") else {
         return Err("The settings file has no \"settings\" object.".to_owned());
     };
+    if prefs.get("number_format").is_some_and(|value| {
+        <crate::number_format::NumberFormat as serde::Deserialize>::deserialize(value).is_err()
+    }) {
+        return Err("This settings file has an unsupported number format.".to_owned());
+    }
     let mut merged = to_map(current)?;
     let mut kept = Vec::new();
     let mut keep = |words: &'static str| {
@@ -424,8 +429,19 @@ mod tests {
         );
 
         let mut invalid: Value = serde_json::from_str(&text).expect("settings JSON");
-        invalid["settings"]["number_format"] = Value::String("unknown".to_owned());
-        import(&settings, &invalid.to_string()).expect_err("an unknown number format is refused");
+        for bad in [
+            Value::String("unknown".to_owned()),
+            Value::Null,
+            Value::from(1),
+        ] {
+            invalid["settings"]["number_format"] = bad;
+            let error =
+                import(&settings, &invalid.to_string()).expect_err("an invalid format is refused");
+            assert_eq!(
+                error,
+                "This settings file has an unsupported number format."
+            );
+        }
     }
 
     /// A folder trusted on this machine. Settings keep only absolute folders, and `/srv/trusted`
