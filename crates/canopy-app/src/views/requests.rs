@@ -733,11 +733,13 @@ fn filter_bar(ui: &mut Ui, tab: &mut RepoTab, items: &[RequestSummary], actions:
     {
         ui.add_space(theme::XS);
         ui.horizontal(|ui| {
+            let shown = number_format::count(ui, shown);
+            let loaded = number_format::count(ui, items.len());
             ui.label(
                 RichText::new(if tab.requests.query.is_empty() {
-                    format!("{shown} of {} shown", items.len())
+                    format!("{shown} of {loaded} shown")
                 } else {
-                    format!("{shown} of {} found", items.len())
+                    format!("{shown} of {loaded} found")
                 })
                 .size(m.meta_size)
                 .color(p.text_faint),
@@ -4334,6 +4336,47 @@ mod tests {
                 used <= width + 0.5,
                 "the filter bar is {used} wide in a panel {width} wide"
             );
+        }
+    }
+
+    #[test]
+    fn filtered_collection_counts_follow_the_number_format() {
+        let mut tab = overflowing(1_500);
+        let items = match &tab.requests.list {
+            Some(Ok(rows)) => Arc::clone(rows),
+            _ => unreachable!("the tab has a list"),
+        };
+        tab.requests.shown = Some((1..=1_234).collect());
+        tab.request_view.text = "title".into();
+
+        for (format, counts) in [
+            (NumberFormat::Plain, "1234 of 1500"),
+            (NumberFormat::Comma, "1,234 of 1,500"),
+            (NumberFormat::Dot, "1.234 of 1.500"),
+        ] {
+            for (host_search, suffix) in [(false, "shown"), (true, "found")] {
+                tab.requests.query = if host_search {
+                    tab.request_view.host_query()
+                } else {
+                    canopy_hosting::RequestQuery::default()
+                };
+                for theme_id in [theme::ThemeId::Midnight, theme::ThemeId::Daylight] {
+                    let frame = render(theme_id, vec2(320.0, 600.0), |ui| {
+                        number_format::set_for_frame(ui.ctx(), format);
+                        filter_bar(ui, &mut tab, &items, &mut Vec::new());
+                    });
+                    let text = format!("{counts} {suffix}");
+                    assert!(
+                        frame
+                            .texts
+                            .iter()
+                            .any(|(label, cut)| label == &text && !cut),
+                        "expected uncut count {text:?}: {:?}",
+                        frame.texts,
+                    );
+                    assert!(frame.has("Clear filters"));
+                }
+            }
         }
     }
 
