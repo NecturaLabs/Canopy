@@ -977,6 +977,7 @@ esac"#,
                 web_url: String::new(),
                 labels: Vec::new(),
                 description: String::new(),
+                comment_count: None,
                 rollup: None,
             })
             .collect()
@@ -985,6 +986,7 @@ esac"#,
     const PASSING: canopy_hosting::Rollup = canopy_hosting::Rollup {
         checks: Some(canopy_hosting::CheckState::Success),
         review: Some(canopy_hosting::ReviewDecision::Approved),
+        comment_count: None,
     };
 
     #[test]
@@ -1027,6 +1029,7 @@ esac"#,
     #[test]
     fn a_rate_limited_rollup_waits_for_the_reset() {
         let mut list = rows(&[1]);
+        list[0].comment_count = Some(3); // GitLab's list or signed-in GitHub search.
         let mut paused = 0;
         let limited = |reset| {
             move |_: &[u64]| -> canopy_hosting::Result<Vec<(u64, canopy_hosting::Rollup)>> {
@@ -1042,6 +1045,7 @@ esac"#,
         ));
         assert_eq!(paused, 1_900);
         assert_eq!(list[0].rollup, None, "the rows stay as they were");
+        assert_eq!(list[0].listed_comment_count(), Some(3));
         let mut calls = 0;
         add_rollup(&mut list, true, &mut paused, 1_899, |_| {
             calls += 1;

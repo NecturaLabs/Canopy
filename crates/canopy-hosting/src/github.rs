@@ -115,6 +115,7 @@ impl Pull {
             web_url: self.html_url.clone(),
             labels: self.labels.iter().filter_map(label_name).collect(),
             description: description_preview(self.body.as_deref().unwrap_or_default()),
+            comment_count: None,
             rollup: None,
         }
     }
@@ -287,7 +288,7 @@ const SEARCH_QUERY: &str = "query($q: String!, $first: Int!, $after: String) { \
      search(query: $q, type: ISSUE, first: $first, after: $after) { \
      pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number title isDraft state \
      createdAt updatedAt url body headRefName baseRefName isCrossRepository \
-     author { login } labels(first: 20) { nodes { name } } } } } }";
+     author { login } labels(first: 20) { nodes { name } } comments(first: 1) { totalCount } } } } }";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -327,6 +328,13 @@ struct SearchPull {
     is_cross_repository: bool,
     author: Option<User>,
     labels: LabelNodes,
+    comments: Option<CommentCount>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CommentCount {
+    total_count: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -355,6 +363,7 @@ impl SearchPull {
             web_url: self.url.clone(),
             labels: self.labels.nodes.iter().filter_map(label_name).collect(),
             description: description_preview(self.body.as_deref().unwrap_or_default()),
+            comment_count: self.comments.as_ref().and_then(|c| c.total_count),
             rollup: None,
         })
     }
@@ -431,7 +440,8 @@ pub(crate) fn search_page(
 
 /// What [`rollup`] reads for each pull request.
 const ROLLUP_FRAGMENT: &str = "fragment Rollup on PullRequest { number reviewDecision \
-     statusCheckRollup { state } latestOpinionatedReviews(first: 50) { nodes { state } } }";
+     statusCheckRollup { state } latestOpinionatedReviews(first: 50) { nodes { state } } \
+     comments(first: 1) { totalCount } }";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -447,6 +457,7 @@ struct PullRollup {
     review_decision: Option<String>,
     status_check_rollup: Option<StateJson>,
     latest_opinionated_reviews: Option<ReviewNodes>,
+    comments: Option<CommentCount>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -489,6 +500,7 @@ impl PullRollup {
                 .as_ref()
                 .map(|s| status_state(&s.state.to_ascii_lowercase())),
             review: review_decision(self.review_decision.as_deref(), &opinions),
+            comment_count: self.comments.as_ref().and_then(|c| c.total_count),
         }
     }
 }
@@ -917,7 +929,8 @@ mod tests {
             reviewed.rollup(),
             Rollup {
                 checks: None,
-                review: Some(ReviewDecision::Approved)
+                review: Some(ReviewDecision::Approved),
+                comment_count: None
             }
         );
     }

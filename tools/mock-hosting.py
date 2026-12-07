@@ -50,11 +50,11 @@ PULLS = [
 # reviewers' latest verdicts. #42, the row Canopy selects first, agrees with the details this mock
 # serves for every pull request (one check still running, approved).
 ROLLUP = {
-    42: {"statusCheckRollup": {"state": "PENDING"}, "reviewDecision": "APPROVED",
+    42: {"comments": {"totalCount": 2}, "statusCheckRollup": {"state": "PENDING"}, "reviewDecision": "APPROVED",
          "latestOpinionatedReviews": {"nodes": [{"state": "APPROVED"}]}},
-    41: {"statusCheckRollup": {"state": "SUCCESS"}, "reviewDecision": "REVIEW_REQUIRED",
+    41: {"comments": {"totalCount": 1}, "statusCheckRollup": {"state": "SUCCESS"}, "reviewDecision": "REVIEW_REQUIRED",
          "latestOpinionatedReviews": {"nodes": []}},
-    39: {"statusCheckRollup": None, "reviewDecision": None,
+    39: {"comments": {"totalCount": 0}, "statusCheckRollup": None, "reviewDecision": None,
          "latestOpinionatedReviews": {"nodes": []}},
     37: {"statusCheckRollup": {"state": "FAILURE"}, "reviewDecision": None,
          "latestOpinionatedReviews": {"nodes": [{"state": "APPROVED"}, {"state": "CHANGES_REQUESTED"}]}},

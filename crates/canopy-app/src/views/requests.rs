@@ -1077,7 +1077,9 @@ struct RowLayout {
     meta: Option<Arc<Galley>>,
     description: Option<Arc<Galley>>,
     labels: LabelChips,
-    /// Width kept at the right end of the title line for the checks and review glyphs.
+    /// A positive comment count, when the row has room beside its title.
+    comments: Option<Arc<Galley>>,
+    /// Width kept at the right end of the title line for comments, checks and reviews.
     signals: f32,
     /// The text's height, blocks and the gaps between them.
     text_height: f32,
@@ -1108,14 +1110,25 @@ impl RowLayout {
         };
         let small = FontId::proportional(m.small_size);
         let dense = density == RequestDensity::Dense;
+        let after_checks = (text_width - signals).max(0.0);
+        let title_least = (after_checks * DENSE_TITLE_SHARE)
+            .max(DENSE_TITLE_EMS * m.body_size)
+            .min(after_checks);
+        let comments = positive_comment_count(r)
+            .map(|count| {
+                painter.layout_no_wrap(
+                    format!("{} {count}", icon::CHATS),
+                    small.clone(),
+                    p.fields.comments,
+                )
+            })
+            .filter(|galley| after_checks - comment_badge_width(galley) >= title_least);
+        let signals = signals + comments.as_ref().map_or(0.0, |g| comment_badge_width(g));
         let after_signals = (text_width - signals).max(0.0);
         // A dense row shares its line between the title and the labels, and the title is the
         // row's content: it keeps at least `DENSE_TITLE_SHARE` of the line and `DENSE_TITLE_EMS`
         // of text, and the labels yield first (fewer chips, then a count, then none).
         let (labels, title_width) = if dense {
-            let title_least = (after_signals * DENSE_TITLE_SHARE)
-                .max(DENSE_TITLE_EMS * m.body_size)
-                .min(after_signals);
             let room = (after_signals - title_least - theme::MD).max(0.0);
             let labels = LabelChips::fit(painter, &r.labels, &small, room);
             let gap = if labels.used > 0.0 { theme::MD } else { 0.0 };
@@ -1150,6 +1163,7 @@ impl RowLayout {
                 meta: None,
                 description: None,
                 labels,
+                comments,
                 signals,
                 text_height,
                 height: (text_height + 2.0 * theme::XS).max(RowKind::List.height()),
@@ -1197,12 +1211,21 @@ impl RowLayout {
             meta: Some(meta),
             description,
             labels,
+            comments,
             signals,
             text_height,
             height: (text_height + 2.0 * theme::SM).max(RowKind::Request.height()),
             density,
         }
     }
+}
+
+fn positive_comment_count(r: &RequestSummary) -> Option<u64> {
+    r.listed_comment_count().filter(|&count| count != 0)
+}
+
+fn comment_badge_width(galley: &Galley) -> f32 {
+    galley.size().x + theme::SM
 }
 
 /// What a row is drawn with besides the request.
@@ -1265,6 +1288,11 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
         tooltip = format!("{tooltip}\n{said}");
         info = format!("{info}, {said}");
     }
+    if let Some(count) = positive_comment_count(r) {
+        let label = format!("{count} comment{}", if count == 1 { "" } else { "s" });
+        tooltip = format!("{tooltip}\n{label}");
+        info = format!("{info}, {label}");
+    }
     if !r.labels.is_empty() {
         tooltip = format!("{tooltip}\nLabels: {}", r.labels.join(", "));
     }
@@ -1307,6 +1335,14 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
                     tone.color(p),
                 );
                 right -= m.icon_md + theme::XS;
+            }
+            if let Some(comments) = &layout.comments {
+                let size = comments.size();
+                painter.galley(
+                    pos2(right - size.x, title_y - size.y / 2.0),
+                    Arc::clone(comments),
+                    p.fields.comments,
+                );
             }
             let title_height = layout.title.size().y;
             painter.galley(pos2(x, y), Arc::clone(&layout.title), rc.text);
@@ -2357,6 +2393,7 @@ mod tests {
             web_url: "https://github.com/example/project/pull/7".into(),
             labels: vec![],
             description: String::new(),
+            comment_count: None,
             rollup: None,
         }
     }
@@ -3230,7 +3267,13 @@ mod tests {
 
     #[test]
     fn a_rollup_becomes_row_signals() {
-        let signals = |checks, review| Signals::of_rollup(Rollup { checks, review });
+        let signals = |checks, review| {
+            Signals::of_rollup(Rollup {
+                checks,
+                review,
+                comment_count: None,
+            })
+        };
         assert_eq!(
             signals(Some(CheckState::Failure), Some(ReviewDecision::Required)),
             Signals {
@@ -3279,6 +3322,7 @@ mod tests {
         seven.rollup = Some(Rollup {
             checks: Some(CheckState::Failure),
             review: None,
+            comment_count: None,
         });
         let mut eight = summary(RequestState::Open);
         eight.number = 8;
@@ -3286,6 +3330,7 @@ mod tests {
         eight.rollup = Some(Rollup {
             checks: Some(CheckState::Pending),
             review: Some(ReviewDecision::Required),
+            comment_count: None,
         });
         let mut draw = |rows: Vec<RequestSummary>| {
             tab.requests.list = Some(Ok(Arc::from(rows)));
@@ -3324,6 +3369,7 @@ mod tests {
         ten.rollup = Some(Rollup {
             checks: None,
             review: None,
+            comment_count: None,
         });
         let frame = draw(vec![ten]);
         assert!(
@@ -3838,6 +3884,7 @@ mod tests {
         r.rollup = Some(Rollup {
             checks: Some(CheckState::Failure),
             review: Some(ReviewDecision::Required),
+            comment_count: None,
         });
         let standing = row_signals(&ctx, &tab, &r)
             .map(Signals::standing)
@@ -3847,6 +3894,7 @@ mod tests {
         r.rollup = Some(Rollup {
             checks: Some(CheckState::Neutral),
             review: None,
+            comment_count: None,
         });
         let standing = row_signals(&ctx, &tab, &r)
             .map(Signals::standing)
@@ -4074,6 +4122,54 @@ mod tests {
         assert!(!nodes.iter().any(|(l, _)| l == "Review"), "{nodes:?}");
     }
 
+    #[test]
+    fn comment_badges_are_spoken_in_both_densities_and_hide_zero_and_unknown() {
+        for density in RequestDensity::ALL {
+            let mut with_comments = request(7, "A request with a long title", "ann", "");
+            with_comments.rollup = Some(Rollup {
+                comment_count: Some(12),
+                ..Rollup::default()
+            });
+            let mut one = request(6, "One note", "ann", "");
+            one.comment_count = Some(1);
+            let mut zero = request(8, "No notes", "ann", "");
+            zero.comment_count = Some(0);
+            let unknown = request(9, "Not loaded", "ann", "");
+            let mut tab = tab_with(vec![with_comments, one, zero, unknown]);
+            tab.request_density = density;
+            let frame = render(theme::ThemeId::Midnight, SCREEN, |ui| {
+                list(
+                    ui,
+                    &mut tab,
+                    ForgeKind::GitHub,
+                    Color32::BLACK,
+                    &mut Vec::new(),
+                );
+            });
+            assert!(frame.has(&format!("{} 12", icon::CHATS)), "{density:?}");
+            assert!(frame.has(&format!("{} 1", icon::CHATS)), "{density:?}");
+            assert!(!frame.has(&format!("{} 0", icon::CHATS)), "{density:?}");
+
+            for (request, expected) in [
+                ("#7", Some("12 comments")),
+                ("#6", Some("1 comment")),
+                ("#8", None),
+                ("#9", None),
+            ] {
+                let (name, _) = frame
+                    .nodes
+                    .iter()
+                    .find(|(name, _)| name.contains(&format!("request {request} ")))
+                    .unwrap_or_else(|| panic!("{request} not spoken: {:?}", frame.nodes));
+                if let Some(expected) = expected {
+                    assert!(name.contains(expected), "{density:?}: {name}");
+                } else {
+                    assert!(!name.contains(" comment"), "{density:?}: {name}");
+                }
+            }
+        }
+    }
+
     // ---------------------------------------------------------------------------- the scroll bar
 
     /// `count` requests with the busiest right edge a row has: a title that wraps, a description,
@@ -4082,9 +4178,11 @@ mod tests {
         let rows = (1..=count)
             .map(|n| RequestSummary {
                 labels: vec!["bug".into(), "accessibility".into(), "needs design".into()],
+                comment_count: Some(12),
                 rollup: Some(Rollup {
                     checks: Some(CheckState::Failure),
                     review: Some(ReviewDecision::ChangesRequested),
+                    comment_count: None,
                 }),
                 ..request(
                     n,
@@ -4155,6 +4253,20 @@ mod tests {
             let (shapes, right) = list_painted(&mut tab, size, false);
             let lane = right - solid.floating_allocated_width;
             let (fills, inks) = kit::testkit::painted_colors(&shapes);
+            let mut texts = Vec::new();
+            for shape in &shapes {
+                walk(&shape.shape, &mut texts);
+            }
+            assert!(
+                texts.iter().any(|(t, _)| t.starts_with("#1 A title")),
+                "{size:?}, {density:?}: {texts:?}"
+            );
+            assert!(
+                texts
+                    .iter()
+                    .any(|(t, _)| t == &format!("{} 12", icon::CHATS)),
+                "{size:?}, {density:?}: {texts:?}"
+            );
             let handle = fills
                 .iter()
                 .map(|(rect, _)| *rect)

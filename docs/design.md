@@ -423,7 +423,10 @@ in the density's metrics:
   is one (texts "Checks passed", "Checks failed", "Checks running"; a neutral state such as a
   skipped pipeline shows nothing), otherwise from the request's remembered details ("All N checks
   passed", "N of M checks failed"…). "Review required" (GitHub only) is `USER_CIRCLE_DASHED` in
-  `Tone::Neutral`: a to-do, not a warning.
+  `Tone::Neutral`: a to-do, not a warning. A positive comment count uses the comment field
+  colour and a chat icon beside these glyphs in both densities. The tooltip and accessible
+  row name say the count in words; they still do when the row is too narrow for the badge.
+  The title keeps its minimum space. Zero and unavailable counts have no badge.
 - The request conversation ends with a primary Comment action. It stays visibly placed below the
   editor when empty, with a short explanation of why it is disabled.
 - Review summaries name each reviewer's state in text as well as showing its icon and colour.

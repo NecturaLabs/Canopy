@@ -59,6 +59,7 @@ struct Mr {
     labels: Vec<Value>,
     /// The description; the list carries it too.
     description: Option<String>,
+    user_notes_count: Option<u64>,
     // Single-MR fields only.
     sha: Option<String>,
     has_conflicts: bool,
@@ -110,6 +111,7 @@ impl Mr {
                 .filter(|name| !name.is_empty())
                 .collect(),
             description: description_preview(self.description.as_deref().unwrap_or_default()),
+            comment_count: self.user_notes_count,
             rollup: None,
         }
     }
@@ -482,6 +484,7 @@ impl MrRollup {
                 .as_ref()
                 .map(|p| pipeline_state(&p.status.to_ascii_lowercase(), false)),
             review: approved.then_some(ReviewDecision::Approved),
+            comment_count: None,
         }
     }
 }
