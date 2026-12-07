@@ -448,6 +448,8 @@ pub struct Settings {
     pub relative_dates: bool,
     /// ISO calendar dates in History and the commit inspector.
     pub iso_dates: bool,
+    /// Show the minimap in long, unfiltered History lists.
+    pub history_minimap: bool,
     /// Avatars next to authors.
     pub show_avatars: bool,
     /// Fetch account pictures after consent; initials remain when disabled.
@@ -636,6 +638,7 @@ impl Default for Settings {
             zoom: 1.0,
             relative_dates: true,
             iso_dates: false,
+            history_minimap: true,
             show_avatars: true,
             download_avatars: true,
             style: Style::Standard,
@@ -1261,6 +1264,25 @@ mod tests {
         let text = serde_json::to_string(&off).expect("serialize");
         let back: Settings = serde_json::from_str(&text).expect("parse");
         assert!(!back.check_message);
+    }
+
+    #[test]
+    fn history_minimap_defaults_on_and_round_trips_when_disabled() {
+        let old: Settings = serde_json::from_str(r#"{"iso_dates":true}"#).expect("legacy settings");
+        assert!(old.history_minimap);
+        assert!(old.iso_dates);
+        let off = Settings {
+            history_minimap: false,
+            ..old
+        };
+        let saved = serde_json::to_string(&off).expect("save settings");
+        let reopened: Settings = serde_json::from_str(&saved).expect("reopen settings");
+        assert!(!reopened.history_minimap);
+
+        let preferences = crate::settings_file::export(&off).expect("export settings");
+        let imported = crate::settings_file::import(&Settings::default(), &preferences)
+            .expect("import settings");
+        assert!(!imported.settings.history_minimap);
     }
 
     #[test]

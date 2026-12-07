@@ -34,6 +34,66 @@ use crate::ui::{art, widgets};
 use crate::views::{commit_detail, dialogs::Dialog, diff, state_banner};
 use crate::worker::Op;
 
+use super::history_minimap as minimap;
+
+pub(crate) use minimap::KeepFocus;
+
+// egui reports pointer ownership from the prior layout pass. Do not override click-away
+// focus when a resize, zoom, row-density change, or new snapshot makes that hit stale.
+#[derive(Clone, Copy, PartialEq)]
+struct MinimapLayout {
+    content: Rect,
+    scale: f32,
+    row_height: f32,
+    generation: u64,
+    selected: Option<Oid>,
+    details_ready: bool,
+}
+
+impl MinimapLayout {
+    fn current(ctx: &egui::Context, tab: &RepoTab) -> Self {
+        Self {
+            content: ctx.content_rect(),
+            scale: ctx.pixels_per_point(),
+            row_height: RowKind::History.height(),
+            generation: tab.generation,
+            selected: tab.selected_commit,
+            details_ready: tab.details.is_some() || tab.details_error.is_some(),
+        }
+    }
+}
+
+pub(crate) fn keep_minimap_focus(
+    ctx: &egui::Context,
+    tab: &RepoTab,
+    enabled: bool,
+) -> Option<KeepFocus> {
+    let layout = tab.history_layout;
+    let showing_only_details = tab.selected_commit.is_some()
+        && (layout.expanded || (layout.compact && layout.compact_details));
+    let gutter = minimap::gutter_id(&tab.path);
+    let same_layout = ctx.data(|data| data.get_temp::<MinimapLayout>(gutter.with("layout")))
+        == Some(MinimapLayout::current(ctx, tab));
+    KeepFocus::for_gutter(
+        ctx,
+        gutter,
+        same_layout
+            && enabled
+            && tab.view == crate::tab::View::History
+            && !tab.history_filter_open
+            && tab.filtered.is_none()
+            && !showing_only_details,
+    )
+}
+
+fn viewport_parent(path: &std::path::Path) -> egui::Id {
+    egui::Id::new(("history-viewport", path))
+}
+
+fn scroll_id(path: &std::path::Path) -> egui::Id {
+    viewport_parent(path).with(egui::IdSalt::new("history-rows"))
+}
+
 /// Lanes past this many are clipped off the graph column.
 const MAX_LANES: u16 = 18;
 /// Left inset of a table cell's content (concept 1's `.h-row > span`).
@@ -526,11 +586,33 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     let row_spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     let outer = ui.available_rect_before_wrap();
-    let mut full = outer;
-    full.max.x -= theme::LG;
     let header = PaneHeader::new(HeaderKind::Table).top_of_pane(!tab.history_filter_open);
-    let view_h = (full.height() - header.height()).max(row_h);
-    let scroll_id = ui.make_persistent_id(egui::IdSalt::new("history-rows"));
+    let view_h = (outer.height() - header.height()).max(row_h);
+    let total_rows = row_count + usize::from(snap.truncated && filtered.is_none());
+    let loaded_h = crate::ui::count_f32(row_count) * row_h;
+    let gutter_id = minimap::gutter_id(&tab.path);
+    let gutter = (settings.history_minimap && !tab.history_filter_open && filtered.is_none())
+        .then(|| minimap::track(outer, outer.top() + header.height(), view_h, loaded_h))
+        .flatten()
+        .map(|rect| rect.intersect(ui.clip_rect()))
+        .filter(Rect::is_positive);
+    let viewport = gutter.map(|rect| minimap::Viewport::new(rect, view_h, loaded_h));
+    let layout_id = gutter_id.with("layout");
+    let stamp = viewport.map(|_| MinimapLayout::current(ui.ctx(), tab));
+    ui.data_mut(|data| {
+        if let Some(layout) = stamp {
+            data.insert_temp(layout_id, layout);
+        } else {
+            data.remove::<MinimapLayout>(layout_id);
+        }
+    });
+    let mut full = outer;
+    if let Some(gutter) = gutter {
+        full.max.x = minimap::list_right(gutter);
+    }
+    let list_right = full.right();
+    full.max.x -= theme::LG;
+    let scroll_id = scroll_id(&tab.path);
     let mut offset =
         egui::scroll_area::State::load(ui.ctx(), scroll_id).map_or(0.0, |s| s.offset.y);
     if tab.scroll_to_selected || tab.reveal_selected {
@@ -548,8 +630,13 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
             }
         }
     }
-    let total_rows = row_count + usize::from(snap.truncated && filtered.is_none());
-    offset = offset.min((crate::ui::count_f32(total_rows) * row_h - view_h).max(0.0));
+    if let Some(offset_from_gutter) = viewport.and_then(|view| view.scroll(ui, gutter_id, offset)) {
+        offset = offset_from_gutter;
+    }
+    offset = offset.clamp(
+        0.0,
+        (crate::ui::count_f32(total_rows) * row_h - view_h).max(0.0),
+    );
     tab.scroll_to_selected = false;
     tab.reveal_selected = false;
     let first = crate::ui::saturate_usize((offset / row_h).floor());
@@ -637,7 +724,14 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     let generation = tab.generation;
     // One Tab stop for the commits: the selected one; the arrows move the selection and focus.
     let roving = Roving::new(ui.ctx(), ("history-rows", &tab.path), row_count, None);
-    let list = area.show_rows(ui, row_h, total_rows, |ui, range| {
+    let list_bounds = outer.with_min_y(hdr.bottom()).with_max_x(list_right);
+    let mut list_ui = ui.new_child(
+        UiBuilder::new()
+            .id(viewport_parent(&tab.path))
+            .max_rect(list_bounds),
+    );
+    list_ui.set_clip_rect(ui.clip_rect().intersect(list_bounds));
+    let list = area.show_rows(&mut list_ui, row_h, total_rows, |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
         a11y::group(ui, Role::List, "Commits");
         let proxy_focused = ui.memory(|memory| memory.has_focus(proxy_id));
@@ -988,7 +1082,21 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
         }
     });
 
+    ui.advance_cursor_after_rect(list_bounds);
     paint::scroll_fade(ui, &list, s.pane);
+    if let Some(viewport) = viewport {
+        viewport.paint(
+            ui,
+            gutter_id,
+            list.state.offset.y,
+            minimap::GraphSource {
+                snapshot: &snap,
+                generation,
+                selected: tab.selected_commit,
+            },
+            p,
+        );
+    }
 
     for (oid, email) in wanted_pictures {
         tab.request_avatar(oid, &email);
@@ -1341,6 +1449,143 @@ mod tests {
         );
     }
 
+    #[test]
+    fn minimap_click_scrolls_history_without_changing_its_selected_or_focused_commit() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir().expect("temporary tab");
+        let mut tab = RepoTab::new(
+            root.path().into(),
+            &ctx,
+            100,
+            crate::settings::DiffPrefs::default(),
+        );
+        tab.view = crate::tab::View::History;
+        let titles: Vec<String> = (0..180).map(|i| format!("Commit subject {i}")).collect();
+        let borrowed: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let mut snap = history_of(&borrowed);
+        for (i, commit) in snap.commits.iter_mut().enumerate() {
+            let mut bytes = [0; 20];
+            bytes[..4].copy_from_slice(&u32::try_from(i + 1).expect("fixture index").to_be_bytes());
+            commit.oid = Oid::from_bytes(&bytes).expect("fixture oid");
+        }
+        let oid = snap.commits[1].oid;
+        tab.snap = Some(std::sync::Arc::new(snap));
+        tab.selected_commit = Some(oid);
+        tab.details_error = Some(crate::tab::DetailsError {
+            oid,
+            message: "details marker".into(),
+            can_download: false,
+        });
+        let mut gutter_rect = None;
+        let mut frame = |tab: &mut RepoTab, events, enabled, width| {
+            let settings = Settings {
+                history_minimap: enabled,
+                ..Settings::default()
+            };
+            let mut actions = Vec::new();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _keep_focus = keep_minimap_focus(&ctx, tab, enabled);
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        Button::new("Before history").show(ui);
+                        table(ui, tab, &settings, &mut actions);
+                        gutter_rect = ctx
+                            .read_response(minimap::gutter_id(&tab.path))
+                            .map(|response| response.rect);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            if let Some(update) = out.platform_output.accesskit_update {
+                let gutter = minimap::gutter_id(&tab.path).accesskit_id();
+                assert!(update.nodes.iter().all(|(node, _)| *node != gutter));
+                assert_ne!(update.focus, gutter);
+            }
+            assert!(actions.is_empty());
+            gutter_rect
+        };
+        let tab_key = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        let _ = frame(&mut tab, vec![], true, 1000.0);
+        let _ = frame(&mut tab, tab_key(), true, 1000.0);
+        let _ = frame(&mut tab, tab_key(), true, 1000.0);
+        let track = frame(&mut tab, vec![], true, 1000.0).expect("history gutter");
+        let focus_id = egui::Id::new(("history-focus", &tab.path));
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<FocusedCommit>(focus_id))
+                .map(|f| f.oid),
+            Some(oid)
+        );
+        let pos = pos2(track.center().x, track.bottom() - 8.0);
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut tab,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                true,
+                1000.0,
+            );
+        }
+        let _ = frame(&mut tab, vec![], true, 1000.0);
+        assert_eq!(tab.selected_commit, Some(oid));
+        assert!(
+            tab.details_error
+                .as_ref()
+                .is_some_and(|error| error.oid == oid)
+        );
+        assert!(ctx.memory(|m| m.has_focus(focus_id.with("offscreen"))));
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<FocusedCommit>(focus_id))
+                .map(|f| f.oid),
+            Some(oid)
+        );
+        assert!(
+            egui::scroll_area::State::load(&ctx, scroll_id(&tab.path))
+                .expect("history scroll state")
+                .offset
+                .y
+                > RowKind::History.height() * 100.0
+        );
+        let scroll = scroll_id(&tab.path);
+        let offset = |ctx: &egui::Context| {
+            egui::scroll_area::State::load(ctx, scroll)
+                .expect("history scroll state")
+                .offset
+                .y
+        };
+        let before = offset(&ctx);
+        let _ = frame(&mut tab, vec![], false, 1000.0);
+        assert!(frame(&mut tab, vec![], false, 1000.0).is_none());
+        assert!((offset(&ctx) - before).abs() < 0.1);
+        let _ = frame(&mut tab, vec![], true, 559.0);
+        assert!(frame(&mut tab, vec![], true, 559.0).is_none());
+        assert!((offset(&ctx) - before).abs() < 0.1);
+        let _ = frame(&mut tab, vec![], true, 1000.0);
+        assert!(frame(&mut tab, vec![], true, 1000.0).is_some());
+        assert!((offset(&ctx) - before).abs() < 0.1);
+        assert_eq!(tab.selected_commit, Some(oid));
+    }
+
     /// A jump in the list's scroll state must not drop logical keyboard focus when it
     /// virtualizes the selected row away. The selection is not the scroll anchor.
     #[test]
@@ -1366,7 +1611,7 @@ mod tests {
         let next = snap.commits[3].oid;
         tab.snap = Some(std::sync::Arc::new(snap));
         tab.selected_commit = Some(selected);
-        let mut scroll_id = None;
+        let mut fixture_scroll_id = None;
         let mut frame = |tab: &mut RepoTab, events: Vec<egui::Event>| {
             let mut out = ctx.run_ui(
                 egui::RawInput {
@@ -1376,7 +1621,7 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        scroll_id = Some(ui.make_persistent_id(egui::IdSalt::new("history-rows")));
+                        fixture_scroll_id = Some(scroll_id(&tab.path));
                         Button::new("Before history").show(ui);
                         table(ui, tab, &Settings::default(), &mut Vec::new());
                         Button::new("After history").show(ui);
@@ -1390,7 +1635,7 @@ mod tests {
                 .iter()
                 .find(|(id, _)| *id == update.focus)
                 .and_then(|(_, node)| node.label().map(str::to_owned));
-            (scroll_id.expect("history scroll ID"), name)
+            (fixture_scroll_id.expect("history scroll ID"), name)
         };
         let press_modified = |key, modifiers| {
             vec![egui::Event::Key {
@@ -1853,7 +2098,7 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        let id = ui.make_persistent_id(egui::IdSalt::new("history-rows"));
+                        let id = scroll_id(&tab.path);
                         let mut scroll =
                             egui::scroll_area::State::load(&ctx, id).unwrap_or_default();
                         scroll.offset.y = f32::MAX;

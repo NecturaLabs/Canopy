@@ -109,12 +109,14 @@ In a trusted repository git runs these as in a terminal.
 | Blame: a file's lines with the short id, author and date of the commit that last changed each (follows renames); the Blame button in a file's diff header, or "Blame selected file" in the command palette, shows it in place of the diff, as of the commit being viewed or the working tree; clicking a line's commit opens it in History; changes not committed yet are marked | Done | Yes | Yes | Yes |
 | Reflog view | Planned | ? | ? | ? |
 | Undo last operation | Planned | ? | Yes | No |
-| Graph minimap | Planned | No | ? | No |
+| History minimap: click or drag beside a long, unfiltered graph to scroll through loaded commits without changing the selection | Unreleased (#101) | No | ? | No |
 | Signature verification badges | Done: distinct verified, invalid, unavailable, untrusted and expired/revoked marks in commit details and the author card; only verified signatures use the trusted mark; checked by git in trusted folders only | ? | Yes | ? |
 | Commit identity card and parent links in commit details | Done: the author name opens a card (email, committer when different, signature, profile or forge search link, picture hint); parents select their commit | ? | Yes |
 
 In unfiltered History, scrolling or refreshing keeps keyboard focus on the same commit if it is
 still loaded. When it is offscreen, Shift+F10 offers Copy SHA and Copy message for that commit.
+The minimap is on by default; turn it off in Settings → Appearance → History minimap. It hides
+in narrow panes, while searching, or when three screens or fewer are enough to show the loaded history.
 
 Operation state and guarded Continue/Abort actions stay visible in History, Changes and Requests.
 The merge composer names the conclusion and prefills Git's merge message without replacing a draft.

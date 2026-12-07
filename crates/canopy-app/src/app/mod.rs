@@ -1181,6 +1181,18 @@ impl eframe::App for CanopyApp {
         self.auto_refresh_requests(&ctx);
         let mut actions = Vec::new();
         self.keyboard(&ctx, &mut actions);
+        // egui otherwise clears the previous widget's focus on a minimap track click.
+        let _keep_history_focus = self
+            .tabs
+            .get(self.active)
+            .filter(|_| {
+                self.settings_screen.is_none()
+                    && self.dialogs.current().is_none()
+                    && !self.palette.open
+                    && !self.cheatsheet.open
+                    && !egui::Popup::is_any_open(&ctx)
+            })
+            .and_then(|tab| history::keep_minimap_focus(&ctx, tab, self.settings.history_minimap));
 
         // Refresh when the window regains focus: files may have changed in an editor.
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
