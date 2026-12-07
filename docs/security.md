@@ -63,9 +63,10 @@ Check unexpected prompts and SSH host-key requests before answering. See
 Canopy reads the account and token for the selected GitHub or GitLab host from the local
 GitHub or GitLab CLI. It does not take a token from the environment, Git's credential helper,
 or a settings file. The token stays in Canopy's memory; the original credential remains under
-the CLI's control. Canopy sends it only in an authorization header to that service's API over
-HTTPS, not in a URL, to an image host, or on a redirected API request. Git's own credentials
-are separate. See [credential lookup](../crates/canopy-hosting/src/cli_token.rs),
+the CLI's control. In normal use, Canopy sends it in an authorization header to the service's
+HTTPS API. It does not put the token in a URL or send it with an image request. An ordinary
+API redirect on the same host can retain the header; a redirect to another host does not.
+Git's own credentials are separate. See [credential lookup](../crates/canopy-hosting/src/cli_token.rs),
 [API transport](../crates/canopy-hosting/src/http.rs) and
 [ADR 0017](adr/0017-hosting-access-only-through-the-cli-sign-in.md).
 
@@ -128,8 +129,8 @@ These controls apply the principles from Saltzer and Schroeder's
 | Open design | The source, public verification key and verification procedure are visible; protection depends on the private signing key, not on a hidden design. |
 | Psychological acceptability | Use a read-only banner and explicit Trust control, put consent and its off switch together, and hide sensitive prompt answers by default. |
 
-The claim is that untrusted input alone cannot acquire permission across these boundaries. The
-enforcement points above are the argument; the regression tests exercise it. In particular, the
+These controls are designed to stop untrusted input from granting itself permission across the
+boundaries above. Regression tests exercise those controls. In particular, the
 [worktree trust tests](../crates/canopy-core/tests/worktree_trust.rs) check folder identity and
 linked worktrees; the [worker tests](../crates/canopy-app/src/worker.rs) check refusal before Git
 runs; the [updater tests](../crates/canopy-hosting/src/updates.rs) and
