@@ -16,6 +16,9 @@ const START_BYTES: u64 = 4096;
 const SHA1_HEX_LEN: usize = 40;
 const SHA256_BYTES: usize = 32;
 const READ_LIMIT: Duration = Duration::from_secs(3);
+const PROGRESS_LIMIT: Duration = Duration::from_millis(600);
+const PATH_LIST_BYTES: u64 = 64;
+const PROGRESS_BYTES: usize = 1024;
 
 /// A checked-out candidate observed in this worktree and bisect log.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +52,33 @@ pub struct BisectSnapshot {
     pub waiting_for_good: Option<Oid>,
     /// The last logged mark per commit, including the start bounds.
     pub marks: HashMap<Oid, BisectMark>,
+    /// Git can reproduce progress for this ordinary candidate without path filtering or skips.
+    pub can_estimate: bool,
+}
+
+/// Git's remaining-revisions count and rough estimate after testing the current candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BisectProgress {
+    /// Remaining revisions after the current candidate, if it is good.
+    pub revisions: u64,
+    /// Git's approximate remaining steps.
+    pub steps: u64,
+}
+
+impl BisectProgress {
+    /// The text shown in the bisect banner.
+    pub fn label(self) -> String {
+        let revisions = if self.revisions == 1 {
+            "revision"
+        } else {
+            "revisions"
+        };
+        let steps = if self.steps == 1 { "step" } else { "steps" };
+        format!(
+            "{} {revisions} left after this (about {} {steps}).",
+            self.revisions, self.steps
+        )
+    }
 }
 
 /// What Git reported for a supported checkout bisect.
@@ -145,6 +175,10 @@ impl Repo {
             } else {
                 None
             };
+        let can_estimate = matches!(view, Some(BisectView::Candidate(_)))
+            && !text.lines().any(|line| line.starts_with("# skip: ["))
+            && !self.is_partial_clone()
+            && self.has_unrestricted_bisect_paths(allowed);
         if self.git().state() != git2::RepositoryState::Bisect || self.head()? != head {
             return Ok(None);
         }
@@ -159,6 +193,7 @@ impl Repo {
             view,
             waiting_for_good,
             marks: logged_marks(&text),
+            can_estimate,
         }))
     }
 
@@ -167,15 +202,32 @@ impl Repo {
         allowed: &impl Fn() -> bool,
     ) -> Result<Option<[u8; SHA256_BYTES]>> {
         // Two sessions can share HEAD and the same log but return to different branches.
-        // Git keeps this record in the per-worktree Git directory, not the shared refs.
+        Ok(self
+            .bisect_state_file("BISECT_START", START_BYTES, allowed)?
+            .filter(|bytes| !bytes.is_empty())
+            .map(|bytes| Sha256::digest(bytes).into()))
+    }
+
+    fn has_unrestricted_bisect_paths(&self, allowed: &impl Fn() -> bool) -> bool {
+        self.bisect_state_file("BISECT_NAMES", PATH_LIST_BYTES, allowed)
+            .is_ok_and(|paths| paths.is_some_and(|paths| paths.iter().all(u8::is_ascii_whitespace)))
+    }
+
+    fn bisect_state_file(
+        &self,
+        name: &str,
+        limit: u64,
+        allowed: &impl Fn() -> bool,
+    ) -> Result<Option<Vec<u8>>> {
+        // Git keeps these files in the per-worktree Git directory, not the shared refs.
         ensure_trusted(allowed)?;
-        let path = self.git().path().join("BISECT_START");
+        let path = self.git().path().join(name);
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        if !metadata.is_file() || metadata.len() > START_BYTES {
+        if !metadata.is_file() || metadata.len() > limit {
             return Ok(None);
         }
         let file = File::open(path)?;
@@ -183,11 +235,56 @@ impl Repo {
             return Ok(None);
         }
         let mut bytes = Vec::new();
-        file.take(START_BYTES + 1).read_to_end(&mut bytes)?;
-        Ok(
-            (!bytes.is_empty() && u64::try_from(bytes.len()).is_ok_and(|len| len <= START_BYTES))
-                .then(|| Sha256::digest(bytes).into()),
-        )
+        file.take(limit + 1).read_to_end(&mut bytes)?;
+        Ok(u64::try_from(bytes.len())
+            .is_ok_and(|len| len <= limit)
+            .then_some(bytes))
+    }
+
+    /// Computes the count only when this repository's Git chooses the same current candidate.
+    /// No paths or skipped revisions are allowed, and this read cannot fetch missing objects.
+    pub fn bisect_progress(
+        &self,
+        seen: &BisectSnapshot,
+        allowed: &impl Fn() -> bool,
+    ) -> Result<Option<BisectProgress>> {
+        let Some(BisectView::Candidate(candidate)) =
+            seen.view.as_ref().filter(|_| seen.can_estimate)
+        else {
+            return Ok(None);
+        };
+        if candidate.worktree != self.workdir()
+            || candidate.gitdir != self.git().path()
+            || self.head()? != seen.reset.head
+            || !self.has_unrestricted_bisect_paths(allowed)
+        {
+            return Ok(None);
+        }
+        let args = [
+            "--no-lazy-fetch",
+            "rev-list",
+            "--bisect",
+            "--bisect-vars",
+            "--",
+        ];
+        ensure_trusted(allowed)?;
+        let out = cli::output_bounded(self.workdir(), &args, PROGRESS_LIMIT, PROGRESS_BYTES)?;
+        if out.code != Some(0) || !out.stderr.is_empty() {
+            return Ok(None);
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let Some(progress) = parse_bisect_vars(&text, candidate.oid) else {
+            return Ok(None);
+        };
+        // Refuse a stale count if the checkout or the bisect changed during the walk.
+        if self.head()? != seen.reset.head
+            || self
+                .read_bisect_log(allowed)?
+                .is_none_or(|log| <[u8; SHA256_BYTES]>::from(Sha256::digest(log)) != seen.reset.log)
+        {
+            return Ok(None);
+        }
+        Ok(Some(progress))
     }
 
     fn read_bisect_log(&self, allowed: &impl Fn() -> bool) -> Result<Option<Vec<u8>>> {
@@ -405,6 +502,33 @@ fn full_oid(text: &str) -> Option<Oid> {
     (text.len() == SHA1_HEX_LEN && text.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| text.parse().ok())
         .flatten()
+}
+
+fn parse_bisect_vars(text: &str, expected: Oid) -> Option<BisectProgress> {
+    // Despite Git's shell-assignment format, read three fixed values as data. Its bisect
+    // checkout message uses bisect_good (all - reaches - 1), not the worst-case bisect_nr.
+    let mut revision = None;
+    let mut revisions = None;
+    let mut steps = None;
+    for line in text.lines() {
+        let (key, value) = line.split_once('=')?;
+        match key {
+            "bisect_rev" if revision.is_none() => {
+                revision = Some(full_oid(value.strip_prefix('\'')?.strip_suffix('\'')?)?);
+            }
+            "bisect_good" if revisions.is_none() => revisions = Some(value.parse().ok()?),
+            "bisect_steps" if steps.is_none() => steps = Some(value.parse().ok()?),
+            "bisect_nr" | "bisect_bad" | "bisect_all" => {}
+            _ => return None,
+        }
+    }
+    if revision != Some(expected) {
+        return None;
+    }
+    Some(BisectProgress {
+        revisions: revisions?,
+        steps: steps?,
+    })
 }
 
 fn logged_marks(text: &str) -> HashMap<Oid, BisectMark> {

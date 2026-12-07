@@ -574,6 +574,8 @@ pub struct RepoSnapshot {
     pub bisect_waiting_for_good: Option<Oid>,
     /// Last logged good, bad or skip mark on each commit.
     pub bisect_marks: HashMap<Oid, crate::BisectMark>,
+    /// Remaining revisions and steps reported by Git for the current candidate.
+    pub bisect_progress: Option<crate::BisectProgress>,
     /// Local branches, current first, then by name.
     pub branches: Vec<BranchInfo>,
     /// Remote-tracking branches by remote then name.

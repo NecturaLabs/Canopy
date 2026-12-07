@@ -1321,6 +1321,7 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
     // Why the last download of the working tree status failed: later refreshes show it instead
     // of trying the network again, until the user retries.
     let mut status_failure: Option<canopy_core::StatusUnavailable> = None;
+    let mut bisect_progress = None;
     // Whether `git lfs` works, asked once: installing it needs a restart of Canopy anyway.
     let mut lfs_missing: Option<Option<canopy_core::MissingTool>> = None;
     let mut trust_folders = Vec::new();
@@ -2019,7 +2020,14 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
         };
         if want_full.is_some() || mutated {
             let started = Instant::now();
-            match snapshot_completing(&repo, limit, &emit, &allowed, &mut status_failure) {
+            match snapshot_completing(
+                &repo,
+                limit,
+                &emit,
+                &allowed,
+                &mut status_failure,
+                &mut bisect_progress,
+            ) {
                 Ok(s) => {
                     tracing::debug!(
                         commits = s.commits.len(),
@@ -2281,12 +2289,30 @@ fn snapshot_completing(
     emit: &impl Fn(Event),
     allowed: &impl Fn() -> bool,
     failure: &mut Option<canopy_core::StatusUnavailable>,
+    bisect_progress: &mut Option<(
+        canopy_core::BisectReset,
+        Option<canopy_core::BisectProgress>,
+    )>,
 ) -> canopy_core::Result<RepoSnapshot> {
     let mut snap = repo.snapshot(limit)?;
     if snap.state == RepoState::Bisect && allowed() {
         // Without a trusted, matching session, History can still show the checked-out commit.
         match repo.bisect_snapshot(allowed) {
             Ok(Some(bisect)) if bisect.reset.head == snap.head => {
+                if bisect.can_estimate {
+                    if bisect_progress
+                        .as_ref()
+                        .is_none_or(|(seen, _)| *seen != bisect.reset)
+                    {
+                        let progress = repo.bisect_progress(&bisect, allowed).unwrap_or_else(|error| {
+                            tracing::debug!(error = %redacted(&error), "bisect progress not read");
+                            None
+                        });
+                        *bisect_progress = Some((bisect.reset.clone(), progress));
+                    }
+                    snap.bisect_progress =
+                        bisect_progress.as_ref().and_then(|(_, progress)| *progress);
+                }
                 snap.bisect = bisect.view;
                 snap.bisect_reset = Some(bisect.reset);
                 snap.bisect_waiting_for_good = bisect.waiting_for_good;
@@ -2295,6 +2321,10 @@ fn snapshot_completing(
             Ok(_) => {}
             Err(error) => tracing::debug!(error = %redacted(&error), "bisect state not read"),
         }
+    }
+    if snap.state != RepoState::Bisect || !allowed() {
+        *bisect_progress = None;
+        snap.bisect_progress = None;
     }
     if snap.status_unavailable.is_none() {
         *failure = None;

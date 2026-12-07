@@ -51,7 +51,8 @@ pub mod update;
 mod worktree;
 
 pub use bisect::{
-    BisectCandidate, BisectMark, BisectReset, BisectResult, BisectSnapshot, BisectView,
+    BisectCandidate, BisectMark, BisectProgress, BisectReset, BisectResult, BisectSnapshot,
+    BisectView,
 };
 pub use blame::{Blame, BlameCommit, BlameLine};
 pub use conflict::{

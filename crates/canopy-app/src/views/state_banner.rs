@@ -39,6 +39,7 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
             snap.head.oid,
             tab.snap_index.bisect_checkout_in_history,
             snap.bisect_waiting_for_good.is_some(),
+            snap.bisect_progress,
             reset,
             actions,
         );
@@ -124,10 +125,11 @@ fn bisect(
     head: Option<canopy_core::Oid>,
     in_history: bool,
     waiting_for_good: bool,
+    progress: Option<canopy_core::BisectProgress>,
     reset: Option<Action>,
     actions: &mut Vec<Action>,
 ) {
-    let (title, body) = if waiting_for_good {
+    let (title, mut body) = if waiting_for_good {
         (
             "Bisect needs a good commit",
             "In History, open the menu for a known good commit.".to_owned(),
@@ -141,6 +143,10 @@ fn bisect(
             ),
         )
     };
+    if let Some(progress) = progress {
+        body.push_str(" · ");
+        body.push_str(&progress.label());
+    }
     bisect_notice(
         ui,
         Banner::new(Tone::Warning, title).body(body),

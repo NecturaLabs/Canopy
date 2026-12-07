@@ -294,6 +294,85 @@ fn bisect_start_is_bound_to_the_current_worktree() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "probe the installed Git for the no-lazy-fetch capability"
+)]
+fn bisect_progress_matches_the_checkout_message_even_at_an_uneven_split() {
+    isolate_git!(bisect_progress_matches_the_checkout_message_even_at_an_uneven_split);
+    let (dir, _repo) = bisect_fixture();
+    let path = dir.path();
+    let supports_no_fetch = Command::new("git")
+        .args(["--no-lazy-fetch", "--version"])
+        .output()
+        .expect("Git runs")
+        .status
+        .success();
+    let message = git(path, &["bisect", "start", "HEAD", "HEAD~3"]);
+    assert!(
+        message.contains("0 revisions left to test after this (roughly 1 step)"),
+        "{message}"
+    );
+    let repo = Repo::open(path).expect("reopen");
+    let seen = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("candidate");
+    assert!(seen.can_estimate);
+    let progress = repo
+        .bisect_progress(&seen, &|| true)
+        .expect("read progress");
+    if supports_no_fetch {
+        assert_eq!(
+            progress,
+            Some(canopy_core::BisectProgress {
+                revisions: 0,
+                steps: 1
+            })
+        );
+    } else {
+        assert_eq!(progress, None);
+    }
+    assert_eq!(
+        repo.bisect_progress(&seen, &|| false)
+            .expect("trust revoked"),
+        None
+    );
+}
+
+#[test]
+fn bisect_progress_is_not_guessed_for_path_filters_or_skipped_commits() {
+    isolate_git!(bisect_progress_is_not_guessed_for_path_filters_or_skipped_commits);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start", "HEAD", "HEAD~8", "--", "a.txt"]);
+    let filtered = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("path-limited");
+    assert!(!filtered.can_estimate);
+    assert_eq!(
+        repo.bisect_progress(&filtered, &|| true)
+            .expect("no attempt"),
+        None
+    );
+    git(path, &["bisect", "reset"]);
+
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    git(path, &["bisect", "skip"]);
+    let skipped = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("skipped");
+    assert!(!skipped.can_estimate);
+    assert_eq!(
+        repo.bisect_progress(&skipped, &|| true)
+            .expect("no attempt"),
+        None
+    );
+}
+
+#[test]
 fn bisect_history_marks_are_read_from_git_after_reopening_and_clear_on_reset() {
     use canopy_core::BisectMark;
     isolate_git!(bisect_history_marks_are_read_from_git_after_reopening_and_clear_on_reset);

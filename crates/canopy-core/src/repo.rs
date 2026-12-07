@@ -652,6 +652,7 @@ impl Repo {
             bisect_reset: None,
             bisect_waiting_for_good: None,
             bisect_marks: HashMap::new(),
+            bisect_progress: None,
             head,
             branches,
             remote_branches,
