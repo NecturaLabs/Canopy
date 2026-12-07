@@ -523,6 +523,8 @@ pub enum Job {
     Signature(Oid),
     /// Diff of one file.
     Diff(DiffKey),
+    /// User-initiated retry for a local image whose partial-clone objects were missing.
+    RetryImageDiff(DiffKey),
     /// Who last changed each line of a file, as it is in `rev` or, without one, in the working
     /// tree; the serial ties the reply to the newest request.
     Blame {
@@ -614,6 +616,17 @@ pub struct DiffKey {
     pub highlight: bool,
 }
 
+impl DiffKey {
+    pub(crate) fn image_candidate(&self) -> bool {
+        !self.conflicted
+            && (crate::image_diff::candidate(&self.path)
+                || self
+                    .old_path
+                    .as_deref()
+                    .is_some_and(crate::image_diff::candidate))
+    }
+}
+
 /// What the repository thread reports back. Large results are shared (`Arc`), so the UI can
 /// hold them across a frame without copying.
 #[derive(Debug)]
@@ -672,6 +685,7 @@ pub enum Event {
         can_download: bool,
     },
     Diff(DiffKey, Result<Arc<FileDiff>, String>),
+    ImageDiff(DiffKey, Box<crate::image_diff::Preview>),
     Blame {
         serial: u64,
         result: Result<Arc<canopy_core::Blame>, String>,
@@ -1250,7 +1264,7 @@ impl Job {
             Self::WatchFailed(_) => "watch-failed",
             Self::Details(_) => "details",
             Self::Signature(_) => "signature",
-            Self::Diff(_) => "diff",
+            Self::Diff(_) | Self::RetryImageDiff(_) => "diff",
             Self::Blame { .. } => "blame",
             Self::HeadMessage => "head-message",
             Self::MergeMessage => "merge-message",
@@ -1386,6 +1400,7 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
         let rest = coalesce_reads(rest);
         let mut mutated = false;
         for job in rest {
+            let retry_image = matches!(job, Job::RetryImageDiff(_));
             let kind = job.kind();
             let started = Instant::now();
             match job {
@@ -1555,7 +1570,41 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         }
                     }
                 }
-                Job::Diff(key) => {
+                Job::Diff(key) | Job::RetryImageDiff(key) => {
+                    if key.image_candidate() {
+                        let read = |missing| {
+                            repo.image_sides(
+                                key.source,
+                                &key.path,
+                                key.old_path.as_deref(),
+                                missing,
+                            )
+                        };
+                        let result = if retry_image {
+                            read_downloading(&emit, &allowed, read)
+                        } else {
+                            read(MissingObjects::Fail)
+                        };
+                        match result {
+                            Ok(Some(sides)) => {
+                                let preview = crate::image_diff::Preview::from_sides(sides);
+                                if !preview.use_regular_diff() {
+                                    last_diff = None;
+                                    emit(Event::ImageDiff(key, Box::new(preview)));
+                                    continue;
+                                }
+                            }
+                            Ok(None) => {} // Git LFS keeps its normal pointer diff.
+                            Err(error) => {
+                                let retryable = error.can_download();
+                                emit(Event::Diff(key.clone(), Err(error.to_string())));
+                                if retryable {
+                                    emit(Event::DiffNotDownloaded(key));
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     let result = if key.conflicted {
                         repo.conflict_view(&key.path)
                     } else {
@@ -2054,7 +2103,7 @@ fn coalesce_reads(jobs: Vec<Job>) -> Vec<Job> {
             Job::Lfs { .. } => keep[i] = !std::mem::replace(&mut lfs_seen, true),
             Job::LfsLocks(_) => keep[i] = !std::mem::replace(&mut lfs_locks_seen, true),
             Job::LfsPatterns(_) => keep[i] = !std::mem::replace(&mut lfs_patterns_seen, true),
-            Job::Diff(key) => {
+            Job::Diff(key) | Job::RetryImageDiff(key) => {
                 let source = std::mem::discriminant(&key.source);
                 if diff_sources.contains(&source) {
                     keep[i] = false;
@@ -5174,6 +5223,60 @@ mod read_tests {
         worker.send(Job::Details(oldest));
         let events = events_until(&worker, |e| matches!(e, Event::Details(_)));
         assert!(matches!(events.last(), Some(Event::Details(d)) if d.oid == oldest));
+    }
+
+    #[test]
+    fn local_png_diff_arrives_from_the_worker_and_nonimages_keep_the_text_diff() {
+        if !in_isolated_git_env(
+            "worker::read_tests::local_png_diff_arrives_from_the_worker_and_nonimages_keep_the_text_diff",
+        ) {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        std::fs::create_dir(dir.join("home")).unwrap();
+        std::fs::write(dir.join("home/gitconfig"), "").unwrap();
+        let repo = dir.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(
+            repo.join("logo.png"),
+            include_bytes!("../../../assets/icon-64.png"),
+        )
+        .unwrap();
+        std::fs::write(repo.join("notes.png"), "first\n").unwrap();
+        git(&repo, &["add", "logo.png", "notes.png"]);
+        git(&repo, &["commit", "-qm", "Initial"]);
+        std::fs::write(
+            repo.join("logo.png"),
+            include_bytes!("../../../assets/icon-256.png"),
+        )
+        .unwrap();
+        std::fs::write(repo.join("notes.png"), "second\n").unwrap();
+
+        let worker = worker_with_canopys_choices(repo);
+        let mut key = DiffKey {
+            source: DiffSource::Unstaged,
+            path: "logo.png".into(),
+            old_path: None,
+            conflicted: false,
+            context: 3,
+            whitespace: Whitespace::Show,
+            highlight: false,
+        };
+        let is_diff = |e: &Event| matches!(e, Event::Diff(..) | Event::ImageDiff(..));
+        worker.send(Job::Diff(key.clone()));
+        let events = events_until(&worker, is_diff);
+        assert!(
+            matches!(events.last(), Some(Event::ImageDiff(k, image)) if *k == key && image.has_picture())
+        );
+        "notes.png".clone_into(&mut key.path);
+        worker.send(Job::Diff(key.clone()));
+        let events = events_until(&worker, is_diff);
+        assert!(
+            matches!(events.last(), Some(Event::Diff(k, Ok(diff))) if *k == key && !diff.hunks.is_empty())
+        );
     }
 
     /// #36: a diff that failed because a partial clone could not download its blobs is reported

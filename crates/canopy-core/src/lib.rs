@@ -23,6 +23,7 @@ mod gone;
 pub mod graph;
 pub mod identity;
 pub mod ignore;
+pub mod image_diff;
 pub mod leftovers;
 pub mod lfs;
 mod lines;

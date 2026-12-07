@@ -394,6 +394,14 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         );
         return;
     }
+    if let Some((preview, textures)) = &mut tab.image_diff {
+        if preview.has_picture() {
+            crate::image_diff::show(ui, preview, textures);
+        } else {
+            empty(ui, icon::FILE_DASHED, "Binary file", preview.omission());
+        }
+        return;
+    }
     if d.binary {
         empty(
             ui,
@@ -581,6 +589,7 @@ fn header(
     let p = palette(ui.ctx());
     let m = theme::metrics();
     let compact = ui.available_height() < theme::XL * 10.0;
+    let raster = tab.image_diff.is_some();
     let gitlink = sel.entry.kind != ChangeKind::Typechange
         && (sel.entry.old_mode == Some(0o160_000) || sel.entry.new_mode == Some(0o160_000));
     // A wide header always takes one row, its name cut to leave the controls their room; a
@@ -592,6 +601,7 @@ fn header(
         &sel.entry.path,
         sel.source,
         sel.conflicted,
+        raster,
         tab.diff.as_deref().map(|d| (d.additions, d.deletions)),
     ));
     let parts = ui.data(|d| d.get_temp::<(f32, f32)>(parts_id));
@@ -616,7 +626,7 @@ fn header(
             let stat = tab
                 .diff
                 .as_deref()
-                .filter(|d| !gitlink && !d.too_large)
+                .filter(|d| !gitlink && !raster && !d.too_large)
                 .map(|d| (d.additions, d.deletions));
             let identity = |ui: &mut Ui| {
                 ChangeBadge::new(sel.entry.kind).show(ui);
@@ -656,7 +666,7 @@ fn header(
                 }
             };
             let mut controls = |ui: &mut Ui| {
-                if !gitlink {
+                if !gitlink && !raster {
                     diff_options(ui, tab, actions);
                     if !sel.conflicted {
                         let one_column = tab
@@ -718,7 +728,7 @@ fn header(
                     // The room the controls need, learnt from how they laid out last frame: it
                     // grows while they wrap and settles on what they use, so a font
                     // or button change needs no new guess. The numbers are only the first one.
-                    let width_id = ui.id().with("diff-controls-width");
+                    let width_id = ui.id().with(("diff-controls-width", raster));
                     let learnt = ui
                         .data(|d| d.get_temp::<f32>(width_id))
                         .or_else(|| parts.filter(|_| !wide).map(|(_, controls)| controls));

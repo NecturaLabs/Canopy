@@ -16,7 +16,8 @@ use std::process::Command;
 
 use support::isolate_git;
 
-use canopy_core::{Error, MissingObjects, Repo};
+use canopy_core::image_diff::{ImageSide, ImageSides};
+use canopy_core::{DiffSource, Error, MissingObjects, Repo};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = run_git(dir, args);
@@ -1540,4 +1541,137 @@ fn a_reftable_repository_is_refused_with_a_plain_message() {
     let err = Repo::open(&dir.path().join("repo")).expect_err("libgit2 reads no reftable");
     assert!(matches!(err, Error::Reftable), "{err:?}");
     assert!(err.to_string().contains("reftable"), "{err}");
+}
+
+#[test]
+fn local_image_sides_follow_worktree_index_head_and_renamed_commits() {
+    isolate_git!(local_image_sides_follow_worktree_index_head_and_renamed_commits);
+
+    let (dir, repo) = fixture();
+    let root = dir.path();
+    let png = include_bytes!("../../../assets/icon-64.png");
+    let next = include_bytes!("../../../assets/icon-256.png");
+    let bytes = |file: &[u8]| ImageSide::Bytes(file.to_vec());
+    let both = |source, path, old| {
+        repo.image_sides(source, path, old, MissingObjects::Fail)
+            .unwrap()
+            .unwrap()
+    };
+    let image = root.join("logo.png");
+    fs::write(&image, png).unwrap();
+    assert_eq!(
+        both(DiffSource::Unstaged, "logo.png", None),
+        ImageSides {
+            old: ImageSide::Absent,
+            new: bytes(png),
+        }
+    );
+    git(root, &["add", "logo.png"]);
+    assert_eq!(
+        both(DiffSource::Staged, "logo.png", None),
+        ImageSides {
+            old: ImageSide::Absent,
+            new: bytes(png),
+        }
+    );
+    git(root, &["commit", "-qm", "Add logo"]);
+    fs::write(&image, next).unwrap();
+    assert_eq!(
+        both(DiffSource::Unstaged, "logo.png", None),
+        ImageSides {
+            old: bytes(png),
+            new: bytes(next),
+        }
+    );
+    git(root, &["mv", "logo.png", "renamed.png"]);
+    git(root, &["add", "renamed.png"]);
+    assert_eq!(
+        both(DiffSource::Staged, "renamed.png", Some("logo.png")),
+        ImageSides {
+            old: bytes(png),
+            new: bytes(next),
+        }
+    );
+    git(root, &["commit", "-qm", "Rename and update logo"]);
+    let head = canopy_core::Oid::from_str(git(root, &["rev-parse", "HEAD"]).trim()).unwrap();
+    assert_eq!(
+        both(DiffSource::Commit(head), "renamed.png", Some("logo.png")),
+        ImageSides {
+            old: bytes(png),
+            new: bytes(next),
+        }
+    );
+    fs::remove_file(root.join("renamed.png")).unwrap();
+    assert_eq!(
+        both(DiffSource::Unstaged, "renamed.png", None),
+        ImageSides {
+            old: bytes(next),
+            new: ImageSide::Absent,
+        }
+    );
+}
+
+#[test]
+fn local_image_reads_bound_large_files_and_leave_lfs_to_its_pointer_diff() {
+    isolate_git!(local_image_reads_bound_large_files_and_leave_lfs_to_its_pointer_diff);
+
+    let (dir, repo) = fixture();
+    let root = dir.path();
+    let path = root.join("huge.png");
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(21 * 1024 * 1024)
+        .unwrap();
+    assert_eq!(
+        repo.image_sides(DiffSource::Unstaged, "huge.png", None, MissingObjects::Fail)
+            .unwrap()
+            .unwrap()
+            .new,
+        ImageSide::TooLarge
+    );
+    git(root, &["add", "huge.png"]);
+    assert_eq!(
+        repo.image_sides(DiffSource::Staged, "huge.png", None, MissingObjects::Fail)
+            .unwrap()
+            .unwrap()
+            .new,
+        ImageSide::TooLarge
+    );
+    fs::write(root.join(".gitattributes"), "*.png filter=lfs\n").unwrap();
+    assert!(
+        repo.image_sides(DiffSource::Staged, "huge.png", None, MissingObjects::Fail)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn local_image_reads_refuse_link_files_and_directories() {
+    isolate_git!(local_image_reads_refuse_link_files_and_directories);
+
+    let (dir, repo) = fixture();
+    let root = dir.path();
+    let outside = tempfile::tempdir().unwrap();
+    let image = outside.path().join("external.png");
+    fs::write(&image, include_bytes!("../../../assets/icon-64.png")).unwrap();
+    std::os::unix::fs::symlink(image, root.join("link.png")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("external")).unwrap();
+    for path in ["link.png", "external/external.png"] {
+        assert_eq!(
+            repo.image_sides(DiffSource::Unstaged, path, None, MissingObjects::Fail)
+                .unwrap()
+                .unwrap()
+                .new,
+            ImageSide::Unreadable
+        );
+    }
+    git(root, &["add", "link.png"]);
+    assert_eq!(
+        repo.image_sides(DiffSource::Staged, "link.png", None, MissingObjects::Fail)
+            .unwrap()
+            .unwrap()
+            .new,
+        ImageSide::Unreadable
+    );
 }

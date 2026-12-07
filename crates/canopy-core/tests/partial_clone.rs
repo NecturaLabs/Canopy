@@ -24,6 +24,7 @@ use canopy_core::{
 };
 
 use MissingObjects::{Download, Fail};
+use canopy_core::image_diff::ImageSide;
 
 #[expect(
     clippy::disallowed_methods,
@@ -1146,4 +1147,29 @@ fn treeless_soft_reset_never_reports_head_as_unborn() {
         .expect("download");
     let patch = git(&fx.src, &["diff", "-U3", &one, &four, "--", "a.txt"]);
     assert_eq!(our_lines(&d), cli_lines(&patch));
+}
+
+#[test]
+fn local_image_sides_never_download_missing_objects() {
+    isolate_git!(local_image_sides_never_download_missing_objects);
+    let fx = Fixture::new();
+    let dir = fx.clone("image-object-absent", &["--filter=blob:none"]);
+    let before = missing(&dir);
+    let repo = Repo::open(&dir).unwrap();
+    let err = repo
+        .image_sides(DiffSource::Commit(fx.commits[1]), "a.txt", None, Fail)
+        .expect_err("the old blob is not local");
+    assert_not_downloaded(&err, Some("origin"), false);
+    assert_eq!(
+        missing(&dir),
+        before,
+        "the raster preview never downloads objects"
+    );
+    let sides = repo
+        .image_sides(DiffSource::Commit(fx.commits[1]), "a.txt", None, Download)
+        .expect("an explicit retry may download")
+        .expect("not an LFS file");
+    assert_eq!(sides.old, ImageSide::Bytes(b"1\n2\n3\n".to_vec()));
+    assert_eq!(sides.new, ImageSide::Bytes(b"1\n2b\n3\n".to_vec()));
+    assert!(missing(&dir).len() < before.len());
 }
