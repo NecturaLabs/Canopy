@@ -251,7 +251,7 @@ pub const BINDINGS: &[Binding] = &[
     b(
         S::Anywhere,
         C::Palette,
-        &[ctrl(Key::K), ctrl(Key::P), ctrl(Key::Space)],
+        &[ctrl(Key::K), ctrl(Key::P)],
         "Open the command palette",
     ),
     b(
@@ -1454,6 +1454,41 @@ mod tests {
         let mut output = ctx.run_ui(raw, |ui| fired = dispatch(ui.ctx(), |_, _| true));
         output.textures_delta.clear();
         fired
+    }
+
+    /// #176: leave modified Space to input methods and the system launcher, not to Canopy.
+    #[test]
+    fn the_default_palette_shortcuts_leave_modified_space_alone() {
+        for modifiers in [
+            Modifiers::CTRL | Modifiers::COMMAND,
+            Modifiers::CTRL,
+            Modifiers::MAC_CMD | Modifiers::COMMAND,
+        ] {
+            let key_press = |key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            assert!(
+                fire(vec![key_press(Key::Space)]).is_empty(),
+                "Space must not match with {modifiers:?}"
+            );
+            for key in [Key::K, Key::P] {
+                let fired = fire(vec![key_press(key)]);
+                assert!(
+                    matches!(
+                        fired.as_slice(),
+                        [Fired {
+                            command: Command::Palette,
+                            ..
+                        }]
+                    ),
+                    "{key:?} should open the palette with {modifiers:?}: {fired:?}"
+                );
+            }
+        }
     }
 
     #[test]

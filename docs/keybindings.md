@@ -15,8 +15,8 @@ configs) follow a few rules, and Canopy's follow the same ones:
 - **Each layer owns its modifiers and a lower layer never uses a higher one's.** Super is the
   window manager's: every window, workspace, launcher and menu action. Alt and Ctrl+Alt belong to
   cycling windows and monitors (Alt+Tab, Ctrl+Alt+Tab, Ctrl+Alt+Delete) and to tmux's no-prefix
-  chords; tmux's prefix is Ctrl+Space (and Ctrl+B), which only reaches a terminal, never a
-  Canopy window. Print, F9 (push-to-talk dictation), the media keys and the
+  chords; tmux can use Ctrl+Space and Ctrl+B inside the terminal. Print, F9 (push-to-talk
+  dictation), the media keys and the
   Caps Lock compose key belong to the system. Whatever runs inside gets Ctrl and bare keys.
 - **The key names the thing, the modifier names the variant.** Shift reverses or moves
   (Tab/Shift+Tab, focus/swap, move to workspace); Alt is the fine or quiet form; Ctrl is the
@@ -29,7 +29,7 @@ Canopy is the app inside, so it uses the Ctrl layer, mirroring Omarchy's Super c
 
 | Omarchy (Super) | Canopy (Ctrl) |
 |---|---|
-| Space, the launcher | Ctrl+Space, the command palette (also Ctrl+K) |
+| Space, the launcher | Ctrl+K, the command palette (also Ctrl+P) |
 | W, close window | Ctrl+W, close tab |
 | Tab / Shift+Tab, next / previous workspace | Ctrl+Tab / Ctrl+Shift+Tab, next / previous tab |
 | 1 … 0, workspace | Ctrl+1 … 9, tab |
@@ -54,6 +54,8 @@ Rules, each guarded by a test in `keymap.rs`:
   one family whose letters differ between the layers (`p` and `P` against Ctrl+Shift+L and
   Ctrl+Shift+P), on purpose: the Ctrl twin of `p` would be Ctrl+P, the palette's alias, and
   Fork's pair keeps push, the one that leaves the machine, apart from pull.
+- **Ctrl+Space is not a default**, nor is Cmd+Space on macOS. Canopy leaves them available for
+  input methods or the system launcher; a custom shortcut can still use that chord.
 - **One owner per chord.** A test fails if two bindings in overlapping scopes share one.
 - Ctrl is Cmd on macOS (the Control key is accepted there too). A chord written as a character
   (`?`, `/`, `[`, `]`, `=`) matches whatever keys the layout needs to type it.
@@ -84,7 +86,7 @@ Works also while typing.
 
 | Keys | Action |
 |---|---|
-| Ctrl+K, also Ctrl+P, Ctrl+Space | Open the command palette |
+| Ctrl+K, also Ctrl+P | Open the command palette |
 | Ctrl+/ | Show keyboard shortcuts |
 | Ctrl+O, also Ctrl+T | Open a repository in a new tab |
 | Ctrl+Shift+N | Clone a repository |
