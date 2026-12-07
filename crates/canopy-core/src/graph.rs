@@ -73,11 +73,26 @@ pub fn layout<'a, I>(commits: I) -> Vec<GraphRow>
 where
     I: IntoIterator<Item = (Oid, &'a [Oid])>,
 {
-    let mut lanes: Vec<Option<Lane>> = Vec::new();
-    let mut next_color: u16 = 0;
-    let mut rows = Vec::new();
+    let mut layout = Layout::default();
+    commits
+        .into_iter()
+        .map(|(oid, parents)| layout.push(oid, parents))
+        .collect()
+}
 
-    for (oid, parents) in commits {
+/// The lane and colour state at the end of an ordered history prefix.
+///
+/// Feed only the next rows of the same topological stream. Start with a fresh state if
+/// the already-consumed prefix changes.
+#[derive(Default)]
+struct Layout {
+    lanes: Vec<Option<Lane>>,
+    next_color: u16,
+}
+
+impl Layout {
+    fn push(&mut self, oid: Oid, parents: &[Oid]) -> GraphRow {
+        let Self { lanes, next_color } = self;
         let before = lanes.clone();
 
         let waiting = lanes.iter().position(|l| l.is_some_and(|l| l.oid == oid));
@@ -95,8 +110,8 @@ where
         let node_color = if let Some(l) = waiting.and_then(|i| lanes[i]) {
             l.color
         } else {
-            let c = next_color;
-            next_color = next_color.wrapping_add(1);
+            let c = *next_color;
+            *next_color = next_color.wrapping_add(1);
             c
         };
 
@@ -114,7 +129,7 @@ where
             }
         }
 
-        for lane in &mut lanes {
+        for lane in lanes.iter_mut() {
             if lane.is_some_and(|l| l.oid == oid) {
                 *lane = None;
             }
@@ -144,9 +159,9 @@ where
             };
             lanes[k] = Some(Lane {
                 oid: parent,
-                color: next_color,
+                color: *next_color,
             });
-            next_color = next_color.wrapping_add(1);
+            *next_color = next_color.wrapping_add(1);
             parent_lanes.push(k);
         }
 
@@ -172,15 +187,14 @@ where
         }
 
         let width = before.len().max(lanes.len()).max(node_lane + 1);
-        rows.push(GraphRow {
+        GraphRow {
             lane: lane_u16(node_lane),
             color: node_color,
             segments,
             width: lane_u16(width),
             is_merge: parents.len() > 1,
-        });
+        }
     }
-    rows
 }
 
 #[cfg(test)]
@@ -260,6 +274,47 @@ mod tests {
         assert!(merge.segments.iter().any(|s| s.from == LineEnd::Mid
             && s.from_lane == merge.lane
             && s.to_lane != merge.lane));
+    }
+
+    #[test]
+    fn paging_keeps_the_same_lanes_and_colours_across_merges_and_roots() {
+        let history: &[(u8, &[u8])] = &[
+            (10, &[7, 9, 8]),
+            (9, &[5]),
+            (8, &[6]),
+            (7, &[5]),
+            (6, &[4]),
+            (5, &[]),
+            (4, &[]),
+            (3, &[2]),
+            (2, &[]),
+            (1, &[]),
+        ];
+        let expected = run(history);
+        let owned: Vec<_> = history
+            .iter()
+            .map(|(id, parents)| {
+                (
+                    oid(*id),
+                    parents.iter().copied().map(oid).collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+
+        for first_end in 0..=owned.len() {
+            for second_end in first_end..=owned.len() {
+                let mut state = Layout::default();
+                let mut rows = Vec::new();
+                for page in [
+                    &owned[..first_end],
+                    &owned[first_end..second_end],
+                    &owned[second_end..],
+                ] {
+                    rows.extend(page.iter().map(|(id, parents)| state.push(*id, parents)));
+                    assert_eq!(rows, expected[..rows.len()], "prefix {}", rows.len());
+                }
+            }
+        }
     }
 
     #[test]
