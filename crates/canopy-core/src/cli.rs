@@ -879,6 +879,7 @@ mod tests {
 
     #[test]
     fn lfs_reports_both_streams_before_the_pipes_close() {
+        isolate_git!(lfs_reports_both_streams_before_the_pipes_close);
         let (stdout, mut write_out) = std::io::pipe().expect("stdout pipe");
         let (stderr, mut write_err) = std::io::pipe().expect("stderr pipe");
         let (ack, seen) = std::sync::mpsc::channel();
