@@ -79,6 +79,14 @@ pub enum Action {
         repo: PathBuf,
         query: crate::worker::IgnoreQuery,
     },
+    BranchDrop {
+        repo: PathBuf,
+        request: crate::worker::IntegrationRequest,
+        head: String,
+        other: String,
+        rebase: bool,
+        rebase_only: bool,
+    },
     Op(Op),
     /// `op` in the repository at `repo`, whichever tab is active (a confirmation answered after
     /// the user moved to another tab); nothing when that repository's tab is closed.

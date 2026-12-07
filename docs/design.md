@@ -707,6 +707,11 @@ The rest of the kit, each with the states `--overlay gallery` shows:
   crossed-out cloud (upstream gone) for a merged branch, with the deciding check in its tooltip,
   and the ahead and behind counts as mono text. Screen readers hear the whole name, "current
   branch" and the marker. Each level is one `tree_indent` (14).
+- Only the sidebar's branch rows add a drag gesture to `TreeRow`; clicks, double clicks
+  and keyboard selection still work. A valid target gets the focus-colour outline and the
+  text by the pointer explains the drop. Invalid targets do not get an outline. Escape
+  cancels the drag. Releasing over a valid target opens a confirmation; it never changes
+  the repository by itself. The branch menu and Merge dialog are the keyboard alternatives.
 
 ### Text field
 

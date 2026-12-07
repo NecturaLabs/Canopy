@@ -1429,6 +1429,7 @@ impl eframe::App for CanopyApp {
             let dialog_tab = match d {
                 Dialog::Insights { repo }
                 | Dialog::Merge { repo, .. }
+                | Dialog::BranchDrop { repo, .. }
                 | Dialog::FileHistory { repo, .. }
                 | Dialog::SearchChanges { repo, .. } => self.tabs.iter().find(|t| t.path == *repo),
                 Dialog::Ignore(form) => self.tabs.iter().find(|t| t.path == form.repo),

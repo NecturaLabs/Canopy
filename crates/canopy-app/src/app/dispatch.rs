@@ -88,6 +88,27 @@ impl CanopyApp {
                         t.read_ignore(query);
                     }
                 }
+                Action::BranchDrop {
+                    repo,
+                    request,
+                    head,
+                    other,
+                    rebase,
+                    rebase_only,
+                } => {
+                    if let Some(tab) = self.tab_at(&repo) {
+                        let serial = tab.prepare_integration(request);
+                        self.dialogs.open(Dialog::BranchDrop {
+                            repo,
+                            serial,
+                            head,
+                            other,
+                            rebase,
+                            rebase_only,
+                            mode: canopy_core::MergeMode::Default,
+                        });
+                    }
+                }
                 Action::Op(op) => {
                     if let Some(t) = self.tab() {
                         t.op(op);

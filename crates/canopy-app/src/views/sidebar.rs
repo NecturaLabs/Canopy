@@ -19,7 +19,7 @@ use crate::ui::theme::{self, palette};
 use crate::ui::widgets::forge_icon;
 use crate::views::commit_detail::virtual_rows;
 use crate::views::dialogs::Dialog;
-use crate::worker::Op;
+use crate::worker::{IntegrationRequest, Op};
 use canopy_core::{MergeMode, SubmoduleState, WorktreeState};
 
 /// Gap between a row's label and its badges, and between two badges.
@@ -208,6 +208,228 @@ fn row(ui: &mut Ui, r: &Row<'_>, list: Option<(Roving, usize)>) -> egui::Respons
 }
 
 /// Draws the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DropBranch {
+    name: String,
+    reference: String,
+    tip: canopy_core::Oid,
+    elsewhere: bool,
+}
+
+impl DropBranch {
+    fn local(branch: &canopy_core::BranchInfo) -> Option<Self> {
+        Some(Self {
+            name: branch.name.clone(),
+            reference: format!("refs/heads/{}", branch.name),
+            tip: branch.target?,
+            elsewhere: branch.worktree.is_some(),
+        })
+    }
+
+    fn remote(branch: &canopy_core::RemoteBranchInfo) -> Option<Self> {
+        let name = branch.full_name();
+        Some(Self {
+            reference: format!("refs/remotes/{name}"),
+            name,
+            tip: branch.target?,
+            elsewhere: false,
+        })
+    }
+
+    fn is_remote(&self) -> bool {
+        self.reference.starts_with("refs/remotes/")
+    }
+}
+
+#[derive(Clone)]
+struct BranchDrag {
+    repo: std::path::PathBuf,
+    source: DropBranch,
+    head: Option<(String, canopy_core::Oid)>,
+}
+
+fn branch_drop(
+    tab: &RepoTab,
+    snap: &canopy_core::RepoSnapshot,
+    drag: &BranchDrag,
+    target: &DropBranch,
+) -> Result<(Action, String), &'static str> {
+    use crate::tab::RepoTrust;
+    use canopy_core::RepoState;
+    if drag.repo != tab.path {
+        return Err("Drop on a branch in the same worktree.");
+    }
+    if tab.trust != RepoTrust::Trusted {
+        return Err("Trust this repository before merging or rebasing.");
+    }
+    if tab.running.is_some() || snap.state != RepoState::Clean {
+        return Err("Finish the current Git operation first.");
+    }
+    let head = snap.head.branch.as_ref().zip(snap.head.oid);
+    let Some((head_name, head_tip)) = head else {
+        return Err("Check out a branch first.");
+    };
+    if drag.head.as_ref() != Some(&(head_name.clone(), head_tip)) {
+        return Err("The checked-out branch changed. Start the drag again.");
+    }
+    let source = &drag.source;
+    if source.reference == target.reference {
+        return Err("Choose a different branch.");
+    }
+    let current_source = if source.is_remote() {
+        snap.remote_branches
+            .iter()
+            .find(|branch| {
+                source
+                    .name
+                    .strip_prefix(branch.remote.as_str())
+                    .and_then(|name| name.strip_prefix('/'))
+                    == Some(branch.branch.as_str())
+            })
+            .and_then(DropBranch::remote)
+    } else {
+        snap.branches
+            .iter()
+            .find(|branch| branch.name == source.name)
+            .and_then(DropBranch::local)
+    };
+    if current_source.as_ref() != Some(source) {
+        return Err("The branch changed. Start the drag again.");
+    }
+    if source.elsewhere || target.elsewhere {
+        return Err("The branch is checked out in another worktree.");
+    }
+    let head_ref = format!("refs/heads/{head_name}");
+    let (other, rebase) = if source.reference == head_ref {
+        (target, true)
+    } else if target.reference == head_ref {
+        (source, false)
+    } else {
+        return Err("One of the branches must be checked out.");
+    };
+    let rebase_only = target.is_remote();
+    let label = if rebase {
+        format!("Drop to review rebase of {head_name} onto {}", other.name)
+    } else {
+        format!("Drop to review merge of {} into {head_name}", other.name)
+    };
+    Ok((
+        Action::BranchDrop {
+            repo: tab.path.clone(),
+            request: IntegrationRequest {
+                head_ref,
+                head_tip,
+                other_ref: other.reference.clone(),
+                other_tip: other.tip,
+            },
+            head: head_name.clone(),
+            other: other.name.clone(),
+            rebase,
+            rebase_only,
+        },
+        label,
+    ))
+}
+
+fn branch_drag_response(response: egui::Response, available: bool) -> egui::Response {
+    if available {
+        // Keep the row's click and focus senses, adding only pointer dragging.
+        response.interact(egui::Sense::DRAG)
+    } else {
+        response
+    }
+}
+
+fn branch_drag_row(
+    ui: &Ui,
+    response: &egui::Response,
+    tab: &RepoTab,
+    snap: &canopy_core::RepoSnapshot,
+    branch: impl FnOnce() -> Option<DropBranch>,
+    actions: &mut Vec<Action>,
+    drop_hint: &mut Option<String>,
+) {
+    let started = response.drag_started()
+        && ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
+    if !started && response.dnd_hover_payload::<BranchDrag>().is_none() {
+        return;
+    }
+    let Some(branch) = branch() else { return };
+    if started {
+        response.dnd_set_drag_payload(BranchDrag {
+            repo: tab.path.clone(),
+            source: branch.clone(),
+            head: snap.head.branch.clone().zip(snap.head.oid),
+        });
+    }
+    let Some(drag) = response.dnd_hover_payload::<BranchDrag>() else {
+        return;
+    };
+    match branch_drop(tab, snap, &drag, &branch) {
+        Ok((action, hint)) => {
+            let p = palette(ui.ctx());
+            ui.painter().rect_stroke(
+                response.rect,
+                0.0,
+                egui::Stroke::new(1.0, p.focus),
+                egui::StrokeKind::Inside,
+            );
+            *drop_hint = Some(hint);
+            if response.dnd_release_payload::<BranchDrag>().is_some()
+                && ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary))
+            {
+                actions.push(action);
+            }
+        }
+        Err(reason) => *drop_hint = Some(reason.to_owned()),
+    }
+}
+
+fn drag_feedback(ui: &Ui, repo: &std::path::Path, hint: Option<&str>) {
+    let Some(drag) = egui::DragAndDrop::payload::<BranchDrag>(ui.ctx()) else {
+        return;
+    };
+    let Some(pointer) = ui.ctx().pointer_hover_pos() else {
+        return;
+    };
+    let p = palette(ui.ctx());
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::new("branch-drag"),
+    ));
+    let text = hint.map_or_else(|| drag.source.name.clone(), str::to_owned);
+    let galley = painter.layout_no_wrap(
+        text,
+        FontId::proportional(theme::metrics().body_size),
+        p.text,
+    );
+    let size = galley.size() + egui::vec2(2.0 * theme::SM, 2.0 * theme::XS);
+    let bounds = ui.ctx().content_rect();
+    let start =
+        (pointer + egui::vec2(theme::MD, theme::MD)).min((bounds.max - size).max(bounds.min));
+    let rect = egui::Rect::from_min_size(start, size);
+    painter.rect_filled(rect, theme::XS, p.standard.panel);
+    painter.rect_stroke(
+        rect,
+        theme::XS,
+        egui::Stroke::new(1.0, p.focus),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(start + egui::vec2(theme::SM, theme::XS), galley, p.text);
+    let clip = ui.clip_rect();
+    if drag.repo == repo && clip.contains(pointer) {
+        let edge = theme::LG;
+        let top = (pointer.y - clip.top()) / edge;
+        let bottom = (clip.bottom() - pointer.y) / edge;
+        let distance = (1.0 - top).clamp(0.0, 1.0) - (1.0 - bottom).clamp(0.0, 1.0);
+        if distance != 0.0 {
+            let dt = ui.input(|input| input.stable_dt).min(0.05);
+            ui.scroll_with_delta(egui::vec2(0.0, distance * dt * 300.0));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     let row_h = RowKind::Sidebar.height();
     let Some(snap) = tab.snap.clone() else {
@@ -224,6 +446,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     };
     // The row clicked this frame, picked once the sections are drawn.
     let mut pick = None;
+    let mut drop_hint = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(theme::XS);
@@ -373,7 +596,8 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                     && let Some(parent) = parent {
                         list.focus(ui.ctx(), parent + first);
                     }
-                let resp = shown_row.response;
+                let resp = branch_drag_response(shown_row.response, b.target.is_some());
+                branch_drag_row(ui, &resp, tab, &snap, || DropBranch::local(b), actions, &mut drop_hint);
                 if b.is_head {
                     // Announced as the current branch, apart from being selected.
                     ui.ctx().accesskit_node_builder(resp.id, |n| n.set_aria_current(egui::accesskit::AriaCurrent::True));
@@ -647,14 +871,15 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                         .indent(section_tree_indent())
                         .icon(icon::GIT_BRANCH)
                         .label(b.branch.clone())
-                        .selected(selected)
+                            .selected(selected)
                         .roving(list, base + i)
                         .show(ui);
                     // Left goes back up to the remote.
                     if shown.value == Some(TreeNav::Parent) {
                         list.focus(ui.ctx(), remote_at);
                     }
-                    let resp = shown.response;
+                    let resp = branch_drag_response(shown.response, b.target.is_some());
+                    branch_drag_row(ui, &resp, tab, &snap, || DropBranch::remote(b), actions, &mut drop_hint);
                     if resp.clicked()
                         && let Some(t) = b.target {
                             pick = Some(SidebarItem::RemoteBranch { remote: b.remote.clone(), branch: b.branch.clone() });
@@ -840,6 +1065,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             }
         }
         ui.add_space(theme::LG);
+        drag_feedback(ui, &tab.path, drop_hint.as_deref());
     });
     if pick.is_some() {
         tab.sidebar_pick = pick;
@@ -1656,6 +1882,72 @@ mod tests {
         tab
     }
 
+    #[test]
+    fn branch_drop_only_prepares_a_confirmation_for_the_original_head() {
+        let mut tab = branch_tab();
+        tab.trust = crate::tab::RepoTrust::Trusted;
+        let mut snap = (**tab.snap.as_ref().expect("snapshot")).clone();
+        snap.head.branch = Some("main".into());
+        snap.head.oid = Some(oid(1));
+        let main = DropBranch::local(&snap.branches[0]).expect("main");
+        let topic = DropBranch::local(&snap.branches[1]).expect("topic");
+        let linked = DropBranch::local(&snap.branches[2]).expect("linked");
+        let drag = |source: DropBranch| BranchDrag {
+            repo: tab.path.clone(),
+            source,
+            head: Some(("main".into(), oid(1))),
+        };
+        let toward_main = branch_drop(&tab, &snap, &drag(topic.clone()), &main).expect("merge");
+        assert!(
+            matches!(toward_main.0, Action::BranchDrop { rebase: false, request, .. } if request.head_tip == oid(1) && request.other_tip == oid(2))
+        );
+        let toward_topic = branch_drop(&tab, &snap, &drag(main.clone()), &topic).expect("rebase");
+        assert!(matches!(
+            toward_topic.0,
+            Action::BranchDrop { rebase: true, .. }
+        ));
+        branch_drop(&tab, &snap, &drag(main.clone()), &main).expect_err("invalid drop");
+        branch_drop(&tab, &snap, &drag(main.clone()), &linked).expect_err("invalid drop");
+        branch_drop(&tab, &snap, &drag(topic.clone()), &linked).expect_err("invalid drop");
+        let wrong_path = BranchDrag {
+            repo: "/elsewhere".into(),
+            ..drag(main.clone())
+        };
+        branch_drop(&tab, &snap, &wrong_path, &topic).expect_err("invalid drop");
+        let remote = canopy_core::RemoteBranchInfo {
+            remote: "origin".into(),
+            branch: "develop".into(),
+            target: Some(oid(4)),
+        };
+        let remote_branch = DropBranch::remote(&remote).expect("remote");
+        snap.remote_branches.push(remote);
+        let to_remote =
+            branch_drop(&tab, &snap, &drag(main.clone()), &remote_branch).expect("remote rebase");
+        assert!(matches!(
+            to_remote.0,
+            Action::BranchDrop {
+                rebase: true,
+                rebase_only: true,
+                ..
+            }
+        ));
+        let from_remote =
+            branch_drop(&tab, &snap, &drag(remote_branch), &main).expect("remote merge");
+        assert!(matches!(
+            from_remote.0,
+            Action::BranchDrop { rebase: false, .. }
+        ));
+        let source = drag(topic);
+        tab.running = Some("Busy".into());
+        branch_drop(&tab, &snap, &source, &main).expect_err("invalid drop");
+        tab.running = None;
+        snap.state = canopy_core::RepoState::Merge;
+        branch_drop(&tab, &snap, &source, &main).expect_err("invalid drop");
+        snap.state = canopy_core::RepoState::Clean;
+        tab.trust = crate::tab::RepoTrust::Untrusted;
+        branch_drop(&tab, &snap, &source, &main).expect_err("invalid drop");
+    }
+
     /// The selected state of the row named `label`, and whether it is announced as current.
     fn row_state(nodes: &[egui::accesskit::Node], label: &str) -> (Option<bool>, bool) {
         let n = named(nodes, label).unwrap_or_else(|| panic!("{label}"));
@@ -1694,6 +1986,47 @@ mod tests {
         let nodes = sidebar_frame(&ctx, &mut tab, Vec::new(), &mut actions);
         crate::ui::motion::set_reduced(false);
         assert_eq!(row_state(&nodes, "feature"), (Some(false), false));
+    }
+
+    #[test]
+    fn small_pointer_movement_still_clicks_the_branch_without_starting_a_drag() {
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::ui::fonts::install(&ctx);
+        let mut tab = branch_tab();
+        let mut actions = Vec::new();
+        let _ = sidebar_frame(&ctx, &mut tab, Vec::new(), &mut actions);
+        let nodes = sidebar_frame(&ctx, &mut tab, Vec::new(), &mut actions);
+        let at = center(named(&nodes, "feature").expect("feature row"));
+        let one_pixel = at + egui::vec2(1.0, 0.0);
+        let down = Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        };
+        let up = Event::PointerButton {
+            pos: one_pixel,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        };
+        let _ = sidebar_frame(
+            &ctx,
+            &mut tab,
+            vec![Event::PointerMoved(at), down],
+            &mut actions,
+        );
+        let _ = sidebar_frame(
+            &ctx,
+            &mut tab,
+            vec![Event::PointerMoved(one_pixel)],
+            &mut actions,
+        );
+        assert!(!egui::DragAndDrop::has_payload_of_type::<BranchDrag>(&ctx));
+        let _ = sidebar_frame(&ctx, &mut tab, vec![up], &mut actions);
+        assert!(matches!(actions.as_slice(), [Action::Reveal(oid)] if *oid == self::oid(2)));
     }
 
     /// A branch checked out in another worktree looks like any branch (its folder is under

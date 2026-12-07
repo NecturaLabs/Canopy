@@ -248,6 +248,15 @@ pub enum Dialog {
     ApplyPatches {
         path: String,
     },
+    BranchDrop {
+        repo: std::path::PathBuf,
+        serial: u64,
+        head: String,
+        other: String,
+        rebase: bool,
+        rebase_only: bool,
+        mode: canopy_core::MergeMode,
+    },
     Merge {
         repo: std::path::PathBuf,
         target: String,
@@ -1307,6 +1316,91 @@ pub fn show(
                     message: m,
                     untracked: *untracked,
                 })])
+            })
+        }
+        Dialog::BranchDrop {
+            repo,
+            serial,
+            head,
+            other,
+            rebase,
+            rebase_only,
+            mode,
+        } => {
+            use crate::worker::IntegrationChoice;
+            use canopy_core::MergeMode as M;
+            let tab = tab.filter(|t| t.path == *repo && t.integration_serial == Some(*serial));
+            let (ticket, status) = match tab.map(|t| t.integration_result.as_ref()) {
+                None => (None, "This confirmation is no longer current.".to_owned()),
+                Some(None) => (None, "Checking the worktree and branch tips…".to_owned()),
+                Some(Some(Ok(ticket))) => (Some(*ticket), String::new()),
+                Some(Some(Err(error))) => (None, error.clone()),
+            };
+            let mut dialog = KitDialog::new(salt)
+                .title(if *rebase {
+                    "Rebase branch"
+                } else {
+                    "Merge branches"
+                })
+                .icon(icon::GIT_MERGE)
+                .description(format!("Repository: {}", repo.display()))
+                .width(DialogWidth::Form);
+            if *rebase_only {
+                *rebase = true;
+            }
+            let label = match (*rebase, *mode) {
+                (true, _) => "Rebase",
+                (false, M::Squash) => "Squash",
+                _ => "Merge",
+            };
+            dialog = dialog.body(|ui| {
+                if !*rebase_only {
+                    Segmented::new(rebase, &[(false, "Merge"), (true, "Rebase")])
+                        .label("Operation")
+                        .id_salt("drop-kind")
+                        .show(ui);
+                }
+                if *rebase {
+                    note(
+                        ui,
+                        format!("Replay {head}’s commits on top of {other}."),
+                        p.text_faint,
+                    );
+                } else {
+                    note(ui, format!("Merge {other} into {head}."), p.text_faint);
+                    let modes: Vec<_> = M::ALL
+                        .iter()
+                        .map(|m| (*m, m.label(), None::<&str>))
+                        .collect();
+                    RadioGroup::new(mode, &modes)
+                        .label("How")
+                        .id_salt("drop-mode")
+                        .show(ui);
+                }
+                if !status.is_empty() {
+                    note(ui, &status, p.text_faint);
+                }
+            });
+            let result = dialog
+                .footer(|f| confirm(f, label, ticket.is_some(), &status))
+                .show(ctx);
+            answer(result, || {
+                let Some(ticket) = ticket else {
+                    return Outcome::Keep;
+                };
+                let choice = if *rebase {
+                    IntegrationChoice::Rebase
+                } else {
+                    IntegrationChoice::Merge(*mode)
+                };
+                Outcome::Run(vec![Action::OpIn {
+                    repo: repo.clone(),
+                    op: Op::ApprovedIntegration {
+                        ticket,
+                        choice,
+                        display_target: other.clone(),
+                    },
+                }])
             })
         }
         Dialog::Merge {
