@@ -188,7 +188,7 @@ impl From<StateFilter> for ListKey {
 /// Work for the hosting thread.
 #[derive(Debug, Clone)]
 pub enum HostJob {
-    Avatar(canopy_core::Oid, String),
+    Avatar(canopy_core::Oid, String, crate::avatars::Lookup),
     List(ListKey),
     /// Page (2 or later) of the list for this key: the pages already loaded stay as they are.
     /// GitHub's search continues from the cursor the page before reported.
@@ -425,15 +425,21 @@ fn run(
     // can take tens of seconds) must not hold up a pull or merge request action queued behind it.
     // Its client stops with the same switch, besides its own `avatars_enabled`.
     let avatar_jobs = {
-        let (jobs, job_rx) = unbounded::<(canopy_core::Oid, String)>();
+        let (jobs, job_rx) = unbounded::<(canopy_core::Oid, String, crate::avatars::Lookup)>();
         let (client, forge) = (build_client(token).with_switch(on), forge.clone());
         let (events, ctx) = (events.clone(), ctx.clone());
         let spawned = std::thread::Builder::new()
             .name(format!("avatars:{}", forge.host))
             .spawn(move || {
-                while let Ok((oid, email)) = job_rx.recv() {
-                    let result =
-                        crate::avatars::load(&client, &forge, oid, &email, &avatars_enabled);
+                while let Ok((oid, email, lookup)) = job_rx.recv() {
+                    let result = crate::avatars::load(
+                        &client,
+                        &forge,
+                        oid,
+                        &email,
+                        &avatars_enabled,
+                        lookup,
+                    );
                     if let Some(crate::avatars::Note::Blocked(why)) = &result.note {
                         log_blocked(&forge.host, why);
                     }
@@ -498,7 +504,7 @@ fn serve(
     client: &Client,
     forge: &Forge,
     jobs: &Receiver<HostJob>,
-    avatar_jobs: &Sender<(canopy_core::Oid, String)>,
+    avatar_jobs: &Sender<(canopy_core::Oid, String, crate::avatars::Lookup)>,
     emit: &(dyn Fn(HostEvent) -> bool + Sync),
 ) {
     let last = LastList::new(0);
@@ -567,7 +573,7 @@ fn serve_jobs(
     client: &Client,
     forge: &Forge,
     jobs: &Receiver<HostJob>,
-    avatar_jobs: &Sender<(canopy_core::Oid, String)>,
+    avatar_jobs: &Sender<(canopy_core::Oid, String, crate::avatars::Lookup)>,
     rollups: &Sender<Shown>,
     last: &LastList,
     emit: &(dyn Fn(HostEvent) -> bool + Sync),
@@ -596,10 +602,10 @@ fn serve_jobs(
         tracing::debug!(host = %forge.host, job = %label, "hosting job");
         let s = |e: canopy_hosting::Error| e.to_string();
         match job {
-            HostJob::Avatar(oid, email) => {
-                if let Err(unsent) = avatar_jobs.send((oid, email)) {
+            HostJob::Avatar(oid, email, lookup) => {
+                if let Err(unsent) = avatar_jobs.send((oid, email, lookup)) {
                     // No picture thread: end the request so the tab does not wait for it.
-                    let (oid, email) = unsent.into_inner();
+                    let (oid, email, _) = unsent.into_inner();
                     let result = crate::avatars::unavailable(jiff::Timestamp::now().as_second());
                     send(HostEvent::Avatar { oid, email, result });
                 }
