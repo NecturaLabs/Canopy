@@ -4,7 +4,11 @@ use super::*;
 
 impl CanopyApp {
     /// Runs the keyboard table for this frame.
-    pub(super) fn keyboard(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    pub(super) fn keyboard(&mut self, ui: &egui::Ui, actions: &mut Vec<Action>) {
+        let ctx = ui.ctx();
+        let sidebar_focused = self.tabs.get(self.active).is_some()
+            && ctx.content_rect().width() >= theme::COMPACT_WIDTH
+            && ctx.memory(|m| m.has_focus(SplitHandle::id_in(ui, SIDEBAR_SPLIT)));
         let modal =
             self.dialogs.current().is_some() || self.settings_screen.is_some() || self.palette.open;
         let overlay = modal || self.cheatsheet.open;
@@ -26,6 +30,16 @@ impl CanopyApp {
         // Settings → Keyboard may be waiting for a row's new key: it takes the press first.
         keymap::capture_key(ctx);
         let fired = keymap::dispatch(ctx, |b, chord| {
+            // The sidebar uses Home and End to clamp its size. Leave these keys for its
+            // focused handle instead of jumping in the repository view.
+            if sidebar_focused
+                && !overlay
+                && !chord.ctrl
+                && !chord.shift
+                && matches!(chord.key, egui::Key::Home | egui::Key::End)
+            {
+                return false;
+            }
             if b.command == Command::ContextMenu {
                 // Listed for the cheatsheet; the focused row consumes the key itself.
                 return false;
@@ -443,7 +457,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    app.keyboard(ui.ctx(), &mut actions);
+                    app.keyboard(ui, &mut actions);
                     let tab = &mut app.tabs[0];
                     requests::show(ui, tab, true, &mut actions);
                 },
@@ -602,7 +616,7 @@ mod tests {
         let mut actions = Vec::new();
         let mut left = false;
         let mut output = ctx.run_ui(raw, |ui| {
-            app.keyboard(ui.ctx(), &mut actions);
+            app.keyboard(ui, &mut actions);
             left = ui.ctx().input(|i| {
                 i.events.iter().any(|e| {
                     matches!(
@@ -641,7 +655,7 @@ mod tests {
             let mut press = |k: Key, modifiers: Modifiers| {
                 let mut actions = Vec::new();
                 frame(&ctx, key_with(k, modifiers), |ui| {
-                    app.keyboard(ui.ctx(), &mut actions);
+                    app.keyboard(ui, &mut actions);
                 });
                 actions
             };
@@ -656,7 +670,7 @@ mod tests {
             assert!(matches!(quit.as_slice(), [Action::Quit]), "{quit:?}");
             let mut press = |k: Key, modifiers: Modifiers| {
                 frame(&ctx, key_with(k, modifiers), |ui| {
-                    app.keyboard(ui.ctx(), &mut Vec::new());
+                    app.keyboard(ui, &mut Vec::new());
                 });
             };
             press(Key::Num0, Modifiers::COMMAND);
@@ -690,7 +704,7 @@ mod tests {
         let mut trigger = egui::Id::NULL;
         let mut draw = |events| {
             frame(&ctx, events, |ui| {
-                app.keyboard(ui.ctx(), &mut Vec::new());
+                app.keyboard(ui, &mut Vec::new());
                 let button = crate::ui::kit::Button::new("Stash").show(ui);
                 trigger = button.id;
                 if button.clicked() {
@@ -768,7 +782,7 @@ mod tests {
         let run = |app: &mut CanopyApp, events: Vec<egui::Event>, open: bool| {
             let mut actions = Vec::new();
             frame(&ctx, events, |ui| {
-                app.keyboard(ui.ctx(), &mut actions);
+                app.keyboard(ui, &mut actions);
                 let button = ui.button("Row");
                 let _ = egui::Popup::menu(&button)
                     .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
@@ -836,7 +850,7 @@ mod tests {
         };
         frame(&ctx, vec![press], |ui| {
             build(ui);
-            app.keyboard(ui.ctx(), &mut actions);
+            app.keyboard(ui, &mut actions);
         });
         actions
     }
@@ -898,7 +912,7 @@ mod tests {
         let mut actions = Vec::new();
         let mut text_left = false;
         frame(&ctx, events, |ui| {
-            app.keyboard(ui.ctx(), &mut actions);
+            app.keyboard(ui, &mut actions);
             text_left = ui.input(|i| {
                 i.events
                     .iter()
@@ -918,7 +932,7 @@ mod tests {
         assert!(!egui::Popup::is_any_open(&ctx), "Escape closed the list");
         let mut actions = Vec::new();
         frame(&ctx, key(egui::Key::S), |ui| {
-            app.keyboard(ui.ctx(), &mut actions);
+            app.keyboard(ui, &mut actions);
             show(ui);
         });
         assert!(!actions.is_empty(), "a closed list leaves the key alone");

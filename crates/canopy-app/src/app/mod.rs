@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, unbounded};
-use egui::RichText;
+use egui::{RichText, containers::panel::PanelState};
 use egui_phosphor::regular as icon;
 
 use canopy_core::Repo;
@@ -18,6 +18,7 @@ use crate::keymap::{self, Command};
 use crate::settings::{self, Settings};
 use crate::tab::{RepoTab, View};
 use crate::ui::cheatsheet::Cheatsheet;
+use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::palette::{CommandPalette, Entry};
 use crate::ui::theme::{self, ThemeId, palette};
 use crate::ui::toast::{Offer, ToastKind, Toasts, Topic};
@@ -1180,7 +1181,7 @@ impl eframe::App for CanopyApp {
         self.auto_fetch(&ctx);
         self.auto_refresh_requests(&ctx);
         let mut actions = Vec::new();
-        self.keyboard(&ctx, &mut actions);
+        self.keyboard(ui, &mut actions);
 
         // Refresh when the window regains focus: files may have changed in an editor.
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
@@ -1319,48 +1320,7 @@ impl eframe::App for CanopyApp {
             });
 
         if let Some(tab) = self.tabs.get_mut(self.active) {
-            if !compact {
-                let sidebar_margin =
-                    egui::Margin::symmetric(crate::ui::points_i8(m.sidebar_pad), 0);
-                egui::Panel::left("sidebar")
-                    .resizable(true)
-                    .default_size(m.sidebar_width)
-                    .min_size(190.0)
-                    .max_size(460.0)
-                    .frame(
-                        egui::Frame::new()
-                            .fill(s.panel)
-                            .inner_margin(sidebar_margin),
-                    )
-                    .show(ui, |ui| {
-                        if !deeper {
-                            let r = ui.max_rect().expand2(egui::vec2(m.sidebar_pad, 0.0));
-                            let seam = crate::ui::kit::paint::pane_seam(p, s.border);
-                            let w = seam.width;
-                            crate::ui::kit::paint::seam_line_v(
-                                ui.painter(),
-                                r.right() - w * 0.5,
-                                r.y_range(),
-                                seam,
-                            );
-                        }
-                        sidebar::show(ui, tab, &mut actions);
-                    });
-            }
-            tab.iso_dates = self.settings.iso_dates;
-            content_pane(ui, true, |ui| match tab.view {
-                View::History => {
-                    let handle = history::show(ui, tab, &self.settings, &mut actions);
-                    history_split(ui.ctx(), tab, handle)
-                }
-                View::Changes => {
-                    tab.check_message = self.settings.check_message;
-                    changes::show(ui, tab, &mut actions)
-                        .and_then(|(list, handle)| PaneSplit::beside(list, handle))
-                }
-                View::Requests => requests::show(ui, tab, self.settings.hosting_api, &mut actions)
-                    .and_then(|(list, handle)| PaneSplit::beside(list, handle)),
-            });
+            repository_panes(ui, tab, &self.settings, &mut actions, compact);
         } else {
             // Nothing on the welcome screen holds the keyboard as a pane: no focused-pane edge.
             content_pane(ui, false, |ui| {
@@ -1618,6 +1578,99 @@ impl PaneSplit {
             split: Split::Vertical(list.right()),
             handle: Some(handle),
         })
+    }
+}
+
+const SIDEBAR_PANEL: &str = "sidebar";
+const SIDEBAR_SPLIT: &str = "sidebar-split";
+const SIDEBAR_MIN: f32 = 190.0;
+const SIDEBAR_MAX: f32 = 460.0;
+
+/// Sidebar and content for the active repository, sharing the same seam in all three views.
+fn repository_panes(
+    ui: &mut egui::Ui,
+    tab: &mut RepoTab,
+    settings: &Settings,
+    actions: &mut Vec<Action>,
+    compact: bool,
+) {
+    let m = theme::metrics();
+    let p = palette(ui.ctx());
+    let s = p.s();
+    let deeper = theme::style() == theme::Style::Deeper;
+    let panel_id = egui::Id::new(SIDEBAR_PANEL);
+    let mut width = m.sidebar_width;
+    let sidebar_rect = if compact {
+        None
+    } else {
+        // Retain the existing panel id so saved widths and tab switches keep their geometry.
+        let stored =
+            PanelState::load(ui.ctx(), panel_id).map_or(m.sidebar_width, |state| state.size().x);
+        let handle_id = SplitHandle::id_in(ui, SIDEBAR_SPLIT);
+        width = split::dragged_size(
+            ui.ctx(),
+            handle_id,
+            SplitAxis::Columns,
+            false,
+            SIDEBAR_MIN..=SIDEBAR_MAX,
+        )
+        .unwrap_or(stored)
+        .clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+        let sidebar_margin = egui::Margin::symmetric(crate::ui::points_i8(m.sidebar_pad), 0);
+        let panel = egui::Panel::left(panel_id)
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(width)
+            .frame(
+                egui::Frame::new()
+                    .fill(s.panel)
+                    .inner_margin(sidebar_margin),
+            )
+            .show(ui, |ui| {
+                if !deeper {
+                    let r = ui.max_rect().expand2(egui::vec2(m.sidebar_pad, 0.0));
+                    let seam = crate::ui::kit::paint::pane_seam(p, s.border);
+                    let w = seam.width;
+                    crate::ui::kit::paint::seam_line_v(
+                        ui.painter(),
+                        r.right() - w * 0.5,
+                        r.y_range(),
+                        seam,
+                    );
+                }
+                sidebar::show(ui, tab, actions);
+            });
+        Some(panel.response.rect)
+    };
+    tab.iso_dates = settings.iso_dates;
+    content_pane(ui, true, |ui| match tab.view {
+        View::History => {
+            let handle = history::show(ui, tab, settings, actions);
+            history_split(ui.ctx(), tab, handle)
+        }
+        View::Changes => {
+            tab.check_message = settings.check_message;
+            changes::show(ui, tab, actions)
+                .and_then(|(list, handle)| PaneSplit::beside(list, handle))
+        }
+        View::Requests => requests::show(ui, tab, settings.hosting_api, actions)
+            .and_then(|(list, handle)| PaneSplit::beside(list, handle)),
+    });
+    if let Some(rect) = sidebar_rect {
+        // Draw over both panes so the edge of either pane cannot take the drag.
+        let handle = SplitHandle::new(SIDEBAR_SPLIT, &mut width, SplitAxis::Columns)
+            .range(SIDEBAR_MIN..=SIDEBAR_MAX)
+            .default_size(m.sidebar_width)
+            .label("Resize the sidebar")
+            .seam(false)
+            .show(ui, rect.right(), rect.y_range());
+        if handle.changed()
+            && let Some(mut state) = PanelState::load(ui.ctx(), panel_id)
+        {
+            state.outer_rect.max.x = state.outer_rect.min.x + width;
+            ui.ctx().data_mut(|d| d.insert_persisted(panel_id, state));
+            ui.ctx().request_repaint();
+        }
     }
 }
 
@@ -1931,6 +1984,135 @@ fn saved_notifications(toasts: &Toasts) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_repository_views_have_named_accessible_splitters() {
+        use canopy_core::{ChangeKind, CommitSummary, FileEntry, Oid, RepoSnapshot, Signature};
+        use egui::accesskit::Role;
+
+        for (view, inner) in [
+            (View::History, "Resize the commit details"),
+            (View::Changes, "Resize the file lists"),
+            (View::Requests, "Resize the request list"),
+        ] {
+            let ctx = egui::Context::default();
+            crate::ui::fonts::install(&ctx);
+            theme::apply(&ctx, ThemeId::Midnight, theme::Appearance::STILL);
+            let mut snap = RepoSnapshot {
+                commits: vec![CommitSummary {
+                    oid: Oid::from_bytes(&[1; 20]).unwrap(),
+                    summary: "Fixture commit".into(),
+                    author: Signature {
+                        name: "Fixture".into(),
+                        email: "fixture@example.invalid".into(),
+                        time: 0,
+                        offset_minutes: 0,
+                    },
+                    parents: Vec::new(),
+                }],
+                ..RepoSnapshot::default()
+            };
+            snap.status.unstaged.push(FileEntry {
+                path: "sample.txt".into(),
+                old_path: None,
+                kind: ChangeKind::Modified,
+                additions: 1,
+                deletions: 0,
+                lfs: false,
+                old_mode: None,
+                new_mode: None,
+            });
+            let mut tab = test_tab(snap);
+            tab.view = view;
+            tab.forges.push((
+                "origin".into(),
+                canopy_core::forge::Forge {
+                    kind: canopy_core::forge::ForgeKind::GitHub,
+                    host: "github.com".into(),
+                    port: None,
+                    path: "example-org/sample".into(),
+                },
+            ));
+            let settings = Settings {
+                hosting_api: true,
+                ..Settings::default()
+            };
+            let nodes = crate::ui::kit::testkit::spoken(&ctx, |ui| {
+                repository_panes(ui, &mut tab, &settings, &mut Vec::new(), false);
+            });
+            for name in ["Resize the sidebar", inner] {
+                let split = nodes
+                    .iter()
+                    .find(|n| n.role == Role::Splitter && n.label.as_deref() == Some(name));
+                assert!(
+                    split.and_then(|n| n.numeric).is_some(),
+                    "{view:?}: missing {name}; saw {:?}",
+                    nodes
+                        .iter()
+                        .filter(|n| n.role == Role::Splitter)
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_sidebar_splitter_steps_clamps_and_keeps_its_size_across_tabs() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, ThemeId::Midnight, theme::Appearance::STILL);
+        let mut app = test_app();
+        app.tabs
+            .push(test_tab(canopy_core::RepoSnapshot::default()));
+        app.tabs
+            .push(test_tab(canopy_core::RepoSnapshot::default()));
+        app.tabs[1].path = PathBuf::from("other-fixture");
+        let mut frame = |active: usize, key: Option<(egui::Key, egui::Modifiers)>| {
+            app.active = active;
+            let events = key
+                .into_iter()
+                .map(|(key, modifiers)| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                })
+                .collect();
+            crate::ui::kit::testkit::spoken_with(&ctx, events, |ui| {
+                let id = SplitHandle::id_in(ui, SIDEBAR_SPLIT);
+                ui.memory_mut(|m| m.request_focus(id));
+                let mut actions = Vec::new();
+                app.keyboard(ui, &mut actions);
+                assert!(
+                    actions.is_empty(),
+                    "resize key reached navigation: {actions:?}"
+                );
+                repository_panes(
+                    ui,
+                    &mut app.tabs[active],
+                    &app.settings,
+                    &mut actions,
+                    false,
+                );
+            });
+            PanelState::load(&ctx, egui::Id::new(SIDEBAR_PANEL))
+                .unwrap()
+                .size()
+                .x
+        };
+        let default = frame(0, None);
+        assert!((default - theme::metrics().sidebar_width).abs() < f32::EPSILON);
+        let right = frame(0, Some((egui::Key::ArrowRight, egui::Modifiers::NONE)));
+        assert!((right - default - split::KEY_STEP).abs() < f32::EPSILON);
+        let wide = frame(0, Some((egui::Key::ArrowRight, egui::Modifiers::SHIFT)));
+        assert!((wide - right - split::KEY_STEP_LARGE).abs() < f32::EPSILON);
+        assert!((frame(1, None) - wide).abs() < f32::EPSILON);
+        let max = frame(1, Some((egui::Key::End, egui::Modifiers::NONE)));
+        assert!((max - SIDEBAR_MAX).abs() < f32::EPSILON);
+        let min = frame(0, Some((egui::Key::Home, egui::Modifiers::NONE)));
+        assert!((min - SIDEBAR_MIN).abs() < f32::EPSILON);
+    }
 
     /// eframe's storage as an in-memory map.
     #[derive(Default)]
