@@ -343,10 +343,23 @@ unavailable, the selected diff showed Retry and the file carried a not-downloade
 Restoring origin caused a refresh but no new fetch until Retry was clicked. The diff then
 appeared and the marker cleared. After opening both changed files and restarting, the commit
 details showed both line counts even with origin unavailable again. Switching to the second
-uncached file briefly showed the previous file's diff below the new filename; that display
-problem is separate from downloading and Retry.
+uncached file briefly showed the previous file's diff below the new filename. The fix is in
+[draft #364](https://github.com/NecturaLabs/Canopy/pull/364).
 
-Blame, file history, and live Retry on the other clone modes and platforms were not checked.
+From the same commits, the first ten file-history entries matched `git log --follow` on both
+blobless clones without a download. Both treeless clones reported a missing tree. Offline blame
+on the same files left the missing-object counts unchanged in all four clones: blobless clones
+reported that content had not been downloaded, and treeless clones reported a missing tree.
+Trusted blame on those two blobless files was still fetching when the 55-second test limit
+expired. On a shorter-history file from each blobless clone, trusted blame fetched the missing
+objects, and all 38 GitHub lines and 39 GitLab lines matched Git in text and attributed commit.
+
+A soft reset moved each treeless clone back two first-parent commits to a missing tree.
+Offline and denied status reads reported that the tree was not downloaded without changing
+the object packs. Trusted status fetched the tree and matched Git's staged paths and status
+codes: three on GitHub, seven on GitLab, and no unstaged changes on either.
+
+Live Retry on the other clone modes and platforms was not checked.
 
 ## Window and rendering
 
