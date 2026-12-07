@@ -60,8 +60,8 @@ impl Repo {
     /// Git would run programs the repository's configuration names: a textconv (never run here)
     /// and, to read the working tree, the clean filter of a file that has one. That is refused
     /// unless `trusted` (the folder is one the user trusts). In a partial clone git would also
-    /// download the file's old versions on its own: with [`MissingObjects::Fail`] it fails with
-    /// [`Error::NotDownloaded`] instead.
+    /// download the file's old versions on its own. Downloads are disabled unless both
+    /// [`MissingObjects::Download`] and `trusted` allow them.
     pub fn blame(
         &self,
         path: &str,
@@ -74,20 +74,48 @@ impl Repo {
                 "Blaming uncommitted changes to {path} would run the filter this repository sets for it. Trust the folder in Settings, or blame a commit."
             )));
         }
+        let offline = missing == MissingObjects::Fail || !trusted;
+        let git = self.git();
+        let partial = partial::is_partial_clone(git);
+        if offline && partial {
+            // When the starting tree is absent Git may report that the path itself does not
+            // exist. Read the commit's known tree ID before trusting that diagnostic.
+            let tree_is_missing = match rev {
+                Some(oid) => git
+                    .find_commit(oid)
+                    .is_ok_and(|commit| !partial::has_object(git, commit.tree_id())),
+                None => partial::missing_head_tree(git).is_some(),
+            };
+            if tree_is_missing {
+                return Err(missing_blame_tree());
+            }
+        }
         let id = rev.map(|oid| oid.to_string());
         let mut args = vec!["blame", "--porcelain", "--no-textconv"];
         args.extend(id.as_deref());
         args.extend(["--", path]);
         let mut cmd = cli::command(Some(self.workdir()));
-        if missing == MissingObjects::Fail {
+        if offline {
             cmd.env("GIT_NO_LAZY_FETCH", "1");
         }
         let out = cli::output_within(cmd, &args, LIMIT)?;
         if out.code != Some(0) {
             let error = out.error(&args);
-            let unread = String::from_utf8_lossy(&out.stderr).contains("Cannot read");
-            if missing == MissingObjects::Fail && unread && partial::is_partial_clone(self.git()) {
-                return Err(partial::not_downloaded(self.git(), None));
+            if offline && partial {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let tree_missing = stderr.lines().any(|line| {
+                    line.strip_prefix("fatal: unable to read tree (")
+                        .and_then(|rest| rest.strip_suffix(')'))
+                        .filter(|id| id.len() == 40)
+                        .and_then(|id| Oid::from_str(id).ok())
+                        .is_some_and(|id| !partial::has_object(git, id))
+                });
+                if tree_missing {
+                    return Err(missing_blame_tree());
+                }
+                if stderr.contains("Cannot read") {
+                    return Err(partial::not_downloaded(git, None));
+                }
             }
             return Err(error);
         }
@@ -97,8 +125,30 @@ impl Repo {
     /// Whether the attributes name a filter driver for `path` (which `git check-attr` finds
     /// without running anything).
     fn has_filter(&self, path: &str) -> Result<bool> {
-        let out = cli::run(self.workdir(), &["check-attr", "filter", "--", path])?;
-        Ok(!out.trim_end().ends_with(": unspecified") && !out.trim_end().ends_with(": unset"))
+        let args = ["check-attr", "filter", "--", path];
+        let mut cmd = cli::command(Some(self.workdir()));
+        cmd.env("GIT_NO_LAZY_FETCH", "1");
+        let out = cli::output_within(cmd, &args, LIMIT)?;
+        if out.code != Some(0) || !out.stderr.is_empty() {
+            return Err(out.error(&args));
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        Ok(
+            !stdout.trim_end().ends_with(": unspecified")
+                && !stdout.trim_end().ends_with(": unset"),
+        )
+    }
+}
+
+// Unlike a missing blob, this error does not hand a remote to the worker. An automatic
+// retry must wait until the blame read can fetch named objects through the download gate.
+fn missing_blame_tree() -> Error {
+    Error::NotDownloaded {
+        remote: None,
+        reason: Some(
+            "To show this file in Blame, run git blame for the file and commit, then reopen this repository."
+                .into(),
+        ),
     }
 }
 

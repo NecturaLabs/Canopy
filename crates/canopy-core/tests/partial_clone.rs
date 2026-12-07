@@ -368,6 +368,71 @@ fn blame_downloads_only_when_allowed_and_matches_the_source() {
 }
 
 #[test]
+fn treeless_blame_reports_missing_content_without_offering_a_download() {
+    isolate_git!(treeless_blame_reports_missing_content_without_offering_a_download);
+    let fx = Fixture::new();
+    let dir = fx.clone("treeless", &["--filter=tree:0", "--no-checkout"]);
+    let before = missing(&dir);
+    let repo = Repo::open(&dir).expect("open");
+
+    let head = fx.commits[3];
+    for (mode, trusted) in [(Fail, true), (Download, false)] {
+        let err = repo
+            .blame("a.txt", Some(head), mode, trusted)
+            .expect_err("the original tree is missing");
+        assert_not_downloaded(&err, None, true);
+        assert_eq!(missing(&dir), before, "blame must not download anything");
+    }
+
+    // This command is an explicit read against the test fixture. The app does not retry
+    // the missing-tree error with an implicit fetch.
+    git(&dir, &["blame", "--line-porcelain", "HEAD", "--", "a.txt"]);
+    let repo = Repo::open(&dir).expect("reopen after external download");
+    let ours = repo
+        .blame("a.txt", Some(head), Fail, true)
+        .expect("offline blame after Git downloaded the history");
+    let expected = git(
+        &fx.src,
+        &["blame", "--line-porcelain", "HEAD", "--", "a.txt"],
+    );
+    let texts: Vec<_> = expected
+        .lines()
+        .filter_map(|s| s.strip_prefix('\t'))
+        .collect();
+    assert_eq!(
+        ours.lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
+        texts
+    );
+}
+
+#[test]
+fn treeless_blame_distinguishes_missing_history_from_an_absent_path() {
+    isolate_git!(treeless_blame_distinguishes_missing_history_from_an_absent_path);
+    let fx = Fixture::new();
+    let dir = fx.clone("treeless-with-checkout", &["--filter=tree:0"]);
+    let before = missing(&dir);
+    let repo = Repo::open(&dir).expect("open");
+    let head = Some(fx.commits[3]);
+
+    let err = repo
+        .blame("a.txt", head, Fail, true)
+        .expect_err("an older tree is missing");
+    assert_not_downloaded(&err, None, true);
+    let absent = repo
+        .blame("not-a-file.txt", head, Fail, true)
+        .expect_err("the available tree does not list that path");
+    assert!(matches!(absent, Error::Cli { .. }), "{absent}");
+    let err = repo
+        .blame("a.txt", None, Download, false)
+        .expect_err("untrusted working-tree blame cannot download the older tree");
+    assert_not_downloaded(&err, None, true);
+    assert_eq!(missing(&dir), before, "none of these reads may fetch");
+}
+
+#[test]
 fn details_list_files_offline_then_complete_with_a_download() {
     isolate_git!(details_list_files_offline_then_complete_with_a_download);
     let fx = Fixture::new();

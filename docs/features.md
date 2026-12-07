@@ -58,6 +58,10 @@ in the error text. A diff that could not be downloaded keeps its message with a 
 is not asked for again by the status refreshes; its file row carries a "not downloaded" mark
 until a read succeeds.
 
+Blame explains when missing trees prevent it from showing the file. This error does not start
+a download. Run `git blame <commit> -- <path>` for the selected file and commit, then reopen the
+repository.
+
 Downloads run on their own only for a trusted repository (see Trust below), because git then
 follows the repository's own configuration, which can run programs and contact servers. Elsewhere
 Canopy shows what is on disk, says why a read needs a download, and the status bar offers
