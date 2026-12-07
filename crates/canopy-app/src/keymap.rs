@@ -71,9 +71,32 @@ pub enum Command {
     TakeBase,
     EditConflict,
     ClearChoice,
+    BisectStart,
+    BisectStartFromGood,
+    BisectFirstGood,
+    BisectMarkGood,
+    BisectMarkBad,
+    BisectSkip,
+    BisectReset,
     /// Shift+F10 on a focused row: its context menu. The row opens it itself
     /// (`ui/kit/menu.rs`); the table lists the key and never dispatches it.
     ContextMenu,
+}
+
+impl Command {
+    /// Bisect shortcuts act on the repository directly, not on an open overlay or menu.
+    pub fn is_bisect(self) -> bool {
+        matches!(
+            self,
+            Self::BisectStart
+                | Self::BisectStartFromGood
+                | Self::BisectFirstGood
+                | Self::BisectMarkGood
+                | Self::BisectMarkBad
+                | Self::BisectSkip
+                | Self::BisectReset
+        )
+    }
 }
 
 /// A key with modifiers. `ctrl` is Ctrl on Linux and Windows and Cmd on macOS (where the
@@ -460,6 +483,18 @@ pub const BINDINGS: &[Binding] = &[
         &[bare(Key::O)],
         "Open the commit (or request) on GitHub / GitLab",
     ),
+    b(
+        S::History,
+        C::BisectStartFromGood,
+        &[],
+        "Start bisect with the selected commit as good",
+    ),
+    b(
+        S::History,
+        C::BisectFirstGood,
+        &[],
+        "Use the selected commit as known good for bisect",
+    ),
     // Changes.
     b(
         S::Changes,
@@ -547,6 +582,31 @@ pub const BINDINGS: &[Binding] = &[
         "Undo the choice for this conflict",
     ),
     // Repository actions.
+    b(
+        S::Repository,
+        C::BisectStart,
+        &[],
+        "Start bisect with the current commit as bad",
+    ),
+    b(
+        S::Repository,
+        C::BisectMarkGood,
+        &[],
+        "Mark the bisect candidate good",
+    ),
+    b(
+        S::Repository,
+        C::BisectMarkBad,
+        &[],
+        "Mark the bisect candidate bad",
+    ),
+    b(
+        S::Repository,
+        C::BisectSkip,
+        &[],
+        "Skip the bisect candidate",
+    ),
+    b(S::Repository, C::BisectReset, &[], "Reset bisect"),
     b(S::Repository, C::Fetch, &[bare(Key::F)], "Fetch"),
     b(S::Repository, C::Pull, &[bare(Key::P)], "Pull"),
     b(S::Repository, C::Push, &[shifted(Key::P)], "Push"),
@@ -727,6 +787,7 @@ pub fn all_keys(command: Command) -> Vec<String> {
         .flat_map(|b| {
             b.keys()
                 .split("  ·  ")
+                .filter(|key| !key.is_empty())
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         })
@@ -1509,6 +1570,40 @@ mod tests {
             all_keys(Command::Fetch),
             vec![format!("{}+Shift+F", mod_label()), "f".to_owned()]
         );
+    }
+
+    #[test]
+    fn bisect_commands_are_unbound_until_a_key_is_set() {
+        apply_saved(&BTreeMap::new());
+        for (id, command) in [
+            ("BisectStart.Repository", Command::BisectStart),
+            ("BisectStartFromGood.History", Command::BisectStartFromGood),
+            ("BisectFirstGood.History", Command::BisectFirstGood),
+            ("BisectMarkGood.Repository", Command::BisectMarkGood),
+            ("BisectMarkBad.Repository", Command::BisectMarkBad),
+            ("BisectSkip.Repository", Command::BisectSkip),
+            ("BisectReset.Repository", Command::BisectReset),
+        ] {
+            let row = binding_by_id(id).expect("a Keyboard row");
+            assert_eq!(row.command, command);
+            assert!(row.current_chords().is_empty(), "{id}");
+            assert!(all_keys(command).is_empty(), "{id}");
+        }
+
+        let v = || {
+            fire(vec![press(Key::V)])
+                .into_iter()
+                .any(|key| key.command == Command::BisectReset)
+        };
+        assert!(!v());
+        apply_saved(&BTreeMap::from([(
+            "BisectReset.Repository".into(),
+            bare(Key::V).to_text(),
+        )]));
+        assert!(v());
+        assert_eq!(hint(Command::BisectReset), "v");
+        apply_saved(&BTreeMap::new());
+        assert!(!v());
     }
 
     /// Settings → Keyboard: a row's key saved as text moves the command to it, the old key stops

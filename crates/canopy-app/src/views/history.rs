@@ -820,6 +820,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                         && let Some(start) = start_bisect(&tab.path, &snap.head, Some(oid))
                     {
                         if m.item(icon::GIT_BRANCH, "Start bisect with this as good…")
+                            .shortcut(Command::BisectStartFromGood)
                             .show(m.ui)
                             .clicked()
                         {
@@ -829,6 +830,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                     }
                     if let Some(good) = tab.bisect_first_good_action(oid) {
                         if m.item(icon::GIT_BRANCH, FIRST_GOOD_ACTION)
+                            .shortcut(Command::BisectFirstGood)
                             .show(m.ui)
                             .clicked()
                         {
@@ -840,7 +842,11 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                         tab.bisect_mark_target().filter(|target| target.oid == oid)
                     {
                         for (mark, label, _) in state_banner::BISECT_MARKS {
-                            if m.item(icon::GIT_BRANCH, label).show(m.ui).clicked() {
+                            if m.item(icon::GIT_BRANCH, label)
+                                .shortcut(state_banner::bisect_mark_command(mark))
+                                .show(m.ui)
+                                .clicked()
+                            {
                                 actions.push(state_banner::mark_bisect(&tab.path, target, mark));
                             }
                         }

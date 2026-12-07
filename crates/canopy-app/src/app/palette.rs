@@ -600,7 +600,7 @@ impl CanopyApp {
                             icon::GIT_BRANCH,
                             "Start bisect with current commit as bad…",
                             "Repository",
-                            None,
+                            Some(Command::BisectStart),
                         ),
                         start,
                     ));
@@ -611,7 +611,7 @@ impl CanopyApp {
                             icon::ARROW_COUNTER_CLOCKWISE,
                             crate::views::state_banner::RESET_BISECT,
                             "Repository",
-                            None,
+                            Some(Command::BisectReset),
                         ),
                         reset,
                     ));
@@ -623,7 +623,7 @@ impl CanopyApp {
                                 icon::GIT_BRANCH,
                                 &format!("Bisect: {label}"),
                                 "Repository",
-                                None,
+                                Some(crate::views::state_banner::bisect_mark_command(mark)),
                             ),
                             crate::views::state_banner::mark_bisect(&tab.path, target, mark),
                         ));

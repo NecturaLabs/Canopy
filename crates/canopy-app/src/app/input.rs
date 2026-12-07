@@ -1,6 +1,7 @@
 //! Keyboard handling: bare keys, chords and the commands they run.
 
 use super::*;
+use crate::tab::RepoTrust;
 
 impl CanopyApp {
     /// Runs the keyboard table for this frame.
@@ -26,6 +27,9 @@ impl CanopyApp {
         // Settings → Keyboard may be waiting for a row's new key: it takes the press first.
         keymap::capture_key(ctx);
         let fired = keymap::dispatch(ctx, |b, chord| {
+            if b.command.is_bisect() && (overlay || menu_open) {
+                return false;
+            }
             if b.command == Command::ContextMenu {
                 // Listed for the cheatsheet; the focused row consumes the key itself.
                 return false;
@@ -235,6 +239,63 @@ impl CanopyApp {
                     }));
                 }
             }
+            C::BisectStart | C::BisectStartFromGood => {
+                if let Some(tab) = self.tabs.get(self.active)
+                    && tab.trust == RepoTrust::Trusted
+                    && tab.running.is_none()
+                    && let Some(snap) = &tab.snap
+                    && snap.state == canopy_core::RepoState::Clean
+                {
+                    let good = if command == C::BisectStartFromGood {
+                        if tab.view != View::History
+                            || tab.selected_commit.is_none()
+                            || tab.selected_commit == snap.head.oid
+                        {
+                            return;
+                        }
+                        tab.selected_commit
+                    } else {
+                        None
+                    };
+                    if let Some(start) = history::start_bisect(&tab.path, &snap.head, good) {
+                        actions.push(start);
+                    }
+                }
+            }
+            C::BisectFirstGood => {
+                if let Some(tab) = self
+                    .tabs
+                    .get(self.active)
+                    .filter(|tab| tab.view == View::History)
+                    && let Some(good) = tab.selected_commit
+                    && let Some(action) = tab.bisect_first_good_action(good)
+                {
+                    actions.push(action);
+                }
+            }
+            C::BisectMarkGood | C::BisectMarkBad | C::BisectSkip => {
+                if let Some(tab) = self.tabs.get(self.active)
+                    && let Some(target) = tab.bisect_mark_target()
+                {
+                    let mark = match command {
+                        C::BisectMarkGood => canopy_core::BisectMark::Good,
+                        C::BisectMarkBad => canopy_core::BisectMark::Bad,
+                        _ => canopy_core::BisectMark::Skip,
+                    };
+                    actions.push(crate::views::state_banner::mark_bisect(
+                        &tab.path, target, mark,
+                    ));
+                }
+            }
+            C::BisectReset => {
+                if let Some(reset) = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(RepoTab::bisect_reset_action)
+                {
+                    actions.push(reset);
+                }
+            }
             C::CopySha => {
                 if let Some(oid) = self.tabs.get(self.active).and_then(|t| t.selected_commit) {
                     actions.push(Action::Copy(oid.to_string()));
@@ -393,6 +454,58 @@ mod tests {
             ..Default::default()
         }));
         tab
+    }
+
+    #[test]
+    fn bisect_start_keys_open_the_same_scoped_confirmation() {
+        let mut app = test_app();
+        let mut tab = requests_tab(0);
+        tab.trust = RepoTrust::Trusted;
+        tab.view = View::History;
+        let oid = canopy_core::Oid::from_bytes(&[1; 20]).expect("bad");
+        let picked = canopy_core::Oid::from_bytes(&[2; 20]).expect("good");
+        let head = canopy_core::HeadInfo {
+            branch: Some("main".into()),
+            oid: Some(oid),
+            detached: false,
+        };
+        tab.snap = Some(std::sync::Arc::new(canopy_core::RepoSnapshot {
+            head: head.clone(),
+            ..Default::default()
+        }));
+        let repo = tab.path.clone();
+        tab.selected_commit = Some(picked);
+        app.tabs.push(tab);
+
+        for (key, expected_good) in [
+            (Command::BisectStart, None),
+            (Command::BisectStartFromGood, Some(picked)),
+        ] {
+            let actions = run(&mut app, key);
+            assert!(
+                matches!(actions.as_slice(), [Action::OpenDialog(Dialog::Confirm {
+                repo: worktree,
+                op: Op::StartBisect { expected, good },
+                ..
+            })] if worktree == &repo && expected == &head && *good == expected_good),
+                "{actions:?}"
+            );
+        }
+        assert!(
+            run(&mut app, Command::BisectReset).is_empty(),
+            "no active session"
+        );
+        assert!(
+            run(&mut app, Command::BisectMarkBad).is_empty(),
+            "no candidate"
+        );
+        app.tabs[0].view = View::Changes;
+        assert!(
+            run(&mut app, Command::BisectStartFromGood).is_empty(),
+            "requires a History selection"
+        );
+        app.tabs[0].trust = RepoTrust::Untrusted;
+        assert!(run(&mut app, Command::BisectStart).is_empty());
     }
 
     #[test]

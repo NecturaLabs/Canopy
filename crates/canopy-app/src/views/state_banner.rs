@@ -227,6 +227,15 @@ pub(crate) const BISECT_MARKS: [(canopy_core::BisectMark, &str, &str); 3] = [
     ),
 ];
 
+pub(crate) fn bisect_mark_command(mark: canopy_core::BisectMark) -> crate::keymap::Command {
+    use crate::keymap::Command;
+    match mark {
+        canopy_core::BisectMark::Good => Command::BisectMarkGood,
+        canopy_core::BisectMark::Bad => Command::BisectMarkBad,
+        canopy_core::BisectMark::Skip => Command::BisectSkip,
+    }
+}
+
 pub(crate) fn mark_bisect(
     repo: &std::path::Path,
     target: &canopy_core::BisectCandidate,
@@ -259,6 +268,7 @@ fn bisect_marks(
                     if Button::new(label)
                         .size(Size::Sm)
                         .tooltip(tip)
+                        .shortcut(bisect_mark_command(mark))
                         .show(ui)
                         .clicked()
                     {
