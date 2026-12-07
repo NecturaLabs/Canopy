@@ -1013,6 +1013,8 @@ pub struct SnapIndex {
     pub submodules: Vec<(usize, canopy_core::SubmoduleState)>,
     /// The local branches grouped into folders by their prefixes.
     pub branch_tree: Vec<crate::branch_tree::Node>,
+    /// The checkout of a bisect can be revealed without loading another page of History.
+    pub bisect_checkout_in_history: bool,
 }
 
 impl SnapIndex {
@@ -1034,6 +1036,10 @@ impl SnapIndex {
             graph_lanes: s.graph.iter().map(|g| g.width).max().unwrap_or(1),
             submodules: Vec::new(),
             branch_tree: crate::branch_tree::build(&s.branches),
+            bisect_checkout_in_history: s.state == canopy_core::RepoState::Bisect
+                && s.head
+                    .oid
+                    .is_some_and(|oid| s.commits.iter().any(|row| row.oid == oid)),
         };
         index.update_submodules(s);
         index

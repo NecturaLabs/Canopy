@@ -1,6 +1,7 @@
 //! What a repository is in the middle of, shown the same way above History, Changes and the
 //! request list: a kit warning [`Banner`]. A merge, rebase, cherry-pick or revert in progress has
-//! Continue and Abort at its right; a repository that is not trusted has Trust.
+//! Continue and Abort at its right; a bisect can reveal the checked-out commit. A repository
+//! that is not trusted has Trust.
 
 use egui::{Align, Layout, Rect, Ui, UiBuilder, pos2, vec2};
 use egui_phosphor::regular as icon;
@@ -27,6 +28,15 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
         return;
     }
     let state = snap.state;
+    if state == canopy_core::RepoState::Bisect {
+        bisect(
+            ui,
+            snap.head.oid,
+            tab.snap_index.bisect_checkout_in_history,
+            actions,
+        );
+        return;
+    }
     let conflicts = snap.status.conflicted.len();
     let busy = tab.running.is_some();
     egui::Panel::top("repository-operation-state")
@@ -97,6 +107,36 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
         });
 }
 
+/// Report the checkout, not the bisect candidate: Git can wait for a good commit, test without
+/// checkout, or finish while leaving a different commit checked out.
+fn bisect(
+    ui: &mut Ui,
+    head: Option<canopy_core::Oid>,
+    in_history: bool,
+    actions: &mut Vec<Action>,
+) {
+    let body = head.map_or_else(
+        || "No commit is checked out.".to_owned(),
+        |oid| format!("Checked-out commit {}", canopy_core::short_id(oid)),
+    );
+    let reveal = head.filter(|_| in_history);
+    egui::Panel::top("repository-operation-state")
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| {
+            let mut banner = Banner::new(Tone::Warning, "Git bisect is active")
+                .body(body)
+                .id_salt("repository-operation-state");
+            if reveal.is_some() {
+                banner = banner.action(NoticeAction::new("Show in History").icon(icon::GIT_COMMIT));
+            }
+            if banner.show(ui).value == Some(0)
+                && let Some(oid) = reveal
+            {
+                actions.push(Action::Reveal(oid));
+            }
+        });
+}
+
 /// The banner over a repository that is not trusted: it is read-only until the user trusts it.
 /// Dismiss hides it for this repository until Canopy restarts (no notice is forced to stay).
 fn untrusted(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
@@ -155,6 +195,71 @@ fn abort(state: canopy_core::RepoState, command: &str) -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bisect_banner_names_the_checkout_and_only_reveals_loaded_history() {
+        use crate::ui::kit::testkit;
+        use egui::accesskit::Role;
+
+        let oid = canopy_core::Oid::from_bytes(&[0x12; 20]).expect("fixture oid");
+        for (head, loaded) in [(Some(oid), true), (Some(oid), false), (None, false)] {
+            let mut snap = canopy_core::RepoSnapshot {
+                state: canopy_core::RepoState::Bisect,
+                ..Default::default()
+            };
+            // HEAD may stay attached in a bisect; the banner must not call it the candidate.
+            snap.head.branch = Some("main".into());
+            snap.head.oid = head;
+            if loaded {
+                snap.commits.push(canopy_core::CommitSummary {
+                    oid,
+                    summary: "Synthetic checkout".into(),
+                    author: canopy_core::Signature {
+                        name: "Fixture".into(),
+                        email: "fixture@example.com".into(),
+                        time: 0,
+                        offset_minutes: 0,
+                    },
+                    parents: Vec::new(),
+                });
+            }
+            let tab = crate::app::test_tab(snap);
+            let ctx = testkit::ctx();
+            let mut actions = Vec::new();
+            let draw = |ui: &mut Ui, actions: &mut Vec<Action>| show(ui, &tab, actions);
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes = testkit::spoken(&ctx, |ui| draw(ui, &mut actions));
+            }
+            let contains = |needle| {
+                nodes
+                    .iter()
+                    .any(|n| n.label.as_deref().or(n.value.as_deref()) == Some(needle))
+            };
+            assert!(
+                contains(if head.is_some() {
+                    "Git bisect is active: Checked-out commit 1212121"
+                } else {
+                    "Git bisect is active: No commit is checked out."
+                }),
+                "the banner announces its title and checkout together: {nodes:?}"
+            );
+            assert!(!contains(
+                "Bisecting in progress on main: No conflicts left"
+            ));
+            let reveal = nodes
+                .iter()
+                .find(|n| n.role == Role::Button && n.label.as_deref() == Some("Show in History"));
+            assert_eq!(reveal.is_some(), loaded);
+            if let Some(reveal) = reveal {
+                let at = reveal.bounds.expect("reveal button bounds").center();
+                testkit::click(&ctx, at, |ui| draw(ui, &mut actions));
+                assert!(matches!(actions.as_slice(), [Action::Reveal(target)] if *target == oid));
+            } else {
+                assert!(actions.is_empty());
+            }
+        }
+    }
 
     /// Mop-up D24: the title asks a question naming what goes, the answer is verb + object.
     #[test]
