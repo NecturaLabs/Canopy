@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 18 November 2026
+Last updated: 7 December 2026
 
 This policy explains what Canopy sends over the internet, who receives it and what you can do about it.
 
@@ -81,6 +81,8 @@ Canopy uses an update file only when its signature verifies against a key built 
 ## GitHub and GitLab
 
 When you open a repository whose remote is on GitHub (github.com) or GitLab (gitlab.com or a self-hosted GitLab server), Canopy loads its pull or merge requests from that service's API. When you comment, review, merge or create a request in Canopy, it sends that to the same API. When Canopy has a sign-in for that server, each time it loads the list of requests it also asks the same server, in one request, where each listed request's checks and reviews stand; that request names the project and the request numbers and carries your token like the others. Without a sign-in, Canopy does not send it. When a repository has more requests than the first page of the list and you type in the request filter or choose a draft, author or sort filter, Canopy sends those words and choices to the same server to search the requests that are not loaded yet. To stop all of this, turn off Pull and merge requests in the Integrations section of Settings.
+
+If you turn on Browse my GitHub repositories in Integrations, Canopy can show repositories owned by your signed-in account on github.com. It checks only the active GitHub CLI sign-in, without refreshing the credential, when you open the list or ask for another page or a refresh, and calls GitHub's API with that account's credential. The list reads repository names, visibility and fork state. Canopy keeps the list only in memory while it is open. The text you type to filter the list stays on your computer. It does not list repositories in the background or clone one unless you confirm in the Clone dialog. Both Integrations switches must be on.
 
 To sign in to the API, Canopy uses only the account that the GitHub CLI (gh) or GitLab CLI (glab) is signed in with on your computer. Canopy runs gh or glab to read which account is signed in to that server and the token the CLI holds for it: when a repository's requests start loading, when you open the Accounts section of Settings (for github.com, gitlab.com, each GitLab server you listed and up to four servers of the repositories you have open) and when you choose Check again there. Canopy keeps the token in memory only; it never saves it, logs it or asks you to type or paste one. The CLI may contact that server itself to check the token. Canopy does not use tokens from your environment (GH_TOKEN, GITLAB_TOKEN and similar) or from your Git credential helper, and while Pull and merge requests are turned off it does not run gh or glab at all.
 

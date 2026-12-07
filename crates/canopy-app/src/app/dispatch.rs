@@ -186,6 +186,12 @@ impl CanopyApp {
                         tab.blame_file();
                     }
                 }
+                Action::BrowseAccountRepositories => self.open_account_repository_browser(ctx),
+                Action::MoreAccountRepositories => self.more_account_repositories(ctx),
+                Action::RefreshAccountRepositories => self.refresh_account_repositories(ctx),
+                Action::ReviewAccountRepository { generation, row } => {
+                    self.review_account_repository(generation, row);
+                }
                 Action::OpenDialog(mut d) => {
                     self.folder_picker.cancel();
                     if let Dialog::Open { recent, .. } = &mut d {

@@ -29,6 +29,13 @@ pub enum AppearanceChoice {
 /// Something the user asked for, collected during a frame and applied after it.
 #[derive(Debug, Clone)]
 pub enum Action {
+    BrowseAccountRepositories,
+    MoreAccountRepositories,
+    RefreshAccountRepositories,
+    ReviewAccountRepository {
+        generation: u64,
+        row: usize,
+    },
     CleanStale,
     /// Remove this linked working folder of the active repository, after a confirmation that
     /// lists what it would delete.

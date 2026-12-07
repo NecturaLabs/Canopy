@@ -30,3 +30,4 @@ has the template and the test for what earns one.
 | [0020](0020-dev-branch-and-maintainer-only-merges.md) | Work lands in `dev`, the default branch; `main` takes only `dev` when a build is released; rulesets let only the maintainer merge into either, and only collaborators open issues | accepted |
 | [0021](0021-signed-update-manifests.md) | Update manifests are signed with an Ed25519 key only the release environment holds; Canopy trusts only manifests whose signature verifies against a built-in key | accepted |
 | [0022](0022-pinned-release-toolchain.md) | Local, CI and release builds share an exact Rust pin updated by Dependabot, and releases record the toolchain for each shipped target | accepted |
+| [0023](0023-browse-owned-github-repositories-on-demand.md) | List the signed-in GitHub account’s own repositories only when asked, behind a separate off switch | proposed |

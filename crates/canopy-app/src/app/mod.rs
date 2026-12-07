@@ -27,6 +27,7 @@ use crate::views::settings_screen::{self, SettingsScreen};
 use crate::views::{changes, history, requests, sidebar, statusbar, toolbar, welcome};
 use crate::worker::{Job, Op};
 
+mod account_repositories;
 mod background;
 mod clone;
 pub mod demo_requests;
@@ -70,6 +71,8 @@ pub const OVERLAYS: &[&str] = &[
     "settings-integrations",
     "settings-integrations-custom",
     "settings-accounts",
+    "github-owned-repositories",
+    "github-owned-signed-out",
     "settings-updates",
     "settings-notifications",
     "settings-keyboard",
@@ -253,6 +256,7 @@ pub struct CanopyApp {
     screenshot: Option<Screenshot>,
     initial_view: Option<View>,
     clone: Option<(String, Receiver<CloneMsg>, String)>,
+    account_repositories: account_repositories::Browser,
     /// The thread that opens and creates repositories (`None` when it could not start).
     opener: Option<(
         crossbeam_channel::Sender<open::OpenRequest>,
@@ -452,6 +456,7 @@ impl CanopyApp {
                 .map(|path| Screenshot::new(path, launch.overlay.as_deref())),
             initial_view: launch.view,
             clone: None,
+            account_repositories: account_repositories::Browser::default(),
             opener: open::start(&cc.egui_ctx),
             pending_opens: 0,
             config_reads: Vec::new(),
@@ -828,6 +833,13 @@ impl CanopyApp {
                 repo: None,
                 scope: canopy_core::identity::Scope::Global,
             }),
+            Some(name @ ("github-owned-repositories" | "github-owned-signed-out"))
+                if shooting && app.tabs.is_empty() =>
+            {
+                app.account_repositories =
+                    account_repositories::Browser::preview(name == "github-owned-signed-out");
+                app.dialogs.open(Dialog::AccountRepositories);
+            }
             // A menu (screenshot::MenuShot) opens by a right click once the window has settled.
             Some(other) if !other.starts_with("menu-") => app.open_dialog_overlay(other),
             Some(_) | None => {}
@@ -1427,9 +1439,17 @@ impl eframe::App for CanopyApp {
                 self.folder_picker.cancel();
                 self.settings_screen = None;
             }
+            if result
+                .sign_in_changed
+                .iter()
+                .any(|host| host.eq_ignore_ascii_case("github.com"))
+            {
+                self.close_account_repository_browser();
+            }
             self.settings_changed(&ctx, before);
         }
         // Dialogs draw above the settings screen (the Privacy Policy opens from there).
+        self.update_account_repository_browser();
         if let Some(d) = self.dialogs.current_mut() {
             crate::ui::widgets::dismiss_underlying_tooltips(&ctx);
             let consent = is_consent(d);
@@ -1444,15 +1464,20 @@ impl eframe::App for CanopyApp {
                 Dialog::ForgetWorktrees(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 _ => self.tabs.get(self.active),
             };
-            match dialogs::show(
-                &ctx,
-                d,
-                dialog_tab,
-                &mut self.folder_picker,
-                self.clone.is_some(),
-                &self.updater,
-                &self.git_version,
-            ) {
+            let outcome = if matches!(d, Dialog::AccountRepositories) {
+                self.account_repositories.show(&ctx, dialogs::salt(d))
+            } else {
+                dialogs::show(
+                    &ctx,
+                    d,
+                    dialog_tab,
+                    &mut self.folder_picker,
+                    self.clone.is_some(),
+                    &self.updater,
+                    &self.git_version,
+                )
+            };
+            match outcome {
                 Outcome::Keep => {}
                 Outcome::Close => {
                     self.folder_picker.cancel();
@@ -1516,6 +1541,7 @@ impl eframe::App for CanopyApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.apply(&ctx, actions);
+        self.update_account_repository_browser();
         self.handle_screenshot(&ctx);
         crate::ui::kit::a11y::keep_focus_in_tree(&ctx);
         self.frame_stats.frame_finished();
@@ -1857,6 +1883,7 @@ pub(super) fn test_app() -> CanopyApp {
         screenshot: None,
         initial_view: None,
         clone: None,
+        account_repositories: account_repositories::Browser::default(),
         opener: None,
         pending_opens: 0,
         config_reads: Vec::new(),

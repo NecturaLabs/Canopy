@@ -73,6 +73,10 @@ pub const THIS_COMPUTER: &[(&str, &str)] = &[
 /// message's words for them.
 pub const NETWORK_SWITCHES: &[(&str, &str)] = &[
     ("hosting_api", "pull and merge requests"),
+    (
+        "browse_github_repositories",
+        "browse my GitHub repositories",
+    ),
     ("download_avatars", "profile pictures"),
     ("check_updates", "update checks"),
     ("include_prereleases", "beta builds"),
@@ -499,6 +503,33 @@ mod tests {
         let reset = reset(&off).unwrap();
         assert!(!reset.trust_safety, "resetting preferences keeps it");
         assert_eq!(reset.trusted_folders, off.trusted_folders);
+    }
+
+    #[test]
+    fn an_import_can_disable_account_repositories_but_cannot_enable_it() {
+        let default = Settings::default();
+        assert!(!default.browse_github_repositories);
+        let turn_on = r#"{ "format": "canopy-settings", "version": 1,
+            "settings": { "browse_github_repositories": true } }"#;
+        assert!(
+            !import(&default, turn_on)
+                .unwrap()
+                .settings
+                .browse_github_repositories
+        );
+        let on = Settings {
+            browse_github_repositories: true,
+            ..default
+        };
+        let turn_off = r#"{ "format": "canopy-settings", "version": 1,
+            "settings": { "browse_github_repositories": false } }"#;
+        assert!(
+            !import(&on, turn_off)
+                .unwrap()
+                .settings
+                .browse_github_repositories
+        );
+        assert!(!reset(&on).unwrap().browse_github_repositories);
     }
 
     #[test]
