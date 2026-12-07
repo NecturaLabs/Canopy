@@ -649,6 +649,7 @@ impl Repo {
             name: self.name(),
             state: self.state(),
             bisect: None,
+            bisect_reset: None,
             head,
             branches,
             remote_branches,

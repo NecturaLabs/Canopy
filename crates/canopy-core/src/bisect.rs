@@ -1,14 +1,17 @@
 //! Observes and advances Git's ordinary checkout bisect, with a stale-candidate check.
 
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Oid, Repo, Result, cli};
+use crate::{Error, HeadInfo, Oid, Repo, Result, cli};
 
 /// Bounds a read of the replayable log; the log is never executed or shown.
 const LOG_BYTES: usize = 64 * 1024;
+const START_BYTES: u64 = 4096;
 const SHA1_HEX_LEN: usize = 40;
 const SHA256_BYTES: usize = 32;
 const READ_LIMIT: Duration = Duration::from_secs(3);
@@ -21,6 +24,26 @@ pub struct BisectCandidate {
     worktree: PathBuf,
     gitdir: PathBuf,
     log: [u8; SHA256_BYTES],
+}
+
+/// An ordinary bisect session at the checkout the user saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BisectReset {
+    /// The checkout currently in use, not the checkout to return to.
+    pub head: HeadInfo,
+    worktree: PathBuf,
+    gitdir: PathBuf,
+    log: [u8; SHA256_BYTES],
+    start: [u8; SHA256_BYTES],
+}
+
+/// The trusted worker's bisect actions and result for the current checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BisectSnapshot {
+    /// Ends this session and leaves the return checkout to Git.
+    pub reset: BisectReset,
+    /// Current candidate or definite result, when Git identified one.
+    pub view: Option<BisectView>,
 }
 
 /// What Git reported for a supported checkout bisect.
@@ -88,19 +111,92 @@ impl Repo {
 
     /// Reads the checked-out candidate or first bad commit of a trusted checkout bisect.
     pub fn bisect_view(&self, allowed: &impl Fn() -> bool) -> Result<Option<BisectView>> {
-        if self.git().state() != git2::RepositoryState::Bisect {
+        Ok(self
+            .bisect_snapshot(allowed)?
+            .and_then(|snapshot| snapshot.view))
+    }
+
+    /// Reads a supported checkout bisect, including one waiting for a good or bad commit.
+    pub fn bisect_snapshot(&self, allowed: &impl Fn() -> bool) -> Result<Option<BisectSnapshot>> {
+        let Some(log) = self.read_bisect_log(allowed)? else {
             return Ok(None);
-        }
-        let log_args = ["bisect", "log"];
-        ensure_trusted(allowed)?;
-        let log = cli::output_bounded(self.workdir(), &log_args, READ_LIMIT, LOG_BYTES)?;
-        if log.code != Some(0) {
-            return Err(log.error(&log_args));
-        }
-        let text = String::from_utf8_lossy(&log.stdout);
+        };
+        let text = String::from_utf8_lossy(&log);
         let Some(last) = ordinary_checkout_log(&text) else {
             return Ok(None);
         };
+        let head = self.head()?;
+        let checksum = Sha256::digest(&log).into();
+        if head.oid.is_none() || self.resolve_bisect_ref("BISECT_HEAD", allowed)?.is_some() {
+            return Ok(None);
+        }
+        let Some(start) = self.bisect_start_checksum(allowed)? else {
+            return Ok(None);
+        };
+        let view = self.bisect_view_for(last, &head, checksum, allowed)?;
+        if self.git().state() != git2::RepositoryState::Bisect || self.head()? != head {
+            return Ok(None);
+        }
+        Ok(Some(BisectSnapshot {
+            reset: BisectReset {
+                head,
+                worktree: self.workdir().to_path_buf(),
+                gitdir: self.git().path().to_path_buf(),
+                log: checksum,
+                start,
+            },
+            view,
+        }))
+    }
+
+    fn bisect_start_checksum(
+        &self,
+        allowed: &impl Fn() -> bool,
+    ) -> Result<Option<[u8; SHA256_BYTES]>> {
+        // Two sessions can share HEAD and the same log but return to different branches.
+        // Git keeps this record in the per-worktree Git directory, not the shared refs.
+        ensure_trusted(allowed)?;
+        let path = self.git().path().join("BISECT_START");
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if !metadata.is_file() || metadata.len() > START_BYTES {
+            return Ok(None);
+        }
+        let file = File::open(path)?;
+        if !file.metadata()?.is_file() {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        file.take(START_BYTES + 1).read_to_end(&mut bytes)?;
+        Ok(
+            (!bytes.is_empty() && u64::try_from(bytes.len()).is_ok_and(|len| len <= START_BYTES))
+                .then(|| Sha256::digest(bytes).into()),
+        )
+    }
+
+    fn read_bisect_log(&self, allowed: &impl Fn() -> bool) -> Result<Option<Vec<u8>>> {
+        if self.git().state() != git2::RepositoryState::Bisect {
+            return Ok(None);
+        }
+        let args = ["bisect", "log"];
+        ensure_trusted(allowed)?;
+        let log = cli::output_bounded(self.workdir(), &args, READ_LIMIT, LOG_BYTES)?;
+        if log.code != Some(0) {
+            return Err(log.error(&args));
+        }
+        Ok(Some(log.stdout))
+    }
+
+    fn bisect_view_for(
+        &self,
+        last: &str,
+        head: &HeadInfo,
+        log: [u8; SHA256_BYTES],
+        allowed: &impl Fn() -> bool,
+    ) -> Result<Option<BisectView>> {
         if let Some(oid) = first_bad_id(last) {
             if self.resolve_bisect_ref("refs/bisect/bad", allowed)? != Some(oid) {
                 return Ok(None);
@@ -128,7 +224,6 @@ impl Repo {
         {
             return Ok(None);
         }
-        let head = self.head()?;
         let Some(oid) = head.oid.filter(|_| head.detached) else {
             return Ok(None);
         };
@@ -136,18 +231,14 @@ impl Repo {
         // Git keeps BISECT_EXPECTED_REV for its current candidate. Do not use the shared ref DB
         // or the real HEAD alone: an external checkout can leave a bisect open at another commit.
         let full = self.resolve_bisect_ref("BISECT_EXPECTED_REV", allowed)?;
-        if full != Some(oid) || self.resolve_bisect_ref("BISECT_HEAD", allowed)?.is_some() {
-            return Ok(None);
-        }
-        // Reject a checkout that already changed while reading. The action checks again.
-        if self.git().state() != git2::RepositoryState::Bisect || self.head()? != head {
+        if full != Some(oid) {
             return Ok(None);
         }
         Ok(Some(BisectView::Candidate(BisectCandidate {
             oid,
             worktree: self.workdir().to_path_buf(),
             gitdir: self.git().path().to_path_buf(),
-            log: Sha256::digest(&log.stdout).into(),
+            log,
         })))
     }
 
@@ -183,6 +274,42 @@ impl Repo {
             Some(0 | 1) => Ok(None),
             _ => Err(output.error(&args)),
         }
+    }
+
+    /// Ends the observed bisect. Git refuses to overwrite edits when returning to its starting checkout.
+    pub fn reset_bisect(&self, seen: &BisectReset, allowed: &impl Fn() -> bool) -> Result<()> {
+        if self
+            .bisect_snapshot(allowed)?
+            .as_ref()
+            .map(|snapshot| &snapshot.reset)
+            != Some(seen)
+        {
+            return Err(Error::Invalid(
+                "The bisect or checkout changed. Refresh before resetting the bisect.".into(),
+            ));
+        }
+        let options = Self::submodule_override();
+        let mut args: Vec<&str> = options.iter().map(String::as_str).collect();
+        args.extend(["bisect", "reset"]);
+        ensure_trusted(allowed)?;
+        let out = cli::run_unchecked_english(self.workdir(), &args)?;
+        if out.code != Some(0) {
+            // Git ends this error by suggesting a different reset commit. Keep the reason
+            // the return checkout was refused rather than that generic fallback.
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if stderr.lines().any(|line| matches!(
+                line.trim(),
+                "error: Your local changes to the following files would be overwritten by checkout:"
+                    | "error: The following untracked working tree files would be overwritten by checkout:"
+            )) {
+                return Err(Error::Cli {
+                    command: "bisect reset".into(),
+                    stderr: "Git refused to reset because it would overwrite local files.".into(),
+                });
+            }
+            return Err(out.error(&args));
+        }
+        Ok(())
     }
 
     /// Marks exactly the candidate it was offered for; Git may check out the next one.

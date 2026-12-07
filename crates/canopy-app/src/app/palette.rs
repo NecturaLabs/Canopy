@@ -605,6 +605,17 @@ impl CanopyApp {
                         start,
                     ));
                 }
+                if let Some(reset) = tab.bisect_reset_action() {
+                    v.push((
+                        e(
+                            icon::ARROW_COUNTER_CLOCKWISE,
+                            crate::views::state_banner::RESET_BISECT,
+                            "Repository",
+                            None,
+                        ),
+                        reset,
+                    ));
+                }
                 if let Some(target) = tab.bisect_mark_target() {
                     for (mark, label, _) in crate::views::state_banner::BISECT_MARKS {
                         v.push((

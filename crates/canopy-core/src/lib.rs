@@ -50,7 +50,9 @@ pub mod tools;
 pub mod update;
 mod worktree;
 
-pub use bisect::{BisectCandidate, BisectMark, BisectResult, BisectView};
+pub use bisect::{
+    BisectCandidate, BisectMark, BisectReset, BisectResult, BisectSnapshot, BisectView,
+};
 pub use blame::{Blame, BlameCommit, BlameLine};
 pub use conflict::{
     Choice, ConflictFile, ConflictKind, ConflictRegion, Segment, Side, has_conflict_markers,

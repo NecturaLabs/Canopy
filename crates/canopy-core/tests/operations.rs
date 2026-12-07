@@ -242,6 +242,154 @@ fn bisect_mark_advances_gits_candidate_then_refuses_stale_confirmation() {
 }
 
 #[test]
+fn bisect_reset_returns_to_the_branch_from_an_active_or_waiting_session() {
+    isolate_git!(bisect_reset_returns_to_the_branch_from_an_active_or_waiting_session);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let start = repo.head().expect("main");
+    fs::write(path.join("untracked.txt"), "keep").expect("untracked fixture");
+    for bounds in [&["HEAD", "HEAD~8"][..], &["HEAD"][..]] {
+        let mut args = vec!["bisect", "start"];
+        args.extend_from_slice(bounds);
+        git(path, &args);
+        let seen = repo
+            .bisect_snapshot(&|| true)
+            .expect("read")
+            .expect("session");
+        assert_eq!(seen.view.is_some(), bounds.len() == 2);
+        repo.reset_bisect(&seen.reset, &|| true).expect("return");
+        assert_eq!(repo.head().expect("HEAD"), start);
+        assert_eq!(repo.git().state(), git2::RepositoryState::Clean);
+        assert_eq!(git(path, &["for-each-ref", "refs/bisect/"]), "");
+        assert_eq!(
+            fs::read_to_string(path.join("untracked.txt")).expect("kept"),
+            "keep"
+        );
+    }
+}
+
+#[test]
+fn bisect_reset_after_the_result_restores_the_original_detached_checkout() {
+    isolate_git!(bisect_reset_after_the_result_restores_the_original_detached_checkout);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["switch", "--detach", "main~1"]);
+    let start = repo.head().expect("original detached commit");
+    git(path, &["bisect", "start", "HEAD", "HEAD~2"]);
+    git(path, &["bisect", "good"]);
+    let seen = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("session");
+    assert!(
+        matches!(seen.view, Some(canopy_core::BisectView::FirstBad(ref result))
+        if Some(result.oid) == start.oid)
+    );
+    assert_ne!(repo.head().expect("testing checkout"), start);
+    repo.reset_bisect(&seen.reset, &|| true).expect("return");
+    assert_eq!(repo.head().expect("HEAD"), start);
+    assert_eq!(repo.git().state(), git2::RepositoryState::Clean);
+}
+
+#[test]
+fn bisect_reset_keeps_a_dirty_file_and_rejects_a_stale_snapshot() {
+    isolate_git!(bisect_reset_keeps_a_dirty_file_and_rejects_a_stale_snapshot);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    let seen = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("session");
+    let log = git(path, &["bisect", "log"]);
+    fs::write(
+        path.join("a.txt"),
+        "local edits
+",
+    )
+    .expect("dirty fixture");
+    let denied = repo
+        .reset_bisect(&seen.reset, &|| true)
+        .expect_err("Git refuses to overwrite");
+    assert!(matches!(denied, canopy_core::Error::Cli { .. }), "{denied}");
+    assert!(
+        denied.to_string().contains("would overwrite local files"),
+        "{denied}"
+    );
+    assert_eq!(repo.head().expect("checkout"), seen.reset.head);
+    assert_eq!(git(path, &["bisect", "log"]), log);
+    assert_eq!(
+        fs::read_to_string(path.join("a.txt")).expect("kept"),
+        "local edits
+"
+    );
+    git(path, &["restore", "a.txt"]);
+    git(path, &["bisect", "good"]);
+    let newer_log = git(path, &["bisect", "log"]);
+    let stale = repo
+        .reset_bisect(&seen.reset, &|| true)
+        .expect_err("stale session");
+    assert!(stale.to_string().contains("changed"), "{stale}");
+    assert_eq!(git(path, &["bisect", "log"]), newer_log);
+    assert_eq!(repo.git().state(), git2::RepositoryState::Bisect);
+}
+
+#[test]
+fn bisect_reset_refuses_the_same_log_and_candidate_with_a_different_return_branch() {
+    isolate_git!(bisect_reset_refuses_the_same_log_and_candidate_with_a_different_return_branch);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    let seen = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("session");
+    let log = git(path, &["bisect", "log"]);
+    git(path, &["bisect", "reset"]);
+    git(path, &["switch", "-c", "same-tip-return"]);
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    assert_eq!(repo.head().expect("same candidate"), seen.reset.head);
+    assert_eq!(git(path, &["bisect", "log"]), log);
+    let stale = repo
+        .reset_bisect(&seen.reset, &|| true)
+        .expect_err("return branch changed");
+    assert!(stale.to_string().contains("changed"), "{stale}");
+    assert_eq!(repo.git().state(), git2::RepositoryState::Bisect);
+    assert_eq!(git(path, &["bisect", "log"]), log);
+}
+
+#[test]
+fn bisect_reset_rechecks_trust_after_reading_the_target() {
+    use std::cell::Cell;
+    isolate_git!(bisect_reset_rechecks_trust_after_reading_the_target);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    let count = Cell::new(0u8);
+    let seen = repo
+        .bisect_snapshot(&|| {
+            count.set(count.get() + 1);
+            true
+        })
+        .expect("read")
+        .expect("session");
+    let before = git(path, &["bisect", "log"]);
+    let allowed_reads = count.replace(0);
+    let denied = repo
+        .reset_bisect(&seen.reset, &|| {
+            count.set(count.get() + 1);
+            count.get() <= allowed_reads
+        })
+        .expect_err("trust withdrawn before reset");
+    assert!(
+        denied.to_string().contains("Trust this worktree"),
+        "{denied}"
+    );
+    assert_eq!(git(path, &["bisect", "log"]), before);
+    assert_eq!(repo.head().expect("checkout"), seen.reset.head);
+}
+
+#[test]
 fn bisect_can_take_over_after_a_bare_terminal_start() {
     isolate_git!(bisect_can_take_over_after_a_bare_terminal_start);
     let (dir, repo) = bisect_fixture();
@@ -398,6 +546,11 @@ fn bisect_mark_is_not_offered_for_unstarted_unsupported_or_wrong_checkouts() {
             .expect("no checkout")
             .is_none()
     );
+    assert!(
+        repo.bisect_snapshot(&|| true)
+            .expect("no checkout")
+            .is_none()
+    );
     git(path, &["bisect", "reset"]);
 
     git(
@@ -413,6 +566,11 @@ fn bisect_mark_is_not_offered_for_unstarted_unsupported_or_wrong_checkouts() {
     );
     assert!(
         repo.bisect_candidate(&|| true)
+            .expect("custom terms")
+            .is_none()
+    );
+    assert!(
+        repo.bisect_snapshot(&|| true)
             .expect("custom terms")
             .is_none()
     );

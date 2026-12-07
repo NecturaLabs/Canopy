@@ -29,14 +29,16 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     }
     let state = snap.state;
     if state == canopy_core::RepoState::Bisect {
+        let reset = tab.bisect_reset_action();
         if let Some(canopy_core::BisectView::FirstBad(result)) = &snap.bisect {
-            bisect_result(ui, result, actions);
+            bisect_result(ui, result, reset, actions);
             return;
         }
         bisect(
             ui,
             snap.head.oid,
             tab.snap_index.bisect_checkout_in_history,
+            reset,
             actions,
         );
         if let Some(target) = tab.bisect_mark_target() {
@@ -120,50 +122,71 @@ fn bisect(
     ui: &mut Ui,
     head: Option<canopy_core::Oid>,
     in_history: bool,
+    reset: Option<Action>,
     actions: &mut Vec<Action>,
 ) {
     let body = head.map_or_else(
         || "No commit is checked out.".to_owned(),
         |oid| format!("Checked-out commit {}", canopy_core::short_id(oid)),
     );
-    let reveal = head.filter(|_| in_history);
-    egui::Panel::top("repository-operation-state")
-        .frame(egui::Frame::NONE)
-        .show(ui, |ui| {
-            let mut banner = Banner::new(Tone::Warning, "Git bisect is active")
-                .body(body)
-                .id_salt("repository-operation-state");
-            if reveal.is_some() {
-                banner = banner.action(NoticeAction::new("Show in History").icon(icon::GIT_COMMIT));
-            }
-            if banner.show(ui).value == Some(0)
-                && let Some(oid) = reveal
-            {
-                actions.push(Action::Reveal(oid));
-            }
-        });
+    bisect_notice(
+        ui,
+        Banner::new(Tone::Warning, "Git bisect is active").body(body),
+        head.filter(|_| in_history),
+        reset,
+        actions,
+    );
 }
 
-fn bisect_result(ui: &mut Ui, result: &canopy_core::BisectResult, actions: &mut Vec<Action>) {
+fn bisect_result(
+    ui: &mut Ui,
+    result: &canopy_core::BisectResult,
+    reset: Option<Action>,
+    actions: &mut Vec<Action>,
+) {
     let body = match (&result.subject, &result.author) {
         (Some(subject), Some(author)) => format!("{subject} · {author}"),
         (Some(subject), None) => subject.clone(),
         (None, _) => "Commit details are not available locally.".to_owned(),
     };
+    bisect_notice(
+        ui,
+        Banner::new(
+            Tone::Success,
+            format!("First bad commit {}", canopy_core::short_id(result.oid)),
+        )
+        .body(body),
+        result.subject.as_ref().map(|_| result.oid),
+        reset,
+        actions,
+    );
+}
+
+pub(crate) const RESET_BISECT: &str = "Reset bisect";
+
+fn bisect_notice(
+    ui: &mut Ui,
+    mut banner: Banner,
+    reveal: Option<canopy_core::Oid>,
+    reset: Option<Action>,
+    actions: &mut Vec<Action>,
+) {
+    banner = banner.id_salt("repository-operation-state");
+    if reveal.is_some() {
+        banner = banner.action(NoticeAction::new("Show in History").icon(icon::GIT_COMMIT));
+    }
+    if reset.is_some() {
+        banner = banner.action(NoticeAction::new(RESET_BISECT).icon(icon::ARROW_COUNTER_CLOCKWISE));
+    }
     egui::Panel::top("repository-operation-state")
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
-            let mut banner = Banner::new(
-                Tone::Success,
-                format!("First bad commit {}", canopy_core::short_id(result.oid)),
-            )
-            .body(body)
-            .id_salt("repository-operation-state");
-            if result.subject.is_some() {
-                banner = banner.action(NoticeAction::new("Show in History").icon(icon::GIT_COMMIT));
-            }
-            if banner.show(ui).value == Some(0) {
-                actions.push(Action::Reveal(result.oid));
+            if let Some(index) = banner.show(ui).value {
+                match (index, reveal, reset) {
+                    (0, Some(oid), _) => actions.push(Action::Reveal(oid)),
+                    (0, None, Some(reset)) | (1, Some(_), Some(reset)) => actions.push(reset),
+                    _ => {}
+                }
             }
         });
 }

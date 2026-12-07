@@ -1545,6 +1545,21 @@ impl RepoTab {
             .then_some(target)
     }
 
+    /// The reset action for the ordinary bisect this worktree showed.
+    pub fn bisect_reset_action(&self) -> Option<crate::action::Action> {
+        if self.trust != RepoTrust::Trusted || self.running.is_some() {
+            return None;
+        }
+        let snap = self.snap.as_ref()?;
+        let seen = snap.bisect_reset.as_ref()?;
+        (snap.state == canopy_core::RepoState::Bisect && snap.head == seen.head).then(|| {
+            crate::action::Action::OpIn {
+                repo: self.path.clone(),
+                op: Op::ResetBisect(seen.clone()),
+            }
+        })
+    }
+
     /// Queues a mutation.
     pub fn op(&mut self, op: Op) {
         self.send_op(op, false);

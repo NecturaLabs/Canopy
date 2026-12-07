@@ -160,6 +160,7 @@ pub enum Op {
         candidate: canopy_core::BisectCandidate,
         mark: canopy_core::BisectMark,
     },
+    ResetBisect(canopy_core::BisectReset),
     RenameBranch {
         old: String,
         new: String,
@@ -407,6 +408,7 @@ impl Op {
                 canopy_core::BisectMark::Skip => "Skipping bisect commit",
             }
             .into(),
+            Self::ResetBisect(_) => "Resetting bisect".into(),
             Self::RenameBranch { new, .. } => format!("Renaming to {new}"),
             Self::DeleteBranch { name, .. } => format!("Deleting {name}"),
             Self::Merge(t, canopy_core::MergeMode::Squash) => format!("Squashing {t}"),
@@ -2276,11 +2278,14 @@ fn snapshot_completing(
 ) -> canopy_core::Result<RepoSnapshot> {
     let mut snap = repo.snapshot(limit)?;
     if snap.state == RepoState::Bisect && allowed() {
-        // The optional controls are only available after the trusted worker has confirmed
-        // Git's candidate. A failed read does not hide History or run anything untrusted.
-        match repo.bisect_view(allowed) {
-            Ok(view) => snap.bisect = view,
-            Err(error) => tracing::debug!(error = %redacted(&error), "bisect candidate not read"),
+        // Without a trusted, matching session, History can still show the checked-out commit.
+        match repo.bisect_snapshot(allowed) {
+            Ok(Some(bisect)) if bisect.reset.head == snap.head => {
+                snap.bisect = bisect.view;
+                snap.bisect_reset = Some(bisect.reset);
+            }
+            Ok(_) => {}
+            Err(error) => tracing::debug!(error = %redacted(&error), "bisect state not read"),
         }
     }
     if snap.status_unavailable.is_none() {
@@ -2351,6 +2356,7 @@ fn perform_authorized(
     let bisect_before = match &op {
         Op::StartBisect { expected, .. } => expected.oid,
         Op::MarkBisect { candidate, .. } => Some(candidate.oid),
+        Op::ResetBisect(seen) => seen.head.oid,
         _ => None,
     };
     let out = perform_op(repo, op, &mut progress, allowed)?;
@@ -2545,6 +2551,9 @@ fn perform_op(
         Op::CheckoutDetached(oid) => done(repo.checkout_detached(oid)),
         Op::StartBisect { expected, good } => done(repo.start_bisect(&expected, good, allowed)),
         Op::MarkBisect { candidate, mark } => repo.mark_bisect(&candidate, mark, allowed),
+        Op::ResetBisect(seen) => repo
+            .reset_bisect(&seen, allowed)
+            .map(|()| "Bisect reset".into()),
         Op::RenameBranch { old, new } => done(repo.rename_branch(&old, &new)),
         Op::DeleteBranch { name, force: true } => done(repo.force_delete_branch(&name)),
         Op::DeleteBranch { name, force: false } => done(repo.delete_merged_branch(&name)),

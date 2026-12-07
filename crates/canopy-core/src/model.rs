@@ -568,6 +568,8 @@ pub struct RepoSnapshot {
     pub state: RepoState,
     /// The candidate or result read by the trusted worker for an ordinary checkout bisect.
     pub bisect: Option<crate::BisectView>,
+    /// The ordinary bisect session the trusted worker observed.
+    pub bisect_reset: Option<crate::BisectReset>,
     /// Local branches, current first, then by name.
     pub branches: Vec<BranchInfo>,
     /// Remote-tracking branches by remote then name.
