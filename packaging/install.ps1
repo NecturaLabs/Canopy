@@ -576,33 +576,114 @@ installed build with an older one unless -Version asks for it.
         }
     }
 
-    function Move-Entries([string]$From, [string]$To) {
-        foreach ($e in @(Get-ChildItem -LiteralPath $From -Force | Where-Object { -not $_.Name.StartsWith('.') })) {
-            Move-Item -LiteralPath $e.FullName -Destination (Join-Path $To $e.Name)
+    # Check at each level before recursing. A junction or symbolic link is not installer-owned
+    # content, even if its name is in the ownership list.
+    function Assert-SwapEntry($Entry) {
+        if ($Entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            Fail "will not move or remove a linked entry: $($Entry.FullName)"
+        }
+        if ($Entry.PSIsContainer) {
+            foreach ($child in @(Get-ChildItem -LiteralPath $Entry.FullName -Force)) {
+                Assert-SwapEntry $child
+            }
         }
     }
 
-    # Puts the previous version back after a failed or interrupted swap. In phase 'in' it first
-    # removes the entries that came from the staging folder ($Staged; by then every old entry is
-    # aside). It never deletes an old entry and never moves one over an existing name. Returns
-    # $false when something could not be put back; the rest stays in $Previous.
-    function Undo-Swap([string]$Root, [string]$Previous, [string]$Phase, [string[]]$Staged) {
+    function Get-SwapEntry([string]$Path) {
+        try { Get-Item -LiteralPath $Path -Force -ErrorAction Stop }
+        catch [System.Management.Automation.ItemNotFoundException] { $null }
+    }
+
+    function Assert-SwapDirectory([string]$Path) {
+        $directory = Get-SwapEntry $Path
+        if (-not $directory -or -not $directory.PSIsContainer -or
+            ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Fail "not a plain installer swap directory: $Path"
+        }
+    }
+
+    function Move-SwapEntry($Entry, [string]$Destination) {
+        # Unlike Move-Item, these fail if a directory appears at the destination; they
+        # do not put the source inside that directory.
+        if ($Entry.PSIsContainer) {
+            [IO.Directory]::Move($Entry.FullName, $Destination)
+        } else {
+            [IO.File]::Move($Entry.FullName, $Destination)
+        }
+    }
+
+    function Move-Entries(
+        [string]$From, [string]$To, [string[]]$Names,
+        [Collections.Generic.List[string]]$Moved
+    ) {
+        Assert-SwapDirectory $From
+        Assert-SwapDirectory $To
+        foreach ($name in $Names) {
+            if ($InstalledEntries -notcontains $name -or $name -eq '.canopy-install') {
+                Fail "not an installer swap entry: $name"
+            }
+            $e = Get-SwapEntry (Join-Path $From $name)
+            if (-not $e) { continue }
+            Assert-SwapEntry $e
+            $dest = Join-Path $To $name
+            if (Get-SwapEntry $dest) { Fail "will not replace an existing entry: $dest" }
+            Move-SwapEntry $e $dest
+            if ($null -ne $Moved) { $Moved.Add($name) }
+        }
+    }
+
+    # Restore only the previous version. In phase 'in', remove only entries confirmed moved
+    # from staging. An uncertain or occupied name is left in place, with its backup retained.
+    function Undo-Swap([string]$Root, [string]$Previous, [string]$Phase, [string[]]$Moved) {
+        try {
+            Assert-SwapDirectory $Root
+            Assert-SwapDirectory $Previous
+        } catch { return $false }
         $ok = $true
         if ($Phase -eq 'in') {
-            foreach ($name in $Staged) {
-                $p = Join-Path $Root $name
-                if (Test-Path -LiteralPath $p) {
-                    try { Remove-Item -LiteralPath $p -Recurse -Force } catch { $ok = $false }
+            foreach ($name in $Moved) {
+                if ($InstalledEntries -notcontains $name -or $name -eq '.canopy-install') {
+                    $ok = $false
+                    continue
                 }
+                $p = Join-Path $Root $name
+                try {
+                    $e = Get-SwapEntry $p
+                    if ($e) {
+                        Assert-SwapEntry $e
+                        Remove-Item -LiteralPath $p -Recurse -Force
+                    }
+                } catch { $ok = $false }
             }
         }
         foreach ($e in @(Get-ChildItem -LiteralPath $Previous -Force)) {
             $dest = Join-Path $Root $e.Name
-            if (Test-Path -LiteralPath $dest) { $ok = $false; continue }
-            try { Move-Item -LiteralPath $e.FullName -Destination $dest } catch { $ok = $false }
+            try {
+                if ($InstalledEntries -notcontains $e.Name -or (Get-SwapEntry $dest)) {
+                    $ok = $false
+                    continue
+                }
+                Assert-SwapEntry $e
+                Move-SwapEntry $e $dest
+            } catch { $ok = $false }
         }
         if ($ok) { Remove-Item -LiteralPath $Previous -Force -ErrorAction SilentlyContinue }
         return $ok
+    }
+
+    # Old .previous.* folders can hold unrelated user files moved by earlier installers.
+    # Clean only this attempt's backup, and keep it if its contents changed unexpectedly.
+    function Clear-PreviousSwap([string]$Path) {
+        try {
+            Assert-SwapDirectory $Path
+            foreach ($e in @(Get-ChildItem -LiteralPath $Path -Force)) {
+                if ($InstalledEntries -notcontains $e.Name) { return }
+                Assert-SwapEntry $e
+            }
+            Remove-Item -LiteralPath $Path -Recurse -Force
+        } catch {
+            Warn "kept the previous version at $Path ($($_.Exception.Message))"
+        }
     }
 
     function Invoke-Install([string]$Root) {
@@ -633,7 +714,7 @@ installed build with an older one unless -Version asks for it.
         $work = Join-Path $Root ('.staging.' + [IO.Path]::GetRandomFileName())
         $previous = ''
         $phase = ''
-        $staged = @()
+        $movedNew = [Collections.Generic.List[string]]::new()
         $succeeded = $false
         try {
             $lock = Lock-Install $Root
@@ -743,13 +824,14 @@ installed build with an older one unless -Version asks for it.
             New-Item -ItemType Directory -Path $previous | Out-Null
             try {
                 $phase = 'aside'
-                Move-Entries $Root $previous
+                $oldNames = @($InstalledEntries | Where-Object { $_ -ne '.canopy-install' })
+                Move-Entries $Root $previous $oldNames
                 $phase = 'in'
-                Move-Entries $new $Root
+                Move-Entries $new $Root $staged $movedNew
                 $phase = ''
             } catch {
                 $why = $_.Exception.Message
-                $restored = Undo-Swap $Root $previous $phase $staged
+                $restored = Undo-Swap $Root $previous $phase ($movedNew.ToArray())
                 $phase = ''
                 if ($restored) { Fail "could not move the new version into $Root; the previous one was kept ($why)" }
                 Fail "could not install the new version, nor put all of the previous one back ($why). Its remaining files are in $previous; move them back into $Root, or run the installer again."
@@ -760,10 +842,7 @@ installed build with an older one unless -Version asks for it.
             $receipt['root'] = $Root
             $receipt['version'] = $ver
             Write-Receipt $Root $receipt
-            # This swap's old version, and leftovers of an upgrade whose old canopy.exe was in use.
-            Get-ChildItem -LiteralPath $Root -Force -Filter '.previous.*' | ForEach-Object {
-                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
-            }
+            Clear-PreviousSwap $previous
 
             # Register: Start Menu shortcut, Apps & features entry, user PATH. Each only where it
             # is this install's own, or free.
@@ -840,7 +919,7 @@ installed build with an older one unless -Version asks for it.
         } finally {
             # Ctrl+C stops the script without running catch blocks; finally still runs.
             if ($phase) {
-                if (-not (Undo-Swap $Root $previous $phase $staged)) {
+                if (-not (Undo-Swap $Root $previous $phase ($movedNew.ToArray()))) {
                     Warn "the previous version could not be fully put back; its remaining files are in $previous"
                 }
             }

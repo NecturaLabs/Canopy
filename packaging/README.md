@@ -29,9 +29,11 @@ package metadata and the corresponding entries in `Cargo.lock`. The earlier
 curl -fsSL https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy/install.sh | sh
 ```
 
-**On Windows, use a dedicated folder for Canopy.** Move unrelated files and folders out of the
-install folder before upgrading or reinstalling. The PowerShell installer can remove them when
-the upgrade succeeds ([#39](https://github.com/NecturaLabs/Canopy/issues/39)).
+**On Windows, use a dedicated folder for Canopy.** Older installers could remove unrelated
+files on upgrade. The current script moves only the listed installer-owned entries, keeps the
+install receipt in place during the swap, and cleans only this attempt's backup. Older backups
+may contain unrelated files, so an upgrade leaves them alone
+([#39](https://github.com/NecturaLabs/Canopy/issues/39)).
 
 ```powershell
 irm https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy/install.ps1 | iex
@@ -207,7 +209,12 @@ script cut short at several points. `CANOPY_TEST_SHELL` picks the shell (default
 `busybox-static`) bypasses the test's stub `mv` and fake `uname`, so use one that runs commands
 from `PATH`.
 
-CI does not parse or run `install.ps1`. The former Windows smoke checks covered parsing with
+Run `pwsh -NoProfile -File packaging/test-windows-swap.ps1` to check the swap helpers in
+temporary folders. The Windows CI job runs the same test with Windows PowerShell. It parses the
+installer and exercises the swap helpers, without running the installer or touching Start Menu,
+registry or PATH entries.
+
+CI does not run the full Windows installer. The former Windows smoke checks covered parsing with
 Windows PowerShell 5.1 and PowerShell 7, arguments, rejected test feeds, unchanged Start Menu,
 Apps & features and user `PATH` entries, and cleanup after `iex`. They did not test a successful
 install or upgrade. Windows installer hardening and native verification are still open
