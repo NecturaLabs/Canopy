@@ -10132,8 +10132,9 @@ mod tests {
             )]
         );
         facts.values[0].value = Setting::Autocrlf.recommendation_for(None).into();
-        assert!(
-            against_recommendation(&facts, &Settings::default(), Path::new("fixture")).is_empty()
+        assert_eq!(
+            against_recommendation(&facts, &Settings::default(), Path::new("fixture")),
+            Vec::<String>::new()
         );
     }
 
