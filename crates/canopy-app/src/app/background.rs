@@ -26,7 +26,9 @@ enum IdentityStep {
 fn notice_route(ok: bool, delivery: Delivery) -> (ToastKind, Topic) {
     match (ok, delivery) {
         (true, _) => (ToastKind::Success, Topic::Finished),
-        (false, Delivery::Attention) => (ToastKind::Attention, Topic::Attention),
+        (false, Delivery::Attention | Delivery::InstallGitLfs) => {
+            (ToastKind::Attention, Topic::Attention)
+        }
         (false, Delivery::Card | Delivery::Quiet | Delivery::ForcePushStopped(_)) => {
             (ToastKind::Error, Topic::Error)
         }
@@ -41,6 +43,7 @@ pub(super) fn announce_notice(toasts: &mut Toasts, ctx: &egui::Context, repo: &P
         Delivery::ForcePushStopped(pin) => {
             toasts.push_force_push_stopped(ctx, n.title, n.body, repo, pin);
         }
+        Delivery::InstallGitLfs => toasts.push_git_lfs_install(ctx, n.title, n.body, repo),
         Delivery::Card | Delivery::Attention => {
             toasts.push_for(ctx, kind, topic, n.title, n.body, Some(repo));
         }
@@ -867,7 +870,7 @@ mod tests {
         app.git_version_check = Some(receive);
         app.poll_git_version();
         assert!(app.git_version_check.is_some());
-        assert!(app.git_version.is_empty());
+        assert_eq!(app.git_version, "");
         assert!(app.dialogs.current().is_none());
 
         send.send("git version 2.56.0".to_owned()).expect("version");

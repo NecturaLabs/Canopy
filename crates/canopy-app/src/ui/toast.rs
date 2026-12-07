@@ -157,6 +157,8 @@ pub enum Offer {
     ReviewUpdate,
     /// A new build is installed at this path: restart into it.
     Restart(PathBuf),
+    /// Open Git LFS's official installation page.
+    InstallGitLfs,
 }
 
 impl Offer {
@@ -169,6 +171,7 @@ impl Offer {
             Self::GitSettings => ("Open Git settings", icon::GIT_BRANCH, "Later"),
             Self::ReviewUpdate => ("Review update", icon::DOWNLOAD_SIMPLE, "Later"),
             Self::Restart(_) => ("Restart now", icon::ARROW_CLOCKWISE, "Later"),
+            Self::InstallGitLfs => ("Open install guide", icon::DOWNLOAD_SIMPLE, "Later"),
         };
         Choice {
             confirm,
@@ -575,6 +578,7 @@ enum SavedOffer {
     Fetch(PathBuf),
     Accounts,
     GitSettings,
+    InstallGitLfs,
 }
 
 impl Toasts {
@@ -599,7 +603,11 @@ impl Toasts {
                     || (matches!(
                         e.offer,
                         Some(
-                            Offer::Pull(_) | Offer::Fetch(_) | Offer::Accounts | Offer::GitSettings
+                            Offer::Pull(_)
+                                | Offer::Fetch(_)
+                                | Offer::Accounts
+                                | Offer::GitSettings
+                                | Offer::InstallGitLfs
                         )
                     ) && self.items.iter().any(|t| t.id == e.id)),
                 offer: match &e.offer {
@@ -607,6 +615,7 @@ impl Toasts {
                     Some(Offer::Fetch(path)) => Some(SavedOffer::Fetch(path.clone())),
                     Some(Offer::Accounts) => Some(SavedOffer::Accounts),
                     Some(Offer::GitSettings) => Some(SavedOffer::GitSettings),
+                    Some(Offer::InstallGitLfs) => Some(SavedOffer::InstallGitLfs),
                     Some(Offer::ReviewUpdate | Offer::Restart(_)) | None => None,
                 },
             })
@@ -643,6 +652,7 @@ impl Toasts {
                     SavedOffer::Fetch(path) => Offer::Fetch(path),
                     SavedOffer::Accounts => Offer::Accounts,
                     SavedOffer::GitSettings => Offer::GitSettings,
+                    SavedOffer::InstallGitLfs => Offer::InstallGitLfs,
                 }),
             });
         }
@@ -834,6 +844,28 @@ impl Toasts {
             None,
             Some(offer),
             None,
+            true,
+        );
+    }
+
+    /// The missing Git LFS notice keeps its repository label in the center.
+    pub fn push_git_lfs_install(
+        &mut self,
+        ctx: &egui::Context,
+        title: String,
+        body: String,
+        repo: &Path,
+    ) {
+        self.notify(
+            ctx,
+            ToastKind::Attention,
+            Topic::Attention,
+            title,
+            body,
+            None,
+            Some(Offer::InstallGitLfs),
+            repo.file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
             true,
         );
     }
@@ -2996,6 +3028,25 @@ mod tests {
         );
         after.restore_json("not json");
         assert_eq!(after.history.len(), 3, "unreadable text is ignored");
+    }
+
+    #[test]
+    fn git_lfs_help_is_kept_in_the_center_without_being_taken() {
+        let ctx = egui::Context::default();
+        let mut before = Toasts::default();
+        before.push_git_lfs_install(
+            &ctx,
+            "git-lfs is not installed".into(),
+            "This repository uses Git LFS.".into(),
+            Path::new("workspace/showcase"),
+        );
+        let mut after = Toasts::default();
+        after.restore_json(&before.to_json());
+        assert!(after.items.is_empty(), "a restart does not replay cards");
+        assert_eq!(after.unread, 1);
+        assert_eq!(after.history[0].offer, Some(Offer::InstallGitLfs));
+        assert_eq!(after.history[0].kind, ToastKind::Attention);
+        assert_eq!(after.history[0].source.as_deref(), Some("showcase"));
     }
 
     #[test]

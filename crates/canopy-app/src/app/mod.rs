@@ -1516,6 +1516,9 @@ impl eframe::App for CanopyApp {
                     }
                 }
                 Offer::Restart(exe) => actions.push(Action::RestartInto(exe)),
+                Offer::InstallGitLfs => {
+                    actions.push(Action::OpenUrl("https://git-lfs.com".into()));
+                }
             }
         }
         if let Some(page) = self.gallery {

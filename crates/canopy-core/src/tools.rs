@@ -27,6 +27,8 @@ pub struct MissingTool {
     pub needed_for: &'static str,
     /// How to install it on this system, one step each.
     pub install: Vec<String>,
+    /// Whether Git LFS itself needs to be installed, not a similarly named signing program.
+    pub git_lfs: bool,
 }
 
 /// What `program` is part of, for the installation steps.
@@ -157,25 +159,26 @@ impl Repo {
         ssh_from_environment: bool,
     ) -> Vec<MissingTool> {
         let mut missing = Vec::new();
-        let mut need = |program: &str, needed_for: &'static str| {
+        let mut need = |program: &str, needed_for: &'static str, git_lfs: bool| {
             if !has(program) && !missing.iter().any(|m: &MissingTool| m.program == program) {
                 missing.push(MissingTool {
                     program: program.to_owned(),
                     needed_for,
                     install: Package::of(program).steps(),
+                    git_lfs,
                 });
             }
         };
 
         if self.uses_lfs() {
-            need("git-lfs", "this repository stores files with Git LFS");
+            need("git-lfs", "this repository stores files with Git LFS", true);
         }
         if !cfg!(windows)
             && self.has_ssh_remote()
             && self.config_string("core.sshCommand").is_none()
             && !ssh_from_environment
         {
-            need("ssh", "a remote of this repository uses SSH");
+            need("ssh", "a remote of this repository uses SSH", false);
         }
         let signs = |key: &str| {
             self.git()
@@ -202,7 +205,11 @@ impl Repo {
                     }
                 })
                 .unwrap_or_else(|| default.into());
-            need(&program, "commits or tags of this repository are signed");
+            need(
+                &program,
+                "commits or tags of this repository are signed",
+                false,
+            );
         }
         missing
     }
@@ -269,6 +276,7 @@ pub fn git_lfs_missing(workdir: &Path) -> Option<MissingTool> {
         program: "git-lfs".to_owned(),
         needed_for: "Git LFS files, their downloads and locks",
         install: Package::GitLfs.steps(),
+        git_lfs: true,
     })
 }
 

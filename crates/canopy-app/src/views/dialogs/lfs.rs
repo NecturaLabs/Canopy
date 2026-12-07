@@ -478,6 +478,7 @@ mod tests {
             in_use: true,
             files: vec![file("a.bin", false)],
             missing: Some(MissingTool {
+                git_lfs: true,
                 program: "git-lfs".into(),
                 needed_for: "Git LFS files",
                 install: vec!["Install git-lfs with your package manager.".into()],
