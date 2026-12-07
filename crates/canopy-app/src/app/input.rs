@@ -142,11 +142,16 @@ impl CanopyApp {
                     actions.push(Action::Op(op));
                 }
             }
-            C::MergeDialog => actions.push(Action::OpenDialog(Dialog::Merge {
-                target: String::new(),
-                rebase: false,
-                mode: canopy_core::MergeMode::Default,
-            })),
+            C::MergeDialog => {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    actions.push(Action::OpenDialog(Dialog::Merge {
+                        repo: tab.path.clone(),
+                        target: String::new(),
+                        rebase: false,
+                        mode: canopy_core::MergeMode::Default,
+                    }));
+                }
+            }
             C::Commit => {
                 if view == Some(View::Changes) {
                     actions.push(Action::Commit);

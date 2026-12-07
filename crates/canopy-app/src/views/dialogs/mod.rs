@@ -249,6 +249,7 @@ pub enum Dialog {
         path: String,
     },
     Merge {
+        repo: std::path::PathBuf,
         target: String,
         rebase: bool,
         mode: canopy_core::MergeMode,
@@ -1309,10 +1310,12 @@ pub fn show(
             })
         }
         Dialog::Merge {
+            repo,
             target,
             rebase,
             mode,
         } => {
+            let tab = tab.filter(|tab| tab.path == *repo);
             let current = tab
                 .and_then(|t| t.snap.as_ref())
                 .map(|s| s.head.label())
@@ -1322,25 +1325,37 @@ pub fn show(
                 (false, canopy_core::MergeMode::Squash) => "Squash",
                 _ => "Merge",
             };
-            let ok = !target.is_empty();
+            let ok = tab.is_some() && !target.is_empty();
+            let disabled_reason = if tab.is_none() {
+                "The repository tab for this dialog is closed"
+            } else {
+                "Choose a branch"
+            };
             let label = verb(*rebase, *mode);
-            let result = KitDialog::new(salt)
+            let mut dialog = KitDialog::new(salt)
                 .title(if *rebase { "Rebase" } else { "Merge" })
                 .icon(icon::GIT_MERGE)
-                .width(DialogWidth::Form)
-                .body(|ui| merge_body(ui, tab, &current, target, rebase, mode))
-                .footer(|f| confirm(f, label, ok, "Choose a branch"))
+                .width(DialogWidth::Form);
+            if let Some(tab) = tab {
+                dialog = dialog.description(format!("Repository: {}", tab.path.display()));
+            }
+            let result = dialog
+                .body(|ui| {
+                    if tab.is_some() {
+                        merge_body(ui, tab, &current, target, rebase, mode);
+                    } else {
+                        note(
+                            ui,
+                            "The repository tab for this dialog is closed.",
+                            p.text_faint,
+                        );
+                    }
+                })
+                .footer(|f| confirm(f, label, ok, disabled_reason))
                 .show(ctx);
             answer(result, || {
-                if target.is_empty() {
-                    return Outcome::Keep;
-                }
-                let op = if *rebase {
-                    Op::Rebase(target.clone())
-                } else {
-                    Op::Merge(target.clone(), *mode)
-                };
-                Outcome::Run(vec![Action::Op(op)])
+                merge_approval_action(repo, tab.map(|t| t.path.as_path()), target, *rebase, *mode)
+                    .map_or(Outcome::Keep, |action| Outcome::Run(vec![action]))
             })
         }
         Dialog::AddRemote {
@@ -2064,6 +2079,28 @@ fn confirmation<'a>(
         d.icon(glyph)
     };
     d
+}
+
+/// A confirmation applies to the repository the dialog described, not the active tab.
+fn merge_approval_action(
+    repo: &std::path::Path,
+    shown_repo: Option<&std::path::Path>,
+    target: &str,
+    rebase: bool,
+    mode: canopy_core::MergeMode,
+) -> Option<Action> {
+    if shown_repo != Some(repo) || target.is_empty() {
+        return None;
+    }
+    let op = if rebase {
+        Op::Rebase(target.to_owned())
+    } else {
+        Op::Merge(target.to_owned(), mode)
+    };
+    Some(Action::OpIn {
+        repo: repo.to_path_buf(),
+        op,
+    })
 }
 
 /// The merge dialog's body: merge or rebase, the branch, the merge mode and what will happen.
@@ -3532,12 +3569,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_merge_confirmation_keeps_the_repository_it_described() {
+        use super::merge_approval_action;
+        use crate::{action::Action, worker::Op};
+
+        let repo = std::path::Path::new("first-worktree");
+        let other = std::path::Path::new("second-worktree");
+        let mode = canopy_core::MergeMode::FastForwardOnly;
+        assert!(merge_approval_action(repo, None, "topic", false, mode).is_none());
+        assert!(merge_approval_action(repo, Some(other), "topic", false, mode).is_none());
+        assert!(merge_approval_action(repo, Some(repo), "", false, mode).is_none());
+        assert!(matches!(
+            merge_approval_action(repo, Some(repo), "topic", false, mode),
+            Some(Action::OpIn { repo: path, op: Op::Merge(target, canopy_core::MergeMode::FastForwardOnly) })
+                if path == repo && target == "topic"
+        ));
+        assert!(matches!(
+            merge_approval_action(repo, Some(repo), "topic", true, mode),
+            Some(Action::OpIn { repo: path, op: Op::Rebase(target) })
+                if path == repo && target == "topic"
+        ));
+    }
+
     /// DL-F8: with no other branch, the Merge dialog says why under its select.
     #[test]
     fn an_empty_merge_branch_list_says_why() {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
+        let tab = crate::app::test_tab(canopy_core::RepoSnapshot::default());
         let mut dialog = Dialog::Merge {
+            repo: tab.path.clone(),
             target: String::new(),
             rebase: false,
             mode: canopy_core::MergeMode::Default,
@@ -3549,7 +3611,7 @@ mod tests {
                 super::show(
                     &ctx,
                     &mut dialog,
-                    None,
+                    Some(&tab),
                     &mut picker,
                     false,
                     &crate::updater::Updater::default(),

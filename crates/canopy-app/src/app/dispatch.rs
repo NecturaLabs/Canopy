@@ -1062,6 +1062,54 @@ mod tests {
         assert!(matches!(&app.tabs[0].worktree_removal, Some(Err(e)) if e == "new"));
     }
 
+    #[test]
+    fn a_confirmed_merge_goes_to_the_original_worktree_with_another_tab_active() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let (original_worker, _original_events, original_jobs) = crate::worker::Worker::detached();
+        let (other_worker, _other_events, other_jobs) = crate::worker::Worker::detached();
+        let mut original = test_tab(canopy_core::RepoSnapshot::default());
+        let repo = original.path.clone();
+        original.worker = original_worker;
+        let mut other = test_tab(canopy_core::RepoSnapshot::default());
+        other.path = PathBuf::from("other-worktree");
+        other.worker = other_worker;
+        assert_ne!(other.path, repo);
+        app.tabs.extend([original, other]);
+        app.active = 1;
+
+        let mode = canopy_core::MergeMode::FastForwardOnly;
+        app.apply(
+            &ctx,
+            vec![Action::OpIn {
+                repo: repo.clone(),
+                op: Op::Merge("topic".into(), mode),
+            }],
+        );
+        assert!(matches!(
+            original_jobs.try_recv(),
+            Ok(Job::Op(Op::Merge(target, canopy_core::MergeMode::FastForwardOnly))) if target == "topic"
+        ));
+        assert!(
+            other_jobs.try_recv().is_err(),
+            "no operation on the active worktree"
+        );
+
+        app.tabs.remove(0);
+        app.active = 0;
+        app.apply(
+            &ctx,
+            vec![Action::OpIn {
+                repo,
+                op: Op::Rebase("topic".into()),
+            }],
+        );
+        assert!(
+            other_jobs.try_recv().is_err(),
+            "a closed origin must not fall back to the active worktree"
+        );
+    }
+
     /// #90: the folders other tabs have open are read as the removal is sent, so a tab opened
     /// between the confirmation and the click still holds its folder.
     #[test]
