@@ -77,6 +77,129 @@ fn fixture() -> (tempfile::TempDir, Repo) {
     (dir, repo)
 }
 
+/// A linear history in which the same tracked file changes at every candidate.
+fn bisect_fixture() -> (tempfile::TempDir, Repo) {
+    let (dir, repo) = fixture();
+    for step in 1..=8 {
+        fs::write(dir.path().join("a.txt"), format!("bisect-{step}\n")).expect("write");
+        git(dir.path(), &["add", "--", "a.txt"]);
+        git(
+            dir.path(),
+            &["commit", "-q", "-m", &format!("bisect-{step}")],
+        );
+    }
+    (dir, repo)
+}
+
+#[test]
+fn bisect_start_checks_out_gits_candidate_and_keeps_the_branch() {
+    isolate_git!(bisect_start_checks_out_gits_candidate_and_keeps_the_branch);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let head = repo.head().expect("HEAD");
+    let bad = head.oid.expect("bad");
+    let good: canopy_core::Oid = git(path, &["rev-parse", "HEAD~8"])
+        .trim()
+        .parse()
+        .expect("good");
+    let candidate = git(path, &["rev-list", "--bisect", "HEAD", "^HEAD~8"]);
+    repo.start_bisect(&head, Some(good)).expect("start bisect");
+    assert_eq!(repo.git().state(), git2::RepositoryState::Bisect);
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), candidate);
+    assert_eq!(git(path, &["rev-parse", "main"]).trim(), bad.to_string());
+    git(path, &["bisect", "reset"]);
+    assert_eq!(repo.head().expect("HEAD").branch.as_deref(), Some("main"));
+}
+
+#[test]
+fn bisect_start_with_only_bad_keeps_head_and_rejects_a_second_start() {
+    isolate_git!(bisect_start_with_only_bad_keeps_head_and_rejects_a_second_start);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let head = repo.head().expect("HEAD");
+    let bad = head.oid.expect("bad");
+    repo.start_bisect(&head, None).expect("start bisect");
+    assert_eq!(repo.git().state(), git2::RepositoryState::Bisect);
+    assert_eq!(repo.head().expect("HEAD").oid, Some(bad));
+    let before = git(path, &["bisect", "log"]);
+    let error = repo
+        .start_bisect(&head, None)
+        .expect_err("don't replace an active bisect");
+    assert!(error.to_string().contains("already in progress"), "{error}");
+    assert_eq!(git(path, &["bisect", "log"]), before);
+    git(path, &["bisect", "good", "HEAD~8"]);
+    assert_ne!(repo.head().expect("first candidate").oid, Some(bad));
+}
+
+#[test]
+fn bisect_start_refuses_a_stale_bad_commit_and_keeps_dirty_bytes() {
+    isolate_git!(bisect_start_refuses_a_stale_bad_commit_and_keeps_dirty_bytes);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let head = repo.head().expect("HEAD");
+    let bad = head.oid.expect("bad");
+    let good: canopy_core::Oid = git(path, &["rev-parse", "HEAD~8"])
+        .trim()
+        .parse()
+        .expect("good");
+    let stale = canopy_core::HeadInfo {
+        oid: Some(good),
+        ..head.clone()
+    };
+    let wrong = repo.start_bisect(&stale, None).expect_err("stale HEAD");
+    assert!(wrong.to_string().contains("checkout changed"), "{wrong}");
+    git(path, &["switch", "-q", "-c", "same-tip"]);
+    let wrong = repo
+        .start_bisect(&head, None)
+        .expect_err("same commit on a different branch");
+    assert!(wrong.to_string().contains("checkout changed"), "{wrong}");
+    git(path, &["switch", "-q", "main"]);
+    assert_eq!(repo.git().state(), git2::RepositoryState::Clean);
+
+    fs::write(path.join("a.txt"), "unsaved local bytes\n").expect("dirty fixture");
+    let error = repo
+        .start_bisect(&head, Some(good))
+        .expect_err("checkout would overwrite edits");
+    assert!(matches!(error, canopy_core::Error::Cli { .. }), "{error}");
+    assert_eq!(
+        fs::read_to_string(path.join("a.txt")).expect("file kept"),
+        "unsaved local bytes\n"
+    );
+    assert_eq!(repo.head().expect("HEAD").oid, Some(bad));
+}
+
+#[test]
+fn bisect_start_is_bound_to_the_current_worktree() {
+    isolate_git!(bisect_start_is_bound_to_the_current_worktree);
+    let (dir, main) = bisect_fixture();
+    let root = tempfile::tempdir().expect("worktree root");
+    let linked = root.path().join("linked");
+    git(
+        dir.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked",
+            &linked.to_string_lossy(),
+        ],
+    );
+    let repo = Repo::open(&linked).expect("linked repository");
+    let head = repo.head().expect("HEAD");
+    let bad = head.oid.expect("bad");
+    let good: canopy_core::Oid = git(&linked, &["rev-parse", "HEAD~8"])
+        .trim()
+        .parse()
+        .expect("good");
+    repo.start_bisect(&head, Some(good))
+        .expect("start bisect in linked folder");
+    assert_eq!(repo.git().state(), git2::RepositoryState::Bisect);
+    assert_eq!(main.git().state(), git2::RepositoryState::Clean);
+    assert_eq!(main.head().expect("main HEAD").oid, Some(bad));
+    assert_ne!(repo.head().expect("linked HEAD").oid, Some(bad));
+}
+
 #[test]
 fn commits_ignore_inherited_global_hooks() {
     isolate_git!(

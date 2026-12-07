@@ -12,7 +12,7 @@ use canopy_core::forge::Forge;
 use crate::action::Action;
 use crate::keymap::Command;
 use crate::settings::Settings;
-use crate::tab::RepoTab;
+use crate::tab::{RepoTab, RepoTrust};
 use crate::ui::kit::a11y;
 use crate::ui::kit::anim::Flip;
 use crate::ui::kit::avatar::{self, Person};
@@ -793,6 +793,20 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                 let summary = c.summary.clone();
                 let merge = c.parents.len() > 1;
                 menu::context(&response, |m| {
+                    if tab.trust == RepoTrust::Trusted
+                        && tab.running.is_none()
+                        && snap.state == canopy_core::RepoState::Clean
+                        && snap.head.oid != Some(oid)
+                        && let Some(start) = start_bisect(&tab.path, &snap.head, Some(oid))
+                    {
+                        if m.item(icon::GIT_BRANCH, "Start bisect with this as good…")
+                            .show(m.ui)
+                            .clicked()
+                        {
+                            actions.push(start);
+                        }
+                        m.separator();
+                    }
                     commit_menu(m, oid, &summary, merge, forge.as_ref(), actions);
                 });
             });
@@ -873,6 +887,38 @@ fn hard_reset(oid: Oid) -> Action {
             mode: ResetMode::Hard,
         },
     }
+}
+
+/// A question tied to the worktree and commits the user chose, not the active tab at dispatch.
+pub(crate) fn start_bisect(
+    repo: &std::path::Path,
+    head: &canopy_core::HeadInfo,
+    good: Option<Oid>,
+) -> Option<Action> {
+    let bad = head.oid?;
+    let body = if let Some(good) = good {
+        format!(
+            "{} is good. {} is bad. Git may check out another commit to test.",
+            short_id(good),
+            short_id(bad),
+        )
+    } else {
+        format!(
+            "{} is bad. After starting, use git bisect good <commit> with a known good commit ID.",
+            short_id(bad),
+        )
+    };
+    Some(Action::OpenDialog(Dialog::Confirm {
+        title: "Start bisect?".into(),
+        body: format!("Worktree: {}\n{body}", repo.display()),
+        repo: repo.to_path_buf(),
+        confirm: "Start bisect".into(),
+        danger: false,
+        op: Op::StartBisect {
+            expected: head.clone(),
+            good,
+        },
+    }))
 }
 
 /// The context menu of a commit row.
@@ -1176,6 +1222,50 @@ mod tests {
         };
         assert_eq!(title, "Hard reset the current branch to 38b14e7?");
         assert_eq!(confirm, "Hard reset");
+    }
+
+    #[test]
+    fn bisect_start_confirmation_names_and_pins_both_commits() {
+        let good = Oid::from_bytes(&[1; 20]).expect("good");
+        let bad = Oid::from_bytes(&[2; 20]).expect("bad");
+        let head = canopy_core::HeadInfo {
+            branch: Some("main".into()),
+            oid: Some(bad),
+            detached: false,
+        };
+        let origin = std::path::Path::new("fixture-worktree");
+        for chosen in [None, Some(good)] {
+            let Action::OpenDialog(Dialog::Confirm {
+                body,
+                repo,
+                danger: false,
+                op:
+                    Op::StartBisect {
+                        expected,
+                        good: pinned_good,
+                    },
+                ..
+            }) = start_bisect(origin, &head, chosen).expect("a commit is checked out")
+            else {
+                panic!("start waits for confirmation");
+            };
+            assert_eq!(repo, origin);
+            assert!(body.contains("fixture-worktree"), "{body}");
+            assert_eq!(expected, head);
+            assert_eq!(pinned_good, chosen);
+            assert!(
+                body.contains(&format!("{} is bad.", short_id(bad))),
+                "{body}"
+            );
+            if let Some(good) = chosen {
+                assert!(
+                    body.contains(&format!("{} is good.", short_id(good))),
+                    "{body}"
+                );
+            } else {
+                assert!(body.contains("git bisect good <commit>"), "{body}");
+            }
+        }
     }
 
     fn filter_field(ctx: &egui::Context) -> Option<egui::Id> {

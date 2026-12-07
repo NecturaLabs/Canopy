@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::action::AppearanceChoice;
+use crate::tab::RepoTrust;
 use crate::ui::motion::MotionPref;
 use crate::ui::theme::{Density, Style};
 use crate::ui::widgets::forge_icon;
@@ -589,6 +590,21 @@ impl CanopyApp {
                 }
             }
             if let Some(s) = &tab.snap {
+                if tab.trust == RepoTrust::Trusted
+                    && tab.running.is_none()
+                    && s.state == canopy_core::RepoState::Clean
+                    && let Some(start) = history::start_bisect(&tab.path, &s.head, None)
+                {
+                    v.push((
+                        e(
+                            icon::GIT_BRANCH,
+                            "Start bisect with current commit as bad…",
+                            "Repository",
+                            None,
+                        ),
+                        start,
+                    ));
+                }
                 if let Some(op) = s.state.command().map(|_| s.state) {
                     v.push((
                         e(

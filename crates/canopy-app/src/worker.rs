@@ -152,6 +152,10 @@ pub enum Op {
         branch: String,
     },
     CheckoutDetached(Oid),
+    StartBisect {
+        expected: canopy_core::HeadInfo,
+        good: Option<Oid>,
+    },
     RenameBranch {
         old: String,
         new: String,
@@ -392,6 +396,7 @@ impl Op {
             Self::Checkout(b) => format!("Checking out {b}"),
             Self::CheckoutRemote { remote, branch } => format!("Checking out {remote}/{branch}"),
             Self::CheckoutDetached(o) => format!("Checking out {}", canopy_core::short_id(*o)),
+            Self::StartBisect { .. } => "Starting bisect".into(),
             Self::RenameBranch { new, .. } => format!("Renaming to {new}"),
             Self::DeleteBranch { name, .. } => format!("Deleting {name}"),
             Self::Merge(t, canopy_core::MergeMode::Squash) => format!("Squashing {t}"),
@@ -2313,8 +2318,16 @@ fn perform(repo: &Repo, op: Op, mut progress: impl FnMut(&str)) -> canopy_core::
             | Op::CreateBranch { checkout: true, .. }
     );
     let continuing = matches!(op, Op::ContinueOrAbort { abort: false, .. });
+    let bisect_before = match &op {
+        Op::StartBisect { expected, .. } => expected.oid,
+        _ => None,
+    };
     let out = perform_op(repo, op, &mut progress)?;
-    if moves || (continuing && repo.git().state() == git2::RepositoryState::Clean) {
+    let bisect_moved = match bisect_before {
+        Some(bad) => repo.head()?.oid != Some(bad),
+        None => false,
+    };
+    if moves || bisect_moved || (continuing && repo.git().state() == git2::RepositoryState::Clean) {
         repo.follow_submodules(&mut progress)?;
     }
     Ok(out)
@@ -2488,6 +2501,7 @@ fn perform_op(repo: &Repo, op: Op, progress: impl FnMut(&str)) -> canopy_core::R
             done(repo.checkout_remote_branch(&remote, &branch))
         }
         Op::CheckoutDetached(oid) => done(repo.checkout_detached(oid)),
+        Op::StartBisect { expected, good } => done(repo.start_bisect(&expected, good)),
         Op::RenameBranch { old, new } => done(repo.rename_branch(&old, &new)),
         Op::DeleteBranch { name, force: true } => done(repo.force_delete_branch(&name)),
         Op::DeleteBranch { name, force: false } => done(repo.delete_merged_branch(&name)),

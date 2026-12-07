@@ -191,7 +191,7 @@ of that preview limit.
 | Branches show merged, upstream gone and possibly squash-merged markers, with the deciding check in the tooltip | Done | ? | ? | ? |
 | Clean up merged branches: `git branch -d` for proven ones, `-D` only after a confirmation, never the checked-out branch, the base or `main`/`master`/`develop` | Done | ? | ? | ? |
 | Update from base: fast-forward, or Rebase (recommended) or Merge when diverged | Done | ? | ? | ? |
-| Bisect | Planned | ? | ? | ? |
+| Bisect: start with a known good commit from History or with only the current bad commit from the palette. The banner shows the checked-out commit. Mark and reset still need the terminal. | In progress (#100) | ? | ? | ? |
 
 git-flow works without the `git flow` program, on the AVH configuration keys (`gitflow.*`). Set
 up from the palette ("Flow: Set up git-flow…") or the Branches menu; Start and Finish are in the
