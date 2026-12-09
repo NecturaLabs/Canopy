@@ -167,6 +167,20 @@ Type-change previews omit content when either side exceeds 256 KiB, with an expl
 notice instead of a binary label or zero-change counts. Commit file counts are independent
 of that preview limit.
 
+### Submodule recursion check ([#60](https://github.com/NecturaLabs/Canopy/issues/60))
+
+On Linux `dev` (`0f4c62da`, Git 2.56.1), a disposable local superproject recorded two
+revisions of the [public ripgrep repository](https://github.com/BurntSushi/ripgrep)
+as an HTTPS submodule. With updates off, a clone left the submodule uninitialized.
+With updates on, the clone fetched it over HTTPS and checked out the older commit
+recorded by the superproject, not the remote branch tip.
+
+From copies of the initialized clone, checkout and fast-forward pull both advanced the
+superproject’s recorded submodule commit. With updates off, the submodule stayed at the
+older commit. With updates on, Canopy moved it to the new recorded commit. These four
+cases used objects present after the initial HTTPS clone. The superproject transport
+was local; SSH, a release build from main and native Windows/macOS were not checked.
+
 ## Branches and merging
 
 | Feature | Canopy v0.1 | Fork | GitKraken | Sourcetree |
