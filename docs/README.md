@@ -23,6 +23,7 @@ in a document no longer exists.
 | What the scripts under `tools/` do | [../tools/README.md](../tools/README.md) |
 | Installers, packaging and the update feed | [../packaging/README.md](../packaging/README.md) |
 | The landing website: running it, deploying it, where its pictures and claims come from | [../site/README.md](../site/README.md) |
+| What Canopy protects, what it trusts, and where those limits are enforced | [security.md](security.md) |
 | What leaves the machine, and under which terms | [legal/privacy-policy.md](legal/privacy-policy.md), [legal/terms-of-service.md](legal/terms-of-service.md) |
 | How to check performance with 30 repositories open | [stress-test.md](stress-test.md) |
 | Which sources each area of the work is audited against, and when it last was | [playbook/practices-audit.md](playbook/practices-audit.md) |
@@ -33,7 +34,7 @@ in a document no longer exists.
 
 - **Kept true with the code, in the same change as the code** (a stale line is a defect):
   `architecture.md`, `design.md`, `features.md`, `keybindings.md`, `playbook.md`, `legal/`,
-  `roadmap.md`, `../tools/README.md`, `../packaging/README.md`, `../site/README.md` and
+  `roadmap.md`, `security.md`, `../tools/README.md`, `../packaging/README.md`, `../site/README.md` and
   `../AGENTS.md`.
   `tools/check-docs.py` checks the parts a script can: that every source module is in its crate's
   section of `architecture.md`, that every path in backticks or link exists (in every Markdown
