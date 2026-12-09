@@ -87,7 +87,7 @@ impl Repo {
                 None => partial::missing_head_tree(git).is_some(),
             };
             if tree_is_missing {
-                return Err(missing_blame_tree());
+                return Err(missing_blame_tree(rev.is_some()));
             }
         }
         let id = rev.map(|oid| oid.to_string());
@@ -111,7 +111,7 @@ impl Repo {
                         .is_some_and(|id| !partial::has_object(git, id))
                 });
                 if tree_missing {
-                    return Err(missing_blame_tree());
+                    return Err(missing_blame_tree(rev.is_some()));
                 }
                 if stderr.contains("Cannot read") {
                     return Err(partial::not_downloaded(git, None));
@@ -142,13 +142,17 @@ impl Repo {
 
 // Unlike a missing blob, this error does not hand a remote to the worker. An automatic
 // retry must wait until the blame read can fetch named objects through the download gate.
-fn missing_blame_tree() -> Error {
+fn missing_blame_tree(at_commit: bool) -> Error {
+    let reason = if at_commit {
+        "Blame needs this file's older history. Run git blame on the file at that commit in a \
+         terminal to download it, then reopen the repository."
+    } else {
+        "Blame needs this file's older history. Run git blame on the file in a terminal to \
+         download it, then reopen the repository."
+    };
     Error::NotDownloaded {
         remote: None,
-        reason: Some(
-            "To show this file in Blame, run git blame for the file and commit, then reopen this repository."
-                .into(),
-        ),
+        reason: Some(reason.into()),
     }
 }
 

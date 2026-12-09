@@ -421,6 +421,11 @@ fn treeless_blame_distinguishes_missing_history_from_an_absent_path() {
         .blame("a.txt", head, Fail, true)
         .expect_err("an older tree is missing");
     assert_not_downloaded(&err, None, true);
+    assert!(
+        err.to_string()
+            .contains("Run git blame on the file at that commit in a terminal"),
+        "{err}"
+    );
     let absent = repo
         .blame("not-a-file.txt", head, Fail, true)
         .expect_err("the available tree does not list that path");
@@ -429,6 +434,11 @@ fn treeless_blame_distinguishes_missing_history_from_an_absent_path() {
         .blame("a.txt", None, Download, false)
         .expect_err("untrusted working-tree blame cannot download the older tree");
     assert_not_downloaded(&err, None, true);
+    assert!(
+        err.to_string()
+            .contains("Run git blame on the file in a terminal"),
+        "{err}"
+    );
     assert_eq!(missing(&dir), before, "none of these reads may fetch");
 }
 
