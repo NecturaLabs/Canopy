@@ -952,6 +952,7 @@ fn details(kind: ForgeKind, number: u64, now: i64) -> Option<RequestDetails> {
                 created_at: when.at(now),
             })
             .collect(),
+        incomplete: canopy_hosting::DetailsIncomplete::default(),
     })
 }
 

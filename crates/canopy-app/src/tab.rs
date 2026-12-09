@@ -451,6 +451,8 @@ pub enum Delivery {
     /// Something waits on the user (conflicts to resolve, a program to install), so it is an
     /// attention notice and not an error.
     Attention,
+    /// A stock tool is missing; offer its fixed installation page on a user click.
+    InstallGuide(canopy_core::ToolGuide),
     /// Work the user did not start failed, or changed something: the center and the bell hold
     /// it, no card.
     Quiet,
@@ -3008,7 +3010,9 @@ impl RepoTab {
                     for tool in tools.into_iter().filter(|t| first_report(&t.program)) {
                         notices.push(Notice {
                             ok: false,
-                            delivery: Delivery::Attention,
+                            delivery: tool
+                                .guide
+                                .map_or(Delivery::Attention, Delivery::InstallGuide),
                             title: format!("{} is not installed", tool.program),
                             body: format!("{}. {}", tool.needed_for, tool.install.join(" ")),
                         });
@@ -6384,6 +6388,31 @@ mod tests {
     }
 
     #[test]
+    fn missing_git_lfs_offers_install_help_once() -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir()?;
+        let mut tab = RepoTab::new(dir.path().to_path_buf(), &ctx, 100, DiffPrefs::default());
+        let (worker, events, _jobs) = Worker::detached();
+        tab.worker = worker;
+        let missing = || canopy_core::MissingTool {
+            program: "git-lfs".into(),
+            needed_for: "This repository stores files with Git LFS",
+            install: vec!["Install Git LFS first.".into()],
+            guide: Some(canopy_core::ToolGuide::GitLfs),
+        };
+        events.send(Event::ToolsMissing(vec![missing()]))?;
+        let notices = tab.poll(&[]);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(
+            notices[0].delivery,
+            Delivery::InstallGuide(canopy_core::ToolGuide::GitLfs)
+        );
+        events.send(Event::ToolsMissing(vec![missing()]))?;
+        assert!(tab.poll(&[]).is_empty(), "already reported");
+        Ok(())
+    }
+
+    #[test]
     fn a_missing_tool_is_reported_once_per_run() -> Result<(), Box<dyn std::error::Error>> {
         let ctx = egui::Context::default();
         let dir = tempfile::tempdir()?;
@@ -6392,13 +6421,15 @@ mod tests {
         tab.worker = worker;
         let missing = |program: &str| canopy_core::MissingTool {
             program: program.into(),
-            needed_for: "this repository stores files with Git LFS",
+            needed_for: "This repository stores files with Git LFS",
             install: vec!["Run brew install git-lfs.".into()],
+            guide: None,
         };
         events.send(Event::ToolsMissing(vec![missing("git-lfs-test-tool")]))?;
         let notices = tab.poll(&[]);
         assert_eq!(notices.len(), 1);
         assert!(!notices[0].ok);
+        assert_eq!(notices[0].delivery, Delivery::Attention);
         assert_eq!(notices[0].title, "git-lfs-test-tool is not installed");
         assert!(notices[0].body.contains("Git LFS"), "{}", notices[0].body);
         assert!(
@@ -6741,6 +6772,7 @@ mod tests {
             reviews: Vec::new(),
             checks: Vec::new(),
             comments: Vec::new(),
+            incomplete: canopy_hosting::DetailsIncomplete::default(),
         });
         tab.requests.details = Some(Ok(Arc::clone(&details)));
         tab.refresh_requests_quietly();
@@ -7134,6 +7166,7 @@ mod tests {
                 url: None,
             }],
             comments: Vec::new(),
+            incomplete: canopy_hosting::DetailsIncomplete::default(),
         };
         let ctx = tab.host.as_ref().ok_or("no host")?.context().clone();
         crate::views::requests::remember_signals(&ctx, &tab, &seen);
@@ -7668,6 +7701,7 @@ mod tests {
             reviews: Vec::new(),
             checks: Vec::new(),
             comments: Vec::new(),
+            incomplete: canopy_hosting::DetailsIncomplete::default(),
         }
     }
 
