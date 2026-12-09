@@ -14,6 +14,8 @@ use crate::ui::theme::Palette;
 const GUTTER_WIDTH: f32 = 32.0;
 const GUTTER_GAP: f32 = 8.0;
 const THUMB_MIN_HEIGHT: f32 = 12.0;
+/// The selected commit's mark at the track's left edge.
+const SELECTED_MARK: egui::Vec2 = egui::vec2(6.0, 2.5);
 
 pub(super) fn gutter_id(repository: &Path) -> Id {
     Id::new(("history-minimap", repository))
@@ -135,18 +137,29 @@ impl Viewport {
             .with_clip_rect(ui.clip_rect().intersect(self.track));
         painter.rect_filled(self.track, 0, p.s().pane);
         overview.paint(&painter, self.track, p);
-        if let Some(row) = selected_row {
-            let progress =
-                (crate::ui::count_f32(row) + 0.5) / crate::ui::count_f32(snapshot.commits.len());
-            let y = self.track.top() + self.track.height() * progress;
-            painter.circle_filled(pos2(self.track.left() + 3.5, y), 1.7, p.text);
-        }
         painter.rect_stroke(
             self.thumb(offset).shrink2(egui::vec2(1.0, 0.5)),
             3,
             Stroke::new(1.0, p.focus),
             StrokeKind::Inside,
         );
+        // Over the viewport's frame, so the selected commit stays visible at either end.
+        if let Some(row) = selected_row {
+            let progress =
+                (crate::ui::count_f32(row) + 0.5) / crate::ui::count_f32(snapshot.commits.len());
+            let y = (self.track.top() + self.track.height() * progress).clamp(
+                self.track.top() + SELECTED_MARK.y,
+                self.track.bottom() - SELECTED_MARK.y,
+            );
+            painter.rect_filled(
+                Rect::from_min_size(
+                    pos2(self.track.left() + 1.0, y - SELECTED_MARK.y / 2.0),
+                    SELECTED_MARK,
+                ),
+                1,
+                p.text,
+            );
+        }
         if snapshot.truncated {
             // Leave the track's proportions unchanged; this is a cue, not another target.
             let center = pos2(self.track.center().x, self.track.bottom() - 4.0);
