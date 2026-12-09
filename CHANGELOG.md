@@ -22,8 +22,4 @@ only the current build keeps a release, and the notes of every build stay in
   git configuration beside Canopy's recommendations.
 - In-app updates, opt-in crash reports, and no telemetry.
 
-### Changed
-
-- The missing Git LFS notice can open its official installation instructions on request.
-
 [Unreleased]: https://github.com/NecturaLabs/Canopy/commits/main
