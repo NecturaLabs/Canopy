@@ -1166,6 +1166,80 @@ mod tests {
         );
     }
 
+    /// #63: render History with the filter open, a selected commit, and its selected file diff.
+    #[test]
+    fn every_control_in_the_history_view_has_a_name() {
+        use crate::ui::kit::testkit;
+
+        let ctx = testkit::ctx();
+        let (mut tab, _dir) = populated_tab(&ctx);
+        tab.history_filter_open = true;
+        let settings = Settings::default();
+        let mut nodes = Vec::new();
+        for _ in 0..3 {
+            nodes = testkit::spoken(&ctx, |ui| {
+                show(ui, &mut tab, &settings, &mut Vec::new());
+            });
+        }
+        let controls = [
+            Role::Button,
+            Role::CheckBox,
+            Role::Link,
+            Role::ListItem,
+            Role::MenuItem,
+            Role::RadioButton,
+            Role::Splitter,
+            Role::Switch,
+            Role::Tab,
+            Role::TextInput,
+            Role::MultilineTextInput,
+        ];
+        let unnamed: Vec<_> = nodes
+            .iter()
+            .filter(|n| controls.contains(&n.role))
+            .filter(|n| n.label.as_deref().is_none_or(|l| l.trim().is_empty()))
+            .map(|n| format!("{:?} at {:?}", n.role, n.bounds))
+            .collect();
+        assert!(unnamed.is_empty(), "controls with no name: {unnamed:?}");
+
+        let oid = tab.selected_commit.expect("fixture commit");
+        let copy = format!("Copy commit {oid}");
+        for (role, label) in [
+            (Role::List, "Commits"),
+            (Role::TextInput, "Filter commits"),
+            (Role::Button, "Close search"),
+            (Role::Button, copy.as_str()),
+            (Role::Splitter, "Resize the commit details"),
+        ] {
+            assert!(
+                nodes
+                    .iter()
+                    .any(|n| n.role == role && n.label.as_deref() == Some(label)),
+                "missing {role:?} named {label:?}"
+            );
+        }
+        let commit = format!("Commit {}, Commit 0", short_id(oid));
+        for label in [commit.as_str(), "file.rs"] {
+            assert!(
+                nodes.iter().any(|n| {
+                    n.role == Role::ListItem
+                        && n.selected == Some(true)
+                        && n.label
+                            .as_deref()
+                            .is_some_and(|name| name.starts_with(label))
+                }),
+                "missing selected list item {label:?}"
+            );
+        }
+        assert!(
+            nodes.iter().any(|n| {
+                n.role == Role::Label
+                    && n.label.as_deref().or(n.value.as_deref()) == Some("Added line 1: contents 0")
+            }),
+            "the selected file's diff must be readable from History"
+        );
+    }
+
     /// The id of the history filter's text field, once it has been shown.
     /// Mop-up D24: the title asks a question naming the commit, the answer is verb + object.
     #[test]

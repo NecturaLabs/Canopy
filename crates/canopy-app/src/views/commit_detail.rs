@@ -14,8 +14,7 @@ use crate::action::Action;
 use crate::tab::{DetailsError, FileSelection, RepoTab};
 use crate::ui::kit::avatar::{Avatar, AvatarSize, Person};
 use crate::ui::kit::button::LinkButton;
-use crate::ui::kit::chip::DiffStat;
-use crate::ui::kit::git::ChangeBadge;
+use crate::ui::kit::git::{ChangeBadge, diff_counts_galley};
 use crate::ui::kit::overlay::{Popover, TooltipExt};
 use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::{ListRow, RowKind, caps_galley};
@@ -86,7 +85,7 @@ pub fn show(
             // Up to two whole file rows, the "N files changed" title above them and the gaps
             // between them.
             let files_min = file_row_height() * crate::ui::count_f32(d.files.len().min(2))
-                + m.section_header_height
+                + file_stats_height(ui, &d)
                 + theme::XS * 2.0
                 + ui.spacing().item_spacing.y * 3.0;
             // What is left for the message, less the gaps around it.
@@ -149,10 +148,19 @@ pub fn natural_height(ui: &Ui, d: Option<&CommitDetails>) -> f32 {
     header
         + m.detail_pad.y * 2.0
         + body
-        + m.section_header_height
+        + d.map_or(m.section_header_height, |d| file_stats_height(ui, d))
         + file_row_height() * crate::ui::count_f32(files)
         + theme::XS * 2.0
         + ui.spacing().item_spacing.y * 3.0
+}
+
+fn file_stats_height(ui: &Ui, d: &CommitDetails) -> f32 {
+    ui.data(|data| data.get_temp(file_stats_height_id(d)))
+        .unwrap_or(theme::metrics().section_header_height)
+}
+
+fn file_stats_height_id(d: &CommitDetails) -> egui::Id {
+    egui::Id::new(("commit-file-stats-height", d.oid))
 }
 
 fn header_height(ui: &Ui, d: &CommitDetails) -> f32 {
@@ -787,15 +795,16 @@ fn file_stats(ui: &mut Ui, d: &CommitDetails) {
         .files
         .iter()
         .fold((0, 0), |(a, r), f| (a + f.additions, r + f.deletions));
+    let format = crate::number_format::in_view(ui);
     let text = format!(
         "{} file{} changed",
-        d.files.len(),
+        format.integer(d.files.len() as i128),
         if d.files.len() == 1 { "" } else { "s" }
     );
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), m.section_header_height));
-    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let width = ui.available_width();
+    let painter = ui.painter();
     let title = caps_galley(ui, &text, p.text_dim);
-    let stat = DiffStat::new(adds, dels);
+    let stat = d.stats_known.then(|| diff_counts_galley(ui, adds, dels));
     let words = (!d.stats_known).then(|| {
         painter.layout_no_wrap(
             "line counts not downloaded".to_owned(),
@@ -803,26 +812,47 @@ fn file_stats(ui: &mut Ui, d: &CommitDetails) {
             p.text_faint,
         )
     });
-    let after = if d.stats_known {
-        stat.size(&painter).x
-    } else {
-        words.as_ref().map_or(0.0, |w| w.size().x)
-    };
     let title_w = title.size().x;
-    let mut total = title_w + theme::SM + after;
-    // Too narrow for both: the title alone, centred; the tooltip keeps the explanation.
-    let show_after = total <= rect.width() || d.stats_known;
-    if !show_after {
-        total = title_w;
+    let after = stat.or(words);
+    let after_w = after.as_ref().map_or(0.0, |g| g.size().x);
+    let joined = title_w + theme::SM + after_w <= width;
+    // Keep known large totals visible on a second line rather than clipping half a number.
+    let stacked = !joined && d.stats_known && after_w <= width;
+    let height = m.section_header_height
+        + if stacked {
+            after.as_ref().map_or(0.0, |g| g.size().y) + theme::XS
+        } else {
+            0.0
+        };
+    if (height - file_stats_height(ui, d)).abs() > f32::EPSILON {
+        ui.data_mut(|data| data.insert_temp(file_stats_height_id(d), height));
+        ui.ctx().request_repaint();
     }
-    let left = (rect.center().x - total / 2.0).max(rect.left());
-    let cy = rect.center().y;
+    let (_, rect) = ui.allocate_space(vec2(width, height));
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let total_w = if joined {
+        title_w + theme::SM + after_w
+    } else {
+        title_w
+    };
+    let left = (rect.center().x - total_w / 2.0).max(rect.left());
+    let cy = rect.top() + m.section_header_height / 2.0;
     painter.galley(pos2(left, cy - title.size().y / 2.0), title, p.text_dim);
-    let at = left + title_w + theme::SM;
-    if d.stats_known {
-        stat.paint(&painter, pos2(at, cy - stat.size(&painter).y / 2.0));
-    } else if let (Some(words), true) = (words, show_after) {
-        painter.galley(pos2(at, cy - words.size().y / 2.0), words, p.text_faint);
+    if let Some(galley) = after {
+        if joined {
+            let fallback = if d.stats_known { p.text } else { p.text_faint };
+            painter.galley(
+                pos2(left + title_w + theme::SM, cy - galley.size().y / 2.0),
+                galley,
+                fallback,
+            );
+        } else if stacked {
+            let at = pos2(
+                rect.center().x - after_w / 2.0,
+                rect.top() + m.section_header_height,
+            );
+            painter.galley(at, galley, p.text);
+        }
     }
     let band = ui.interact(
         rect,
@@ -830,7 +860,7 @@ fn file_stats(ui: &mut Ui, d: &CommitDetails) {
         egui::Sense::hover(),
     );
     let name = if d.stats_known {
-        format!("{text}, {adds} added, {dels} removed")
+        format!("{text}, {}", line_stats_words(format, adds, dels))
     } else {
         format!("{text}, line counts not downloaded")
     };
@@ -844,6 +874,8 @@ fn file_stats(ui: &mut Ui, d: &CommitDetails) {
              to download it.",
         )
         .show();
+    } else if !joined && !stacked {
+        band.kit_tooltip(&name).show();
     }
 }
 
@@ -1085,7 +1117,7 @@ fn file_list_row_inner(
     let m = theme::metrics();
     let (name, dir) = widgets::split_path(&f.path);
     let (badge_fill, badge_ink) = ChangeBadge::new(f.kind).colors(p);
-    let stats = (f.additions + f.deletions > 0).then(|| diffstat_galley(ui, f));
+    let stats = (f.additions != 0 || f.deletions != 0).then(|| diffstat_galley(ui, f));
     let name_font = FontId::new(m.body_size, theme::medium());
     let dir_font = FontId::proportional(m.meta_size);
     let reserve = if actions.is_some() {
@@ -1211,15 +1243,20 @@ const CHANGE_LETTER: f32 = 10.0;
 /// Gap between a file row's badge, name, folder and counts (concept 1's `.frow`).
 pub(crate) const ROW_GAP: f32 = 8.0;
 
-/// `+n −n` as `kit::chip::DiffStat` paints it: mono in the diff inks.
 fn diffstat_galley(ui: &Ui, f: &FileEntry) -> std::sync::Arc<egui::Galley> {
-    let p = palette(ui.ctx());
-    let font = FontId::new(theme::metrics().sha_size, egui::FontFamily::Monospace);
-    let mut job = egui::text::LayoutJob::default();
-    let fmt = |c| egui::TextFormat::simple(font.clone(), c);
-    job.append(&format!("+{}", f.additions), 0.0, fmt(p.diff_added));
-    job.append(&format!("−{}", f.deletions), 6.0, fmt(p.diff_removed));
-    ui.painter().layout_job(job)
+    diff_counts_galley(ui, f.additions, f.deletions)
+}
+
+fn line_stats_words(
+    format: crate::number_format::NumberFormat,
+    added: usize,
+    removed: usize,
+) -> String {
+    format!(
+        "{} added, {} removed",
+        format.integer(added as i128),
+        format.integer(removed as i128),
+    )
 }
 
 /// Paints `text` on one line from `x`, ellipsized before `right`; returns where it ends.
@@ -1505,6 +1542,102 @@ mod tests {
                 "{expected}: {names:?}"
             );
         }
+    }
+
+    #[test]
+    fn commit_file_stats_honor_grouping_in_header_and_file_row() {
+        use crate::number_format::{self, NumberFormat};
+
+        let ctx = ctx(Density::Comfortable);
+        let mut d = details_with("Subject", 1, "Author");
+        let mut f = entry();
+        f.additions = 12_345;
+        f.deletions = 6_789;
+        d.files = vec![f.clone(); 1_234];
+        for (format, files, added, removed, row_added, row_removed) in [
+            (
+                NumberFormat::Plain,
+                "1234",
+                "15233730",
+                "8377626",
+                "12345",
+                "6789",
+            ),
+            (
+                NumberFormat::Comma,
+                "1,234",
+                "15,233,730",
+                "8,377,626",
+                "12,345",
+                "6,789",
+            ),
+            (
+                NumberFormat::Dot,
+                "1.234",
+                "15.233.730",
+                "8.377.626",
+                "12.345",
+                "6.789",
+            ),
+        ] {
+            number_format::set_for_frame(&ctx, format);
+            let names = spoken(&ctx, |ui| super::file_stats(ui, &d));
+            let expected = format!("{files} files changed, {added} added, {removed} removed");
+            assert!(
+                names.iter().any(|(name, _)| name == &expected),
+                "{expected}: {names:?}"
+            );
+            let mut drawn = String::new();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                drawn = super::diffstat_galley(ui, &f).text().to_owned();
+            });
+            out.textures_delta.clear();
+            assert_eq!(drawn, format!("+{row_added}−{row_removed}"));
+        }
+        d.stats_known = false;
+        let names = spoken(&ctx, |ui| super::file_stats(ui, &d));
+        assert!(
+            names
+                .iter()
+                .any(|(name, _)| name == "1.234 files changed, line counts not downloaded")
+        );
+    }
+
+    #[test]
+    fn narrow_commit_stats_keep_the_grouped_totals_visible() {
+        use crate::number_format::{self, NumberFormat};
+
+        let ctx = ctx(Density::Comfortable);
+        number_format::set_for_frame(&ctx, NumberFormat::Dot);
+        let mut d = details_with("Subject", 1, "Author");
+        let mut f = entry();
+        f.additions = 12_345;
+        f.deletions = 6_789;
+        d.files = vec![f; 1_234];
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(170.0);
+            super::file_stats(ui, &d);
+            assert!(super::file_stats_height(ui, &d) > theme::metrics().section_header_height);
+        });
+        out.textures_delta.clear();
+        let (painted, clip) = out
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "+15.233.730−8.377.626" => {
+                    Some((text.visual_bounding_rect(), shape.clip_rect))
+                }
+                _ => None,
+            })
+            .expect("both totals painted");
+        assert!(
+            clip.left() <= painted.left() && clip.right() >= painted.right(),
+            "{painted:?} outside {clip:?}"
+        );
+        assert!(
+            clip.bottom() >= painted.bottom(),
+            "{painted:?} outside {clip:?}"
+        );
     }
 
     #[test]

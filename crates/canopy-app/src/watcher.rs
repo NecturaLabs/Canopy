@@ -222,15 +222,23 @@ impl Backend for Notify {
 
 /// A watcher error as one plain sentence, without `notify`'s list of paths.
 fn describe(e: &notify::Error) -> String {
-    match &e.kind {
-        notify::ErrorKind::MaxFilesWatch => {
-            "The system's limit on watched folders is reached.".into()
-        }
-        notify::ErrorKind::PathNotFound => "A folder of the repository is gone.".into(),
-        notify::ErrorKind::Io(io) => sentence(&io.to_string()),
-        notify::ErrorKind::Generic(text) => sentence(text),
-        notify::ErrorKind::WatchNotFound => "A folder's watch is gone.".into(),
-        notify::ErrorKind::InvalidConfig(_) => "The watcher's settings are not valid.".into(),
+    use notify::ErrorKind;
+
+    // Match the known kinds individually so future kinds get a message without attached paths.
+    if let ErrorKind::Generic(text) = &e.kind {
+        sentence(text)
+    } else if let ErrorKind::Io(io) = &e.kind {
+        sentence(&io.to_string())
+    } else if matches!(e.kind, ErrorKind::MaxFilesWatch) {
+        "The system's limit on watched folders is reached.".into()
+    } else if matches!(e.kind, ErrorKind::PathNotFound) {
+        "A folder of the repository is gone.".into()
+    } else if matches!(e.kind, ErrorKind::WatchNotFound) {
+        "A folder's watch is gone.".into()
+    } else if matches!(e.kind, ErrorKind::InvalidConfig(_)) {
+        "The watcher's settings are not valid.".into()
+    } else {
+        "Canopy could not watch a folder.".into()
     }
 }
 
@@ -1057,6 +1065,13 @@ mod tests {
                 &notify::Error::new(notify::ErrorKind::MaxFilesWatch).add_path(PathBuf::from("/p"))
             ),
             "The system's limit on watched folders is reached."
+        );
+        assert_eq!(
+            super::describe(
+                &notify::Error::new(notify::ErrorKind::Generic("watch failed".into()))
+                    .add_path(PathBuf::from("private-fixture"))
+            ),
+            "Watch failed."
         );
     }
 
