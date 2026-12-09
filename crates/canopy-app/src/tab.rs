@@ -6772,6 +6772,7 @@ mod tests {
             reviews: Vec::new(),
             checks: Vec::new(),
             comments: Vec::new(),
+            incomplete: canopy_hosting::DetailsIncomplete::default(),
         });
         tab.requests.details = Some(Ok(Arc::clone(&details)));
         tab.refresh_requests_quietly();
@@ -7165,6 +7166,7 @@ mod tests {
                 url: None,
             }],
             comments: Vec::new(),
+            incomplete: canopy_hosting::DetailsIncomplete::default(),
         };
         let ctx = tab.host.as_ref().ok_or("no host")?.context().clone();
         crate::views::requests::remember_signals(&ctx, &tab, &seen);
@@ -7699,6 +7701,7 @@ mod tests {
             reviews: Vec::new(),
             checks: Vec::new(),
             comments: Vec::new(),
+            incomplete: canopy_hosting::DetailsIncomplete::default(),
         }
     }
 

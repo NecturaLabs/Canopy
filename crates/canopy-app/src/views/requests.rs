@@ -344,7 +344,9 @@ impl Signals {
         let total = d.checks.len();
         let count = |state| d.checks.iter().filter(|c| c.state == state).count();
         let (failed, pending) = (count(CheckState::Failure), count(CheckState::Pending));
-        let ci = if failed > 0 {
+        let ci = if d.incomplete.checks {
+            None
+        } else if failed > 0 {
             Some(Ci::Failing { failed, total })
         } else if pending > 0 {
             Some(Ci::Running { pending, total })
@@ -352,7 +354,9 @@ impl Signals {
             (total > 0).then_some(Ci::Passing { total })
         };
         let said = |verdict: &str| d.reviews.iter().any(|r| r.state == verdict);
-        let review = if said(CHANGES_REQUESTED) {
+        let review = if d.incomplete.reviews {
+            None
+        } else if said(CHANGES_REQUESTED) {
             Some(Verdict::ChangesRequested)
         } else if said("Approved") {
             Some(Verdict::Approved)
@@ -1703,23 +1707,31 @@ fn merge_blocker(tab: &RepoTab, r: &RequestSummary, d: Option<&RequestDetails>) 
 /// asking for changes, a conflict check still running. Each with how serious it is.
 fn merge_risks(d: &RequestDetails) -> Vec<(Tone, String)> {
     let mut risks = Vec::new();
+    if d.incomplete.checks || d.incomplete.reviews {
+        risks.push((Tone::Warning, "Some checks or reviews are missing".into()));
+    }
     let total = d.checks.len();
     let count = |state| d.checks.iter().filter(|c| c.state == state).count();
+    let checks = if d.incomplete.checks {
+        "loaded checks"
+    } else {
+        "checks"
+    };
     let failed = count(CheckState::Failure);
     if failed > 0 {
-        risks.push((Tone::Danger, format!("{failed} of {total} checks failed")));
+        risks.push((Tone::Danger, format!("{failed} of {total} {checks} failed")));
     }
     let pending = count(CheckState::Pending);
     if pending > 0 {
         risks.push((
             Tone::Warning,
-            format!("{pending} of {total} checks running"),
+            format!("{pending} of {total} {checks} running"),
         ));
     }
     let askers: Vec<&str> = d
         .reviews
         .iter()
-        .filter(|r| r.state == CHANGES_REQUESTED)
+        .filter(|r| !d.incomplete.reviews && r.state == CHANGES_REQUESTED)
         .map(|r| r.author.as_str())
         .collect();
     if !askers.is_empty() {
@@ -2199,6 +2211,26 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
     });
     ui.add_space(theme::LG);
 
+    let incomplete: Vec<_> = [
+        (d.incomplete.checks, "checks"),
+        (d.incomplete.reviews, "reviews"),
+        (d.incomplete.comments, "comments"),
+    ]
+    .into_iter()
+    .filter_map(|(missing, name)| missing.then_some(name))
+    .collect();
+    if !incomplete.is_empty() {
+        ui.label(
+            RichText::new(format!(
+                "Incomplete lists: {}. Open this request on its host to see the full lists.",
+                incomplete.join(", ")
+            ))
+            .size(m.meta_size)
+            .color(p.warning),
+        );
+        ui.add_space(theme::SM);
+    }
+
     // Checks.
     if !d.checks.is_empty() {
         let failed = d
@@ -2211,7 +2243,15 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
             .iter()
             .filter(|c| c.state == CheckState::Pending)
             .count();
-        let (glyph, tone, text) = checks_summary(failed, pending, d.checks.len());
+        let (glyph, tone, text) = if d.incomplete.checks {
+            (
+                icon::WARNING_CIRCLE,
+                Tone::Warning,
+                format!("{} checks loaded", d.checks.len()),
+            )
+        } else {
+            checks_summary(failed, pending, d.checks.len())
+        };
         // Open at first when something failed; then as the reviewer left it.
         let open_id = ui.id().with(("checks-open", d.summary.number));
         let mut open = ui.data(|data| data.get_temp(open_id)).unwrap_or(failed > 0);
@@ -2250,11 +2290,16 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
     // Reviews.
     if !d.reviews.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Reviews").size(m.meta_size).color(p.text_dim));
+            let label = if d.incomplete.reviews {
+                "Reviews from loaded pages"
+            } else {
+                "Reviews"
+            };
+            ui.label(RichText::new(label).size(m.meta_size).color(p.text_dim));
             for r in &d.reviews {
-                let (g, c) = match r.state.as_str() {
-                    "Approved" => (icon::CHECK_CIRCLE, p.success),
-                    "Changes requested" => (icon::WARNING_CIRCLE, p.danger),
+                let (g, c) = match (d.incomplete.reviews, r.state.as_str()) {
+                    (false, "Approved") => (icon::CHECK_CIRCLE, p.success),
+                    (false, "Changes requested") => (icon::WARNING_CIRCLE, p.danger),
                     _ => (icon::CHAT_CIRCLE, p.text_dim),
                 };
                 ui.label(
@@ -2386,6 +2431,7 @@ mod tests {
             checks: vec![],
             reviews: vec![],
             comments: vec![],
+            incomplete: canopy_hosting::DetailsIncomplete::default(),
         }
     }
 
@@ -3618,6 +3664,45 @@ mod tests {
         };
         assert_eq!(confirm, "Merge");
         assert!(!danger);
+    }
+
+    #[test]
+    fn incomplete_details_warn_without_treating_loaded_reviews_as_current() {
+        let mut d = details(RequestState::Open);
+        d.checks = vec![check(CheckState::Success), check(CheckState::Failure)];
+        d.reviews = vec![review("maya", CHANGES_REQUESTED)];
+        d.incomplete = canopy_hosting::DetailsIncomplete {
+            checks: true,
+            reviews: true,
+            comments: true,
+        };
+        assert_eq!(
+            Signals::of(&d),
+            Signals {
+                ci: None,
+                review: None
+            }
+        );
+        assert_eq!(
+            merge_risks(&d),
+            [
+                (Tone::Warning, "Some checks or reviews are missing".into()),
+                (Tone::Danger, "1 of 2 loaded checks failed".into()),
+            ]
+        );
+        for theme in [theme::ThemeId::Midnight, theme::ThemeId::Observatory] {
+            let frame = render(theme, SCREEN, |ui| body(ui, &d, 0, &mut Vec::new()));
+            assert!(
+                frame.mentions("Incomplete lists: checks, reviews, comments"),
+                "{:?}",
+                frame.texts
+            );
+            assert!(
+                frame.mentions("Reviews from loaded pages"),
+                "{:?}",
+                frame.texts
+            );
+        }
     }
 
     /// KPL-F6 (V22): the checks line's icon is red, amber or green by the checks' state.

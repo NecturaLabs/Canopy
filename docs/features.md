@@ -297,6 +297,12 @@ offers the same. The filters and the sort are kept per repository (its worktrees
 across restarts, and stay out of settings export and import. Up and Down, j and k move through
 the list in the order shown.
 
+Request details load up to five pages of 100 entries per list: reviews, comments, check runs
+and commit statuses on GitHub, and notes and pipeline jobs on GitLab. The details name
+incomplete lists, including when the first page cannot load. For a longer GitHub review
+history, Canopy uses the newest pages when GitHub supplies the last page. Reviews from an
+incomplete list do not count as a current verdict.
+
 The list loads 100 requests at a time. When the host holds more, the next page loads by itself
 once the end of the list is half a view away, with a spinner at the end; pages keep loading while
 the filters show none of their rows. A page that fails is a toast, and the end of the list waits
