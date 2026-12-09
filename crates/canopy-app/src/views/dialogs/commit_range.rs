@@ -4,10 +4,13 @@ use std::path::PathBuf;
 
 use canopy_core::{COMMIT_REVIEW_LIMIT, CommitRange, HeadInfo, Oid, RepoState, short_id};
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
-use egui::{RichText, Ui};
+use egui::Ui;
 
 use super::{DialogWidth, InitialFocus, KitDialog, Outcome, answer, note, working};
 use crate::tab::RepoTab;
+use crate::ui::kit::Tone;
+use crate::ui::kit::row::{ListRow, RowKind};
+use crate::ui::kit::surface::Callout;
 use crate::ui::theme::palette;
 use crate::ui::widgets::absolute_date;
 use crate::worker::{Event, Job};
@@ -86,14 +89,10 @@ pub(super) fn show(
     tab: Option<&RepoTab>,
 ) -> Outcome {
     form.update(tab);
-    let head = form.head.oid.map(short_id).unwrap_or_default();
     let branch = form.head.branch.as_deref().unwrap_or_default();
     let result = KitDialog::new(salt)
         .title("Review commits after this")
-        .description(format!(
-            "After {} on {branch} ({head})",
-            short_id(form.base)
-        ))
+        .description(format!("On {branch}, after {}", short_id(form.base)))
         .width(DialogWidth::Wide)
         .initial_focus(InitialFocus::Cancel)
         .body(|ui| body(ui, form.result.as_ref()))
@@ -106,80 +105,71 @@ pub(super) fn show(
 
 fn body(ui: &mut Ui, range: Option<&CommitRange>) {
     let p = palette(ui.ctx());
-    match range {
-        None => working(ui, "Reading local commits…"),
+    let problem = match range {
+        None => {
+            working(ui, "Reading local commits…");
+            return;
+        }
         Some(CommitRange::Ready(rows)) if rows.is_empty() => {
             note(
                 ui,
                 "No commits after this one on the checked-out branch.",
                 p.text_dim,
             );
+            return;
         }
         Some(CommitRange::Ready(rows)) => {
-            note(
-                ui,
-                "Oldest first. This review does not change your branch.",
-                p.text_dim,
-            );
+            let count = match rows.len() {
+                1 => "1 commit".to_owned(),
+                n => format!("{n} commits"),
+            };
+            note(ui, format!("{count}, oldest first."), p.text_dim);
             egui::ScrollArea::vertical()
                 .id_salt("commit-range-review")
-                .max_height(320.0)
+                .max_height(RowKind::List.height() * LIST_ROWS)
                 .show(ui, |ui| {
-                    for commit in rows {
-                        ui.label(RichText::new(short_id(commit.oid)).monospace());
-                        ui.label(if commit.subject.is_empty() {
+                    for (i, commit) in rows.iter().enumerate() {
+                        let subject = if commit.subject.is_empty() {
                             "(No subject)"
                         } else {
                             &commit.subject
-                        });
-                        note(
-                            ui,
-                            format!("{} · {}", commit.author, absolute_date(commit.time)),
-                            p.text_dim,
-                        );
-                        ui.add_space(crate::ui::theme::SM);
+                        };
+                        ListRow::new(("commit-range-row", i))
+                            .read_only(true)
+                            .label(subject)
+                            .detail(format!(
+                                "{} · {}",
+                                commit.author,
+                                absolute_date(commit.time)
+                            ))
+                            .trailing(short_id(commit.oid))
+                            .show(ui);
                     }
                 });
+            return;
         }
         Some(CommitRange::Stale | CommitRange::NotReady) => {
-            note(
-                ui,
-                "The original checkout is no longer ready. Close this review and open it again.",
-                p.warning,
-            );
+            "The checkout changed since this review opened. Close it and open it again.".to_owned()
         }
         Some(CommitRange::ContainsMerge) => {
-            note(
-                ui,
-                "The range includes a merge. This preview only shows linear history.",
-                p.warning,
-            );
+            "The range includes a merge. This preview shows only linear history.".to_owned()
         }
-        Some(CommitRange::TooLong) => {
-            note(
-                ui,
-                format!(
-                    "This preview is limited to {COMMIT_REVIEW_LIMIT} commits. Choose a more recent commit to try again."
-                ),
-                p.warning,
-            );
-        }
+        Some(CommitRange::TooLong) => format!(
+            "This preview shows at most {COMMIT_REVIEW_LIMIT} commits. Choose a more recent commit."
+        ),
         Some(CommitRange::NotOnBranch) => {
-            note(
-                ui,
-                "This commit is not on the checked-out branch’s linear history.",
-                p.warning,
-            );
+            "This commit is not on the checked-out branch’s linear history.".to_owned()
         }
         Some(CommitRange::Unavailable) => {
-            note(
-                ui,
-                "Canopy couldn’t read a complete local range. The history may be shallow or missing commits.",
-                p.warning,
-            );
+            "Canopy couldn’t read the whole range. The history may be shallow or missing commits."
+                .to_owned()
         }
-    }
+    };
+    Callout::new(Tone::Warning, problem).show(ui);
 }
+
+/// How many commits the list shows before it scrolls.
+const LIST_ROWS: f32 = 8.0;
 
 #[cfg(test)]
 mod tests {
