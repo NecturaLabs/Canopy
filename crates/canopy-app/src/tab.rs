@@ -1868,9 +1868,9 @@ impl RepoTab {
     pub fn request_avatar(&mut self, oid: Oid, email: &str) {
         if let Some(host) = &self.host
             && host.avatars_enabled()
-            && self.avatars.request(oid, email)
+            && let Some(lookup) = self.avatars.request(oid, email)
         {
-            host.send(HostJob::Avatar(oid, email.to_owned()));
+            host.send(HostJob::Avatar(oid, email.to_owned(), lookup));
         }
     }
 
