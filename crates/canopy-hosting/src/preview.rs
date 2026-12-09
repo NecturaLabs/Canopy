@@ -128,6 +128,17 @@ fn block_text(line: &str) -> Option<&str> {
     Some(text)
 }
 
+#[cfg(test)]
+thread_local! {
+    static INLINE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count advances and lookahead visits, including recursive labels, without timing a runner.
+#[cfg(test)]
+fn record_inline_visit() {
+    INLINE_VISITS.set(INLINE_VISITS.get() + 1);
+}
+
 /// A line's inline Markdown flattened: links and images keep their text, tags and emphasis
 /// marks go, an autolink keeps its address.
 fn inline(text: &str) -> String {
@@ -139,6 +150,8 @@ fn inline(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < c.len() {
+        #[cfg(test)]
+        record_inline_visit();
         match c[i] {
             '!' if c.get(i + 1) == Some(&'[') => {
                 if let Some((label, end)) = bracketed(&c, i + 1) {
@@ -163,7 +176,11 @@ fn inline(text: &str) -> String {
                 // search stops there, so a run of `<` is scanned once, not once each.
                 let close = c[i + 1..]
                     .iter()
-                    .position(|&ch| ch == '>' || ch == '<')
+                    .position(|&ch| {
+                        #[cfg(test)]
+                        record_inline_visit();
+                        ch == '>' || ch == '<'
+                    })
                     .filter(|&at| c[i + 1 + at] == '>')
                     .map(|at| at + 1);
                 let inner: String = close
@@ -229,7 +246,11 @@ fn bracketed(c: &[char], open: usize) -> Option<(String, usize)> {
     let close = start
         + c[start..]
             .iter()
-            .position(|&ch| ch == ']' || ch == '[')
+            .position(|&ch| {
+                #[cfg(test)]
+                record_inline_visit();
+                ch == ']' || ch == '['
+            })
             .filter(|&at| c[start + at] == ']')?;
     let mut end = target_end(c, close + 1)?;
     if badge {
@@ -257,6 +278,8 @@ fn target_end(c: &[char], open: usize) -> Option<usize> {
         .iter()
         .take(TARGET_CHARS)
         .position(|&ch| {
+            #[cfg(test)]
+            record_inline_visit();
             if closer == ')' && ch == '(' {
                 depth += 1;
             } else if ch == closer {
@@ -416,21 +439,14 @@ mod tests {
     }
 
     #[test]
-    fn unclosed_marks_cost_one_pass_and_closed_ones_still_work() {
-        // Far past what a description is cut to, so a pass per mark could not finish. One pass
-        // means twice the input takes about twice the time; a pass per mark would take four
-        // times. The fastest of three runs is compared, so a busy machine slows neither size
-        // alone, and no wall-clock limit depends on how fast the machine is.
+    fn unclosed_marks_take_linear_scan_work_and_closed_ones_still_work() {
+        // Double the input to distinguish linear work from rescanning each suffix. A partial
+        // target at the midpoint can finish a different amount of bounded lookahead.
         let n = 200_000;
-        let fastest = |text: &str| {
-            (0..3)
-                .map(|_| {
-                    let started = std::time::Instant::now();
-                    let flat = inline(text);
-                    (started.elapsed(), flat)
-                })
-                .min_by_key(|(took, _)| *took)
-                .unwrap_or_default()
+        let measure = |text: &str| {
+            INLINE_VISITS.set(0);
+            let flat = inline(text);
+            (INLINE_VISITS.get(), flat)
         };
         for hostile in [
             format!("{}>", "<a".repeat(n / 2)),
@@ -448,12 +464,13 @@ mod tests {
             "[![a][b]](".repeat(n / 4),
             format!("[a]({}", "(".repeat(n)),
         ] {
-            let (full, flat) = fastest(&hostile);
+            let (full, flat) = measure(&hostile);
             assert_ne!(flat, "");
-            let (half, _) = fastest(hostile.get(..hostile.len() / 2).expect("ASCII"));
+            let (half, _) = measure(hostile.get(..hostile.len() / 2).expect("ASCII"));
+            assert!(half > 0, "the visit counter must observe actual work");
             assert!(
-                full < half * 3 + std::time::Duration::from_millis(5),
-                "{:?}…: {full:?} for the whole, {half:?} for half",
+                full < half * 3 + 2 * TARGET_CHARS,
+                "{:?}…: {full} visits for the whole, {half} for half",
                 hostile.get(..12).expect("ASCII")
             );
         }
