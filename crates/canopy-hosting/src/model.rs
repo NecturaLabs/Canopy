@@ -238,6 +238,17 @@ pub struct Comment {
     pub created_at: i64,
 }
 
+/// Lists whose available pages did not cover their whole history.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DetailsIncomplete {
+    /// The review history is incomplete; do not infer an overall verdict from it.
+    pub reviews: bool,
+    /// The check list is incomplete; do not infer an overall status from it.
+    pub checks: bool,
+    /// There are comments beyond those shown.
+    pub comments: bool,
+}
+
 /// Everything the request detail view shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestDetails {
@@ -264,6 +275,8 @@ pub struct RequestDetails {
     pub checks: Vec<Check>,
     /// Conversation comments, oldest first.
     pub comments: Vec<Comment>,
+    /// Detail lists that were cut short.
+    pub incomplete: DetailsIncomplete,
 }
 
 /// What [`crate::Client::create`] opens.
