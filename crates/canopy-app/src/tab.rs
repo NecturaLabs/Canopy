@@ -6396,7 +6396,7 @@ mod tests {
         tab.worker = worker;
         let missing = || canopy_core::MissingTool {
             program: "git-lfs".into(),
-            needed_for: "this repository stores files with Git LFS",
+            needed_for: "This repository stores files with Git LFS",
             install: vec!["Install Git LFS first.".into()],
             guide: Some(canopy_core::ToolGuide::GitLfs),
         };
@@ -6421,7 +6421,7 @@ mod tests {
         tab.worker = worker;
         let missing = |program: &str| canopy_core::MissingTool {
             program: program.into(),
-            needed_for: "this repository stores files with Git LFS",
+            needed_for: "This repository stores files with Git LFS",
             install: vec!["Run brew install git-lfs.".into()],
             guide: None,
         };

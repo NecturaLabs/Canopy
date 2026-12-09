@@ -162,7 +162,7 @@ impl Repo {
         if self.uses_lfs() {
             need(
                 "git-lfs",
-                "this repository stores files with Git LFS",
+                "This repository stores files with Git LFS",
                 Some(ToolGuide::GitLfs),
             );
         }
@@ -173,7 +173,7 @@ impl Repo {
         {
             need(
                 "ssh",
-                "a remote of this repository uses SSH",
+                "A remote of this repository uses SSH",
                 Some(ToolGuide::OpenSsh),
             );
         }
@@ -210,7 +210,7 @@ impl Repo {
             };
             need(
                 configured.as_deref().unwrap_or(default),
-                "this repository is configured to sign commits or tags",
+                "This repository is configured to sign commits or tags",
                 guide,
             );
         }
@@ -417,6 +417,11 @@ mod tests {
             all.iter()
                 .all(|t| !t.install.is_empty() && !t.needed_for.is_empty())
         );
+        assert!(
+            all.iter()
+                .all(|t| t.needed_for.starts_with(char::is_uppercase)),
+            "a notice body starts with its reason, so the reason is a sentence: {all:?}"
+        );
         let overridden = wanted(&repo.missing_tools_with(&nothing, true));
         assert!(!overridden.contains(&"ssh".to_owned()), "{overridden:?}");
         assert!(
@@ -469,6 +474,11 @@ mod tests {
             assert_eq!(missing.len(), 1, "{format}");
             assert_eq!(missing[0].program, program);
             assert_eq!(missing[0].guide, guide);
+            assert!(
+                missing[0].needed_for.starts_with(char::is_uppercase),
+                "{format}: {:?}",
+                missing[0].needed_for
+            );
             if guide.is_some() {
                 assert!(missing[0].install.len() >= 2);
             }
