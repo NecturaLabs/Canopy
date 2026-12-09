@@ -20,7 +20,6 @@ only the current build keeps a release, and the notes of every build stay in
 - Keyboard first: a command palette, a shortcut cheatsheet, vim motions and single-key actions.
 - Themes with high-contrast variants, interface zoom, reduced motion, and settings that show your
   git configuration beside Canopy's recommendations.
-- Drag branches in the sidebar to open a merge or rebase confirmation.
 - In-app updates, opt-in crash reports, and no telemetry.
 
 [Unreleased]: https://github.com/NecturaLabs/Canopy/commits/main
