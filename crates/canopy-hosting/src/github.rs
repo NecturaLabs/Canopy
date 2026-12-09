@@ -6,12 +6,13 @@ use std::fmt::Write as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::client::{PER_PAGE, is_login, optional, search_words, unix};
+use crate::client::{PER_PAGE, is_login, optional_pages, search_words, unix};
 use crate::error::{Error, Result, map_head_conflict};
-use crate::http::{Http, Method, encode, visible_name};
+use crate::http::{DetailPageOrder, Http, Method, encode, visible_name};
 use crate::model::{
-    Check, CheckState, Comment, ListPage, MergeMethod, NewRequest, RequestDetails, RequestQuery,
-    RequestState, RequestSummary, Review, ReviewDecision, Rollup, SearchOrder, StateFilter,
+    Check, CheckState, Comment, DetailsIncomplete, ListPage, MergeMethod, NewRequest,
+    RequestDetails, RequestQuery, RequestState, RequestSummary, Review, ReviewDecision, Rollup,
+    SearchOrder, StateFilter,
 };
 use crate::preview::description_preview;
 
@@ -537,57 +538,60 @@ pub(crate) fn details(http: &Http, repo: &str, number: u64) -> Result<RequestDet
     let summary = pull.summary();
     let head_sha = Some(pull.head.sha.clone()).filter(|s| !s.is_empty());
 
-    let reviews = optional(
+    let reviews = optional_pages(
         "reviews",
-        http.json::<Vec<ReviewJson>>(
-            Method::Get,
+        http.detail_pages(
             &format!("{repo}/pulls/{number}/reviews?per_page={PER_PAGE}"),
-            None,
+            DetailPageOrder::LatestReviews,
+            |page: Vec<ReviewJson>| page,
         ),
-    )
-    .map(fold_reviews)
-    .unwrap_or_default();
-
-    let comments = optional(
+    )?;
+    let comments = optional_pages(
         "comments",
-        http.json::<Vec<CommentJson>>(
-            Method::Get,
+        http.detail_pages(
             &format!("{repo}/issues/{number}/comments?per_page={PER_PAGE}"),
-            None,
+            DetailPageOrder::Forward,
+            |page: Vec<CommentJson>| page,
         ),
-    )
-    .unwrap_or_default()
-    .into_iter()
-    .map(|c| Comment {
-        author: login(c.user.as_ref()),
-        body: c.body.unwrap_or_default(),
-        created_at: unix(c.created_at.as_deref()),
-    })
-    .collect();
+    )?;
+    let mut incomplete = DetailsIncomplete {
+        reviews: reviews.incomplete,
+        comments: comments.incomplete,
+        checks: false,
+    };
+    let reviews = fold_reviews(reviews.items);
+    let comments = comments
+        .items
+        .into_iter()
+        .map(|c| Comment {
+            author: login(c.user.as_ref()),
+            body: c.body.unwrap_or_default(),
+            created_at: unix(c.created_at.as_deref()),
+        })
+        .collect();
 
     let mut checks = Vec::new();
     if let Some(sha) = &head_sha {
         let sha = encode(sha);
-        if let Some(runs) = optional(
+        let runs = optional_pages(
             "check runs",
-            http.json::<CheckRuns>(
-                Method::Get,
+            http.detail_pages(
                 &format!("{repo}/commits/{sha}/check-runs?per_page={PER_PAGE}"),
-                None,
+                DetailPageOrder::Forward,
+                |page: CheckRuns| page.check_runs,
             ),
-        ) {
-            checks.extend(runs.check_runs.into_iter().map(check_from_run));
-        }
-        if let Some(combined) = optional(
+        )?;
+        let statuses = optional_pages(
             "commit statuses",
-            http.json::<Combined>(
-                Method::Get,
+            http.detail_pages(
                 &format!("{repo}/commits/{sha}/status?per_page={PER_PAGE}"),
-                None,
+                DetailPageOrder::Forward,
+                |page: Combined| page.statuses,
             ),
-        ) {
-            checks.extend(combined.statuses.into_iter().map(check_from_status));
-        }
+        )?;
+        incomplete.checks = runs.incomplete || statuses.incomplete;
+        checks.extend(runs.items.into_iter().map(check_from_run));
+        checks.extend(statuses.items.into_iter().map(check_from_status));
     }
 
     Ok(RequestDetails {
@@ -602,6 +606,7 @@ pub(crate) fn details(http: &Http, repo: &str, number: u64) -> Result<RequestDet
         reviews,
         checks,
         comments,
+        incomplete,
     })
 }
 

@@ -27,31 +27,19 @@ pub struct MissingTool {
     pub needed_for: &'static str,
     /// How to install it on this system, one step each.
     pub install: Vec<String>,
+    /// A fixed install guide for a stock tool, not a configured replacement.
+    pub guide: Option<ToolGuide>,
 }
 
-/// What `program` is part of, for the installation steps.
+/// The stock tool a click can open installation help for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Package {
+pub enum ToolGuide {
     GitLfs,
     OpenSsh,
     GnuPg,
 }
 
-impl Package {
-    /// The package that carries a program named by git's configuration or defaults; custom
-    /// programs read as `GnuPG`'s, the usual reason to configure one.
-    fn of(program: &str) -> Self {
-        let name = Path::new(program)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(program);
-        match name {
-            "git-lfs" => Self::GitLfs,
-            "ssh" | "ssh-keygen" => Self::OpenSsh,
-            _ => Self::GnuPg,
-        }
-    }
-
+impl ToolGuide {
     fn steps(self) -> Vec<String> {
         let (linux, mac, windows): (&str, &str, &str) = match self {
             Self::GitLfs => (
@@ -157,25 +145,37 @@ impl Repo {
         ssh_from_environment: bool,
     ) -> Vec<MissingTool> {
         let mut missing = Vec::new();
-        let mut need = |program: &str, needed_for: &'static str| {
+        let mut need = |program: &str, needed_for: &'static str, guide: Option<ToolGuide>| {
             if !has(program) && !missing.iter().any(|m: &MissingTool| m.program == program) {
                 missing.push(MissingTool {
                     program: program.to_owned(),
                     needed_for,
-                    install: Package::of(program).steps(),
+                    install: guide.map_or_else(
+                        || vec!["Check the signing configuration and make sure its program is available.".into()],
+                        ToolGuide::steps,
+                    ),
+                    guide,
                 });
             }
         };
 
         if self.uses_lfs() {
-            need("git-lfs", "this repository stores files with Git LFS");
+            need(
+                "git-lfs",
+                "This repository stores files with Git LFS",
+                Some(ToolGuide::GitLfs),
+            );
         }
         if !cfg!(windows)
             && self.has_ssh_remote()
             && self.config_string("core.sshCommand").is_none()
             && !ssh_from_environment
         {
-            need("ssh", "a remote of this repository uses SSH");
+            need(
+                "ssh",
+                "A remote of this repository uses SSH",
+                Some(ToolGuide::OpenSsh),
+            );
         }
         let signs = |key: &str| {
             self.git()
@@ -192,17 +192,27 @@ impl Repo {
                 "x509" => ("gpg.x509.program", "gpgsm"),
                 _ => ("gpg.openpgp.program", "gpg"),
             };
-            let program = self
-                .config_string(key)
-                .or_else(|| {
-                    if key == "gpg.openpgp.program" {
-                        self.config_string("gpg.program")
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or_else(|| default.into());
-            need(&program, "commits or tags of this repository are signed");
+            let configured = self.config_string(key).or_else(|| {
+                if key == "gpg.openpgp.program" {
+                    self.config_string("gpg.program")
+                } else {
+                    None
+                }
+            });
+            let guide = if configured.is_none() {
+                match format.as_str() {
+                    "ssh" => Some(ToolGuide::OpenSsh),
+                    "openpgp" | "x509" => Some(ToolGuide::GnuPg),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            need(
+                configured.as_deref().unwrap_or(default),
+                "This repository is configured to sign commits or tags",
+                guide,
+            );
         }
         missing
     }
@@ -268,7 +278,8 @@ pub fn git_lfs_missing(workdir: &Path) -> Option<MissingTool> {
     (!git_lfs_available(workdir)).then(|| MissingTool {
         program: "git-lfs".to_owned(),
         needed_for: "Git LFS files, their downloads and locks",
-        install: Package::GitLfs.steps(),
+        install: ToolGuide::GitLfs.steps(),
+        guide: Some(ToolGuide::GitLfs),
     })
 }
 
@@ -396,9 +407,20 @@ mod tests {
             &["git-lfs", "ssh", "ssh-keygen"]
         };
         assert_eq!(wanted(&all), expected);
+        assert_eq!(all[0].guide, Some(ToolGuide::GitLfs));
+        assert!(
+            all[1..]
+                .iter()
+                .all(|tool| tool.guide == Some(ToolGuide::OpenSsh))
+        );
         assert!(
             all.iter()
                 .all(|t| !t.install.is_empty() && !t.needed_for.is_empty())
+        );
+        assert!(
+            all.iter()
+                .all(|t| t.needed_for.starts_with(char::is_uppercase)),
+            "a notice body starts with its reason, so the reason is a sentence: {all:?}"
         );
         let overridden = wanted(&repo.missing_tools_with(&nothing, true));
         assert!(!overridden.contains(&"ssh".to_owned()), "{overridden:?}");
@@ -411,7 +433,15 @@ mod tests {
             .set_str("gpg.ssh.program", "my-signer")
             .expect("program");
         let custom = repo.missing_tools_with(&|p: &str| p != "my-signer", false);
-        assert!(wanted(&custom).contains(&"my-signer".to_owned()));
+        assert_eq!(wanted(&custom), ["my-signer"]);
+        assert_eq!(custom[0].guide, None);
+        assert!(custom[0].install[0].contains("signing configuration"));
+        config
+            .set_str("gpg.ssh.program", "ssh-keygen")
+            .expect("explicit program");
+        let explicit = repo.missing_tools_with(&|p: &str| p != "ssh-keygen", false);
+        assert_eq!(wanted(&explicit), ["ssh-keygen"]);
+        assert_eq!(explicit[0].guide, None);
         config.set_str("gpg.format", "openpgp").expect("format");
         config.set_str("gpg.program", "gpg2").expect("program");
         assert!(wanted(&repo.missing_tools_with(&nothing, false)).contains(&"gpg2".to_owned()));
@@ -423,14 +453,35 @@ mod tests {
     }
 
     #[test]
-    fn install_steps_name_the_package_of_the_program() {
-        isolate_git!(install_steps_name_the_package_of_the_program);
-        assert_eq!(Package::of("git-lfs"), Package::GitLfs);
-        assert_eq!(Package::of("/usr/bin/ssh-keygen"), Package::OpenSsh);
-        assert_eq!(Package::of("gpg"), Package::GnuPg);
-        assert_eq!(Package::of("gpgsm"), Package::GnuPg);
-        for package in [Package::GitLfs, Package::OpenSsh, Package::GnuPg] {
-            assert!(package.steps().len() >= 2);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test sets configuration with libgit2"
+    )]
+    fn only_known_default_signing_programs_offer_an_install_guide() {
+        isolate_git!(only_known_default_signing_programs_offer_an_install_guide);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = repo_in(dir.path());
+        let mut config = repo.git().config().expect("config");
+        config.set_bool("tag.gpgsign", true).expect("sign");
+        for (format, program, guide) in [
+            ("openpgp", "gpg", Some(ToolGuide::GnuPg)),
+            ("x509", "gpgsm", Some(ToolGuide::GnuPg)),
+            ("ssh", "ssh-keygen", Some(ToolGuide::OpenSsh)),
+            ("unknown", "gpg", None),
+        ] {
+            config.set_str("gpg.format", format).expect("format");
+            let missing = repo.missing_tools_with(&|_| false, false);
+            assert_eq!(missing.len(), 1, "{format}");
+            assert_eq!(missing[0].program, program);
+            assert_eq!(missing[0].guide, guide);
+            assert!(
+                missing[0].needed_for.starts_with(char::is_uppercase),
+                "{format}: {:?}",
+                missing[0].needed_for
+            );
+            if guide.is_some() {
+                assert!(missing[0].install.len() >= 2);
+            }
         }
     }
 }

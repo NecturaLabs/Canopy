@@ -395,10 +395,9 @@ pub fn read(workdir: Option<&Path>) -> GitFacts {
             canopy_core::config::Setting::PullRebase
             | canopy_core::config::Setting::PullFastForward
             | canopy_core::config::Setting::Autocrlf => get(setting.key()).map(|raw| {
-                get_bool(dir, scope, setting.key())
-                    .ok()
-                    .flatten()
-                    .unwrap_or(raw)
+                mixed_config_value(raw, setting.values(), || {
+                    get_bool(dir, scope, setting.key()).ok().flatten()
+                })
             }),
         };
         facts.values.extend(value);
@@ -484,6 +483,19 @@ fn get_bool(dir: &Path, scope: &[&str], key: &str) -> Result<Option<ConfigValue>
         .map_err(|error| error.to_string())
 }
 
+/// Preserve canonical values and their source. Asking Git for a boolean on a valid word
+/// such as `input` produces a false error; aliases still use Git's boolean parser.
+fn mixed_config_value(
+    raw: ConfigValue,
+    canonical: &[&str],
+    normalize_bool: impl FnOnce() -> Option<ConfigValue>,
+) -> ConfigValue {
+    if canonical.contains(&raw.value.as_str()) {
+        return raw;
+    }
+    normalize_bool().unwrap_or(raw)
+}
+
 impl From<canopy_core::config::Entry> for ConfigValue {
     fn from(entry: canopy_core::config::Entry) -> Self {
         Self {
@@ -541,27 +553,53 @@ fn parse_remotes(out: &str) -> Vec<Remote> {
 /// private, empty global one, so the developer's own settings cannot decide the result. True in
 /// the child, where the test body runs; false in the parent once the child has passed.
 #[cfg(test)]
+pub(crate) fn in_isolated_git_env(test: &str) -> bool {
+    in_isolated_git_env_with_config(test, "")
+}
+
+/// Like `in_isolated_git_env`, with a Git CLI configuration owned by the fixture.
+#[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
     reason = "the test runs itself again in a child process"
 )]
-pub(crate) fn in_isolated_git_env(test: &str) -> bool {
-    if std::env::var_os("CANOPY_TEST_ISOLATED_GIT").is_some_and(|v| v == "1") {
+pub(crate) fn in_isolated_git_env_with_config(test: &str, config: &str) -> bool {
+    const ISOLATED: &str = "CANOPY_TEST_ISOLATED_GIT";
+    if std::env::var_os(ISOLATED).is_some_and(|v| v == test) {
         return true;
     }
     let home = tempfile::tempdir().expect("tempdir");
-    let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+    let gitconfig = home.path().join("gitconfig");
+    std::fs::write(&gitconfig, config).expect("fixture Git configuration");
+    // libgit2 does not use GIT_CONFIG_GLOBAL; keep it out of the real profile too.
+    std::fs::write(home.path().join(".gitconfig"), "").expect("fixture libgit2 config");
+    let xdg_git = home.path().join("git");
+    std::fs::create_dir(&xdg_git).expect("fixture XDG config directory");
+    std::fs::write(xdg_git.join("config"), "").expect("fixture XDG config");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"));
+    for (name, _) in std::env::vars_os() {
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        if upper.starts_with("GIT_") || upper == "EMAIL" {
+            child.env_remove(name);
+        }
+    }
+    let out = child
         .args([test, "--exact", "--test-threads=1"])
-        .env("CANOPY_TEST_ISOLATED_GIT", "1")
+        .env(ISOLATED, test)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", home.path().join("gitconfig"))
+        .env("GIT_CONFIG_GLOBAL", gitconfig)
+        .env("GIT_TERMINAL_PROMPT", "0")
         .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
         .env("XDG_CONFIG_HOME", home.path())
         .output()
         .expect("test binary runs");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        out.status.success() && stdout.contains("1 passed"),
+        out.status.success()
+            && stdout
+                .lines()
+                .any(|line| line.starts_with("test result: ok. 1 passed;")),
         "{test} in an isolated git environment:\n{stdout}{}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -571,6 +609,38 @@ pub(crate) fn in_isolated_git_env(test: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_canonical_git_values_do_not_run_boolean_normalization() {
+        use canopy_core::config::Setting::{Autocrlf, PullFastForward, PullRebase};
+
+        for (setting, value) in [
+            (Autocrlf, "input"),
+            (PullFastForward, "only"),
+            (PullRebase, "merges"),
+            (PullRebase, "interactive"),
+            (PullRebase, "true"),
+            (Autocrlf, "false"),
+        ] {
+            let raw = ConfigValue {
+                key: setting.key().into(),
+                value: value.into(),
+                scope: "global".into(),
+                origin: "file:fixture-include".into(),
+                file: Some(PathBuf::from("fixture-include")),
+            };
+            let mut ran = false;
+            let shown = mixed_config_value(raw.clone(), setting.values(), || {
+                ran = true;
+                None
+            });
+            assert_eq!(shown, raw);
+            assert!(
+                !ran,
+                "{value} is already canonical; no boolean query is needed"
+            );
+        }
+    }
 
     #[test]
     fn numeric_git_booleans_show_the_value_git_uses() {
