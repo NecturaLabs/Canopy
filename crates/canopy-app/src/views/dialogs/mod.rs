@@ -139,6 +139,8 @@ impl PatchPlan {
 /// Every dialog Canopy shows.
 #[derive(Debug, Clone)]
 pub enum Dialog {
+    /// The on-demand GitHub account browser; the app owns its gated worker.
+    AccountRepositories,
     CleanStale(Box<StaleForm>),
     /// Remove a linked working folder, after listing what that deletes.
     RemoveWorktree(Box<RemoveWorktreeForm>),
@@ -536,6 +538,7 @@ pub fn show(
     // footer.
     let mut extra: Option<Outcome> = None;
     let outcome = match dialog {
+        Dialog::AccountRepositories => return Outcome::Close,
         Dialog::CleanStale(form) => return stale::show(ctx, salt, form, tab),
         Dialog::RemoveWorktree(form) => return worktree::show(ctx, salt, form, tab),
         Dialog::ForgetWorktrees(form) => return worktree::show_forget(ctx, salt, form, tab),

@@ -305,6 +305,62 @@ impl Http {
         self.parse(&bytes, path)
     }
 
+    /// Account-list GET: no redirects, no anonymous fallback, and no body or error detail in
+    /// the log (the sanitized provider error can still be shown to the user).
+    pub(crate) fn get_single_origin_page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<(HeaderMap, T)> {
+        const MAX_ACCOUNT_PAGE_BODY: u64 = 1024 * 1024;
+        let request = self
+            .headers(self.agent.get(format!("{}{}", self.base, path)))
+            .config()
+            .max_redirects(0)
+            .build();
+        if self.stopped() {
+            return Err(Error::Stopped);
+        }
+        if !self.has_token() {
+            return Err(Error::Unauthorized("No account sign-in".into()));
+        }
+        let started = std::time::Instant::now();
+        let mut response = request
+            .call()
+            .map_err(|e| Error::Network(shorten(&self.hide_token(&e.to_string()))))?;
+        let status = response.status().as_u16();
+        let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tracing::debug!(
+            method = "GET",
+            path,
+            status,
+            ms,
+            "hosting account repository request"
+        );
+        let headers = response.headers().clone();
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_ACCOUNT_PAGE_BODY)
+            .read_to_vec()
+            .map_err(|e| Error::Network(shorten(&self.hide_token(&e.to_string()))))?;
+        if !status::SUCCESS.contains(&status) {
+            return Err(map_status_with_token(
+                status,
+                &headers,
+                &bytes,
+                self.kind,
+                self.token.as_deref(),
+                &str::to_owned,
+            ));
+        }
+        Ok((headers, self.parse(&bytes, path)?))
+    }
+
+    /// Whether a response identifier is safe as-is: no credentials or invisible characters.
+    pub(crate) fn safe_identifier(&self, value: &str) -> bool {
+        self.hide_token(value) == value
+    }
+
     /// Sends a request whose response body does not matter.
     pub(crate) fn call(&self, method: Method, path: &str, body: Option<&Value>) -> Result<()> {
         self.send(method, path, body).map(drop)

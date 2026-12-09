@@ -36,3 +36,4 @@ on, use the template's context, options, decision and consequences headings.
 | [0022](0022-pinned-release-toolchain.md) | Local, CI and release builds share an exact Rust pin updated by Dependabot, and releases record the toolchain for each shipped target | accepted |
 | [0023](0023-search-requests-on-the-host.md) | Request search reaches unloaded rows through same-host GitHub GraphQL or GitLab REST | accepted |
 | [0024](0024-follow-git-configuration-and-guard-pulls.md) | Follow existing Git choices by default, preview pulls, and make Git config writes opt-in; records the defaults audits | accepted |
+| [0025](0025-browse-owned-github-repositories-on-demand.md) | List the signed-in GitHub account’s own repositories only when asked, behind a separate off switch | accepted |
