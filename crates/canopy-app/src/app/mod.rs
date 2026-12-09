@@ -268,6 +268,8 @@ pub struct CanopyApp {
     /// The start's cleanup of what an earlier run left behind, until it answers.
     swept: Option<Receiver<crate::housekeeping::Swept>>,
     git_version: String,
+    /// The startup Git check, until it answers. An empty version means it has not answered yet.
+    git_version_check: Option<Receiver<String>>,
     updater: Updater,
     identity_worker: Option<IdentityWorker>,
     global_identity: Option<Identity>,
@@ -429,7 +431,6 @@ impl CanopyApp {
         }
         apply_zoom(&cc.egui_ctx, settings.zoom);
 
-        let git_version = canopy_core::cli::version().unwrap_or_else(|_| "git not found".into());
         let gitlab_hosts = settings.gitlab_host_list();
         // Screenshots and tests must not delete anything of the real user's.
         if !shooting {
@@ -459,7 +460,8 @@ impl CanopyApp {
             // A screenshot or soak run has nothing left behind and must not touch the folders.
             swept: (!shooting && launch.glass_soak.is_none())
                 .then(|| crate::housekeeping::sweep_at_start_async(&cc.egui_ctx)),
-            git_version,
+            git_version: String::new(),
+            git_version_check: Some(start_git_version_check(&cc.egui_ctx)),
             updater: Updater::default(),
             identity_worker: IdentityWorker::start(&cc.egui_ctx),
             global_identity: None,
@@ -832,9 +834,6 @@ impl CanopyApp {
             Some(other) if !other.starts_with("menu-") => app.open_dialog_overlay(other),
             Some(_) | None => {}
         }
-        if git_version_missing(&app.git_version) {
-            app.dialogs.open(Dialog::GitMissing);
-        }
         let mut notices = Vec::new();
         // A crash report from last time, offered once.
         if !shooting
@@ -1133,8 +1132,20 @@ fn is_consent(d: &Dialog) -> bool {
     matches!(d, Dialog::Consent { .. })
 }
 
-fn git_version_missing(v: &str) -> bool {
-    !v.starts_with("git version")
+fn start_git_version_check(ctx: &egui::Context) -> Receiver<String> {
+    let (send, receive) = crossbeam_channel::bounded(1);
+    let ctx = ctx.clone();
+    if let Err(error) = std::thread::Builder::new()
+        .name("canopy-git-version".into())
+        .spawn(move || {
+            let version = canopy_core::cli::version().unwrap_or_default();
+            let _ = send.send(version);
+            ctx.request_repaint();
+        })
+    {
+        tracing::warn!(%error, "could not start the Git version check");
+    }
+    receive
 }
 
 /// Starts the credential prompt listener and registers Canopy as git's and ssh's askpass program.
@@ -1506,6 +1517,22 @@ impl eframe::App for CanopyApp {
                     }
                 }
                 Offer::Restart(exe) => actions.push(Action::RestartInto(exe)),
+                Offer::InstallGitLfs => {
+                    actions.push(Action::OpenUrl("https://git-lfs.com".into()));
+                }
+                Offer::InstallOpenSsh => {
+                    let address = if cfg!(target_os = "macos") {
+                        "https://formulae.brew.sh/formula/openssh"
+                    } else if cfg!(windows) {
+                        "https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse"
+                    } else {
+                        "https://www.openssh.org/portable.html"
+                    };
+                    actions.push(Action::OpenUrl(address.into()));
+                }
+                Offer::InstallGnuPg => {
+                    actions.push(Action::OpenUrl("https://www.gnupg.org/download/".into()));
+                }
             }
         }
         if let Some(page) = self.gallery {
@@ -1864,6 +1891,7 @@ pub(super) fn test_app() -> CanopyApp {
         leftover_reads: Vec::new(),
         swept: None,
         git_version: String::new(),
+        git_version_check: None,
         updater: Updater::default(),
         identity_worker: None,
         global_identity: None,

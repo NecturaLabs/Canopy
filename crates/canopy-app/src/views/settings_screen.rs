@@ -1591,10 +1591,10 @@ fn config_phrase(v: &ConfigValue) -> String {
 /// quoted as Settings shows it.
 fn value_phrase(setting: Setting, value: &str) -> String {
     let label = git_value_label(setting, value);
-    if setting == Setting::CommitCleanup {
-        format!("\"{label}\"")
-    } else {
-        lowercase_label(&label)
+    match setting {
+        Setting::CommitCleanup => format!("\"{label}\""),
+        Setting::SigningFormat => label,
+        _ => lowercase_label(&label),
     }
 }
 
@@ -1760,6 +1760,21 @@ const CONFLICT_STYLE_HELP: &str = "Showing the original too makes each side's ch
 /// hidden, so `Repo::merge` never autostashes one, whatever Canopy's choice or git's key says.
 const AUTOSTASH_HELP: &str = "Sets uncommitted changes aside around a pull, rebase or merge (never a squash) and restores them after.";
 
+/// When only one operation has its own Git setting, the other still uses Canopy's switch.
+fn autostash_split(facts: &GitFacts) -> Option<(&'static str, &'static str)> {
+    let sets = |key: &str| {
+        facts
+            .autostash
+            .iter()
+            .any(|value| value.key.eq_ignore_ascii_case(key))
+    };
+    match (sets("merge.autoStash"), sets("rebase.autoStash")) {
+        (true, false) => Some(("merges", "rebases")),
+        (false, true) => Some(("rebases", "merges")),
+        _ => None,
+    }
+}
+
 /// What git's configuration says about autostash: `rebase.autoStash` decides rebases and
 /// `merge.autoStash` merges, so with only one set Canopy's switch still decides the other kind.
 fn autostash_note(facts: &GitFacts, autostash: bool, follow: bool) -> Option<Note> {
@@ -1770,12 +1785,7 @@ fn autostash_note(facts: &GitFacts, autostash: bool, follow: bool) -> Option<Not
         |v| v.as_bool() == Some(autostash),
         "pulls, rebases and merges",
     )?;
-    if let (true, [only]) = (follow, values.as_slice()) {
-        let (git, rest) = if only.key.eq_ignore_ascii_case("rebase.autoStash") {
-            ("rebases", "merges")
-        } else {
-            ("merges", "rebases")
-        };
+    if let (true, Some((git, rest))) = (follow, autostash_split(facts)) {
         note.text = format!(
             "{} Git decides {git}; Canopy's switch decides {rest}.",
             note.text
@@ -3377,6 +3387,20 @@ fn git_value_label(setting: Setting, value: &str) -> String {
     .to_owned()
 }
 
+fn autostash_row(ui: &mut Ui, settings: &mut Settings, facts: Option<&GitFacts>, help: &str) {
+    let note =
+        facts.and_then(|f| autostash_note(f, settings.autostash, settings.follow_git_config));
+    row_with_note(ui, "Autostash", help, note.as_ref(), |ui| {
+        revert(
+            ui,
+            &mut settings.autostash,
+            &DEFAULTS.autostash,
+            "Autostash",
+        );
+        switch(ui, &mut settings.autostash, "Autostash");
+    });
+}
+
 fn git(
     ui: &mut Ui,
     screen: &mut SettingsScreen,
@@ -3449,6 +3473,10 @@ fn git(
         );
     }
     if follow {
+        if let Some((git, canopy)) = f.and_then(autostash_split) {
+            let help = format!("Canopy decides {canopy}; Git config decides {git}.");
+            autostash_row(ui, s, f, &help);
+        }
         git_config_editor(ui, screen, None, Scope::Global, f, editable, actions);
     }
     if !follow {
@@ -3502,17 +3530,7 @@ fn git(
                 switch(ui, &mut s.prune_tags, "Prune tags too");
             },
         );
-        row_with_note(
-            ui,
-            "Autostash",
-            AUTOSTASH_HELP,
-            f.and_then(|f| autostash_note(f, s.autostash, follow))
-                .as_ref(),
-            |ui| {
-                revert(ui, &mut s.autostash, &DEFAULTS.autostash, "Autostash");
-                switch(ui, &mut s.autostash, "Autostash");
-            },
-        );
+        autostash_row(ui, s, f, AUTOSTASH_HELP);
         row_with_note(
             ui,
             "Push tags with their commits",
@@ -6406,6 +6424,9 @@ pub(crate) fn against_recommendation(
         (Setting::CommitCleanup, facts.cleanup.as_ref()),
         (Setting::InitialBranch, facts.initial_branch.as_ref()),
         (Setting::SubmoduleRecurse, facts.submodule_recurse.as_ref()),
+        (Setting::Autocrlf, editor_value(facts, Setting::Autocrlf)),
+        (Setting::CommitSigning, facts.gpg_sign.as_ref()),
+        (Setting::SigningFormat, facts.gpg_format.as_ref()),
     ] {
         lines.extend(value.and_then(|value| against_line(setting, value, facts.git)));
     }
@@ -6427,8 +6448,18 @@ fn against_line(setting: Setting, value: &ConfigValue, git: Option<(u32, u32)>) 
         _ => value.value == recommended,
     };
     (!is_recommended).then(|| {
+        let (label, note) = match setting {
+            Setting::CommitSigning => (
+                "Recommended before setting up a signing key",
+                " Use recommended leaves it unchanged.",
+            ),
+            Setting::Autocrlf | Setting::SigningFormat => {
+                ("Recommended", " Use recommended leaves it unchanged.")
+            }
+            _ => ("Recommended", ""),
+        };
         format!(
-            "{}. Recommended: {}.",
+            "{}. {label}: {}.{note}",
             upper_first(&config_phrase(value)),
             recommended_label(setting, git)
         )
@@ -8909,6 +8940,53 @@ mod tests {
         })
     }
 
+    #[test]
+    fn the_git_page_offers_canopys_autostash_switch_when_one_git_key_is_set() {
+        use crate::ui::kit::testkit::find;
+
+        for (keys, follow, expected_help) in [
+            (
+                &["merge.autoStash"][..],
+                true,
+                Some("Canopy decides rebases; Git config decides merges."),
+            ),
+            (
+                &["rebase.autoStash"][..],
+                true,
+                Some("Canopy decides merges; Git config decides rebases."),
+            ),
+            (
+                &["merge.autoStash", "pull.autoStash"][..],
+                true,
+                Some("Canopy decides rebases; Git config decides merges."),
+            ),
+            (&["merge.autoStash", "rebase.autoStash"][..], true, None),
+            (&["pull.autoStash"][..], true, None),
+            (&[][..], true, None),
+            (&[][..], false, Some(AUTOSTASH_HELP)),
+        ] {
+            let facts = GitFacts {
+                autostash: keys.iter().map(|key| fact(key, "false")).collect(),
+                ..GitFacts::default()
+            };
+            let nodes = git_page(facts, follow);
+            match expected_help {
+                Some(help) => {
+                    let switch = find(&nodes, "Autostash").expect("Canopy's Autostash switch");
+                    assert!(
+                        !switch.disabled && switch.toggled.is_some(),
+                        "{keys:?} {switch:?}"
+                    );
+                    assert!(
+                        nodes.iter().any(|node| node.value.as_deref() == Some(help)),
+                        "{keys:?}"
+                    );
+                }
+                None => assert!(find(&nodes, "Autostash").is_none(), "{keys:?}"),
+            }
+        }
+    }
+
     /// #158 deliberately replaces the former locked controls with editable Git values.
     #[test]
     fn configured_git_choices_stay_editable() {
@@ -8990,7 +9068,7 @@ mod tests {
 
     /// One recommendation for how a pull combines: the editor's marks, Use recommended, the
     /// notification center and the diverged-pull dialog all read it from the same places
-    /// (ADR 0012: fast-forward only, then Rebase when the branches diverged).
+    /// (ADR 0024: fast-forward only, then Rebase when the branches diverged).
     #[test]
     fn the_pull_recommendation_is_one_choice_everywhere() {
         use canopy_core::PullStrategy;
@@ -10123,6 +10201,77 @@ mod tests {
                 "missing {key}: {lines:?}"
             );
         }
+    }
+
+    #[test]
+    fn recommendation_notice_for_line_endings_names_the_repository_source() {
+        let mut value = fact("core.autocrlf", "false");
+        value.scope = "local".into();
+        value.origin = "file:/fixture/.git/config".into();
+        let mut facts = GitFacts {
+            values: vec![value],
+            ..GitFacts::default()
+        };
+        let recommendation = if cfg!(windows) {
+            "CRLF on checkout"
+        } else {
+            "LF on commit"
+        };
+        let lines = against_recommendation(&facts, &Settings::default(), Path::new("fixture"));
+        assert_eq!(
+            lines,
+            [format!(
+                "Line ending conversion set to off in this repository (/fixture/.git/config). Recommended: {recommendation}. Use recommended leaves it unchanged."
+            )]
+        );
+        facts.values[0].value = Setting::Autocrlf.recommendation_for(None).into();
+        assert_eq!(
+            against_recommendation(&facts, &Settings::default(), Path::new("fixture")),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn recommendation_notice_for_commit_signing_does_not_treat_it_as_a_default_to_reset() {
+        let facts = GitFacts {
+            gpg_sign: Some(fact("commit.gpgsign", "true")),
+            ..GitFacts::default()
+        };
+        let lines = against_recommendation(&facts, &Settings::default(), Path::new("fixture"));
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with("Sign commits set to on in your global git config"),
+            "{lines:?}"
+        );
+        assert!(lines[0].ends_with("Recommended before setting up a signing key: Off. Use recommended leaves it unchanged."), "{lines:?}");
+    }
+
+    #[test]
+    fn recommendation_notice_for_signing_format_names_the_included_file_without_suggesting_a_hook_change()
+     {
+        let mut value = fact("gpg.format", "openpgp");
+        value.origin = "file:/fixture/work-settings.inc".into();
+        let mut facts = GitFacts {
+            gpg_format: Some(value),
+            hooks_path: Some(fact("core.hooksPath", "user-hooks")),
+            git: Some((2, 55)),
+            ..GitFacts::default()
+        };
+        let notice = |facts: &GitFacts| {
+            against_recommendation(facts, &Settings::default(), Path::new("fixture"))
+        };
+        let lines = notice(&facts);
+        assert_eq!(
+            lines,
+            [
+                "Signing format set to OpenPGP in /fixture/work-settings.inc. Recommended: SSH. Use recommended leaves it unchanged."
+            ]
+        );
+        facts.git = Some((2, 33));
+        assert!(
+            notice(&facts).is_empty(),
+            "older Git recommends OpenPGP, and hooks have no recommendation"
+        );
     }
 
     /// A boolean written another way is still the recommendation, and the card names the
