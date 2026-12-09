@@ -1,6 +1,6 @@
-# ADR 0023: Browse owned GitHub repositories on demand
+# ADR 0025: Browse owned GitHub repositories on demand
 
-**Status:** proposed
+**Status:** accepted (owner decision on issue #80, 2026-10-14)
 **Date:** 2026-12-07
 
 ## Context

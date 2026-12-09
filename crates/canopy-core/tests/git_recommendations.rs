@@ -1,6 +1,7 @@
-//! The audit of Canopy's recommended Git settings (docs/adr/0012-git-defaults.md, "Audit of the
-//! recommendations"): what Use recommended writes to a private global configuration, and, with the
-//! git executable alone, what git then does for each key. Every test runs in a child process
+//! The audit of Canopy's recommended Git settings
+//! (docs/adr/0024-follow-git-configuration-and-guard-pulls.md, "Audit of the recommendations"):
+//! what Use recommended writes to a private global configuration, and, with the git executable
+//! alone, what git then does for each key. Every test runs in a child process
 //! whose `GIT_CONFIG_GLOBAL` is its own file, so the developer's configuration decides nothing.
 //! Where Canopy relays a choice to git, its result is compared with the git CLI's.
 
@@ -302,15 +303,19 @@ fn recommendations_by_key_for_every_supported_git() {
     }
 }
 
-/// The ADR whose audit table says what is recommended for each key and why.
-const ADR: &str = include_str!("../../../docs/adr/0012-git-defaults.md");
+/// The follow-up ADR that records the current recommendations and their sources.
+const ADR: &str =
+    include_str!("../../../docs/adr/0024-follow-git-configuration-and-guard-pulls.md");
 
 #[test]
 fn the_adr_table_names_every_recommendation_and_its_source() {
     isolate_git!(the_adr_table_names_every_recommendation_and_its_source);
     let (_, audit) = ADR
-        .split_once("## Audit of the recommendations")
+        .split_once("\n### Audit of the recommendations")
         .expect("the audit section");
+    let (audit, _) = audit
+        .split_once("\n### Second audit")
+        .expect("the end of the recommendation table");
     for setting in Setting::ALL {
         let row = audit
             .lines()

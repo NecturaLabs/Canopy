@@ -17,7 +17,6 @@ only the current build keeps a release, and the notes of every build stay in
   cherry-pick and revert, with three-way conflict resolution.
 - GitHub and GitLab (self-hosted included) pull and merge requests through your `gh` or `glab`
   sign-in, with checks and reviews; Canopy stores no token.
-- Optionally browse repositories your GitHub.com account owns from Welcome, using your existing `gh` sign-in.
 - Keyboard first: a command palette, a shortcut cheatsheet, vim motions and single-key actions.
 - Themes with high-contrast variants, interface zoom, reduced motion, and settings that show your
   git configuration beside Canopy's recommendations.
