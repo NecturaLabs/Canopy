@@ -8962,7 +8962,7 @@ mod tests {
 
     /// One recommendation for how a pull combines: the editor's marks, Use recommended, the
     /// notification center and the diverged-pull dialog all read it from the same places
-    /// (ADR 0012: fast-forward only, then Rebase when the branches diverged).
+    /// (ADR 0024: fast-forward only, then Rebase when the branches diverged).
     #[test]
     fn the_pull_recommendation_is_one_choice_everywhere() {
         use canopy_core::PullStrategy;
