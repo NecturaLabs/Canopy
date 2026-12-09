@@ -368,8 +368,8 @@ fn blame_downloads_only_when_allowed_and_matches_the_source() {
 }
 
 #[test]
-fn treeless_blame_reports_missing_content_without_offering_a_download() {
-    isolate_git!(treeless_blame_reports_missing_content_without_offering_a_download);
+fn treeless_blame_downloads_missing_history_only_when_allowed() {
+    isolate_git!(treeless_blame_downloads_missing_history_only_when_allowed);
     let fx = Fixture::new();
     let dir = fx.clone("treeless", &["--filter=tree:0", "--no-checkout"]);
     let before = missing(&dir);
@@ -380,17 +380,13 @@ fn treeless_blame_reports_missing_content_without_offering_a_download() {
         let err = repo
             .blame("a.txt", Some(head), mode, trusted)
             .expect_err("the original tree is missing");
-        assert_not_downloaded(&err, None, true);
+        assert_not_downloaded(&err, Some("origin"), false);
         assert_eq!(missing(&dir), before, "blame must not download anything");
     }
 
-    // This command is an explicit read against the test fixture. The app does not retry
-    // the missing-tree error with an implicit fetch.
-    git(&dir, &["blame", "--line-porcelain", "HEAD", "--", "a.txt"]);
-    let repo = Repo::open(&dir).expect("reopen after external download");
     let ours = repo
-        .blame("a.txt", Some(head), Fail, true)
-        .expect("offline blame after Git downloaded the history");
+        .blame("a.txt", Some(head), Download, true)
+        .expect("blame downloads the history it needs");
     let expected = git(
         &fx.src,
         &["blame", "--line-porcelain", "HEAD", "--", "a.txt"],
@@ -406,6 +402,16 @@ fn treeless_blame_reports_missing_content_without_offering_a_download() {
             .collect::<Vec<_>>(),
         texts
     );
+    let lines = |b: &canopy_core::Blame| {
+        b.lines
+            .iter()
+            .map(|l| b.commits[l.commit].oid)
+            .collect::<Vec<_>>()
+    };
+    let offline = repo
+        .blame("a.txt", Some(head), Fail, true)
+        .expect("the downloaded history reads offline");
+    assert_eq!(lines(&offline), lines(&ours));
 }
 
 #[test]
@@ -420,12 +426,7 @@ fn treeless_blame_distinguishes_missing_history_from_an_absent_path() {
     let err = repo
         .blame("a.txt", head, Fail, true)
         .expect_err("an older tree is missing");
-    assert_not_downloaded(&err, None, true);
-    assert!(
-        err.to_string()
-            .contains("Run git blame on the file at that commit in a terminal"),
-        "{err}"
-    );
+    assert_not_downloaded(&err, Some("origin"), false);
     let absent = repo
         .blame("not-a-file.txt", head, Fail, true)
         .expect_err("the available tree does not list that path");
@@ -433,13 +434,31 @@ fn treeless_blame_distinguishes_missing_history_from_an_absent_path() {
     let err = repo
         .blame("a.txt", None, Download, false)
         .expect_err("untrusted working-tree blame cannot download the older tree");
-    assert_not_downloaded(&err, None, true);
-    assert!(
-        err.to_string()
-            .contains("Run git blame on the file in a terminal"),
-        "{err}"
-    );
+    assert_not_downloaded(&err, Some("origin"), false);
     assert_eq!(missing(&dir), before, "none of these reads may fetch");
+
+    let absent = repo
+        .blame("not-a-file.txt", head, Download, true)
+        .expect_err("downloading cannot make up a path");
+    assert!(matches!(absent, Error::Cli { .. }), "{absent}");
+}
+
+#[test]
+fn treeless_blame_downloads_pass_the_gate() {
+    isolate_git!(treeless_blame_downloads_pass_the_gate);
+    canopy_core::partial::set_download_gate(deny_marked_repositories);
+    let fx = Fixture::new();
+    let dir = fx.clone("treeless-denied-by-gate", &["--filter=tree:0"]);
+    let before = missing(&dir);
+    let err = Repo::open(&dir)
+        .expect("open")
+        .blame("a.txt", Some(fx.commits[3]), Download, true)
+        .expect_err("the gate refuses the fetch");
+    assert!(
+        matches!(&err, Error::NotDownloaded { remote: None, reason: Some(r) } if r.contains("trusted")),
+        "{err:?}"
+    );
+    assert_eq!(missing(&dir), before, "nothing was fetched");
 }
 
 #[test]
