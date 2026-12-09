@@ -66,8 +66,9 @@ same feed release) unless beta already offers a newer build.
    fixed (`tools/usersim.sh`, `docs/playbook.md`).
 6. Settings the workflows need: secret `APP_UPDATES_TOKEN` in the `release` environment (Contents
    read/write on `NecturaLabs/app-updates` only; the environment admits only `main`, and only the
-   feed jobs declare it; without it the release is published but the feed step is
-   skipped with a warning and running copies are not offered the update); `RELEASE_TOKEN` only if
+   feed jobs declare it). The GitHub release may already be published when the feed job fails. A
+   missing token also fails pruning if that job starts. Store the token in the `release` environment, then run
+   `gh run rerun <run-id> --failed`; `RELEASE_TOKEN` only if
    tags are protected against creation by the workflow's own token; variable `CANOPY_SENTRY_DSN` overrides the built-in
    crash-report DSN (`off` builds without crash reporting; unset keeps the built-in one);
    and the CI platform

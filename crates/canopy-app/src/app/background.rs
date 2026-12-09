@@ -26,7 +26,9 @@ enum IdentityStep {
 fn notice_route(ok: bool, delivery: Delivery) -> (ToastKind, Topic) {
     match (ok, delivery) {
         (true, _) => (ToastKind::Success, Topic::Finished),
-        (false, Delivery::Attention) => (ToastKind::Attention, Topic::Attention),
+        (false, Delivery::Attention | Delivery::InstallGuide(_)) => {
+            (ToastKind::Attention, Topic::Attention)
+        }
         (false, Delivery::Card | Delivery::Quiet | Delivery::ForcePushStopped(_)) => {
             (ToastKind::Error, Topic::Error)
         }
@@ -40,6 +42,9 @@ pub(super) fn announce_notice(toasts: &mut Toasts, ctx: &egui::Context, repo: &P
         Delivery::Quiet => toasts.push_quiet_for(ctx, kind, topic, n.title, n.body, repo),
         Delivery::ForcePushStopped(pin) => {
             toasts.push_force_push_stopped(ctx, n.title, n.body, repo, pin);
+        }
+        Delivery::InstallGuide(guide) => {
+            toasts.push_tool_install(ctx, n.title, n.body, repo, guide);
         }
         Delivery::Card | Delivery::Attention => {
             toasts.push_for(ctx, kind, topic, n.title, n.body, Some(repo));
@@ -384,7 +389,28 @@ impl CanopyApp {
         }
     }
 
+    fn poll_git_version(&mut self) {
+        let Some(check) = &self.git_version_check else {
+            return;
+        };
+        let version = match check.try_recv() {
+            Ok(version) => version,
+            Err(crossbeam_channel::TryRecvError::Empty) => return,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => String::new(),
+        };
+        self.git_version_check = None;
+        if version.starts_with("git version ") {
+            self.git_version = version;
+        } else {
+            self.git_version = "git not found".into();
+            if !self.dialogs.any(|d| matches!(d, Dialog::GitMissing)) {
+                self.dialogs.open(Dialog::GitMissing);
+            }
+        }
+    }
+
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_git_version();
         self.load_active_tab(ctx);
         self.toasts.set_prefs(self.settings.notifications);
         self.toasts
@@ -896,6 +922,62 @@ mod tests {
         app.settings.hosting_api = false;
         app.poll(&ctx);
         assert!(app.tabs[0].host.is_none(), "hosting is off");
+    }
+
+    #[test]
+    fn git_version_check_leaves_pending_startup_nonblocking() {
+        let mut app = test_app();
+        let (send, receive) = crossbeam_channel::bounded(1);
+        app.git_version_check = Some(receive);
+        app.poll_git_version();
+        assert!(app.git_version_check.is_some());
+        assert_eq!(app.git_version, "");
+        assert!(app.dialogs.current().is_none());
+
+        send.send("git version 2.56.0".to_owned()).expect("version");
+        app.poll_git_version();
+        assert!(app.git_version_check.is_none());
+        assert_eq!(app.git_version, "git version 2.56.0");
+        assert!(app.dialogs.current().is_none());
+    }
+
+    #[test]
+    fn git_version_check_reports_missing_once_and_keeps_consent_first() {
+        let mut app = test_app();
+        let (send, receive) = crossbeam_channel::bounded(1);
+        app.git_version_check = Some(receive);
+        app.dialogs.open(Dialog::Consent {
+            step: crate::ui::legal::pending(&app.settings).expect("consent"),
+            updated: false,
+            reading: None,
+        });
+        send.send(String::new()).expect("missing Git");
+        app.poll_git_version();
+        assert!(matches!(
+            app.dialogs.current(),
+            Some(Dialog::Consent { .. })
+        ));
+        assert_eq!(app.git_version, "git not found");
+        app.dialogs.close();
+        assert!(matches!(app.dialogs.current(), Some(Dialog::GitMissing)));
+        app.dialogs.close();
+        app.poll_git_version();
+        assert!(app.dialogs.current().is_none());
+    }
+
+    #[test]
+    fn git_version_check_does_not_duplicate_the_screenshot_dialog() {
+        let mut app = test_app();
+        let (send, receive) = crossbeam_channel::bounded(1);
+        app.git_version_check = Some(receive);
+        app.dialogs.open(Dialog::GitMissing);
+        drop(send);
+        app.poll_git_version();
+        assert_eq!(app.git_version, "git not found");
+        assert!(app.git_version_check.is_none());
+        assert!(matches!(app.dialogs.current(), Some(Dialog::GitMissing)));
+        app.dialogs.close();
+        assert!(app.dialogs.current().is_none());
     }
 
     /// #266: the force-delete question names what git compared the branch with (its upstream,
