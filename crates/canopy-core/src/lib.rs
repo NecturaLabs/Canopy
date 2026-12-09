@@ -88,4 +88,4 @@ pub use submodule::{
     SUBMODULE_LOG_LIMIT, SubmoduleChange, SubmoduleCommit, SubmoduleInfo, SubmoduleLog,
     SubmoduleState, submodule_add_problem,
 };
-pub use tools::{MissingTool, git_lfs_missing};
+pub use tools::{MissingTool, ToolGuide, git_lfs_missing};

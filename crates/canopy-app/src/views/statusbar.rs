@@ -362,7 +362,7 @@ fn right_cluster(
         }
     }
     // The version itself is in About; here only its absence, which breaks every change.
-    if !git_version.starts_with("git version") {
+    if !git_version.is_empty() && !git_version.starts_with("git version ") {
         without_icons(ui.label(small(format!("{}  {git_version}", icon::WARNING), p.danger)))
             .kit_tooltip("Install git and make sure it is on PATH")
             .show();
