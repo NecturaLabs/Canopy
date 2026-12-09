@@ -1,5 +1,24 @@
 # Canopy UI spec: controls, type, motion, layout
 
+**Status: historical research, not the implementation standard.** [Design system](../design.md)
+is kept current with the application. The original research and proposals below explain earlier
+options; do not use them as instructions to change the UI.
+
+## What shipped
+
+| Topic | Current Canopy |
+|---|---|
+| Minimum window | 900×560 desktop units. Interface zoom does not raise that minimum. See [Layout](../design.md#layout). |
+| Toolbar | The toolbar never scrolls. When space runs out, it names only the active view and drops the Local only badge; it moves the remaining tools that do not fit into **More actions**. The view switcher, Fetch, Pull and Push stay in place. Document tabs can scroll independently. See [Layout](../design.md#layout). |
+| Type | The metrics retain a 38-point welcome heading and fractional sizes. Comfortable metadata is 12.5 points; uppercase section labels use 10.5 points. See [Typography](../design.md#typography). |
+| Motion and tooltip timing | Fast enter/exit is 80/120 ms, Base 150 ms and Slow 220 ms. Normal tooltip delay is 450 ms; Quick and Slow are available. See [Motion](../design.md#motion). |
+| Select labels | Labels wrap rather than shortening to one line. Painting is capped at three rows and 4,096 characters; the accessible name keeps the full label. See [Select](../design.md#select). |
+
+This records the implementation, not the result of a responsive visual review. [Issue #65](https://github.com/NecturaLabs/Canopy/issues/65)
+tracks the layout and motion checks and design sign-off.
+
+## Original research proposal
+
 **Recommendation.** Keep the current palette and the Inter + JetBrains Mono pairing, and tighten the system in four ways.
 - Controls: three heights (24/28/32), a 2px outside focus ring shown only for keyboard focus, and a 3:1 `control_border` token for form controls.
 - Type: integer sizes, with the current 13.5/12.5/11.5 values collapsed to 13/13/12.
@@ -7,12 +26,6 @@
 - Layout: breakpoints in egui points, with the window minimum guaranteeing three panes.
 
 Omarchy ships Hyprland with rounding 0 and blur off (snippet), which supports flat, low-chrome controls, no gradients on controls, and visible keyboard hints.
-
-**Mismatches found in the repo:**
-- `design.md` says body is 13, the code uses 13.5 (`theme.rs:541`).
-- `design.md` says minimum window 960x600, `main.rs:170` says 900x560.
-- Settings booleans are "On/Off" `selectable_value` buttons (`settings_screen.rs:441`).
-- Hover fades in `toolbar.rs`, `history.rs`, `sidebar.rs`, `commit_detail.rs` and `widgets.rs:191` use literal durations, so they ignore reduce-motion. Only `primary_button` goes through `theme::fade`.
 
 ## 1. Controls (points, 13 px body)
 
@@ -176,7 +189,7 @@ Scale 1x-2x is handled by egui's pixels_per_point. Use integer point sizes (frac
 - Paths truncate the directory part, never the filename.
 - Ref pills collapse to `+N` (already in `design.md`).
 
-## Risks and open questions
+## Risks and questions raised by the proposal
 
 - Is a derived Inter font acceptable, or should tabular figures stay mono-only? (OFL check, see above.)
 - Is the owner willing to allow a small `unsafe`-bearing crate for Windows and macOS reduce-motion detection? Otherwise Windows falls back to the setting alone.
