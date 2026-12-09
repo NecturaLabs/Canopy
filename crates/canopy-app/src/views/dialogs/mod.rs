@@ -1343,7 +1343,7 @@ pub fn show(
                     "Merge branches"
                 })
                 .icon(icon::GIT_MERGE)
-                .description(format!("Repository: {}", repo.display()))
+                .description(format!("In {}", crate::tab::folder_name(repo)))
                 .width(DialogWidth::Form);
             if *rebase_only {
                 *rebase = true;
@@ -1431,7 +1431,7 @@ pub fn show(
                 .icon(icon::GIT_MERGE)
                 .width(DialogWidth::Form);
             if let Some(tab) = tab {
-                dialog = dialog.description(format!("Repository: {}", tab.path.display()));
+                dialog = dialog.description(format!("In {}", crate::tab::folder_name(&tab.path)));
             }
             let result = dialog
                 .body(|ui| {
