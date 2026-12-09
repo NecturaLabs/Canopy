@@ -938,6 +938,7 @@ fn synonyms(title: &str) -> &'static str {
         "Motion" => "animation animations reduce reduced motion",
         "Zoom" => "scale size bigger smaller font text",
         "Dates" | "Commit date format" => "time relative calendar iso",
+        "Number format" => "digits thousands separator grouping comma dot counts",
         "Author avatars" | "Download profile pictures" => {
             "avatar picture photo gravatar image profile"
         }
@@ -2528,6 +2529,24 @@ fn appearance(ui: &mut Ui, s: &mut Settings, preview: &mut Option<f32>) {
             )
             .label("Commit date format")
             .show(ui);
+        },
+    );
+    row(
+        ui,
+        "Number format",
+        &format!("Example: {}.", s.number_format.integer(1_234_567)),
+        |ui| {
+            revert(
+                ui,
+                &mut s.number_format,
+                &DEFAULTS.number_format,
+                "Number format",
+            );
+            let options =
+                crate::number_format::NumberFormat::ALL.map(|format| (format, format.label()));
+            Segmented::new(&mut s.number_format, &options)
+                .label("Number format")
+                .show(ui);
         },
     );
     row(
@@ -8596,6 +8615,15 @@ mod tests {
         let none = found("theme rebase", &mut settings);
         assert_eq!(none.total(), 0, "{none:?}");
         assert_eq!(found("qqqzzz", &mut settings).total(), 0);
+    }
+
+    #[test]
+    fn number_format_is_found_by_searching_for_thousands_grouping() {
+        let found = draw_screen(
+            SettingsScreen::searching("thousands"),
+            &mut Settings::default(),
+        );
+        assert_eq!(found.search.count(Section::Appearance), 1);
     }
 
     /// #229: the Diagnostics rows are found by the words their new copy and synonyms use.
