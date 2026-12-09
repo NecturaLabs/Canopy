@@ -96,10 +96,10 @@ impl RepositorySection {
     fn label(self) -> (&'static str, &'static str) {
         match self {
             Self::Overview => (icon::FOLDER_SIMPLE, "Overview"),
-            Self::Remotes => (icon::PLUGS_CONNECTED, "Remotes and hosting"),
+            Self::Remotes => (icon::CLOUD, "Remotes and hosting"),
             Self::Git => (icon::GIT_BRANCH, "Git behavior"),
             Self::Diffs => (icon::FILE_TEXT, "Diffs"),
-            Self::Configuration => (icon::GEAR_SIX, "Git configuration"),
+            Self::Configuration => (icon::SLIDERS_HORIZONTAL, "Git configuration"),
         }
     }
 }
