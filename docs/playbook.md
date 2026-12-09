@@ -187,7 +187,10 @@ or how flows feel end to end.
   build 119 failed there (git's "dubious ownership"), so its tag was deleted and the fix released
   as build 120. A release job's composite actions come from the tag's own commit, so a workflow fix
   needs a new build, not a rerun of the old tag.
-- `APP_UPDATES_TOKEN` must exist in the Canopy repository's `release` environment (main only) or the feed step is skipped.
+- If `APP_UPDATES_TOKEN` is missing from Canopy's `release` environment (main only),
+  publishing the update feed fails and pruning does not run. If the token is missing when pruning
+  runs, that job fails too. Store the token in the `release` environment, then rerun the failed jobs
+  with `gh run rerun <run-id> --failed`. Do not create another tag to retry a failed job.
   `MANIFEST_SIGNING_KEY` (the PEM Ed25519 key of `packaging/update-signing.pub`; ADR 0021) must be
   there too, or the release fails before it touches the feed; the owner keeps an offline copy.
   `NETLIFY_AUTH_TOKEN` is the `site`
