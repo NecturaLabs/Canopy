@@ -4979,8 +4979,8 @@ fn integrations(
     row_explained(
         ui,
         "Browse my GitHub repositories",
-        "Lists repositories you own on GitHub when you ask from the start screen.",
-        "Off by default. Requires Pull and merge requests and a GitHub CLI with active-account-only status. It never checks for repositories in the background.",
+        "Lists your GitHub repositories on the start screen, to clone one.",
+        "Needs Pull and merge requests and a signed-in GitHub CLI. Canopy asks GitHub only when you open the list.",
         |ui| {
             revert(
                 ui,
