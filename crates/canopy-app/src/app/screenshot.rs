@@ -409,6 +409,7 @@ impl CanopyApp {
             && stale_ready
             && demo_shown
             && self.pending_opens == 0
+            && self.git_version_check.is_none()
             && !crate::ui::art::growing(ctx)
             // A tab that is not shown has not loaded and never will in this run; the shown one
             // has to have.

@@ -6,9 +6,9 @@
 //! its path, and the user decides. Git's own lock files and half-finished states are never
 //! touched: git's message names them.
 //!
-//! Every removal needs proof that the file is abandoned, not in use by another running Canopy:
-//! the process id in its name is gone (`canopy_core::leftovers`), or it has not changed for a
-//! minute where the name carries no process id.
+//! A staging file with an owner PID is abandoned when that process is gone. Without an owner
+//! PID, a file unchanged for a minute is treated as abandoned; its age does not prove that no
+//! other process is using it.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -20,6 +20,9 @@ use crate::ui::toast::{ToastKind, Topic};
 /// How long a staging file without a process id in its name must have been untouched before it is
 /// abandoned. Writing one takes milliseconds.
 const SETTLE: Duration = Duration::from_mins(1);
+
+/// The lowercase hexadecimal SHA-256 written by `canopy_hosting::avatars::cache_key`.
+const AVATAR_KEY_LEN: usize = 64;
 
 /// How many leftover files a notification lists before "and N more".
 const SHOWN: usize = 5;
@@ -94,7 +97,12 @@ fn settled_file(meta: &std::fs::Metadata, now: SystemTime) -> bool {
 }
 
 /// Removes the settled plain files in `dir` whose name `matches`, and returns them.
-fn remove_settled(dir: &Path, now: SystemTime, matches: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+fn remove_settled(
+    dir: &Path,
+    now: SystemTime,
+    matches: impl Fn(&str) -> bool,
+    accept_metadata: impl Fn(&std::fs::Metadata) -> bool,
+) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -109,7 +117,7 @@ fn remove_settled(dir: &Path, now: SystemTime, matches: impl Fn(&str) -> bool) -
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if settled_file(&meta, now) {
+        if accept_metadata(&meta) && settled_file(&meta, now) {
             match std::fs::remove_file(&path) {
                 Ok(()) => removed.push(path),
                 Err(e) => {
@@ -124,18 +132,71 @@ fn remove_settled(dir: &Path, now: SystemTime, matches: impl Fn(&str) -> bool) -
 /// Canopy's data folder: the saved-token staging file (it holds a token, so it matters most) and
 /// the avatar cache's.
 fn sweep_data_dir(data: &Path, now: SystemTime) -> Vec<PathBuf> {
-    let mut removed = remove_settled(data, now, |name| name == "tokens.json.tmp");
-    removed.extend(remove_settled(&data.join("avatars"), now, |name| {
-        Path::new(name).extension().is_some_and(|e| e == "new")
-    }));
+    let mut removed = remove_settled(data, now, |name| name == "tokens.json.tmp", |_| true);
+    removed.extend(remove_settled(
+        &data.join("avatars"),
+        now,
+        |name| Path::new(name).extension().is_some_and(|e| e == "new"),
+        |_| true,
+    ));
     removed
+}
+
+/// Windows junctions and mount points are reparse points even when not marked as symlinks.
+#[cfg(windows)]
+fn cache_entry_is_plain(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    !meta.is_symlink() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+}
+
+#[cfg(not(windows))]
+fn cache_entry_is_plain(meta: &std::fs::Metadata) -> bool {
+    !meta.is_symlink()
+}
+
+/// Sweeps only staged avatar records in the marked current cache, not the saved records.
+/// Check directory components from the root down so a linked path is never selected for cleanup.
+/// These are best-effort checks, not a lock over the cache or protection from concurrent renames.
+fn sweep_avatar_cache(layout: &crate::storage::Layout, now: SystemTime) -> Vec<PathBuf> {
+    let dir = &layout.avatars;
+    let mut ancestry = dir.ancestors().collect::<Vec<_>>();
+    ancestry.reverse();
+    if !dir.is_absolute()
+        || !ancestry.into_iter().all(|path| {
+            std::fs::symlink_metadata(path)
+                .is_ok_and(|meta| cache_entry_is_plain(&meta) && meta.is_dir())
+        })
+        || !std::fs::symlink_metadata(layout.cache.join(crate::storage::MARKER))
+            .is_ok_and(|meta| cache_entry_is_plain(&meta) && meta.is_file())
+    {
+        return Vec::new();
+    }
+    remove_settled(
+        dir,
+        now,
+        |name| {
+            name.strip_suffix(".new").is_some_and(|key| {
+                key.len() == AVATAR_KEY_LEN
+                    && key
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            })
+        },
+        cache_entry_is_plain,
+    )
 }
 
 /// Cleans up Canopy's own places, once at start. Blocking: never on the UI thread.
 pub fn sweep_at_start() -> Swept {
     let mut swept = Swept::default();
+    let now = SystemTime::now();
+    if let Some(layout) = crate::storage::layout() {
+        swept.files.extend(sweep_avatar_cache(layout, now));
+    }
     if let Some(data) = eframe::storage_dir("canopy") {
-        swept.files.extend(sweep_data_dir(&data, SystemTime::now()));
+        swept.files.extend(sweep_data_dir(&data, now));
     }
     swept.files.extend(canopy_core::leftovers::sweep_temp_dirs(
         &std::env::temp_dir(),
@@ -256,6 +317,106 @@ mod tests {
         for kept in [&writing_now, &tokens, &record, &settings] {
             assert!(kept.is_file(), "{} stays", kept.display());
         }
+    }
+
+    fn current_layout(tmp: &Path) -> crate::storage::Layout {
+        crate::storage::Layout::resolve(
+            crate::storage::Os::Linux,
+            &crate::storage::Env {
+                home: Some(tmp.canonicalize().expect("fixture root")),
+                ..Default::default()
+            },
+        )
+        .expect("test layout")
+    }
+
+    #[test]
+    fn only_abandoned_avatar_staging_in_a_marked_current_cache_is_removed() {
+        let root = tempfile::tempdir().expect("root");
+        let layout = current_layout(root.path());
+        std::fs::create_dir_all(&layout.avatars).expect("cache");
+        let stale = layout
+            .avatars
+            .join(format!("{}.new", "a".repeat(AVATAR_KEY_LEN)));
+        let fresh = layout
+            .avatars
+            .join(format!("{}.new", "b".repeat(AVATAR_KEY_LEN)));
+        let saved = stale.with_extension("json");
+        let unknown = layout.avatars.join("notes.new");
+        // Use a different key so this cannot alias `stale` on a case-insensitive filesystem.
+        let wrong_case = layout
+            .avatars
+            .join(format!("{}.new", "C".repeat(AVATAR_KEY_LEN)));
+        for path in [&stale, &fresh, &saved, &unknown, &wrong_case] {
+            std::fs::write(path, "fixture").expect("write");
+        }
+        for path in [&stale, &saved, &unknown, &wrong_case] {
+            aged(path, SETTLE * 2);
+        }
+
+        assert_eq!(
+            sweep_avatar_cache(&layout, SystemTime::now()),
+            Vec::<PathBuf>::new()
+        );
+        std::fs::write(layout.cache.join(crate::storage::MARKER), "").expect("marker");
+        assert_eq!(
+            sweep_avatar_cache(&layout, SystemTime::now()),
+            std::slice::from_ref(&stale)
+        );
+        assert!(!stale.exists());
+        for path in [&fresh, &saved, &unknown, &wrong_case] {
+            assert_eq!(std::fs::read_to_string(path).expect("kept file"), "fixture");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_current_cache_sweep_leaves_linked_directories_and_staging_files() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().expect("root");
+        let layout = current_layout(root.path());
+        std::fs::create_dir_all(&layout.cache).expect("cache");
+        let marker = layout.cache.join(crate::storage::MARKER);
+        std::fs::write(&marker, "").expect("marker");
+        let outside = root.path().join("outside");
+        std::fs::create_dir(&outside).expect("outside");
+        let name = format!("{}.new", "c".repeat(AVATAR_KEY_LEN));
+        let target = outside.join(&name);
+        std::fs::write(&target, "keep").expect("write");
+        aged(&target, SETTLE * 2);
+
+        symlink(&outside, &layout.avatars).expect("linked cache directory");
+        assert_eq!(
+            sweep_avatar_cache(&layout, SystemTime::now()),
+            Vec::<PathBuf>::new()
+        );
+        std::fs::remove_file(&layout.avatars).expect("remove fixture link");
+        std::fs::create_dir(&layout.avatars).expect("avatars");
+        let linked = layout.avatars.join(name);
+        symlink(&target, &linked).expect("linked avatar file");
+        assert_eq!(
+            sweep_avatar_cache(&layout, SystemTime::now()),
+            Vec::<PathBuf>::new()
+        );
+        assert!(linked.symlink_metadata().expect("keep link").is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("kept target"),
+            "keep"
+        );
+
+        std::fs::remove_file(marker).expect("remove plain marker");
+        symlink(&target, layout.cache.join(crate::storage::MARKER)).expect("linked marker");
+        let staged = layout
+            .avatars
+            .join(format!("{}.new", "d".repeat(AVATAR_KEY_LEN)));
+        std::fs::write(&staged, "keep unclaimed cache file").expect("write");
+        aged(&staged, SETTLE * 2);
+        assert_eq!(
+            sweep_avatar_cache(&layout, SystemTime::now()),
+            Vec::<PathBuf>::new()
+        );
+        assert!(staged.exists());
     }
 
     #[cfg(unix)]
