@@ -513,7 +513,7 @@ fnv 1.0.7 (Apache-2.0 / MIT), used under MIT: Copyright (c) 2017 Contributors
 font-types 0.12.5 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2019 Fontations Developers
 foreign-types 0.5.0 (MIT/Apache-2.0), used under MIT: Copyright (c) 2017 The foreign-types Developers
 foreign-types-shared 0.3.1 (MIT/Apache-2.0), used under MIT: Copyright (c) 2017 The foreign-types Developers
-form_urlencoded 1.2.2 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2013-2016 The rust-url developers
+form_urlencoded 1.2.3 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2013-2016 The rust-url developers
 futures-channel 0.3.34 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
 futures-core 0.3.34 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
 futures-io 0.3.34 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
@@ -652,7 +652,7 @@ sentry-tracing 0.49.6 (MIT): Copyright (c) 2021 Functional Software, Inc. dba Se
 sentry-types 0.49.6 (MIT): Copyright (c) 2021 Functional Software, Inc. dba Sentry
 serde 1.0.229 (MIT OR Apache-2.0), used under MIT: Copyright (c) Erick Tryzelaar, David Tolnay
 serde_core 1.0.229 (MIT OR Apache-2.0), used under MIT: Copyright (c) Erick Tryzelaar, David Tolnay
-serde_json 1.0.154 (MIT OR Apache-2.0), used under MIT: Copyright (c) the serde_json developers
+serde_json 1.0.157 (MIT OR Apache-2.0), used under MIT: Copyright (c) the serde_json developers
 sha2 0.11.1 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016 Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2006-2009 Graydon Hoare
 sharded-slab 0.1.7 (MIT): Copyright (c) 2019 Eliza Weisman
 signal-hook-registry 1.4.8 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2017 tokio-jsonrpc developers
@@ -699,7 +699,7 @@ unicode-segmentation 1.13.3 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2
 unicode-width 0.2.2 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2015 The Rust Project Developers
 ureq 3.5.2 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2019 Martin Algesten
 ureq-proto 0.7.1 (MIT OR Apache-2.0), used under MIT: Copyright 2022 Martin Algesten
-url 2.5.8 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2013-2025 The rust-url developers
+url 2.5.9 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2013-2025 The rust-url developers
 utf8-zero 0.8.1 (MIT OR Apache-2.0), used under MIT: Copyright (c) Simon Sapin, Martin Algesten
 utf8_iter 1.0.4 (Apache-2.0 OR MIT), used under MIT: Copyright Mozilla Foundation
 uuid 1.26.1 (Apache-2.0 OR MIT), used under MIT: Copyright (c) 2014 The Rust Project Developers; Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
