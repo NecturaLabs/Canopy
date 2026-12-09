@@ -20,6 +20,7 @@ mod identity_worker;
 mod keymap;
 mod lfs;
 mod logging;
+mod number_format;
 mod platform;
 mod read_limit;
 mod repo_config;

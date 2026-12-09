@@ -43,8 +43,8 @@ UI-agnostic and synchronous. It returns plain data and never spawns threads of i
 | `ops.rs` | Every mutation, run through the `git` executable via `cli.rs`: stage, unstage, discard (paths passed literally); hunk and line stage/unstage/discard (`git apply`); commit and amend; branch create, checkout, rename, delete (`-d`, or `-D` as a separate call), publish; merge in four modes, rebase, continue/abort; tag create, delete, push; stash save, apply, pop, drop; reset soft, mixed, hard; detached checkout; cherry-pick; revert; remotes; clone, fetch, pull, push; fetching a pull request's head. `Repo::force_push_target` (`PushTarget`) names the remote ref a force push would overwrite (`dest_ref`), by the same rules as `push`, and the tip this repository saw there (`seen`, from the remote-tracking ref the remote's fetch settings map it to). It refuses when none does. `Repo::force_push` sends `--force-with-lease=<dest_ref>:<seen>` (empty when unseen), so a later fetch cannot make a newer remote commit match. |
 | `conflict.rs` | Merge conflicts: parsing conflict markers, rendering a partial resolution, and resolving a conflicted path (the one plain file write, saving a hand-edited resolution, goes through `paths::safe_join`, and staging it goes through git). |
 | `pull.rs` | The user's effective `git pull` configuration (`pull.ff`, `branch.<name>.rebase`, `pull.rebase`, `merge.ff`), read through git with the setting, value, scope and file it comes from (`Repo::pull_config`, `PullConfig`, `ConfigSource`, `ConfigScope`): the default a pull strategy starts from. `ops.rs` always passes the chosen `PullStrategy` (five strategies) to git, and `pull_strategy` follows the configuration, else a fallback; `pull_fetched` brings in the upstream as `pull_preview` fetched it. |
-| `pull_preview.rs` | What a pull would do, worked out before it runs (`Repo::pull_preview`, `PullPreview`, whose `tip` is the upstream commit it compared): fetches the upstream, counts commits each side has, finds conflicts with `git merge-tree --write-tree` when both moved on, and the incoming files that are also uncommitted; `Repo::compare_upstream` does the same without fetching. The worker asks the user before a pull that diverges under fast-forward only or would conflict, then brings in the fetched upstream with `Repo::pull_fetched` (ADR 0012); if the upstream moved since the preview it asks again instead. |
-| `options.rs` | Canopy's git choices (`GitOptions`: follow the git configuration, autostash, follow-tags, submodule updates, `ConflictStyle`, `PushDefault`, `Cleanup`, tag pruning), kept on the `Repo` and set by the worker from Settings, and the flags and `-c` overrides each run gets: none for a choice the user's configuration sets while Canopy follows it, Canopy's choice otherwise (ADR 0012). |
+| `pull_preview.rs` | What a pull would do, worked out before it runs (`Repo::pull_preview`, `PullPreview`, whose `tip` is the upstream commit it compared): fetches the upstream, counts commits each side has, finds conflicts with `git merge-tree --write-tree` when both moved on, and the incoming files that are also uncommitted; `Repo::compare_upstream` does the same without fetching. The worker asks the user before a pull that diverges under fast-forward only or would conflict, then brings in the fetched upstream with `Repo::pull_fetched` (ADR 0024); if the upstream moved since the preview it asks again instead. |
+| `options.rs` | Canopy's git choices (`GitOptions`: follow the git configuration, autostash, follow-tags, submodule updates, `ConflictStyle`, `PushDefault`, `Cleanup`, tag pruning), kept on the `Repo` and set by the worker from Settings, and the flags and `-c` overrides each run gets: none for a choice the user's configuration sets while Canopy follows it, Canopy's choice otherwise (ADR 0024). |
 | `leftovers.rs` | What a killed Canopy leaves behind: the staging name `write_atomic` uses carries the process id (`staging_file_name`, `staging_file_owner`), `process_is_gone` says whether a process is certainly gone (`/proc` on Linux, unknown elsewhere) and `owner_is_gone` falls back to an hour of silence, `Repo::abandoned_staging_files` reports the leftovers in a working tree without touching them, and `sweep_temp_dirs` removes Canopy's own abandoned folders in the system's temporary folder (patch export staging). Git's lock files are never touched. |
 | `paths.rs` | `safe_join`: the only way `canopy-core` touches a file inside a working tree. Refuses empty, absolute, `..` and `.git` paths and any symbolic link component. |
 | `programs.rs` | `programs(repo)`: the configuration keys (repository and worktree level, never the user's) and hooks that make git run a program, named for the read-only refusal (`read_only_message` in `worker.rs`). Its `reads` tests are the control fixtures for the reads that run `git` (blame, change search, file history, insights). |
@@ -137,6 +137,7 @@ thread.
 | `highlight.rs` | Syntax highlighting of diffs and blame (`syntect`; a blamed file is one hunk of added lines, `whole_file`) on two shared highlighter threads, cached per file revision; stale requests are abandoned. |
 | `hostile.rs` | Test only (Unix): one hostile repository per program source (hooks, filters, merge driver, submodule update command, `core.sshCommand`, credential helper, `gpg.program`). Ordinary git runs the program, the repository thread of an untrusted repository refuses the action and starts nothing, a trusted one runs it as in a terminal. |
 | `keymap.rs` | Every keyboard shortcut in one table (`BINDINGS`) that dispatches keys and renders the cheatsheet and Settings → Keyboard; the keys the user changed (`Settings::keybindings`) are applied on top of it each frame (`apply_saved`) and Settings → Keyboard listens for a new key with `capture_key`; see `docs/keybindings.md`. |
+| `number_format.rs` | Formats integer counts. The app sets the selected format once per frame so views use the same preference. |
 | `settings.rs` | Settings persisted through `settings_store.rs`: appearance, Git, integrations, updates, privacy answers, trusted folders and the trust safety switch, per-repository choices (`repos`, keyed by working directory), recent and open repositories. A saved theme or option this build no longer has reads as its default (`known`, `known_option`) and a setting it no longer has is ignored; the next save writes the file without either. |
 | `settings_file.rs` | Export, import and reset of preferences: the versioned JSON format, the keys that are never exported or replaced (consent, trust, session memory), validation, and the file choosers on a background thread. |
 | `settings_store.rs` | The settings file (`settings.json`, schema 1): atomic writes (temporary file, flush, rename, folder flush) on the `settings-writer` thread, and reading with recovery (an unreadable file is kept as `settings.json.bad`, ADR 0018). |
@@ -554,3 +555,66 @@ repository snapshots clear Amend; late HEAD-message responses fill only an empty
 amend draft in a clean repository.
 Squash messages use a separate event, fill only an empty normal-commit draft, and never enable
 Amend; successful squash operations clear Amend before opening Changes.
+
+### Core benchmark
+
+Run `python3 tools/benchmark-core.py` on an idle machine before a release or after a
+performance change. It builds fresh, disposable `big` fixtures in a private temporary
+directory, then runs the actual `canopy-core` reads in the Cargo release profile. The
+5,000- and 50,000-mainline fixtures have 5,300 and 53,000 commits including merged
+topic branches. No dependencies beyond those used to build Canopy are added; the driver
+uses Python 3, Bash and Git. Set `TMPDIR` to choose the fixture filesystem on Linux or
+macOS and keep it the same for comparisons.
+
+Each row prints the first operation on a new repository handle and the median and
+nearest-rank p95 of 21 repeats on the same handle. The graph rows take pre-loaded commits,
+so they time layout alone and require no repository handle. “First” is cold for the
+operation, not a guarantee of cold filesystem caches: fixture creation and other cases can
+warm them. Setup, result checks and result destruction are outside the timer. The page
+limit is 2,000; commit details and the file diff use the final merge relative to its first
+parent. The fixture is clean, has a narrow graph, and does not exercise a large file diff
+or a large set of modified files.
+
+The command exits non-zero and names any operation whose repeated p95 exceeds its budget.
+`--report-only` ignores budgets for baseline gathering. `--size 5000` limits the run to
+one fixture. `--samples` changes the odd number of warm samples; use the default for
+budget checks.
+
+The initial baseline was measured at Canopy `0f4c62d` plus this harness on a shared
+AMD EPYC 9V74 Linux VM (Debian 13, kernel 6.18.64, tmpfs fixtures, Git 2.56.1,
+Rust 1.100.0, workspace release profile, 21 warm samples). All figures are
+milliseconds.
+
+| Operation | 5,300 total: first / median / p95 | 53,000 total: first / median / p95 |
+|---|---:|---:|
+| Snapshot, page | 36.161 / 15.823 / 16.449 | 338.545 / 93.048 / 109.356 |
+| Snapshot, all | 36.630 / 32.768 / 51.768 | 482.885 / 439.009 / 1189.979 |
+| History, page | 33.042 / 21.812 / 89.637 | 557.836 / 97.400 / 149.626 |
+| History, all | 32.748 / 31.154 / 44.508 | 464.019 / 416.140 / 684.744 |
+| Graph, page | 0.280 / 0.097 / 0.129 | 0.671 / 0.158 / 0.189 |
+| Graph, all | 0.457 / 0.308 / 0.369 | 9.192 / 8.556 / 10.697 |
+| Commit details | 0.143 / 0.034 / 0.063 | 0.162 / 0.037 / 0.064 |
+| File diff | 0.117 / 0.032 / 0.066 | 0.127 / 0.036 / 0.062 |
+
+These are initial regression ceilings with headroom for sampling noise, not a
+cross-machine speed guarantee. When comparing a change, run both revisions on the same
+host and fixture filesystem. The 53,000-commit full snapshot keeps the [30-tab stress
+test](stress-test.md) p95 ceiling of 2 seconds. The initial-page snapshot and the
+small commit details and diff use tighter ceilings because this harness times one
+repository's core calls, not UI worker jobs with 30 open repositories.
+
+<!-- core-benchmark-budgets -->
+| Operation | 5,000 mainline p95 limit (ms) | 50,000 mainline p95 limit (ms) |
+|---|---:|---:|
+| `snapshot-page` | 50 | 250 |
+| `snapshot-all` | 250 | 2000 |
+| `history-page` | 150 | 300 |
+| `history-all` | 100 | 1200 |
+| `graph-page` | 0.5 | 0.6 |
+| `graph-all` | 1.25 | 25 |
+| `commit-details` | 0.25 | 0.25 |
+| `file-diff` | 0.25 | 0.25 |
+<!-- /core-benchmark-budgets -->
+
+The UI frame budget, synthetic wide graph, and large-diff/many-file scenarios are separate
+follow-up work. The existing headless `frame_cost` test is not part of the core command.
