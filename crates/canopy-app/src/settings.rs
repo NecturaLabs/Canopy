@@ -37,7 +37,7 @@ pub enum PullMode {
 }
 
 impl PullMode {
-    /// What the diverged-pull dialog recommends (ADR 0012); the recommended pull setting itself
+    /// What the diverged-pull dialog recommends (ADR 0024); the recommended pull setting itself
     /// is fast-forward only.
     pub const RECOMMENDED_WHEN_DIVERGED: Self = Self::Rebase;
 
@@ -448,6 +448,9 @@ pub struct Settings {
     pub relative_dates: bool,
     /// ISO calendar dates in History and the commit inspector.
     pub iso_dates: bool,
+    /// Digit grouping for counts shown in the interface.
+    #[serde(deserialize_with = "known")]
+    pub number_format: crate::number_format::NumberFormat,
     /// Avatars next to authors.
     pub show_avatars: bool,
     /// Fetch account pictures after consent; initials remain when disabled.
@@ -636,6 +639,7 @@ impl Default for Settings {
             zoom: 1.0,
             relative_dates: true,
             iso_dates: false,
+            number_format: crate::number_format::NumberFormat::default(),
             show_avatars: true,
             download_avatars: true,
             style: Style::Standard,
@@ -1366,7 +1370,7 @@ mod tests {
     }
 
     /// Canopy's own choices (Settings → Git with Follow my git config off) are the recommendations
-    /// of ADR 0012's audit: for every git key that has a Canopy choice, what `Settings::default`
+    /// of ADR 0024's audit: for every git key that has a Canopy choice, what `Settings::default`
     /// says is the value `Setting::recommendation_for` gives. Line endings and signing have no
     /// Canopy choice: Canopy leaves them to git. Update submodules is on while git's own
     /// `submodule.recurse` is recommended off.
