@@ -719,6 +719,7 @@ impl Settings {
         }
         // Keys the keyboard rules ignore are not kept, so they are not saved or exported again.
         crate::keymap::drop_ignored(&mut self.keybindings);
+        self.custom_theme = self.custom_theme.clamped();
         self.zoom = self.zoom.clamp(0.8, 1.6);
         self.commit_page = self.commit_page.clamp(200, 50_000);
         self.diff.context = self.diff.context.min(25);
@@ -1037,6 +1038,78 @@ mod tests {
             CustomTheme::default().palette().accent
         );
         assert_ne!(chosen.palette().accent, neighbour.palette().accent);
+    }
+
+    #[test]
+    fn custom_themes_on_both_bases_export_import_and_reset() {
+        for light in [false, true] {
+            let chosen = CustomTheme {
+                light,
+                accent_hue: 133,
+                accent_intensity: 79,
+                tint_hue: 17,
+                tint: 40,
+            };
+            let settings = Settings {
+                theme: ThemeId::Custom,
+                custom_theme: chosen,
+                ..Settings::default()
+            };
+            let exported = crate::settings_file::export(&settings).expect("export");
+            let restored = crate::settings_file::import(&Settings::default(), &exported)
+                .expect("import")
+                .settings;
+            assert_eq!(restored.theme, ThemeId::Custom);
+            assert_eq!(restored.custom_theme, chosen);
+            let reset = crate::settings_file::reset(&restored).expect("reset");
+            assert_eq!(reset.theme, ThemeId::Midnight);
+            assert_eq!(reset.custom_theme, CustomTheme::default());
+        }
+    }
+
+    #[test]
+    fn imported_custom_theme_values_are_normalized_before_saving() {
+        for (light, intensity, expected_intensity) in [(false, 0, 20), (true, 250, 140)] {
+            let input = serde_json::json!({
+                "format": crate::settings_file::FORMAT,
+                "version": crate::settings_file::VERSION,
+                "settings": {
+                    "theme": "Custom",
+                    "custom_theme": {
+                        "light": light,
+                        "accent_hue": 721,
+                        "accent_intensity": intensity,
+                        "tint_hue": 542,
+                        "tint": 255,
+                    }
+                }
+            });
+            let expected = CustomTheme {
+                light,
+                accent_hue: 1,
+                accent_intensity: expected_intensity,
+                tint_hue: 182,
+                tint: 100,
+            };
+            let imported = crate::settings_file::import(&Settings::default(), &input.to_string())
+                .expect("import representable values")
+                .settings;
+            assert_eq!(imported.theme, ThemeId::Custom);
+            assert_eq!(imported.custom_theme, expected);
+            let palette = imported.custom_theme.palette();
+            assert!(crate::ui::theme::contrast(palette.text, palette.standard.bg) >= 4.5);
+
+            let exported = crate::settings_file::export(&imported).expect("export");
+            let file: serde_json::Value = serde_json::from_str(&exported).expect("read export");
+            assert_eq!(
+                file["settings"]["custom_theme"],
+                serde_json::to_value(expected).expect("serialize expected values")
+            );
+            let restored = crate::settings_file::import(&Settings::default(), &exported)
+                .expect("import normalized export")
+                .settings;
+            assert_eq!(restored.custom_theme, expected);
+        }
     }
 
     use eframe::Storage as _;
