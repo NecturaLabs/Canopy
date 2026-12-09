@@ -357,7 +357,7 @@ fn untracked_folders(ui: &mut Ui, dirs: &[canopy_core::UntrackedDir], actions: &
         } else if d.files == 1 {
             "1 file".to_owned()
         } else {
-            format!("{} files", d.files)
+            format!("{} files", crate::number_format::count(ui, d.files))
         };
         let tip = if d.repository {
             format!(
@@ -491,7 +491,8 @@ fn clean_home(
                 ),
                 (a, 0) => (
                     format!(
-                        "{a} commit{} to push to {upstream}",
+                        "{} commit{} to push to {upstream}",
+                        crate::number_format::count(ui, a),
                         if a == 1 { "" } else { "s" }
                     ),
                     "Push",
@@ -499,14 +500,19 @@ fn clean_home(
                 ),
                 (0, n) => (
                     format!(
-                        "{n} commit{} to pull from {upstream}",
+                        "{} commit{} to pull from {upstream}",
+                        crate::number_format::count(ui, n),
                         if n == 1 { "" } else { "s" }
                     ),
                     "Pull",
                     Action::Pull,
                 ),
                 (a, n) => (
-                    format!("{a} ahead, {n} behind {upstream}"),
+                    format!(
+                        "{} ahead, {} behind {upstream}",
+                        crate::number_format::count(ui, a),
+                        crate::number_format::count(ui, n)
+                    ),
                     "Pull",
                     Action::Pull,
                 ),
@@ -686,7 +692,10 @@ fn list(
                 // The header lays out right to left: the picked files' button is added first, so
                 // it sits to the right of Stage all.
                 if picked {
-                    let label = format!("Stage {} files", staging.len());
+                    let label = format!(
+                        "Stage {} files",
+                        crate::number_format::count(ui, staging.len())
+                    );
                     let selected = if compact {
                         IconButton::new(icon::PLUS_CIRCLE, &label)
                             .size(Size::Sm)
@@ -874,7 +883,10 @@ fn list(
         let entry = f.clone();
         menu::context(&resp, |m| {
             let first = match &group {
-                Some(group) => m.item(glyph, format!("Stage {} files", group.len())),
+                Some(group) => {
+                    let count = crate::number_format::count(m.ui, group.len());
+                    m.item(glyph, format!("Stage {count} files"))
+                }
                 None => m.item(glyph, tip),
             };
             let first = if conflicted {
@@ -1174,7 +1186,11 @@ fn composer(
     } else if tab.amend {
         vec![format!("Amend {branch}"), "Amend".to_owned()]
     } else if staged > 0 {
-        let files = format!("{staged} file{}", if staged == 1 { "" } else { "s" });
+        let files = format!(
+            "{} file{}",
+            crate::number_format::count(ui, staged),
+            if staged == 1 { "" } else { "s" }
+        );
         vec![
             format!("Commit {files} to {branch}"),
             format!("Commit {files}"),
@@ -1945,6 +1961,30 @@ mod tests {
             nodes
                 .iter()
                 .any(|n| n.label.as_deref() == Some("Commit subject"))
+        );
+    }
+
+    #[test]
+    fn number_format_applies_to_changes_folder_totals() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        crate::number_format::set_for_frame(&ctx, crate::number_format::NumberFormat::Dot);
+        let directories = [canopy_core::UntrackedDir {
+            path: "generated".into(),
+            files: 1_234,
+            repository: false,
+            contains_repository: false,
+        }];
+        let nodes = crate::ui::kit::testkit::spoken(&ctx, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                untracked_folders(ui, &directories, &mut Vec::new());
+            });
+        });
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.label.as_deref()
+                    == Some("generated, untracked folder, 1.234 files")),
+            "{nodes:?}"
         );
     }
 
