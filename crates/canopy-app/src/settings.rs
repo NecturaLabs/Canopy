@@ -37,7 +37,7 @@ pub enum PullMode {
 }
 
 impl PullMode {
-    /// What the diverged-pull dialog recommends (ADR 0012); the recommended pull setting itself
+    /// What the diverged-pull dialog recommends (ADR 0024); the recommended pull setting itself
     /// is fast-forward only.
     pub const RECOMMENDED_WHEN_DIVERGED: Self = Self::Rebase;
 
@@ -1366,7 +1366,7 @@ mod tests {
     }
 
     /// Canopy's own choices (Settings → Git with Follow my git config off) are the recommendations
-    /// of ADR 0012's audit: for every git key that has a Canopy choice, what `Settings::default`
+    /// of ADR 0024's audit: for every git key that has a Canopy choice, what `Settings::default`
     /// says is the value `Setting::recommendation_for` gives. Line endings and signing have no
     /// Canopy choice: Canopy leaves them to git. Update submodules is on while git's own
     /// `submodule.recurse` is recommended off.

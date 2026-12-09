@@ -1,6 +1,7 @@
-//! The audit of Canopy's recommended Git settings (docs/adr/0012-git-defaults.md, "Audit of the
-//! recommendations"): what Use recommended writes to a private global configuration, and, with the
-//! git executable alone, what git then does for each key. Every test runs in a child process
+//! The audit of Canopy's recommended Git settings
+//! (docs/adr/0024-follow-git-configuration-and-guard-pulls.md, "Audit of the recommendations"):
+//! what Use recommended writes to a private global configuration, and, with the git executable
+//! alone, what git then does for each key. Every test runs in a child process
 //! whose `GIT_CONFIG_GLOBAL` is its own file, so the developer's configuration decides nothing.
 //! Where Canopy relays a choice to git, its result is compared with the git CLI's.
 
