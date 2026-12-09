@@ -344,7 +344,7 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
                 .enabled(has_remote && !busy)
                 .disabled_reason(reason(true));
             if behind > 0 {
-                pull = pull.badge(format!("↓{behind}"));
+                pull = pull.badge(format!("↓{}", crate::number_format::count(ui, behind)));
             }
             if running.show(ui, pull, Tool::Pull, Some(Command::Pull)) {
                 actions.push(Action::Pull);
@@ -372,7 +372,7 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
                         reason(true)
                     });
                 if ahead > 0 {
-                    push = push.badge(format!("↑{ahead}"));
+                    push = push.badge(format!("↑{}", crate::number_format::count(ui, ahead)));
                 }
                 if running.show(ui, push, Tool::Push, Some(Command::Push)) {
                     actions.push(Action::Push);
@@ -1735,6 +1735,88 @@ mod tests {
             .expect("finished");
         quiet.poll(&[]);
         assert!(Running::of(&ctx, &quiet).outcome.is_none());
+    }
+
+    #[test]
+    fn pull_and_push_badges_respect_the_number_format() {
+        use crate::number_format::{NumberFormat, set_for_frame};
+
+        let slot = Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 60.0));
+        for density in [theme::Density::Comfortable, theme::Density::Dense] {
+            for (format, ahead, behind, push, pull) in [
+                (
+                    NumberFormat::Plain,
+                    2345,
+                    1234,
+                    Some("↑2345"),
+                    Some("↓1234"),
+                ),
+                (
+                    NumberFormat::Comma,
+                    2345,
+                    1234,
+                    Some("↑2,345"),
+                    Some("↓1,234"),
+                ),
+                (
+                    NumberFormat::Dot,
+                    2345,
+                    1234,
+                    Some("↑2.345"),
+                    Some("↓1.234"),
+                ),
+                (NumberFormat::Dot, 0, 0, None, None),
+            ] {
+                let ctx = context();
+                theme::apply(
+                    &ctx,
+                    ThemeId::Midnight,
+                    theme::Appearance {
+                        density,
+                        ..theme::Appearance::STILL
+                    },
+                );
+                set_for_frame(&ctx, format);
+                let mut tab = repo_tab("alpha");
+                tab.snap = Some(Arc::new(canopy_core::RepoSnapshot {
+                    remotes: vec![remote("origin")],
+                    branches: vec![canopy_core::BranchInfo {
+                        name: "main".into(),
+                        target: None,
+                        is_head: true,
+                        upstream: Some("origin/main".into()),
+                        ahead,
+                        behind,
+                        worktree: None,
+                    }],
+                    ..Default::default()
+                }));
+
+                let mut show = |ui: &mut Ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
+                        actions_bar(ui, &tab, &mut Vec::new());
+                    });
+                };
+                for _ in 0..2 {
+                    frame(&ctx, Vec::new(), &mut show);
+                }
+                let (shapes, nodes) = frame(&ctx, Vec::new(), &mut show);
+                for (name, expected, zero) in [("Push", push, "↑0"), ("Pull", pull, "↓0")] {
+                    let button = node_rect(node(&nodes, Role::Button, name));
+                    assert!(slot.contains_rect(button), "{name} is cut at {density:?}");
+                    if let Some(expected) = expected {
+                        let badge = text_rect(&shapes, expected)
+                            .unwrap_or_else(|| panic!("missing {name} badge {expected}"));
+                        assert!(
+                            button.contains_rect(badge),
+                            "{expected} is cut at {density:?}"
+                        );
+                    } else {
+                        assert!(text_rect(&shapes, zero).is_none(), "zero {name} badge");
+                    }
+                }
+            }
+        }
     }
 
     /// F15: in a narrow window every action is either shown whole on the bar or listed in the

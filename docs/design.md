@@ -284,7 +284,9 @@ kit's helpers in `nectura-ui/src/kit/anim.rs`.
 
 | Token | Duration | Use |
 |---|---|---|
-| (none) | 0 | Rows, selection, menu-item highlight, palette filtering, keyboard-opened menus change at once |
+| (none) | 0 | Selection, menu-item highlight, palette filtering and keyboard-opened menus change at once |
+| `ROW_MOVE` | 200ms | Existing Changes and History rows slide to their new positions after a data update |
+| `ROW_IN` / `ROW_OUT` | 180 / 140ms | New rows fade in where they land; removed rows fade out behind the remaining rows |
 | `FAST` / `FAST_OUT` | 80 / 120ms | Hover in and out, press release, focus ring in |
 | `PRESS_IN` / `PRESS_MIN` | 50 / 100ms | A press eases in; it stays visible at least this long after the button goes up, so a quick click (or one that starts an operation) is seen |
 | `BASE` | 150ms | Chevrons, label crossfades, tooltips, field halo |
@@ -295,6 +297,10 @@ kit's helpers in `nectura-ui/src/kit/anim.rs`.
 | `EXIT_POPUP` / `EXIT_DIALOG` / `EXIT_TOAST` | 100 / 120 / 160ms | Exits |
 | `TOOLTIP_DELAY` / `TOOLTIP_SKIP` | 450 / 300ms | First tooltip delay (Settings' Tooltip delay: Quick 150ms, Normal, Slow 1s); no delay right after one closed |
 | `LOADING_DELAY` / `LOADING_MIN` | 150 / 400ms | Passive loading (skeleton rows, a field checking its value) appears late and stays a minimum time. A button's own operation (Fetch, Pull) is the user's action: its spinner starts at the click and crossfades in over `BASE` |
+
+In Changes and History, row motion starts only when repository data changes. Layout and
+interaction use the new positions immediately; only the painting moves, including the graph
+segments in History. Scrolling and resizing do not trigger row motion.
 
 Curves are cubic Béziers (`EASE_OUT` by default); springs (`SWITCH`, `PRESS`, the indicator
 pair) use the exact damped solution and repaint only while moving. Buttons scale their content

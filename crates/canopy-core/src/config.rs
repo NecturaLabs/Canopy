@@ -119,7 +119,7 @@ impl Setting {
         }
     }
 
-    /// The recommended value of every setting, each with its source in ADR 0012 ("Audit of the
+    /// The recommended value of every setting, each with its source in ADR 0024 ("Audit of the
     /// recommendations"). Line endings follow GitHub's guidance (convert on Windows, only on
     /// commit elsewhere), signing stays off until the user sets up a key, and an SSH key signs
     /// once it is on. `pull.ff = only` makes a diverged pull stop, whatever `pull.rebase` says

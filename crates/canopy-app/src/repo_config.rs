@@ -395,10 +395,9 @@ pub fn read(workdir: Option<&Path>) -> GitFacts {
             canopy_core::config::Setting::PullRebase
             | canopy_core::config::Setting::PullFastForward
             | canopy_core::config::Setting::Autocrlf => get(setting.key()).map(|raw| {
-                get_bool(dir, scope, setting.key())
-                    .ok()
-                    .flatten()
-                    .unwrap_or(raw)
+                mixed_config_value(raw, setting.values(), || {
+                    get_bool(dir, scope, setting.key()).ok().flatten()
+                })
             }),
         };
         facts.values.extend(value);
@@ -482,6 +481,19 @@ fn get_bool(dir: &Path, scope: &[&str], key: &str) -> Result<Option<ConfigValue>
     canopy_core::config::read_bool(dir, scope.contains(&"--global"), key)
         .map(|entry| entry.map(ConfigValue::from))
         .map_err(|error| error.to_string())
+}
+
+/// Preserve canonical values and their source. Asking Git for a boolean on a valid word
+/// such as `input` produces a false error; aliases still use Git's boolean parser.
+fn mixed_config_value(
+    raw: ConfigValue,
+    canonical: &[&str],
+    normalize_bool: impl FnOnce() -> Option<ConfigValue>,
+) -> ConfigValue {
+    if canonical.contains(&raw.value.as_str()) {
+        return raw;
+    }
+    normalize_bool().unwrap_or(raw)
 }
 
 impl From<canopy_core::config::Entry> for ConfigValue {
@@ -597,6 +609,38 @@ pub(crate) fn in_isolated_git_env_with_config(test: &str, config: &str) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_canonical_git_values_do_not_run_boolean_normalization() {
+        use canopy_core::config::Setting::{Autocrlf, PullFastForward, PullRebase};
+
+        for (setting, value) in [
+            (Autocrlf, "input"),
+            (PullFastForward, "only"),
+            (PullRebase, "merges"),
+            (PullRebase, "interactive"),
+            (PullRebase, "true"),
+            (Autocrlf, "false"),
+        ] {
+            let raw = ConfigValue {
+                key: setting.key().into(),
+                value: value.into(),
+                scope: "global".into(),
+                origin: "file:fixture-include".into(),
+                file: Some(PathBuf::from("fixture-include")),
+            };
+            let mut ran = false;
+            let shown = mixed_config_value(raw.clone(), setting.values(), || {
+                ran = true;
+                None
+            });
+            assert_eq!(shown, raw);
+            assert!(
+                !ran,
+                "{value} is already canonical; no boolean query is needed"
+            );
+        }
+    }
 
     #[test]
     fn numeric_git_booleans_show_the_value_git_uses() {
