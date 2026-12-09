@@ -1590,10 +1590,10 @@ fn config_phrase(v: &ConfigValue) -> String {
 /// quoted as Settings shows it.
 fn value_phrase(setting: Setting, value: &str) -> String {
     let label = git_value_label(setting, value);
-    if setting == Setting::CommitCleanup {
-        format!("\"{label}\"")
-    } else {
-        lowercase_label(&label)
+    match setting {
+        Setting::CommitCleanup => format!("\"{label}\""),
+        Setting::SigningFormat => label,
+        _ => lowercase_label(&label),
     }
 }
 
@@ -6405,6 +6405,9 @@ pub(crate) fn against_recommendation(
         (Setting::CommitCleanup, facts.cleanup.as_ref()),
         (Setting::InitialBranch, facts.initial_branch.as_ref()),
         (Setting::SubmoduleRecurse, facts.submodule_recurse.as_ref()),
+        (Setting::Autocrlf, editor_value(facts, Setting::Autocrlf)),
+        (Setting::CommitSigning, facts.gpg_sign.as_ref()),
+        (Setting::SigningFormat, facts.gpg_format.as_ref()),
     ] {
         lines.extend(value.and_then(|value| against_line(setting, value, facts.git)));
     }
@@ -6426,8 +6429,18 @@ fn against_line(setting: Setting, value: &ConfigValue, git: Option<(u32, u32)>) 
         _ => value.value == recommended,
     };
     (!is_recommended).then(|| {
+        let (label, note) = match setting {
+            Setting::CommitSigning => (
+                "Recommended before setting up a signing key",
+                " Use recommended leaves it unchanged.",
+            ),
+            Setting::Autocrlf | Setting::SigningFormat => {
+                ("Recommended", " Use recommended leaves it unchanged.")
+            }
+            _ => ("Recommended", ""),
+        };
         format!(
-            "{}. Recommended: {}.",
+            "{}. {label}: {}.{note}",
             upper_first(&config_phrase(value)),
             recommended_label(setting, git)
         )
@@ -10160,6 +10173,77 @@ mod tests {
                 "missing {key}: {lines:?}"
             );
         }
+    }
+
+    #[test]
+    fn recommendation_notice_for_line_endings_names_the_repository_source() {
+        let mut value = fact("core.autocrlf", "false");
+        value.scope = "local".into();
+        value.origin = "file:/fixture/.git/config".into();
+        let mut facts = GitFacts {
+            values: vec![value],
+            ..GitFacts::default()
+        };
+        let recommendation = if cfg!(windows) {
+            "CRLF on checkout"
+        } else {
+            "LF on commit"
+        };
+        let lines = against_recommendation(&facts, &Settings::default(), Path::new("fixture"));
+        assert_eq!(
+            lines,
+            [format!(
+                "Line ending conversion set to off in this repository (/fixture/.git/config). Recommended: {recommendation}. Use recommended leaves it unchanged."
+            )]
+        );
+        facts.values[0].value = Setting::Autocrlf.recommendation_for(None).into();
+        assert_eq!(
+            against_recommendation(&facts, &Settings::default(), Path::new("fixture")),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn recommendation_notice_for_commit_signing_does_not_treat_it_as_a_default_to_reset() {
+        let facts = GitFacts {
+            gpg_sign: Some(fact("commit.gpgsign", "true")),
+            ..GitFacts::default()
+        };
+        let lines = against_recommendation(&facts, &Settings::default(), Path::new("fixture"));
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with("Sign commits set to on in your global git config"),
+            "{lines:?}"
+        );
+        assert!(lines[0].ends_with("Recommended before setting up a signing key: Off. Use recommended leaves it unchanged."), "{lines:?}");
+    }
+
+    #[test]
+    fn recommendation_notice_for_signing_format_names_the_included_file_without_suggesting_a_hook_change()
+     {
+        let mut value = fact("gpg.format", "openpgp");
+        value.origin = "file:/fixture/work-settings.inc".into();
+        let mut facts = GitFacts {
+            gpg_format: Some(value),
+            hooks_path: Some(fact("core.hooksPath", "user-hooks")),
+            git: Some((2, 55)),
+            ..GitFacts::default()
+        };
+        let notice = |facts: &GitFacts| {
+            against_recommendation(facts, &Settings::default(), Path::new("fixture"))
+        };
+        let lines = notice(&facts);
+        assert_eq!(
+            lines,
+            [
+                "Signing format set to OpenPGP in /fixture/work-settings.inc. Recommended: SSH. Use recommended leaves it unchanged."
+            ]
+        );
+        facts.git = Some((2, 33));
+        assert!(
+            notice(&facts).is_empty(),
+            "older Git recommends OpenPGP, and hooks have no recommendation"
+        );
     }
 
     /// A boolean written another way is still the recommendation, and the card names the
