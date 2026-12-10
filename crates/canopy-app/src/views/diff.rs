@@ -1432,17 +1432,23 @@ fn mode_note(old: u32, new: u32) -> &'static str {
     }
 }
 
-/// A submodule's diff: the commit it moved between and what lies in between.
+/// A submodule's diff: its recorded commits and what changed between them.
 fn submodule_card(ui: &mut Ui, change: &canopy_core::SubmoduleChange) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     let id = |oid: Option<canopy_core::Oid>| {
         oid.map_or_else(|| "none".to_owned(), canopy_core::short_id)
     };
-    let title = match (change.old, change.new) {
-        (None, _) => "Submodule added",
-        (_, None) => "Submodule removed",
-        _ => "Submodule moved",
+    let unchanged = change.old.is_some() && change.old == change.new;
+    let (title, commits) = if unchanged {
+        ("Submodule commit unchanged", id(change.old))
+    } else {
+        let title = match (change.old, change.new) {
+            (None, _) => "Submodule added",
+            (_, None) => "Submodule removed",
+            _ => "Submodule moved",
+        };
+        (title, format!("{} → {}", id(change.old), id(change.new)))
     };
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -1463,11 +1469,14 @@ fn submodule_card(ui: &mut Ui, change: &canopy_core::SubmoduleChange) {
                         .color(p.text),
                 );
                 ui.label(
-                    RichText::new(format!("{} → {}", id(change.old), id(change.new)))
+                    RichText::new(commits)
                         .font(FontId::monospace(m.mono_size))
                         .color(p.text_dim),
                 );
             });
+            if unchanged {
+                return;
+            }
             let note = |ui: &mut Ui, text: &str| {
                 ui.horizontal(|ui| {
                     ui.add_space(theme::MD);
@@ -1765,6 +1774,29 @@ mod tests {
         assert!(
             !added.iter().any(|t| t.contains("No commits between")),
             "an added submodule has nothing to compare: {added:?}"
+        );
+    }
+
+    #[test]
+    fn an_unchanged_submodule_commit_is_not_shown_as_moved() {
+        let oid = canopy_core::Oid::from_bytes(&[2; 20]).expect("oid");
+        let change = canopy_core::SubmoduleChange {
+            old: Some(oid),
+            new: Some(oid),
+            old_present: true,
+            new_present: true,
+            log: canopy_core::SubmoduleLog::default(),
+        };
+        let words = card_texts(&change);
+        assert!(
+            words.iter().any(|t| t == "Submodule commit unchanged"),
+            "{words:?}"
+        );
+        assert!(
+            !words
+                .iter()
+                .any(|t| t.contains("→") || t.contains("No commits between")),
+            "{words:?}"
         );
     }
 
