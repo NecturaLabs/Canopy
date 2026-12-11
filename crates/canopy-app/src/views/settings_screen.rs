@@ -1105,11 +1105,12 @@ fn reveal(ui: &mut Ui, title: &str, text: &[&str]) -> bool {
 }
 
 fn reveal_row(ui: &mut Ui, row: RowSearch<'_>, text: &[&str]) -> bool {
+    let title = row.title;
     let mut f = Filter::get(ui.ctx());
     if f.words.is_empty() {
         if f.reveal_repo_row
             .as_ref()
-            .is_some_and(|target| target.title == row.title && target.group == f.source_group)
+            .is_some_and(|target| target.title == title && target.group == f.source_group)
         {
             let at = Rect::from_min_size(ui.cursor().min, Vec2::ZERO);
             ui.scroll_to_rect_animation(at, Some(Align::TOP), egui::style::ScrollAnimation::none());
