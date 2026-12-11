@@ -38,6 +38,13 @@ pub enum Action {
     ForgetWorktrees,
     /// List the branches merged into the base, to delete.
     CleanMerged,
+    /// Review the local linear commits after a clicked History row.
+    ReviewCommitRange {
+        repo: PathBuf,
+        worker: crossbeam_channel::Receiver<crate::worker::Event>,
+        head: canopy_core::HeadInfo,
+        base: Oid,
+    },
     /// Bring the base branch's new commits into the checked-out branch.
     UpdateFromBase,
     /// Set up git-flow.

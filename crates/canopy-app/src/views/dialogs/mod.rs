@@ -29,6 +29,7 @@ use crate::ui::legal::{Document, Pending};
 use crate::ui::theme::{self, palette};
 use crate::worker::Op;
 
+mod commit_range;
 mod common;
 pub(crate) use common::{tilde_in, valid_ref_name};
 mod credential;
@@ -48,6 +49,7 @@ mod update_base;
 mod url;
 mod worktree;
 
+pub use commit_range::ReviewRangeForm;
 use common::{
     FolderField, alternatives, answer, beside, branch_name_problem, bullet, confirm, document,
     field, field_with_error, file_row, folder_row, home, identity_in_scope, inset_scroll, note,
@@ -146,6 +148,8 @@ pub enum Dialog {
     ForgetWorktrees(Box<ForgetWorktreesForm>),
     /// Delete the branches that are merged into the base.
     CleanMerged(Box<MergedForm>),
+    /// Review which local commits follow a chosen History entry, without changing Git state.
+    ReviewCommitRange(Box<ReviewRangeForm>),
     /// Bring the base branch's new commits into the checked-out branch.
     UpdateFromBase(Box<UpdateBaseForm>),
     FlowInit(Box<FlowInitForm>),
@@ -540,6 +544,7 @@ pub fn show(
         Dialog::RemoveWorktree(form) => return worktree::show(ctx, salt, form, tab),
         Dialog::ForgetWorktrees(form) => return worktree::show_forget(ctx, salt, form, tab),
         Dialog::CleanMerged(form) => return merged::show(ctx, salt, form, tab),
+        Dialog::ReviewCommitRange(form) => return commit_range::show(ctx, salt, form, tab),
         Dialog::UpdateFromBase(form) => return update_base::show(ctx, salt, form, tab),
         Dialog::FlowInit(form) => return flow::show_init(ctx, salt, form, tab),
         Dialog::FlowStart(form) => return flow::show_start(ctx, salt, form, tab),

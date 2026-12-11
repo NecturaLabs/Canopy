@@ -794,6 +794,21 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                 let merge = c.parents.len() > 1;
                 menu::context(&response, |m| {
                     commit_menu(m, oid, &summary, merge, forge.as_ref(), actions);
+                    m.separator();
+                    let why = crate::views::dialogs::ReviewRangeForm::unavailable(tab);
+                    if m.item(icon::GIT_BRANCH, "Review commits after this…")
+                        .enabled(why.is_none())
+                        .disabled_reason(why.unwrap_or(""))
+                        .show(m.ui)
+                        .clicked()
+                    {
+                        actions.push(Action::ReviewCommitRange {
+                            repo: tab.path.clone(),
+                            worker: tab.worker.events.clone(),
+                            head: snap.head.clone(),
+                            base: oid,
+                        });
+                    }
                 });
             });
         }

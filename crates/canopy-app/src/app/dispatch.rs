@@ -57,6 +57,20 @@ impl CanopyApp {
                         self.dialogs.open(Dialog::CleanMerged(Box::new(form)));
                     }
                 }
+                Action::ReviewCommitRange {
+                    repo,
+                    worker,
+                    head,
+                    base,
+                } => {
+                    if let Some(tab) = self.tab()
+                        && tab.path == repo
+                        && tab.worker.events.same_channel(&worker)
+                        && let Some(form) = dialogs::ReviewRangeForm::open(tab, head, base)
+                    {
+                        self.dialogs.open(Dialog::ReviewCommitRange(Box::new(form)));
+                    }
+                }
                 Action::UpdateFromBase => {
                     if let Some(tab) = self.tab() {
                         let base = tab.snap.as_ref().and_then(|s| s.workflow.head_base.clone());
