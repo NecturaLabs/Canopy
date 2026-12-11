@@ -380,9 +380,10 @@ without any further computation.
   segments as lines and lane changes as cubic curves; it does no graph reasoning of its own.
 - Trailing free lanes are trimmed so the graph column is only as wide as needed.
 
-The layout is linear in the number of commits times the number of active lanes and runs on the
-worker as part of the snapshot. It is covered by unit tests for linear history, branch and merge,
-octopus merges, multiple roots and lane reuse.
+The layout runs on the worker as part of the snapshot. It keeps the active lanes and next colour
+between rows. Given the same commit order, continuing from that state gives the same rows as one
+pass, including at boundaries between merges and disconnected histories. Each snapshot still
+starts a fresh walk and layout.
 
 ## Why libgit2 and the git CLI
 
