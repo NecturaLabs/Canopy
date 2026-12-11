@@ -1,0 +1,109 @@
+//! Global ignore rules with Git's alternate global configuration.
+
+mod support;
+
+use canopy_core::{IgnoreRule, IgnoreTarget, MissingObjects, Repo, cli};
+use std::{fs, path::Path};
+use support::isolate_git;
+
+fn set_excludes(workdir: &Path, config: &Path, excludes: &Path) -> canopy_core::Result<String> {
+    let file = config.to_string_lossy();
+    cli::run_with_path(
+        workdir,
+        &["config", "--file", file.as_ref(), "core.excludesFile"],
+        excludes,
+    )
+}
+
+#[test]
+fn an_alternate_global_config_agrees_across_status_preview_and_writing() {
+    isolate_git!(an_alternate_global_config_agrees_across_status_preview_and_writing);
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("isolated HOME"));
+    let override_config =
+        std::path::PathBuf::from(std::env::var_os("GIT_CONFIG_GLOBAL").expect("isolated override"));
+    let old_ignore = home.join("default.ignore");
+    let effective_ignore = home.join("effective.ignore");
+    fs::write(&old_ignore, "old-only.log\n").expect("old rules");
+    fs::write(&effective_ignore, "current-only.log\n").expect("effective rules");
+    set_excludes(&home, &home.join(".gitconfig"), &old_ignore).expect("default config");
+    set_excludes(&home, &override_config, &effective_ignore).expect("effective config");
+
+    let path = home.join("fixture");
+    fs::create_dir(&path).expect("fixture");
+    cli::run(&path, &["init", "-q", "-b", "main"]).expect("new repo");
+    for name in ["old-only.log", "current-only.log"] {
+        fs::write(path.join(name), "fixture\n").expect("file");
+    }
+    let repo = Repo::open(&path).expect("repo");
+    let status = repo.status(MissingObjects::Fail).expect("status");
+    assert_eq!(
+        status
+            .unstaged
+            .iter()
+            .map(|e| e.path.as_str())
+            .collect::<Vec<_>>(),
+        ["old-only.log"],
+    );
+    assert_eq!(
+        repo.ignored_paths(10).expect("ignored paths").paths,
+        ["current-only.log"]
+    );
+    assert_eq!(
+        cli::run(&path, &["status", "--porcelain=v1"])
+            .expect("Git status")
+            .trim(),
+        "?? old-only.log",
+    );
+
+    let rule = IgnoreRule::File("old-only.log".to_owned());
+    let preview = repo
+        .preview_ignore_rule(&rule, IgnoreTarget::Global, &["old-only.log".to_owned()])
+        .expect("preview");
+    assert_eq!(preview.ignored, ["old-only.log"]);
+    let saved = repo
+        .add_ignore_rule(&rule, IgnoreTarget::Global)
+        .expect("save");
+    assert!(saved.added);
+    assert_eq!(saved.file, effective_ignore);
+    assert_eq!(
+        fs::read_to_string(&old_ignore).expect("old rules"),
+        "old-only.log\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&effective_ignore).expect("new rules"),
+        "current-only.log\n/old-only.log\n"
+    );
+    // A repository-local override still wins over either global file.
+    let local_path = home.join("another-repo");
+    fs::create_dir(&local_path).expect("other fixture");
+    cli::run(&local_path, &["init", "-q", "-b", "main"]).expect("other repo");
+    let local_file = home.join("local.ignore");
+    fs::write(&local_file, "local-only.log\n").expect("local rules");
+    set_excludes(&local_path, &local_path.join(".git/config"), &local_file).expect("local config");
+    for name in ["local-only.log", "current-only.log"] {
+        fs::write(local_path.join(name), "fixture\n").expect("file");
+    }
+    let other = Repo::open(&local_path).expect("other repo");
+    assert_eq!(
+        other.ignored_paths(10).expect("other ignore list").paths,
+        ["local-only.log"]
+    );
+    assert_eq!(
+        cli::run(&local_path, &["status", "--porcelain=v1"])
+            .expect("other Git status")
+            .trim(),
+        "?? current-only.log",
+    );
+
+    let opened = Repo::open(&path).expect("reopen");
+    assert!(
+        opened
+            .status(MissingObjects::Fail)
+            .expect("status after save")
+            .is_clean()
+    );
+    assert_eq!(
+        cli::run(&path, &["status", "--porcelain=v1"]).expect("Git status"),
+        ""
+    );
+}

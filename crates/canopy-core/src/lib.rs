@@ -23,6 +23,7 @@ mod gone;
 pub mod graph;
 pub mod identity;
 pub mod ignore;
+mod ignore_overlay;
 pub mod leftovers;
 pub mod lfs;
 mod lines;

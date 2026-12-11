@@ -45,6 +45,11 @@ Update this table in the same change that adds or alters a feature.
 | Repository insights: 52 weekly commit counts, mailmap authors, last commit, object storage and local branch comparisons, unique commits, age and merged/stale hints, including conservative tree-based squash hints; local calculations only | Done | ? | ? | ? |
 | Local-only repositories (no remote), with quiet status labels and compact Publish/Add remote actions | Done | ? | ? | ? |
 
+When `GIT_CONFIG_GLOBAL` selects a different Git config, Canopy uses Git's effective global
+excludes file for Changes, the ignored-file list, and ignore-rule previews and saves. A
+repository-local `core.excludesFile` still takes precedence. The override is private to the
+opened repository; it does not change your Git configuration.
+
 Partial clones differ from a full clone in what the views can show without the network. Commit
 details list the changed files at once and fetch the line counts afterwards (a commit with more
 than 200 files keeps its list without counts). While file contents are not downloaded, a rename
