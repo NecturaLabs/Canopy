@@ -134,6 +134,24 @@ fn bisect_start_with_only_bad_keeps_head_and_rejects_a_second_start() {
 }
 
 #[test]
+fn bisect_start_refuses_a_good_commit_after_the_bad_one() {
+    isolate_git!(bisect_start_refuses_a_good_commit_after_the_bad_one);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let later: canopy_core::Oid = git(path, &["rev-parse", "HEAD"])
+        .trim()
+        .parse()
+        .expect("later");
+    git(path, &["switch", "-q", "-c", "older", "HEAD~3"]);
+    let head = repo.head().expect("HEAD");
+    let error = repo
+        .start_bisect(&head, Some(later), &|| true)
+        .expect_err("good after bad");
+    assert!(error.to_string().contains("comes after"), "{error}");
+    assert_eq!(repo.git().state(), git2::RepositoryState::Clean);
+}
+
+#[test]
 fn bisect_first_good_from_history_reaches_gits_candidate() {
     isolate_git!(bisect_first_good_from_history_reaches_gits_candidate);
     let (dir, repo) = bisect_fixture();
@@ -152,6 +170,28 @@ fn bisect_first_good_from_history_reaches_gits_candidate() {
         .expect("read")
         .expect("waiting session");
     assert_eq!(seen.waiting_for_good, Some(bad));
+    // Git translates the log's status line; the state must not depend on its wording.
+    let log_path = path.join(".git/BISECT_LOG");
+    let english = fs::read_to_string(&log_path).expect("log");
+    let translated: String = english
+        .lines()
+        .map(|line| {
+            if line.starts_with("# status: ") {
+                "# Status: warte auf gute Commit(s), schlechter Commit bekannt"
+            } else {
+                line
+            }
+        })
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    assert_ne!(translated, english, "the fixture logs Git's status line");
+    fs::write(&log_path, &translated).expect("translated log");
+    let translated_seen = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("waiting session");
+    assert_eq!(translated_seen.waiting_for_good, Some(bad));
+    fs::write(&log_path, &english).expect("restore log");
     let before = git(path, &["bisect", "log"]);
     git(path, &["update-ref", "refs/bisect/bad", "HEAD~1"]);
     let stale = repo
@@ -509,6 +549,14 @@ fn bisect_reset_keeps_a_dirty_file_and_rejects_a_stale_snapshot() {
     assert!(matches!(denied, canopy_core::Error::Cli { .. }), "{denied}");
     assert!(
         denied.to_string().contains("would overwrite local files"),
+        "{denied}"
+    );
+    assert!(
+        denied.to_string().contains("a.txt"),
+        "Git's file list: {denied}"
+    );
+    assert!(
+        !denied.to_string().contains("git bisect reset <commit>"),
         "{denied}"
     );
     assert_eq!(repo.head().expect("checkout"), seen.reset.head);

@@ -169,12 +169,13 @@ impl Repo {
             return Ok(None);
         };
         let view = self.bisect_view_for(last, &head, checksum, allowed)?;
-        let waiting_for_good =
-            if last == "# status: waiting for 'good' commit(s), 'bad' commit known" {
-                self.resolve_bisect_ref("refs/bisect/bad", allowed)?
-            } else {
-                None
-            };
+        // Read the refs, not the log's status line: Git translates that line, and its wording
+        // differs between versions. A known bad commit with no good one is that state.
+        let waiting_for_good = if view.is_none() && !self.has_bisect_good(allowed)? {
+            self.resolve_bisect_ref("refs/bisect/bad", allowed)?
+        } else {
+            None
+        };
         let can_estimate = matches!(view, Some(BisectView::Candidate(_)))
             && !text.lines().any(|line| line.starts_with("# skip: ["))
             && !self.is_partial_clone()
@@ -352,6 +353,22 @@ impl Repo {
         })))
     }
 
+    /// Whether this worktree's bisect has a commit marked good (`refs/bisect/good-*`).
+    fn has_bisect_good(&self, allowed: &impl Fn() -> bool) -> Result<bool> {
+        let args = [
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)",
+            "refs/bisect/good-*",
+        ];
+        ensure_trusted(allowed)?;
+        let output = cli::output_bounded(self.workdir(), &args, READ_LIMIT, LOG_BYTES)?;
+        if output.code != Some(0) {
+            return Err(output.error(&args));
+        }
+        Ok(!output.stdout.iter().all(u8::is_ascii_whitespace))
+    }
+
     fn resolve_bisect_ref(&self, name: &str, allowed: &impl Fn() -> bool) -> Result<Option<Oid>> {
         let symbolic = [
             "rev-parse",
@@ -404,17 +421,24 @@ impl Repo {
         ensure_trusted(allowed)?;
         let out = cli::run_unchecked_english(self.workdir(), &args)?;
         if out.code != Some(0) {
-            // Git ends this error by suggesting a different reset commit. Keep the reason
-            // the return checkout was refused rather than that generic fallback.
+            // Git ends this error by suggesting a different reset commit. Keep Git's reason and
+            // its list of files, and drop only that generic fallback.
             let stderr = String::from_utf8_lossy(&out.stderr);
             if stderr.lines().any(|line| matches!(
                 line.trim(),
                 "error: Your local changes to the following files would be overwritten by checkout:"
                     | "error: The following untracked working tree files would be overwritten by checkout:"
             )) {
+                let reason: Vec<&str> = stderr
+                    .lines()
+                    .filter(|line| !line.contains("git bisect reset <commit>"))
+                    .collect();
                 return Err(Error::Cli {
                     command: "bisect reset".into(),
-                    stderr: "Git refused to reset because it would overwrite local files.".into(),
+                    stderr: format!(
+                        "Git refused to reset because it would overwrite local files.\n{}",
+                        reason.join("\n").trim_end()
+                    ),
                 });
             }
             return Err(out.error(&args));
@@ -442,6 +466,7 @@ impl Repo {
             ));
         }
         self.git().find_commit(oid)?;
+        refuse_good_after_bad(self.git(), oid, bad)?;
         self.run_bisect_mark(oid, BisectMark::Good, allowed)
     }
 
@@ -566,6 +591,21 @@ fn progress_counts(line: &str) -> Option<(u64, u64)> {
         return None;
     }
     Some((left.parse().ok()?, steps.parse().ok()?))
+}
+
+/// Git cannot bisect toward a good commit that comes after the bad one: their merge base is the
+/// bad commit itself, and Git stops once it has been asked. Say so before Git starts. Other good
+/// commits that are not ancestors are Git's to handle (it tests their merge base first), and an
+/// unreadable history (a shallow clone) is left to Git as well.
+pub(crate) fn refuse_good_after_bad(git: &git2::Repository, good: Oid, bad: Oid) -> Result<()> {
+    if git.graph_descendant_of(good, bad).unwrap_or(false) {
+        return Err(Error::Invalid(format!(
+            "{} comes after the bad commit {}, so it cannot be the known good commit. Choose an older commit.",
+            crate::short_id(good),
+            crate::short_id(bad),
+        )));
+    }
+    Ok(())
 }
 
 fn first_bad_id(line: &str) -> Option<Oid> {

@@ -883,6 +883,9 @@ impl Repo {
                 "Canopy cannot identify the checked-out branch.".into(),
             ));
         }
+        if let Some(good) = good {
+            crate::bisect::refuse_good_after_bad(self.git(), good, bad)?;
+        }
         let bad = bad.to_string();
         let mut args = vec!["bisect", "start", bad.as_str()];
         let good = if let Some(good) = good {
