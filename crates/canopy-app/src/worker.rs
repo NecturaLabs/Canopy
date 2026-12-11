@@ -24,6 +24,17 @@ pub struct FlowPush {
     pub delete_remote: bool,
 }
 
+/// The reply belongs only to the Finish form that submitted this request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlowFinishRequest(u64);
+
+impl FlowFinishRequest {
+    pub fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// A request to change the repository. Each one is followed by a refresh.
 #[derive(Debug, Clone)]
 pub enum Op {
@@ -37,6 +48,7 @@ pub enum Op {
     },
     /// Finish a git-flow branch, then push what it changed when `push` says so.
     FlowFinish {
+        request: FlowFinishRequest,
         kind: canopy_core::FlowKind,
         name: String,
         options: canopy_core::FlowFinish,
@@ -278,9 +290,18 @@ pub enum Op {
 }
 
 impl Op {
+    /// The request that owns a Finish result, if this operation is a Flow Finish.
+    pub fn flow_finish_request(&self) -> Option<FlowFinishRequest> {
+        match self {
+            Self::FlowFinish { request, .. } => Some(*request),
+            _ => None,
+        }
+    }
+
     /// What finishing this operation means for the tab, whatever its label says.
     pub fn kind(&self) -> OpKind {
         match self {
+            Self::FlowFinish { request, .. } => OpKind::FlowFinish(*request),
             Self::Commit { .. } => OpKind::Commit,
             Self::Merge(target, canopy_core::MergeMode::Squash) => OpKind::Squash(target.clone()),
             Self::Fetch { .. } => OpKind::Fetch,
@@ -935,6 +956,8 @@ pub enum OpKind {
     Publish,
     /// `git worktree add`: its result goes back to the New worktree dialog that asked for it.
     Worktree,
+    /// A finish dispatched by a particular git-flow dialog.
+    FlowFinish(FlowFinishRequest),
     /// A Git LFS command: its lists (patterns, locks, files) are read again.
     Lfs,
     Other,
@@ -1158,6 +1181,16 @@ impl Worker {
             threads: false,
         });
         (worker, ev_tx, job_rx)
+    }
+
+    /// A weak identity for a Finish form. It does not keep the worker's job sender alive.
+    pub fn flow_finish_identity(&self) -> std::sync::Weak<Lane> {
+        Arc::downgrade(&self.lane)
+    }
+
+    /// Submit a Finish operation without leaving a dialog waiting on a closed job queue.
+    pub fn send_flow_finish(&self, op: Op) -> bool {
+        self.is_started() && self.jobs.send(Job::Op(op)).is_ok()
     }
 
     /// Queues a job. A worker that has not started drops it, and says so (WARN): the shown tab is
@@ -2337,6 +2370,7 @@ fn perform_op(repo: &Repo, op: Op, progress: impl FnMut(&str)) -> canopy_core::R
             name,
             options,
             push,
+            ..
         } => {
             let mut message = repo.flow_finish(kind, &name, &options)?;
             if let Some(push) = push {
@@ -2978,6 +3012,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn flow_finish_rejection_before_execution_carries_its_exact_request() {
+        let request = super::FlowFinishRequest::new();
+        let finish = Op::FlowFinish {
+            request,
+            kind: canopy_core::FlowKind::Feature,
+            name: "example".into(),
+            options: canopy_core::FlowFinish::default(),
+            push: None,
+        };
+        let (answers, failed) = answers_for_an_unopenable_repository(vec![Job::Op(finish)]);
+        assert_eq!(answers, [(OpKind::FlowFinish(request), true, true)]);
+        assert_eq!(failed, 0, "the specific refusal is enough");
+    }
+
     /// #62: a batch the thread cannot run because the repository will not open answers every
     /// operation in it, so whoever waits for the end of one (the limit on background fetches
     /// counts it) hears of it; and the user sees one error for it, not two.
@@ -3209,6 +3258,7 @@ mod tests {
         );
 
         worker.send(Job::Op(Op::FlowFinish {
+            request: super::FlowFinishRequest::new(),
             kind: FlowKind::Feature,
             name: "login".into(),
             options: FlowFinish::default(),

@@ -16,7 +16,7 @@ use crate::hosting::{
 use crate::request_view::{RequestDensity, RequestView};
 use crate::settings::{DiffPrefs, PullChoice};
 use crate::views::requests::row_standing;
-use crate::worker::{DiffKey, Event, Job, Op, OpKind, Pin, Worker};
+use crate::worker::{DiffKey, Event, FlowFinishRequest, Job, Op, OpKind, Pin, Worker};
 
 /// The main views of a repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -675,6 +675,7 @@ fn success_body(kind: &OpKind, out: &str, subject: &str, branch: Option<&str>) -
         OpKind::Push
         | OpKind::ForcePush(_)
         | OpKind::Other
+        | OpKind::FlowFinish(_)
         | OpKind::Worktree
         | OpKind::Squash(_)
         | OpKind::SafeDelete(_)
@@ -1243,6 +1244,8 @@ pub struct RepoTab {
     pub running: Option<String>,
     pub running_kind: Option<OpKind>,
     pub finished: Option<Finished>,
+    /// The sole Finish in flight, or its answer until the next Finish is sent.
+    flow_finish: Option<FlowFinishRun>,
     /// How this repository pulls by Canopy's settings (kept current by the app every frame).
     pub pull: PullChoice,
     /// The git options last sent to the worker (`None`: none yet).
@@ -1327,6 +1330,12 @@ pub struct RepoTab {
     /// or a merge can, and a batch that cannot run answers it with an error), so the first quiet
     /// `OpFinished` belongs to the first of these.
     quiet_fetches: std::collections::VecDeque<bool>,
+}
+
+#[derive(Debug)]
+struct FlowFinishRun {
+    request: FlowFinishRequest,
+    result: Option<Result<(), String>>,
 }
 
 impl RepoTab {
@@ -1464,6 +1473,7 @@ impl RepoTab {
             running: None,
             running_kind: None,
             finished: None,
+            flow_finish: None,
             pull: PullChoice::default(),
             git_options: None,
             pull_config: None,
@@ -1526,6 +1536,45 @@ impl RepoTab {
                 && snap.status.conflicted.is_empty()
                 && (!self.amend || snap.state == canopy_core::RepoState::Clean)
         })
+    }
+
+    pub fn flow_finish_pending(&self) -> bool {
+        self.worker.is_alive()
+            && self
+                .flow_finish
+                .as_ref()
+                .is_some_and(|run| run.result.is_none())
+    }
+
+    pub fn tracks_flow_finish(&self, request: FlowFinishRequest) -> bool {
+        self.flow_finish
+            .as_ref()
+            .is_some_and(|run| run.request == request)
+    }
+
+    pub fn flow_finish_result(&self, request: FlowFinishRequest) -> Option<&Result<(), String>> {
+        self.flow_finish
+            .as_ref()
+            .filter(|run| run.request == request)?
+            .result
+            .as_ref()
+    }
+
+    pub fn submit_flow_finish(&mut self, op: Op) -> bool {
+        let Some(request) = op.flow_finish_request() else {
+            return false;
+        };
+        if self.flow_finish_pending()
+            || !self.worker.is_alive()
+            || !self.worker.send_flow_finish(op)
+        {
+            return false;
+        }
+        self.flow_finish = Some(FlowFinishRun {
+            request,
+            result: None,
+        });
+        true
     }
 
     /// Queues a mutation.
@@ -3090,6 +3139,13 @@ impl RepoTab {
                     self.running = None;
                     self.running_kind = None;
                     self.progress = None;
+                    if let OpKind::FlowFinish(request) = &kind
+                        && let Some(run) = self.flow_finish.as_mut()
+                        && run.request == *request
+                        && run.result.is_none()
+                    {
+                        run.result = Some(result.as_ref().map(|_| ()).map_err(Clone::clone));
+                    }
                     // The end of a fetch nobody asked for gives its slot back, whatever the result.
                     if kind == OpKind::Fetch
                         && !announce

@@ -3,7 +3,7 @@
 use canopy_core::{FlowConfig, FlowFinish, FlowKind, RepoSnapshot};
 
 use super::*;
-use crate::worker::FlowPush;
+use crate::worker::{FlowFinishRequest, FlowPush};
 
 /// The tracked files have changes (staged, or unstaged beyond untracked files): what `git flow`
 /// and [`canopy_core::Repo::flow_finish`] refuse to start from.
@@ -417,6 +417,9 @@ pub struct FlowFinishForm {
     pub push: bool,
     pub remote: String,
     pub delete_remote: bool,
+    origin: Option<(std::path::PathBuf, std::sync::Weak<crate::read_limit::Lane>)>,
+    request: Option<FlowFinishRequest>,
+    error: Option<String>,
 }
 
 impl FlowFinishForm {
@@ -455,7 +458,65 @@ impl FlowFinishForm {
             push: false,
             remote,
             delete_remote: false,
+            origin: None,
+            request: None,
+            error: None,
         }
+    }
+
+    pub fn for_tab(branch: Option<String>, tab: Option<&RepoTab>) -> Self {
+        let mut form = Self::new(branch, tab.and_then(|tab| tab.snap.as_deref()));
+        form.origin = tab.map(|tab| (tab.path.clone(), tab.worker.flow_finish_identity()));
+        form
+    }
+
+    pub fn belongs_to(&self, tab: Option<&RepoTab>) -> bool {
+        match (&self.origin, tab) {
+            (Some((path, worker)), Some(tab)) => {
+                tab.path == *path && worker.ptr_eq(&tab.worker.flow_finish_identity())
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    pub fn begin_submission(&mut self) -> FlowFinishRequest {
+        let request = FlowFinishRequest::new();
+        self.request = Some(request);
+        request
+    }
+
+    pub fn waiting_for(&self, request: FlowFinishRequest) -> bool {
+        self.origin.is_some() && self.request == Some(request)
+    }
+
+    pub fn reject_submission(&mut self) {
+        self.request = None;
+        self.error = Some("Finish could not be queued. Close this dialog and try again when no finish is running.".into());
+    }
+
+    fn settle(&mut self, tab: Option<&RepoTab>) -> bool {
+        let Some(request) = self.request else {
+            return false;
+        };
+        let Some(tab) = tab else {
+            return false;
+        };
+        match tab.flow_finish_result(request) {
+            Some(Ok(())) => return true,
+            Some(Err(error)) => {
+                self.error = Some(error.clone());
+            }
+            None if !tab.worker.is_alive() => {
+                self.error = Some(
+                    "Lost the result of the finish. Check the repository before trying again."
+                        .into(),
+                );
+            }
+            None => return false,
+        }
+        self.request = None;
+        false
     }
 }
 
@@ -519,7 +580,14 @@ pub(super) fn show_finish(
     form: &mut FlowFinishForm,
     tab: Option<&RepoTab>,
 ) -> Outcome {
+    if !form.belongs_to(tab) || form.settle(tab) {
+        return Outcome::Close;
+    }
     let p = palette(ctx);
+    let pending = form.request.is_some();
+    let another_finish = !pending && tab.is_some_and(RepoTab::flow_finish_pending);
+    let frozen = pending || another_finish || form.error.is_some();
+    let error = form.error.clone();
     let snap = tab.and_then(|t| t.snap.as_deref());
     let config = snap.and_then(|s| s.workflow.flow.as_ref());
     let (Some(snap), Some(config)) = (snap, config) else {
@@ -544,6 +612,9 @@ pub(super) fn show_finish(
     let problem: Option<String> = match &classified {
         None => Some("Choose the git-flow branch to finish.".to_owned()),
         Some(_) if unavailable.is_some() => unavailable.map(str::to_owned),
+        Some(_) if tab.is_some_and(|tab| !tab.worker.is_alive()) => {
+            Some("The repository worker stopped. Reopen the repository before finishing.".into())
+        }
         Some(_) if has_tracked_changes(snap) => {
             Some("The working tree has changes. Commit or stash them first.".to_owned())
         }
@@ -572,6 +643,26 @@ pub(super) fn show_finish(
     }
     let result = dialog
         .body(|ui| {
+            if let Some(error) = &error {
+                Callout::new(Tone::Warning, error.as_str())
+                    .title("Finishing failed")
+                    .show(ui);
+            } else if pending {
+                note(
+                    ui,
+                    "Finishing… Closing this dialog does not cancel the operation.",
+                    p.text_dim,
+                );
+            } else if another_finish {
+                note(
+                    ui,
+                    "A finish is already running for this repository.",
+                    p.text_dim,
+                );
+            }
+            if frozen {
+                ui.disable();
+            }
             let options: Vec<(&str, &str)> = flow_branches.iter().map(|n| (*n, *n)).collect();
             let mut pick = flow_branches
                 .iter()
@@ -685,19 +776,23 @@ pub(super) fn show_finish(
             }
         })
         .footer(|f| {
-            confirm(
-                f,
-                &confirm_label,
-                problem.is_none(),
-                problem.as_deref().unwrap_or(""),
-            );
+            if frozen {
+                f.cancel_label("Close");
+            } else {
+                confirm(
+                    f,
+                    &confirm_label,
+                    problem.is_none(),
+                    problem.as_deref().unwrap_or(""),
+                );
+            }
         })
         .show(ctx);
     answer(result, || {
         let Some((kind, name)) = classified.clone() else {
             return Outcome::Keep;
         };
-        if problem.is_some() {
+        if frozen || problem.is_some() {
             return Outcome::Keep;
         }
         let release_like = kind.is_release_like();
@@ -712,7 +807,9 @@ pub(super) fn show_finish(
             remote: form.remote.clone(),
             delete_remote: form.delete_remote,
         });
-        Outcome::Run(vec![Action::Op(Op::FlowFinish {
+        let request = form.begin_submission();
+        Outcome::RunKeep(vec![Action::SubmitFlowFinish(Op::FlowFinish {
+            request,
             kind,
             name,
             options,
@@ -906,7 +1003,7 @@ mod tests {
         }
         assert!(offers(&nodes), "start: {nodes:?}");
         let ctx = context();
-        let mut finish = FlowFinishForm::new(None, tab.snap.as_deref());
+        let mut finish = FlowFinishForm::for_tab(None, Some(&tab));
         let finish_salt = salt(&Dialog::FlowFinish(Box::new(finish.clone())));
         for _ in 0..3 {
             nodes = spoken(&ctx, |_| {
@@ -914,6 +1011,109 @@ mod tests {
             });
         }
         assert!(offers(&nodes), "finish: {nodes:?}");
+    }
+
+    #[test]
+    fn finish_surfaces_only_its_own_async_refusal_and_matches_success() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+        use crate::worker::{Event, OpKind, Worker};
+
+        let ctx = ctx();
+        let (worker, events, _jobs) = Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            std::path::PathBuf::from("fixture"),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let mut fixture = snap(&["main", "develop", "feature/a"]);
+        fixture.workflow.flow = Some(FlowConfig::suggested(true, false));
+        tab.snap = Some(std::sync::Arc::new(fixture));
+        let submit = |form: &mut FlowFinishForm, tab: &mut RepoTab| {
+            let request = form.begin_submission();
+            assert!(tab.submit_flow_finish(Op::FlowFinish {
+                request,
+                kind: FlowKind::Feature,
+                name: "a".into(),
+                options: FlowFinish::default(),
+                push: None,
+            }));
+            request
+        };
+
+        let mut form = FlowFinishForm::for_tab(Some("feature/a".into()), Some(&tab));
+        let id = submit(&mut form, &mut tab);
+        let salt = salt(&Dialog::FlowFinish(Box::new(form.clone())));
+        let nodes = spoken(&ctx, |_| {
+            assert!(matches!(
+                show_finish(&ctx, salt, &mut form, Some(&tab)),
+                Outcome::Keep
+            ));
+        });
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n.label.as_deref() == Some("Close") && !n.disabled)
+        );
+        assert!(
+            !nodes
+                .iter()
+                .any(|n| n.label.as_deref() == Some("Finish feature"))
+        );
+
+        let refused = "Merged feature/a into develop, but pushing to origin failed: fixture";
+        let answer = |request, result| Event::OpFinished {
+            label: "Finishing feature a".into(),
+            kind: OpKind::FlowFinish(request),
+            announce: true,
+            result,
+        };
+        events
+            .send(answer(id, Err(refused.into())))
+            .expect("the refusal");
+        tab.poll(&[]);
+        let nodes = spoken(&ctx, |_| {
+            assert!(matches!(
+                show_finish(&ctx, salt, &mut form, Some(&tab)),
+                Outcome::Keep
+            ));
+        });
+        assert_eq!(
+            form.error.as_deref(),
+            Some(refused),
+            "do not claim no changes after a push failed"
+        );
+        assert!(nodes.iter().any(|n| {
+            n.label
+                .as_deref()
+                .or(n.value.as_deref())
+                .is_some_and(|s| s.contains(refused))
+        }));
+        assert!(
+            !nodes
+                .iter()
+                .any(|n| n.label.as_deref() == Some("Finish feature"))
+        );
+
+        let mut fresh = FlowFinishForm::for_tab(Some("feature/a".into()), Some(&tab));
+        assert!(
+            !fresh.settle(Some(&tab)) && fresh.error.is_none(),
+            "opening a new form doesn't reuse the prior answer"
+        );
+        let next = submit(&mut fresh, &mut tab);
+        events
+            .send(answer(id, Err("stale".into())))
+            .expect("a stale answer");
+        events
+            .send(answer(next, Ok("done".into())))
+            .expect("a successful answer");
+        tab.poll(&[]);
+        spoken(&ctx, |_| {
+            assert!(matches!(
+                show_finish(&ctx, salt, &mut fresh, Some(&tab)),
+                Outcome::Close
+            ));
+        });
     }
 
     /// With a Git older than 2.38 the finish dialog says so and its button stays disabled, with
@@ -936,7 +1136,7 @@ mod tests {
         s.workflow.finish_unavailable = canopy_core::flow_finish_requirement(Some((2, 37)));
         tab.snap = Some(std::sync::Arc::new(s.clone()));
         let confirm = |tab: &RepoTab| {
-            let mut form = FlowFinishForm::new(Some("feature/a".into()), tab.snap.as_deref());
+            let mut form = FlowFinishForm::for_tab(Some("feature/a".into()), Some(tab));
             let salt = salt(&Dialog::FlowFinish(Box::new(form.clone())));
             let mut nodes = Vec::new();
             for _ in 0..3 {
