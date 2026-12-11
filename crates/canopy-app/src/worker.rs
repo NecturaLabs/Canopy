@@ -1212,8 +1212,9 @@ impl Worker {
         (worker, ev_tx, job_rx)
     }
 
-    /// A weak identity for a Finish form. It does not keep the worker's job sender alive.
-    pub fn flow_finish_identity(&self) -> std::sync::Weak<Lane> {
+    /// A weak identity of this worker, for a form or action that must act only on the worker it
+    /// started from. Holding it keeps nothing of the worker alive.
+    pub fn identity(&self) -> std::sync::Weak<Lane> {
         Arc::downgrade(&self.lane)
     }
 

@@ -13,13 +13,13 @@ use crate::ui::kit::row::{ListRow, RowKind};
 use crate::ui::kit::surface::Callout;
 use crate::ui::theme::palette;
 use crate::ui::widgets::absolute_date;
-use crate::worker::{Event, Job};
+use crate::worker::Job;
 
 /// Pins a single preview to its original worktree, worker and checkout.
 #[derive(Debug, Clone)]
 pub struct ReviewRangeForm {
     pub repo: PathBuf,
-    worker: Receiver<Event>,
+    worker: std::sync::Weak<crate::read_limit::Lane>,
     head: HeadInfo,
     base: Oid,
     reply: Receiver<CommitRange>,
@@ -61,7 +61,7 @@ impl ReviewRangeForm {
         });
         Some(Self {
             repo: tab.path.clone(),
-            worker: tab.worker.events.clone(),
+            worker: tab.worker.identity(),
             head,
             base,
             reply,
@@ -72,7 +72,7 @@ impl ReviewRangeForm {
     fn update(&mut self, tab: Option<&RepoTab>) {
         let current = tab.is_some_and(|t| {
             t.path == self.repo
-                && t.worker.events.same_channel(&self.worker)
+                && self.worker.ptr_eq(&t.worker.identity())
                 && Self::unavailable(t).is_none()
                 && t.snap.as_ref().is_some_and(|s| s.head == self.head)
         });

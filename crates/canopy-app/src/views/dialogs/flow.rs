@@ -466,14 +466,14 @@ impl FlowFinishForm {
 
     pub fn for_tab(branch: Option<String>, tab: Option<&RepoTab>) -> Self {
         let mut form = Self::new(branch, tab.and_then(|tab| tab.snap.as_deref()));
-        form.origin = tab.map(|tab| (tab.path.clone(), tab.worker.flow_finish_identity()));
+        form.origin = tab.map(|tab| (tab.path.clone(), tab.worker.identity()));
         form
     }
 
     pub fn belongs_to(&self, tab: Option<&RepoTab>) -> bool {
         match (&self.origin, tab) {
             (Some((path, worker)), Some(tab)) => {
-                tab.path == *path && worker.ptr_eq(&tab.worker.flow_finish_identity())
+                tab.path == *path && worker.ptr_eq(&tab.worker.identity())
             }
             (None, None) => true,
             _ => false,

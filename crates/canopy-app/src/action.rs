@@ -41,7 +41,7 @@ pub enum Action {
     /// Review the local linear commits after a clicked History row.
     ReviewCommitRange {
         repo: PathBuf,
-        worker: crossbeam_channel::Receiver<crate::worker::Event>,
+        worker: std::sync::Weak<crate::read_limit::Lane>,
         head: canopy_core::HeadInfo,
         base: Oid,
     },

@@ -863,7 +863,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                     {
                         actions.push(Action::ReviewCommitRange {
                             repo: tab.path.clone(),
-                            worker: tab.worker.events.clone(),
+                            worker: tab.worker.identity(),
                             head: snap.head.clone(),
                             base: oid,
                         });
