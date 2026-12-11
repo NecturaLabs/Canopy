@@ -1120,7 +1120,6 @@ fn a_repository_or_worktree_inside_the_folder_is_never_deleted_with_it() {
 
 /// A folder another tab has open is refused whatever way that tab spells its path, and a tab
 /// opened after the confirmation counts, because the list is read when the removal runs.
-#[cfg(unix)]
 #[test]
 fn a_folder_open_in_another_tab_is_refused_however_it_is_spelled() {
     isolate_git!(a_folder_open_in_another_tab_is_refused_however_it_is_spelled);
@@ -1130,11 +1129,23 @@ fn a_folder_open_in_another_tab_is_refused_however_it_is_spelled() {
     let seen = f.repo.worktree_removal(&shared, &[]).expect("inspect");
     assert_eq!(seen.blocked, None);
 
-    let alias = f.beside.join("alias");
-    std::os::unix::fs::symlink(&shared, &alias).expect("symlink");
+    #[cfg(unix)]
+    let alias = {
+        let alias = f.beside.join("alias");
+        std::os::unix::fs::symlink(&shared, &alias).expect("symlink");
+        alias
+    };
+    let canonical = fs::canonicalize(&shared).expect("canonical worktree path");
     fs::create_dir_all(f.beside.join("elsewhere")).expect("folder");
     let dotted = f.beside.join("elsewhere/../shared");
-    for (spelling, tab) in [(&alias, "Review"), (&dotted, "Docs"), (&shared, "Same")] {
+    let spellings = [
+        #[cfg(unix)]
+        (&alias, "Alias"),
+        (&canonical, "Canonical"),
+        (&dotted, "With dots"),
+        (&shared, "Same"),
+    ];
+    for (spelling, tab) in spellings {
         let open = [OpenFolder {
             path: spelling.clone(),
             name: tab.into(),
@@ -1149,6 +1160,7 @@ fn a_folder_open_in_another_tab_is_refused_however_it_is_spelled() {
         let error = f.repo.remove_worktree(&seen, &open).expect_err("refused");
         assert!(error.to_string().contains(tab), "{error}");
         assert!(exists(&shared));
+        assert!(f.is_registered(&shared));
     }
 
     // A tab on a folder whose name merely starts the same does not hold it.
