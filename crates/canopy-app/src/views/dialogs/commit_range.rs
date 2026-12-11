@@ -73,8 +73,12 @@ impl ReviewRangeForm {
         let current = tab.is_some_and(|t| {
             t.path == self.repo
                 && t.worker.events.same_channel(&self.worker)
-                && Self::unavailable(t).is_none()
-                && t.snap.as_ref().is_some_and(|s| s.head == self.head)
+                && t.worker.is_alive()
+                // An operation that starts later (a background fetch) leaves the list as it is;
+                // one that moves HEAD or enters a rebase or merge makes it stale.
+                && t.snap
+                    .as_ref()
+                    .is_some_and(|s| s.head == self.head && s.state == RepoState::Clean)
         });
         if !current {
             self.result = Some(CommitRange::Stale);
@@ -248,6 +252,15 @@ mod tests {
         reply.try_send(CommitRange::Ready(vec![])).expect("reply");
         form.update(Some(&tab));
         assert_eq!(form.result, Some(CommitRange::Ready(vec![])));
+        tab.running = Some("Fetching".into());
+        let mut during_fetch = form.clone();
+        during_fetch.update(Some(&tab));
+        assert_eq!(
+            during_fetch.result,
+            Some(CommitRange::Ready(vec![])),
+            "a background fetch keeps the list"
+        );
+        tab.running = None;
 
         let mut wrong_path = form.clone();
         let original_path = tab.path.clone();
