@@ -1352,11 +1352,7 @@ fn diff_options(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             ui.add_space(2.0);
             changed |= Segmented::new(
                 &mut prefs.whitespace,
-                &[
-                    (WhitespaceMode::Show, "Show"),
-                    (WhitespaceMode::IgnoreEol, "Ignore trailing"),
-                    (WhitespaceMode::IgnoreAll, "Ignore all"),
-                ],
+                &WhitespaceMode::ALL.map(|mode| (mode, mode.label())),
             )
             .label("Whitespace")
             .id_salt("diff-whitespace")
@@ -1766,6 +1762,35 @@ mod tests {
             !added.iter().any(|t| t.contains("No commits between")),
             "an added submodule has nothing to compare: {added:?}"
         );
+    }
+
+    #[test]
+    fn diff_options_use_the_settings_whitespace_labels() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        let ctx = ctx();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            std::path::PathBuf::from("fixture"),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+
+        let mut nodes = Vec::new();
+        for _ in 0..3 {
+            egui::Popup::open_id(&ctx, options_open_id());
+            nodes = spoken(&ctx, |ui| diff_options(ui, &mut tab, &mut Vec::new()));
+        }
+        let labels: Vec<_> = nodes
+            .iter()
+            .filter_map(|node| node.label.as_deref())
+            .collect();
+        for expected in WhitespaceMode::ALL.map(WhitespaceMode::label) {
+            let appearances = labels.iter().filter(|&&label| label == expected).count();
+            assert_eq!(appearances, 1, "{expected}: {labels:?}");
+        }
+        assert!(!labels.contains(&"Ignore trailing"), "{labels:?}");
     }
 
     /// J2: an unstaged file's header has Stage file where a staged one's has Unstage file; a
