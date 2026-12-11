@@ -462,6 +462,26 @@ fn treeless_blame_downloads_pass_the_gate() {
 }
 
 #[test]
+fn blobless_blame_downloads_pass_the_gate() {
+    isolate_git!(blobless_blame_downloads_pass_the_gate);
+    canopy_core::partial::set_download_gate(deny_marked_repositories);
+    let fx = Fixture::new();
+    // A blobless clone has every tree, so blame first misses a blob. Canopy must still fetch
+    // the file's versions itself, through the gate, rather than leave Git to fetch them.
+    let dir = fx.clone("blobless-denied-by-gate", &["--filter=blob:none"]);
+    let before = missing(&dir);
+    let err = Repo::open(&dir)
+        .expect("open")
+        .blame("a.txt", None, Download, true)
+        .expect_err("the gate refuses the fetch");
+    assert!(
+        matches!(&err, Error::NotDownloaded { remote: None, reason: Some(r) } if r.contains("trusted")),
+        "{err:?}"
+    );
+    assert_eq!(missing(&dir), before, "nothing was fetched");
+}
+
+#[test]
 fn details_list_files_offline_then_complete_with_a_download() {
     isolate_git!(details_list_files_offline_then_complete_with_a_download);
     let fx = Fixture::new();

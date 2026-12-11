@@ -137,7 +137,8 @@ impl Repo {
 
     /// Downloads what blame needs in a partial clone, in a few large fetches through the download
     /// gate rather than the one fetch per object Git's own lazy fetching makes: the trees of the
-    /// commits it walks, newest first, then the file's versions in them. Stops as soon as an
+    /// commits it walks, newest first, then the file's versions in them (a blobless clone has the
+    /// trees, so there only the versions are fetched). Stops as soon as an
     /// offline blame can read the file, so a recent file costs little. Whatever is still missing
     /// then (a renamed file's older versions) Git fetches itself.
     fn download_blame_history(&self, path: &str, rev: Option<Oid>) -> Result<()> {
@@ -168,16 +169,32 @@ impl Repo {
                 }
                 Run::Missing(Missing::Blob) => {
                     let mut blobs = Vec::new();
-                    for &oid in &walked {
-                        let Ok(entry) = git
-                            .find_commit(oid)
-                            .and_then(|c| c.tree()?.get_path(std::path::Path::new(path)))
-                        else {
-                            continue;
-                        };
-                        let id = entry.id();
-                        if !partial::has_object(git, id) && !blobs.contains(&id) {
-                            blobs.push(id);
+                    let mut next = 0;
+                    loop {
+                        for &oid in &walked[next..] {
+                            let Ok(entry) = git
+                                .find_commit(oid)
+                                .and_then(|c| c.tree()?.get_path(std::path::Path::new(path)))
+                            else {
+                                continue;
+                            };
+                            let id = entry.id();
+                            if !partial::has_object(git, id) && !blobs.contains(&id) {
+                                blobs.push(id);
+                            }
+                        }
+                        next = walked.len();
+                        if blobs.len() >= BLOBS_PER_DOWNLOAD {
+                            break;
+                        }
+                        // A blobless clone has every tree, so blame first misses a blob and the
+                        // tree rounds never walked the history: walk it here, stopping at a
+                        // commit whose tree is missing (the next round downloads that first).
+                        let Some(oid) = walk.next() else { break };
+                        let commit = git.find_commit(oid?)?;
+                        walked.push(commit.id());
+                        if !partial::has_object(git, commit.tree_id()) {
+                            break;
                         }
                     }
                     if blobs.is_empty() {
@@ -210,6 +227,9 @@ impl Repo {
 
 /// How many commits' trees one download asks for at most.
 const TREES_PER_DOWNLOAD: usize = 1000;
+
+/// The most file versions one blame download asks for.
+const BLOBS_PER_DOWNLOAD: usize = 1000;
 
 /// What `git blame` did.
 enum Run {
