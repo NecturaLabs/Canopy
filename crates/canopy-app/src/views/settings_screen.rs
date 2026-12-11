@@ -2237,7 +2237,7 @@ fn laid_out_row(
     // A repository row can share its title with a global one (Rebase when pulling), and a
     // search lists both: keep their measured heights apart, or each frame undoes the other's.
     let repository = matches!(Filter::get(ui.ctx()).section, Some(Section::Repository(_)));
-    ui.push_id((title, repository), |ui| {
+    let row = |ui: &mut Ui| {
         if width < 620.0 {
             label(ui);
             ui.add_space(theme::XS);
@@ -2308,7 +2308,12 @@ fn laid_out_row(
                 }
             });
         }
-    });
+    };
+    if repository {
+        ui.push_id((title, "repository"), row);
+    } else {
+        ui.push_id(title, row);
+    }
 }
 
 /// An uppercase group label over a few rows. While searching it waits until a row under it
