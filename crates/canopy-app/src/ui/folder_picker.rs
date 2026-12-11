@@ -154,6 +154,7 @@ impl FolderPicker {
                 icon::FOLDER
             })
             .enabled(self.pending.is_none())
+            .disabled_reason("Close the open chooser before opening another.")
             .id_salt(id)
             .show(ui)
             .clicked()
@@ -174,6 +175,35 @@ impl FolderPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pending_chooser_explains_why_both_buttons_are_unavailable() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        let ctx = ctx();
+        let (_tx, rx) = bounded(1);
+        let mut picker = FolderPicker {
+            pending: Some((Id::new(("folder-picker", "open")), rx)),
+            ..Default::default()
+        };
+        let nodes = spoken(&ctx, |ui| {
+            picker.show_button(ui, "open", Path::new("."));
+            picker.show_button(ui, "clone", Path::new("."));
+        });
+        for label in ["Choosing…", "Browse…"] {
+            assert!(
+                nodes.iter().any(|node| {
+                    node.disabled
+                        && node.label.as_deref().is_some_and(|name| {
+                            name == label || name.strip_suffix(", unavailable") == Some(label)
+                        })
+                        && node.description.as_deref()
+                            == Some("Close the open chooser before opening another.")
+                }),
+                "{label}: {nodes:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_selection_reaches_only_the_requesting_field() {
