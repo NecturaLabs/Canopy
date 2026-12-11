@@ -351,6 +351,11 @@ fn github_list_maps_fields() {
     let first = &all[0];
     assert_eq!(first.title, "PR 1");
     assert_eq!(first.author, "ann");
+    assert_eq!(
+        first.listed_comment_count(),
+        None,
+        "REST rows do not supply a count"
+    );
     assert_eq!(first.state, RequestState::Open);
     assert!(!first.draft);
     assert!(all[1].draft);
@@ -838,13 +843,17 @@ fn github_viewer() {
 #[test]
 fn gitlab_list_maps_fields_and_merges_closed_states() {
     let server = Server::start();
+    let mut commented = gl_mr(1, "opened", "2024-02-03T00:00:00Z");
+    commented["user_notes_count"] = json!(11);
+    let mut no_comments = gl_mr(2, "locked", "2024-02-02T00:00:00Z");
+    no_comments["user_notes_count"] = json!(0);
     server.route(
         "GET",
         &format!("{GL}/merge_requests"),
         200,
         &json!([
-            gl_mr(1, "opened", "2024-02-03T00:00:00Z"),
-            gl_mr(2, "locked", "2024-02-02T00:00:00Z"),
+            commented,
+            no_comments,
             gl_mr(3, "opened", "2024-02-01T00:00:00Z"),
         ])
         .to_string(),
@@ -864,6 +873,12 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
         Some(&*format!("Bearer {TOKEN}"))
     );
     assert!(req.header("x-github-api-version").is_none());
+    let counts: Vec<_> = list
+        .iter()
+        .map(canopy_hosting::RequestSummary::listed_comment_count)
+        .collect();
+    assert_eq!(counts, [Some(11), Some(0), None]);
+
     let mr = &list[0];
     assert_eq!(mr.number, 1);
     assert_eq!(mr.title, "MR 1");
@@ -1408,6 +1423,7 @@ fn github_rollup_maps_a_page_in_one_query() {
                 "p7": {
                     "number": 7,
                     "reviewDecision": "APPROVED",
+                    "comments": {"totalCount": 12},
                     "statusCheckRollup": { "state": "SUCCESS", "unknown": 1 },
                     "latestOpinionatedReviews": { "nodes": [{ "state": "APPROVED" }] },
                     "unknown_field": true,
@@ -1415,6 +1431,7 @@ fn github_rollup_maps_a_page_in_one_query() {
                 "p8": {
                     "number": 8,
                     "reviewDecision": null,
+                    "comments": {"totalCount": 0},
                     "statusCheckRollup": { "state": "FAILURE" },
                     "latestOpinionatedReviews": { "nodes": [
                         { "state": "APPROVED" }, { "state": "CHANGES_REQUESTED" }
@@ -1445,21 +1462,24 @@ fn github_rollup_maps_a_page_in_one_query() {
                 7,
                 Rollup {
                     checks: Some(CheckState::Success),
-                    review: Some(ReviewDecision::Approved)
+                    review: Some(ReviewDecision::Approved),
+                    comment_count: Some(12)
                 }
             ),
             (
                 8,
                 Rollup {
                     checks: Some(CheckState::Failure),
-                    review: Some(ReviewDecision::ChangesRequested)
+                    review: Some(ReviewDecision::ChangesRequested),
+                    comment_count: Some(0)
                 }
             ),
             (
                 9,
                 Rollup {
                     checks: None,
-                    review: Some(ReviewDecision::Required)
+                    review: Some(ReviewDecision::Required),
+                    comment_count: None
                 }
             ),
         ],
@@ -1487,6 +1507,7 @@ fn github_rollup_maps_a_page_in_one_query() {
         "reviewDecision",
         "statusCheckRollup",
         "latestOpinionatedReviews",
+        "comments(first: 1) { totalCount }",
     ] {
         assert!(query.contains(field), "{field} in {query}");
     }
@@ -1872,21 +1893,24 @@ fn gitlab_rollup_maps_a_page_in_one_query() {
                 1,
                 Rollup {
                     checks: None,
-                    review: Some(ReviewDecision::Approved)
+                    review: Some(ReviewDecision::Approved),
+                    comment_count: None
                 }
             ),
             (
                 2,
                 Rollup {
                     checks: Some(CheckState::Failure),
-                    review: None
+                    review: None,
+                    comment_count: None
                 }
             ),
             (
                 3,
                 Rollup {
                     checks: Some(CheckState::Pending),
-                    review: None
+                    review: None,
+                    comment_count: None
                 }
             ),
         ],
@@ -2568,13 +2592,15 @@ fn search_variables(server: &Server, index: usize) -> Value {
 #[test]
 fn a_github_search_runs_on_the_host_and_pages_by_cursor() {
     let server = Server::start();
+    let mut commented = gh_search_node(7, "OPEN");
+    commented["comments"] = json!({"totalCount": 2});
     server.route(
         "POST",
         "/graphql",
         200,
         &json!({ "data": { "search": {
             "pageInfo": { "hasNextPage": true, "endCursor": "CUR1" },
-            "nodes": [gh_search_node(7, "OPEN"), {}, gh_search_node(3, "MERGED")],
+            "nodes": [commented, {}, gh_search_node(3, "MERGED")],
         } } })
         .to_string(),
     );
@@ -2594,6 +2620,15 @@ fn a_github_search_runs_on_the_host_and_pages_by_cursor() {
     assert!(first.rows[1].from_fork);
     assert_eq!(first.rows[0].source_branch, "feature-7");
     assert_eq!(first.rows[0].description, "A long description");
+    assert_eq!(first.rows[0].listed_comment_count(), Some(2));
+    assert_eq!(first.rows[1].listed_comment_count(), None);
+    let body = server.requests()[0].json();
+    assert!(
+        body["query"]
+            .as_str()
+            .expect("query")
+            .contains("comments(first: 1) { totalCount }")
+    );
     assert_eq!((first.more, first.cursor.as_deref()), (true, Some("CUR1")));
     let variables = search_variables(&server, 0);
     assert_eq!(

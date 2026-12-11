@@ -217,6 +217,7 @@ impl Scenario {
                 let rows: Vec<RequestSummary> = summaries(kind, StateFilter::Open, now)
                     .iter()
                     .map(|r| RequestSummary {
+                        comment_count: None,
                         rollup: None,
                         ..r.clone()
                     })
@@ -775,6 +776,7 @@ fn summary(kind: ForgeKind, row: &Row, now: i64) -> RequestSummary {
         web_url: path,
         labels: row.labels.iter().map(|l| (*l).to_owned()).collect(),
         description: canopy_hosting::description_preview(row.body),
+        comment_count: u64::try_from(row.comments.len()).ok(),
         rollup: Some(rollup(kind, row)),
     }
 }
@@ -800,7 +802,11 @@ fn rollup(kind: ForgeKind, row: &Row) -> Rollup {
     } else {
         None
     };
-    Rollup { checks, review }
+    Rollup {
+        checks,
+        review,
+        comment_count: None,
+    }
 }
 
 /// The list rows `filter` shows, as the provider would return them.
@@ -910,9 +916,11 @@ fn overflow(kind: ForgeKind, now: i64) -> Arc<[RequestSummary]> {
                      smoothly as a small one."
                         .to_owned()
                 },
+                comment_count: Some(i % 14),
                 rollup: Some(Rollup {
                     checks: CHECKS[at(CHECKS.len())],
                     review,
+                    comment_count: None,
                 }),
             }
         })
