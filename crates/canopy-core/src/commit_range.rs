@@ -110,10 +110,10 @@ impl Repo {
 }
 
 /// At most 160 characters of `bytes`, with control characters shown as spaces. Cuts the bytes
-/// first (four hold any character) so a huge message costs little, without splitting a character.
+/// first (enough for that many characters) so a huge message costs little, without splitting one.
 fn review_text(bytes: &[u8]) -> String {
     const DISPLAY_CHARS: usize = 160;
-    let mut cut = &bytes[..bytes.len().min(DISPLAY_CHARS * 4)];
+    let mut cut = &bytes[..bytes.len().min(DISPLAY_CHARS * char::MAX_LEN_UTF8)];
     if let Err(error) = std::str::from_utf8(cut)
         && error.error_len().is_none()
     {
