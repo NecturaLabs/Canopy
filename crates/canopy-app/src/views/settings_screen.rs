@@ -2234,7 +2234,10 @@ fn laid_out_row(
             );
         }
     };
-    ui.push_id(title, |ui| {
+    // A repository row can share its title with a global one (Rebase when pulling), and a
+    // search lists both: keep their measured heights apart, or each frame undoes the other's.
+    let repository = matches!(Filter::get(ui.ctx()).section, Some(Section::Repository(_)));
+    ui.push_id((title, repository), |ui| {
         if width < 620.0 {
             label(ui);
             ui.add_space(theme::XS);
