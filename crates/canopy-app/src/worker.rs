@@ -2137,6 +2137,11 @@ const CHANGE_SEARCH_LIMIT: usize = 300;
 pub(crate) const NOT_TRUSTED: &str = "Canopy downloads it only for a trusted repository. \
                            Choose Trust… in the status bar to allow it for this one.";
 
+/// The end of [`NOT_TRUSTED`] that points to the status bar, left out where a Trust… button
+/// stands beside the message.
+pub(crate) const TRUST_IN_STATUS_BAR: &str =
+    " Choose Trust… in the status bar to allow it for this one.";
+
 /// How a refusal in a repository that is not trusted begins.
 pub(crate) const READ_ONLY: &str = "This repository is not trusted, so it is read-only";
 
@@ -5065,6 +5070,12 @@ mod read_tests {
         crate::trust::publish(&settings(true, &[&repo]));
         assert!(told(&worker), "the folder is trusted, not merely unchecked");
         assert_eq!(refusal_of(&worker, Op::UnstageAll), None);
+    }
+
+    /// A pane with its own Trust… button leaves out the pointer to the status bar.
+    #[test]
+    fn the_status_bar_pointer_ends_the_refusal() {
+        assert!(NOT_TRUSTED.ends_with(TRUST_IN_STATUS_BAR));
     }
 
     #[test]

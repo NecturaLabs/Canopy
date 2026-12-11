@@ -15,6 +15,42 @@ pub mod statusbar;
 pub mod toolbar;
 pub mod welcome;
 
+use egui::{Align, FontId, Layout, RichText, Ui, vec2};
+use egui_phosphor::regular as icon;
+
+use crate::ui::theme::{self, palette};
+
+/// The widest a failed read's message grows, so a long error wraps into lines that read easily.
+const READ_FAILED_WIDTH: f32 = 480.0;
+
+/// A read that failed, in place of what its pane would show: a warning glyph, `title`, then
+/// `message` (often git's own words) wrapped to a readable width. `action` adds the way out
+/// under them, centred.
+pub(crate) fn read_failed(ui: &mut Ui, title: &str, message: &str, action: impl FnOnce(&mut Ui)) {
+    let p = palette(ui.ctx());
+    let m = theme::metrics();
+    ui.add_space(theme::XL);
+    let width = ui.available_width().min(READ_FAILED_WIDTH);
+    ui.vertical_centered(|ui| {
+        ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.y = theme::SM;
+            ui.label(
+                RichText::new(icon::WARNING_CIRCLE)
+                    .size(m.icon_lg)
+                    .color(p.danger),
+            );
+            ui.label(
+                RichText::new(title)
+                    .font(FontId::new(m.body_size, theme::semibold()))
+                    .color(p.text),
+            );
+            ui.add(egui::Label::new(RichText::new(message).color(p.text_dim)).wrap());
+            ui.add_space(theme::XS);
+            action(ui);
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
