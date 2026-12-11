@@ -519,6 +519,12 @@ pub enum Job {
     WatchFailed(String),
     /// Details of one commit.
     Details(Oid),
+    /// One local History review, bound to the requested checkout and its requesting dialog.
+    ReviewCommitRange {
+        base: Oid,
+        head: canopy_core::HeadInfo,
+        reply: Sender<canopy_core::CommitRange>,
+    },
     /// Whether one commit's signature verifies (runs gpg or ssh-keygen: trusted folders only).
     Signature(Oid),
     /// Diff of one file.
@@ -1234,6 +1240,31 @@ pub fn wait_for_threads(within: Duration) {
     }
 }
 
+fn review_worktree_matches(requested: &Path, opened: &Path) -> bool {
+    matches!(
+        (requested.canonicalize(), opened.canonicalize()),
+        (Ok(current), Ok(opened)) if current == requested && opened == requested
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn review_worktree_does_not_treat_an_ancestor_as_the_requested_worktree() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let root = dir.path().canonicalize().expect("canonical fixture");
+    let nested = root.join("nested");
+    std::fs::create_dir(&nested).expect("fixture directory");
+    assert!(review_worktree_matches(&root, &root));
+    assert!(!review_worktree_matches(&nested, &root));
+    assert!(!review_worktree_matches(&nested.join("missing"), &root));
+    #[cfg(unix)]
+    {
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&nested, &alias).expect("fixture alias");
+        assert!(!review_worktree_matches(&alias, &nested));
+    }
+}
+
 impl Job {
     /// A short name for logs.
     fn kind(&self) -> &'static str {
@@ -1249,6 +1280,7 @@ impl Job {
             Self::RefreshStatus => "status",
             Self::WatchFailed(_) => "watch-failed",
             Self::Details(_) => "details",
+            Self::ReviewCommitRange { .. } => "review-commit-range",
             Self::Signature(_) => "signature",
             Self::Diff(_) => "diff",
             Self::Blame { .. } => "blame",
@@ -1506,6 +1538,17 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         None
                     };
                     emit(Event::Signature { oid, status });
+                }
+                Job::ReviewCommitRange { base, head, reply } => {
+                    // Repo::open can discover an ancestor if this worktree disappears.
+                    // Do not answer the old dialog from that ancestor, even at the same tip.
+                    let result = if review_worktree_matches(&path, repo.workdir()) {
+                        repo.review_commit_range(base, &head)
+                    } else {
+                        canopy_core::CommitRange::Stale
+                    };
+                    let _ = reply.try_send(result);
+                    ctx.request_repaint();
                 }
                 Job::Details(oid) => {
                     // The file list needs no file contents, so it is shown first, offline. A

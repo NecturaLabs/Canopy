@@ -794,6 +794,24 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                 let merge = c.parents.len() > 1;
                 menu::context(&response, |m| {
                     commit_menu(m, oid, &summary, merge, forge.as_ref(), actions);
+                    // A context menu hides a disabled item, so leave out the separator with it.
+                    // Nothing comes after the checked-out commit.
+                    if snap.head.oid != Some(oid)
+                        && crate::views::dialogs::ReviewRangeForm::unavailable(tab).is_none()
+                    {
+                        m.separator();
+                        if m.item(icon::GIT_BRANCH, "Review commits after this…")
+                            .show(m.ui)
+                            .clicked()
+                        {
+                            actions.push(Action::ReviewCommitRange {
+                                repo: tab.path.clone(),
+                                worker: tab.worker.events.clone(),
+                                head: snap.head.clone(),
+                                base: oid,
+                            });
+                        }
+                    }
                 });
             });
         }
