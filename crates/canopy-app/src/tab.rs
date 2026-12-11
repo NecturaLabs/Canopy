@@ -1690,6 +1690,22 @@ impl RepoTab {
         }
     }
 
+    /// The number of the latest blame request.
+    #[cfg(test)]
+    pub fn blame_serial(&self) -> u64 {
+        self.blame_serial
+    }
+
+    /// Reads the open blame again (after a failure), showing progress until the reply.
+    pub fn retry_blame(&mut self) {
+        if let Some(read) = &mut self.blame {
+            read.result = None;
+            read.highlights = None;
+            let (path, rev) = (read.path.clone(), read.rev);
+            self.send_blame(path, rev);
+        }
+    }
+
     /// Back to the file's diff; a reply still on its way is ignored.
     pub fn close_blame(&mut self) {
         self.blame = None;
@@ -2312,6 +2328,13 @@ impl RepoTab {
             self.worker.send(Job::Signature(oid));
         }
         self.reload_diff();
+        if self
+            .blame
+            .as_ref()
+            .is_some_and(|read| !matches!(read.result, Some(Ok(_))))
+        {
+            self.retry_blame();
+        }
     }
 
     /// Hides the "Downloads off" chip once nothing it explains is left on screen. It explains a
@@ -2334,6 +2357,11 @@ impl RepoTab {
         // With no file open there is no diff to show the error on.
         let diff_refused = self.file.is_some()
             && (self.awaiting_diff || self.diff_error.as_deref().is_some_and(refusal));
+        let blame_refused = self.blame.as_ref().is_some_and(|read| match &read.result {
+            None => true,
+            Some(Err(e)) => refusal(e),
+            Some(Ok(_)) => false,
+        });
         // The worker asks for line counts only of a commit with up to `MAX_STAT_FILES` files.
         let details_open = self.view == View::History
             && self.selected_commit.is_some_and(|oid| {
@@ -2344,7 +2372,7 @@ impl RepoTab {
                                 && d.files.len() <= canopy_core::repo::MAX_STAT_FILES)
                     })
             });
-        if !(status || details_refused || diff_refused || details_open) {
+        if !(status || details_refused || diff_refused || blame_refused || details_open) {
             self.downloads_refused = None;
         }
     }
@@ -3004,14 +3032,7 @@ impl RepoTab {
                     if serial != self.blame_serial {
                         continue;
                     }
-                    if let Err(error) = &result {
-                        notices.push(Notice {
-                            ok: false,
-                            delivery: Delivery::Card,
-                            title: "Could not blame the file".into(),
-                            body: error.clone(),
-                        });
-                    }
+                    // The blame pane shows a failure itself, with its way out.
                     if let Some(read) = &mut self.blame {
                         read.longest = result.as_ref().map_or(0, |blame| {
                             blame
@@ -4815,6 +4836,43 @@ mod tests {
         Ok(())
     }
 
+    /// #366: a blame refused for trust keeps the Trust… chip while it is shown, and trusting
+    /// the repository reads it again.
+    #[test]
+    fn trusting_the_repository_reads_a_refused_blame_again()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir()?;
+        let mut tab = RepoTab::new(dir.path().to_path_buf(), &ctx, 100, DiffPrefs::default());
+        let (worker, events, jobs) = Worker::detached();
+        tab.worker = worker;
+        tab.snap = Some(Arc::new(RepoSnapshot::default()));
+        tab.read_blame("a.txt".into(), None);
+        events.send(Event::DownloadsRefused {
+            remote: "origin".into(),
+            trust: 0,
+        })?;
+        events.send(Event::Blame {
+            serial: tab.blame_serial,
+            result: Err(crate::worker::NOT_TRUSTED.into()),
+        })?;
+        tab.poll(&[]);
+        assert_eq!(
+            tab.downloads_refused.as_deref(),
+            Some("origin"),
+            "the chip stays"
+        );
+        while jobs.try_recv().is_ok() {}
+
+        tab.trust_changed(1);
+        let read = tab.blame.as_ref().expect("still open");
+        assert!(read.result.is_none(), "read again");
+        let asked = std::iter::from_fn(|| jobs.try_recv().ok())
+            .any(|job| matches!(job, Job::Blame { ref path, .. } if path == "a.txt"));
+        assert!(asked, "the worker was asked for the blame again");
+        Ok(())
+    }
+
     #[test]
     fn a_refusal_does_not_outlive_the_file_it_was_shown_on()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -6096,9 +6154,8 @@ mod tests {
             serial: current,
             result: Err("no such path".into()),
         })?;
-        let notices = tab.poll(&[]);
-        assert_eq!(notices.len(), 1);
-        assert!(!notices[0].ok);
+        // The blame pane shows the error with its Retry; a toast would repeat it (#366).
+        assert_eq!(tab.poll(&[]).len(), 0);
         assert!(matches!(
             tab.blame,
             Some(BlameRead { result: Some(Err(ref error)), .. }) if error == "no such path"

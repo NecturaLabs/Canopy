@@ -58,6 +58,11 @@ in the error text. A diff that could not be downloaded keeps its message with a 
 is not asked for again by the status refreshes; its file row carries a "not downloaded" mark
 until a read succeeds.
 
+Blame in a partial clone downloads the history it needs in a few large fetches (the trees of the
+commits it walks, newest first, then the file's versions) and stops once it can read the file. A
+blame that fails says why in its pane, with Retry, or Trust… when downloads are off for the
+repository; a diff that fails offers the same.
+
 Downloads run on their own only for a trusted repository (see Trust below), because git then
 follows the repository's own configuration, which can run programs and contact servers. Elsewhere
 Canopy shows what is on disk, says why a read needs a download, and the status bar offers
