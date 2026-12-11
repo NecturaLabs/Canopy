@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::action::AppearanceChoice;
+use crate::tab::RepoTrust;
 use crate::ui::motion::MotionPref;
 use crate::ui::theme::{Density, Style};
 use crate::ui::widgets::forge_icon;
@@ -589,6 +590,45 @@ impl CanopyApp {
                 }
             }
             if let Some(s) = &tab.snap {
+                if tab.trust == RepoTrust::Trusted
+                    && tab.running.is_none()
+                    && s.state == canopy_core::RepoState::Clean
+                    && let Some(start) = history::start_bisect(&tab.path, &s.head, None)
+                {
+                    v.push((
+                        e(
+                            icon::GIT_BRANCH,
+                            "Start bisect with current commit as bad…",
+                            "Repository",
+                            Some(Command::BisectStart),
+                        ),
+                        start,
+                    ));
+                }
+                if let Some(reset) = tab.bisect_reset_action() {
+                    v.push((
+                        e(
+                            icon::ARROW_COUNTER_CLOCKWISE,
+                            crate::views::state_banner::RESET_BISECT,
+                            "Repository",
+                            Some(Command::BisectReset),
+                        ),
+                        reset,
+                    ));
+                }
+                if let Some(target) = tab.bisect_mark_target() {
+                    for (mark, label, _) in crate::views::state_banner::BISECT_MARKS {
+                        v.push((
+                            e(
+                                icon::GIT_BRANCH,
+                                &format!("Bisect: {label}"),
+                                "Repository",
+                                Some(crate::views::state_banner::bisect_mark_command(mark)),
+                            ),
+                            crate::views::state_banner::mark_bisect(&tab.path, target, mark),
+                        ));
+                    }
+                }
                 if let Some(op) = s.state.command().map(|_| s.state) {
                     v.push((
                         e(

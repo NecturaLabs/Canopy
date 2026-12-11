@@ -1512,6 +1512,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn start_bisect_stays_on_the_original_worktree_after_switch_or_close() {
+        let ctx = egui::Context::default();
+        let head = canopy_core::HeadInfo {
+            branch: Some("main".into()),
+            oid: Some(canopy_core::Oid::from_bytes(&[1; 20]).expect("oid")),
+            detached: false,
+        };
+        let snap = canopy_core::RepoSnapshot {
+            head: head.clone(),
+            ..Default::default()
+        };
+        for close in [false, true] {
+            let mut app = test_app();
+            let mut receivers = Vec::new();
+            for name in ["origin", "other"] {
+                let (worker, _, jobs) = crate::worker::Worker::detached();
+                let mut tab = test_tab(snap.clone());
+                tab.worker = worker;
+                tab.path = PathBuf::from(name);
+                app.tabs.push(tab);
+                receivers.push(jobs);
+            }
+            let origin = app.tabs[0].path.clone();
+            let question = history::start_bisect(&origin, &head, None).expect("question");
+            app.apply(&ctx, vec![Action::SwitchTab(1), question]);
+            let Some(Dialog::Confirm { repo, op, .. }) = app.dialogs.current().cloned() else {
+                panic!("confirm the named worktree");
+            };
+            assert_eq!(repo, origin);
+            if close {
+                app.apply(&ctx, vec![Action::CloseTab(0)]);
+            }
+            app.apply(&ctx, vec![Action::OpIn { repo, op }]);
+            let started = |job: &Job| matches!(job, Job::Op(Op::StartBisect { .. }));
+            assert_eq!(
+                receivers[0].try_iter().filter(started).count(),
+                usize::from(!close)
+            );
+            assert_eq!(receivers[1].try_iter().filter(started).count(), 0);
+        }
+    }
+
     /// A repository's diff options made every repository's default become the default, and the
     /// repository no longer keeps its own.
     #[test]

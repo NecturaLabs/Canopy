@@ -6259,7 +6259,7 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                 ui,
                 concat!(
                     "Anywhere keys also work while typing; single keys only outside text fields. ",
-                    "Change sets a row's shortcut to the one you press; Esc cancels."
+                    "Set or Change records the key you press; Esc cancels."
                 ),
             );
         });
@@ -6325,7 +6325,7 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                             );
                             return;
                         }
-                        if Button::new("Change")
+                        if Button::new(if keys.is_empty() { "Set" } else { "Change" })
                             .icon(icon::KEYBOARD)
                             .id_salt(("keys-change", &id))
                             .show(ui)
@@ -6345,8 +6345,16 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                             s.keybindings.remove(&id);
                             screen.key_note = None;
                         }
-                        for key in keys.rsplit("  ·  ") {
-                            Keycap::new(key.to_owned()).show(ui);
+                        if keys.is_empty() {
+                            ui.label(
+                                RichText::new("Not set")
+                                    .size(theme::metrics().meta_size)
+                                    .color(p.text_dim),
+                            );
+                        } else {
+                            for key in keys.rsplit("  ·  ") {
+                                Keycap::new(key.to_owned()).show(ui);
+                            }
                         }
                     },
                 );

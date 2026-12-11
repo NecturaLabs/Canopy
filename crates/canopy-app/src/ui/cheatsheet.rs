@@ -180,6 +180,7 @@ fn matching(section: Section, query: &str) -> Vec<(&'static keymap::Binding, Vec
         .iter()
         .filter(|b| b.section == section && keymap::listed_here(b))
         .map(|b| (b, keymap::all_keys(b.command)))
+        .filter(|(_, keys)| !keys.is_empty())
         .filter(|(b, keys)| {
             query.is_empty()
                 || b.description.to_lowercase().contains(query)

@@ -1016,6 +1016,8 @@ pub struct SnapIndex {
     pub submodules: Vec<(usize, canopy_core::SubmoduleState)>,
     /// The local branches grouped into folders by their prefixes.
     pub branch_tree: Vec<crate::branch_tree::Node>,
+    /// The checkout of a bisect can be revealed without loading another page of History.
+    pub bisect_checkout_in_history: bool,
 }
 
 impl SnapIndex {
@@ -1037,6 +1039,10 @@ impl SnapIndex {
             graph_lanes: s.graph.iter().map(|g| g.width).max().unwrap_or(1),
             submodules: Vec::new(),
             branch_tree: crate::branch_tree::build(&s.branches),
+            bisect_checkout_in_history: s.state == canopy_core::RepoState::Bisect
+                && s.head
+                    .oid
+                    .is_some_and(|oid| s.commits.iter().any(|row| row.oid == oid)),
         };
         index.update_submodules(s);
         index
@@ -1277,6 +1283,8 @@ pub struct RepoTab {
     pub scroll_to_selected: bool,
     /// Scroll just enough to show the selected commit next frame.
     pub reveal_selected: bool,
+    // Kept across a failed bisect read when the checkout did not move.
+    last_bisect_candidate: Option<Oid>,
     /// The sidebar sections and remotes the user (or the tab's start, [`SIDEBAR_CLOSED_AT_START`])
     /// closed, by key.
     pub collapsed: HashSet<String>,
@@ -1490,6 +1498,7 @@ impl RepoTab {
             commit_limit,
             scroll_to_selected: false,
             reveal_selected: false,
+            last_bisect_candidate: None,
             collapsed: SIDEBAR_CLOSED_AT_START.map(str::to_owned).into(),
             sidebar_restored: false,
             sidebar_changed: false,
@@ -1575,6 +1584,52 @@ impl RepoTab {
             result: None,
         });
         true
+    }
+
+    /// The mark target last confirmed by this worktree's trusted worker.
+    pub fn bisect_mark_target(&self) -> Option<&canopy_core::BisectCandidate> {
+        if self.trust != RepoTrust::Trusted || self.running.is_some() {
+            return None;
+        }
+        let snap = self.snap.as_ref()?;
+        let canopy_core::BisectView::Candidate(target) = snap.bisect.as_ref()? else {
+            return None;
+        };
+        (snap.state == canopy_core::RepoState::Bisect && snap.head.oid == Some(target.oid))
+            .then_some(target)
+    }
+
+    fn bisect_session(&self) -> Option<&canopy_core::BisectReset> {
+        if self.trust != RepoTrust::Trusted || self.running.is_some() {
+            return None;
+        }
+        let snap = self.snap.as_ref()?;
+        let seen = snap.bisect_reset.as_ref()?;
+        (snap.state == canopy_core::RepoState::Bisect && snap.head == seen.head).then_some(seen)
+    }
+
+    /// The reset action for the ordinary bisect this worktree showed.
+    pub fn bisect_reset_action(&self) -> Option<crate::action::Action> {
+        Some(crate::action::Action::OpIn {
+            repo: self.path.clone(),
+            op: Op::ResetBisect(self.bisect_session()?.clone()),
+        })
+    }
+
+    /// Marks the History commit as good only while Git is waiting for a first good commit.
+    pub fn bisect_first_good_action(&self, oid: Oid) -> Option<crate::action::Action> {
+        let bad = self.snap.as_ref()?.bisect_waiting_for_good?;
+        if bad == oid {
+            return None;
+        }
+        Some(crate::action::Action::OpIn {
+            repo: self.path.clone(),
+            op: Op::BisectFirstGood {
+                seen: self.bisect_session()?.clone(),
+                bad,
+                oid,
+            },
+        })
     }
 
     /// Queues a mutation.
@@ -2684,6 +2739,52 @@ impl RepoTab {
         }
     }
 
+    fn displayed_bisect_candidate(snap: &RepoSnapshot) -> Option<Oid> {
+        let Some(canopy_core::BisectView::Candidate(candidate)) = snap.bisect.as_ref() else {
+            return None;
+        };
+        (snap.state == canopy_core::RepoState::Bisect && snap.head.oid == Some(candidate.oid))
+            .then_some(candidate.oid)
+    }
+
+    fn remember_bisect_candidate(
+        &mut self,
+        state: canopy_core::RepoState,
+        head: Option<Oid>,
+        candidate: Option<Oid>,
+    ) {
+        let previous = self.last_bisect_candidate;
+        self.last_bisect_candidate = if state == canopy_core::RepoState::Bisect && previous == head
+        {
+            candidate.or(previous)
+        } else {
+            candidate
+        };
+        self.follow_bisect_candidate(previous, candidate);
+    }
+
+    /// Follow a newly checked-out candidate without taking over an open search or details view.
+    fn follow_bisect_candidate(&mut self, before: Option<Oid>, after: Option<Oid>) {
+        let Some(oid) = after.filter(|_| after != before) else {
+            return;
+        };
+        if self.trust != RepoTrust::Trusted
+            || self.view != View::History
+            || !self.filter.is_empty()
+            || self.history_layout.expanded
+            || (self.history_layout.compact && self.history_layout.compact_details)
+            || !self.snap_index.bisect_checkout_in_history
+            || self
+                .file
+                .as_ref()
+                .is_some_and(|file| file.blame_rev().is_none())
+        {
+            return;
+        }
+        self.select_commit(oid);
+        self.scroll_to_selected = true;
+    }
+
     /// Applies events from the workers. Returns notices for the app to show.
     pub fn poll(&mut self, gitlab_hosts: &[String]) -> Vec<Notice> {
         let mut notices = Vec::new();
@@ -2774,6 +2875,8 @@ impl RepoTab {
                     self.name.clone_from(&s.name);
                     let head = s.head.oid;
                     let had = self.snap.is_some();
+                    let after_bisect = Self::displayed_bisect_candidate(&s);
+                    let state = s.state;
                     self.snap_index = SnapIndex::new(&s);
                     self.snap = Some(s);
                     self.read_merged(false);
@@ -2813,6 +2916,7 @@ impl RepoTab {
                         self.details = None;
                         self.details_error = None;
                     }
+                    self.remember_bisect_candidate(state, head, after_bisect);
                     self.reconcile_file_selection();
                     self.clear_obsolete_refusal();
                 }
@@ -4169,6 +4273,85 @@ mod tests {
         tab.commit_summary = "Draft".into();
         tab.running = Some("Busy".into());
         assert!(!tab.can_commit());
+    }
+
+    #[test]
+    fn history_centres_a_new_bisect_candidate_but_keeps_manual_selection_on_refresh() {
+        let (worker, _, _) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        let earlier = Oid::from_bytes(&[1; 20]).expect("earlier");
+        let next = Oid::from_bytes(&[2; 20]).expect("next");
+        tab.trust = RepoTrust::Trusted;
+        tab.view = View::History;
+        tab.selected_commit = Some(earlier);
+        tab.snap_index.bisect_checkout_in_history = true;
+
+        tab.follow_bisect_candidate(Some(earlier), Some(next));
+        assert_eq!(tab.selected_commit, Some(next));
+        assert!(tab.scroll_to_selected);
+
+        tab.select_commit(earlier);
+        tab.scroll_to_selected = false;
+        tab.follow_bisect_candidate(Some(next), Some(next));
+        assert_eq!(tab.selected_commit, Some(earlier));
+        assert!(!tab.scroll_to_selected);
+    }
+
+    #[test]
+    fn a_bisect_read_failure_does_not_make_the_same_candidate_look_new() {
+        let (worker, _, _) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        let other = Oid::from_bytes(&[1; 20]).expect("other");
+        let candidate = Oid::from_bytes(&[2; 20]).expect("candidate");
+        tab.trust = RepoTrust::Trusted;
+        tab.view = View::History;
+        tab.snap_index.bisect_checkout_in_history = true;
+        let state = canopy_core::RepoState::Bisect;
+
+        tab.remember_bisect_candidate(state, Some(candidate), Some(candidate));
+        assert_eq!(tab.selected_commit, Some(candidate));
+        tab.select_commit(other);
+        tab.scroll_to_selected = false;
+        tab.remember_bisect_candidate(state, Some(candidate), None);
+        tab.remember_bisect_candidate(state, Some(candidate), Some(candidate));
+        assert_eq!(tab.selected_commit, Some(other));
+        assert!(!tab.scroll_to_selected);
+
+        tab.remember_bisect_candidate(canopy_core::RepoState::Clean, Some(other), None);
+        assert_eq!(tab.last_bisect_candidate, None);
+    }
+
+    #[test]
+    fn a_bisect_candidate_does_not_replace_changes_search_or_expanded_details() {
+        let (worker, _, _) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        let earlier = Oid::from_bytes(&[1; 20]).expect("earlier");
+        let next = Oid::from_bytes(&[2; 20]).expect("next");
+        tab.trust = RepoTrust::Trusted;
+        tab.snap_index.bisect_checkout_in_history = true;
+        tab.selected_commit = Some(earlier);
+        tab.view = View::Changes;
+        tab.file = Some(open_unstaged_file());
+
+        tab.follow_bisect_candidate(None, Some(next));
+        assert_eq!(tab.view, View::Changes);
+        assert!(tab.file.is_some());
+
+        tab.view = View::History;
+        tab.file = None;
+        tab.filter = "keep this search".into();
+        tab.follow_bisect_candidate(None, Some(next));
+        assert_eq!(tab.filter, "keep this search");
+        tab.filter.clear();
+
+        tab.history_layout.expanded = true;
+        tab.follow_bisect_candidate(None, Some(next));
+        assert!(tab.history_layout.expanded);
+        assert_eq!(tab.selected_commit, Some(earlier));
+        assert!(!tab.scroll_to_selected);
     }
 
     /// Opening a repository marks the checked-out branch in the sidebar, as History shows its
