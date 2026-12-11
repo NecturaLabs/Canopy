@@ -8,6 +8,7 @@ besides the binary lives here and in `assets/`.
 | `install.sh` | One-line installer for Linux and macOS (POSIX `sh`). Published as `canopy/install.sh` in NecturaLabs/app-updates. |
 | `install.ps1` | One-line installer for Windows (Windows PowerShell 5.1 and PowerShell 7). Published as `canopy/install.ps1`. |
 | `test-install.sh` | End-to-end test of `install.sh` against a fake feed on 127.0.0.1 in a temporary `HOME`, on Linux and macOS (run by `tools/check.sh` and CI). |
+| `test-purge-confirmation.ps1` | Tests which folders the Windows installer approves for removal, using in-memory fixtures; it deletes nothing. |
 | `linux/io.necturalabs.Canopy.desktop` | freedesktop.org desktop entry. The app ID, the icon name and `StartupWMClass` are all `io.necturalabs.Canopy`, which must match the Wayland app ID / X11 `WM_CLASS` the binary sets. The installer rewrites `Exec=` to the absolute path of the installed binary. |
 | `linux/io.necturalabs.Canopy.metainfo.xml` | AppStream metadata for software centres. The release workflow adds this build's `<release>` entry to the copy in the archive; the file in the repository needs none. |
 | `macos/Info.plist` | `Info.plist` of `Canopy.app` (bundle id `io.necturalabs.Canopy`); the release fills in `@BUILD@` (the build number) as both bundle versions. |
@@ -148,13 +149,14 @@ uninstall the folder they sit in.
 Canopy's own data folders are separate from the install folder and untouched unless `--purge`.
 Their list is in one marked block near the top of each script (`purge_targets`,
 `Get-PurgeTargets`). `--purge` lists what it will delete and what it leaves, asks, and never
-follows a symlink (or junction). It deletes:
+follows a symlink (or junction). The installer checks the approved folders again before deleting
+them. It deletes:
 
 - a folder with a **vendor-specific name** (`io.necturalabs.Canopy`, `NecturaLabs\Canopy`, and the
   leftover app-id folder of earlier builds: `${XDG_DATA_HOME:-~/.local/share}/io.necturalabs.canopy`
   on Linux, `%APPDATA%\io.necturalabs.Canopy` on Windows) when it exists;
 - a folder with a **generic name** (anything called just `canopy` or `Canopy`) only when it holds
-  the marker file `.canopy-data`; for the folder eframe used (`canopy`, which is also Linux's data
+  a regular marker file named `.canopy-data`; for the folder eframe used (`canopy`, which is also Linux's data
   folder), also when it holds Canopy's own files and nothing else: an `app.ron` with Canopy's
   settings key `canopy-settings-v1`, `logs/canopy-*.jsonl` or `crashes/crash-*.txt`, and no entry
   named other than `tokens.json` (an old build's, which the app deletes), `settings.json*`,
@@ -187,6 +189,10 @@ folder above.
 A new folder, or a new name, needs the same change in both scripts and in this table.
 
 ### Testing
+
+Run `pwsh -NoProfile -File packaging/test-purge-confirmation.ps1` to check Windows purge
+confirmation with in-memory fixtures. The test runs on Linux too; it does not replace a native
+Windows uninstall check.
 
 `packaging/test-install.sh` builds fake releases with a dummy `canopy`, serves them with
 `python3 -m http.server` on 127.0.0.1 and runs the installer in a temporary `HOME` through the
