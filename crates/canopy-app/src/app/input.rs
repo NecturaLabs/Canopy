@@ -397,6 +397,7 @@ mod tests {
                 web_url: String::new(),
                 labels: Vec::new(),
                 description: String::new(),
+                comment_count: None,
                 rollup: None,
             })
             .collect();

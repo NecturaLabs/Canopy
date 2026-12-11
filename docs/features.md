@@ -289,10 +289,14 @@ do not show or that reorder text (zero-width spaces, blank fillers, text-directi
 line break, tab or Braille blank as a space, and lose spaces at their ends. The branches are in the
 request's header and the row's tooltip.
 A button in the list's toolbar (or Settings, Appearance, Request list) switches the items to dense:
-one line per request with the number, title, labels and checks, and no author line or preview. The
+one line per request with the number, title, labels, checks and comments, and no author line or preview. The
 choice is remembered across restarts, defaults to Comfortable and is separate from the whole-app
 density. The number, author, age and labels each have a colour of their own in the list and in the
-request's header, which adds the comment count (a row has none: the list response does not carry it). The description comes
+request's header. A chat badge in either density shows positive comment counts when there is
+room; the tooltip and screen reader still give the count in narrow rows. Zero and unavailable
+counts are hidden. GitLab supplies its user-note count in the list; GitHub supplies conversation
+comments (not inline review comments) in the existing signed-in queries. No extra request is sent
+for the count. The description comes
 with the list response, so a row costs no request of its own. The request list shows each
 request's checks (passed, failed, running) and review (approved, changes requested, and on GitHub
 review required) without opening it when the CLI gave Canopy a credential for the host; without one a row
