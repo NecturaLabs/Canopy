@@ -497,7 +497,9 @@ impl CanopyApp {
                     if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
                         self.activate(ctx, i);
                         self.open_settings(SettingsScreen::at(
-                            settings_screen::Section::Repository,
+                            settings_screen::Section::Repository(
+                                settings_screen::RepositorySection::Overview,
+                            ),
                         ));
                     }
                 }
