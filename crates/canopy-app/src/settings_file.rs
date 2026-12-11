@@ -49,6 +49,7 @@ pub const NOT_PREFERENCES: &[&str] = &[
     "open_tabs",
     "repo_sidebar",
     "repo_requests",
+    "repo_request_targets",
     "seen_intro",
     "last_crash_seen",
     "dark",
@@ -556,6 +557,7 @@ mod tests {
             "repo_diff": {"/srv/secret": {}},
             "repo_sidebar": {"/srv/private/.git": ["branches"]},
             "repo_requests": {"/srv/private/.git": {"text": "secret"}},
+            "repo_request_targets": {"/srv/private/.git": {"name":"origin","host":"github.com","project":"private/demo"}},
             "hosting_api": true, "download_avatars": true, "check_updates": false,
             "zoom": 1.2}}"#;
         let back = import(&here, text).unwrap().settings;
@@ -566,6 +568,7 @@ mod tests {
         assert_eq!(back.clone_dir, here.clone_dir);
         assert!(back.repos.is_empty() && back.repo_diff.is_empty());
         assert!(back.repo_sidebar.is_empty() && back.repo_requests.is_empty());
+        assert!(back.repo_request_targets.is_empty());
         // A network feature switched off here stays off; one the file switches off goes off.
         assert!(!back.hosting_api && !back.download_avatars && !back.check_updates);
         assert!(
@@ -750,6 +753,14 @@ mod tests {
             PathBuf::from("/home/ada/secret-project"),
             crate::settings::RepoSettings {
                 display_name: Some("Secret".to_owned()),
+                hosting_remote: Some(crate::settings::HostingRemote::new(
+                    "review",
+                    &canopy_core::forge::Forge::parse(
+                        "https://gitlab.com/private/hosting-choice.git",
+                        &[],
+                    )
+                    .expect("eligible remote"),
+                )),
                 ..Default::default()
             },
         );
@@ -765,9 +776,21 @@ mod tests {
                 ..Default::default()
             },
         );
+        s.repo_request_targets.insert(
+            PathBuf::from("/private/repository/.git"),
+            crate::settings::HostingRemote::new(
+                "origin",
+                &canopy_core::forge::Forge::parse(
+                    "https://github.com/private/request-target.git",
+                    &[],
+                )
+                .expect("eligible remote"),
+            ),
+        );
         let text = export(&s).unwrap();
         for key in [
             "secret-project",
+            "request-target",
             "/home/ada",
             "gitlab_hosts",
             "\"editor\"",
@@ -776,6 +799,7 @@ mod tests {
             "\"repo_diff\"",
             "\"repo_sidebar\"",
             "\"repo_requests\"",
+            "\"repo_request_targets\"",
         ] {
             assert!(!text.contains(key), "{key} must not be exported:\n{text}");
         }

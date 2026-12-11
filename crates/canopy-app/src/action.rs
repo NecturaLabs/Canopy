@@ -6,10 +6,10 @@ use canopy_core::Oid;
 use canopy_core::identity::Scope;
 use canopy_hosting::RequestSummary;
 
-use crate::hosting::HostJob;
+use crate::hosting::{HostJob, HostTarget};
 use crate::keymap::Command;
 use crate::settings::DiffPrefs;
-use crate::tab::View;
+use crate::tab::{RepoTab, View};
 use crate::ui::motion::MotionPref;
 use crate::ui::theme::{Density, Style, ThemeId};
 use crate::views::dialogs::Dialog;
@@ -50,9 +50,11 @@ pub enum Action {
         repo: PathBuf,
         closed: std::collections::BTreeSet<String>,
     },
-    /// The request list's filters and sort for the repository identified like the sidebar's.
+    /// A request view drawn for this worktree and parsed hosting project.
     RememberRequestView {
-        repo: PathBuf,
+        path: PathBuf,
+        forge: Option<canopy_core::forge::Forge>,
+        pinned: bool,
         view: crate::request_view::RequestView,
     },
     RepositoryInsights(PathBuf),
@@ -211,7 +213,10 @@ pub enum Action {
         source: String,
     },
     /// Run a pull/merge request API action.
-    Host(HostJob),
+    Host {
+        target: Option<Box<HostTarget>>,
+        job: HostJob,
+    },
     /// Load the next page of the pull/merge request list.
     LoadMoreRequests,
     CheckoutRequest(RequestSummary),
@@ -245,4 +250,14 @@ pub enum Remember {
     No,
     Repository,
     Everywhere,
+}
+
+impl Action {
+    /// Capture the visible tab's request target before this action is queued for dispatch.
+    pub fn host(tab: &RepoTab, job: HostJob) -> Self {
+        Self::Host {
+            target: tab.host_target(),
+            job,
+        }
+    }
 }

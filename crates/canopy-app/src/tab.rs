@@ -11,10 +11,10 @@ use canopy_hosting::{MergeMethod, RequestDetails, RequestQuery, RequestSummary, 
 
 use crate::highlight::Highlights;
 use crate::hosting::{
-    CliState, HostAction, HostEvent, HostJob, HostWorker, ListKey, rate_limit_pause,
+    CliState, HostAction, HostEvent, HostJob, HostTarget, HostWorker, ListKey, rate_limit_pause,
 };
 use crate::request_view::{RequestDensity, RequestView};
-use crate::settings::{DiffPrefs, PullChoice};
+use crate::settings::{DiffPrefs, HostingRemote, PullChoice};
 use crate::views::requests::row_standing;
 use crate::worker::{DiffKey, Event, Job, Op, OpKind, Pin, Worker};
 
@@ -1289,6 +1289,9 @@ pub struct RepoTab {
     pub sidebar_pick: Option<SidebarItem>,
     /// GitHub and GitLab remotes: (remote name, forge).
     pub forges: Vec<(String, Forge)>,
+    hosting_remote: Option<HostingRemote>,
+    /// The in-memory search's destination. Used even when hosting has no running worker.
+    request_view_forge: Option<Forge>,
     /// The API thread for the main forge remote.
     pub host: Option<HostWorker>,
     /// Pull/merge request state for the main forge remote.
@@ -1487,6 +1490,8 @@ impl RepoTab {
             request_view_restored: false,
             sidebar_pick: None,
             forges: Vec::new(),
+            hosting_remote: None,
+            request_view_forge: None,
             host: None,
             requests: Requests::default(),
             request_comments: Vec::new(),
@@ -1810,6 +1815,57 @@ impl RepoTab {
                     .collect()
             })
             .unwrap_or_default();
+        self.reconcile_request_view_forge();
+        if self.hosting_remote.is_some() {
+            self.drop_mismatched_host();
+        }
+    }
+
+    /// A branch/remote change in Automatic mode can change the destination too. Never reuse a
+    /// live text or author filter from another project, even if there was no worker at the time.
+    pub fn reconcile_request_view_forge(&mut self) {
+        let selected = self.forge().map(|(_, forge)| forge);
+        if self.request_view_forge.as_ref() != selected {
+            self.request_view_forge = selected.cloned();
+            if self.request_view_restored {
+                self.request_view.text.clear();
+                self.request_view.author = None;
+            }
+        }
+    }
+
+    /// Adopt the local preference before a hosting worker can start or emit replies.
+    pub fn set_hosting_remote(&mut self, pin: Option<&HostingRemote>) {
+        if self.hosting_remote.as_ref() == pin {
+            return;
+        }
+        let previous = self.forge().map(|(_, forge)| forge.clone());
+        self.hosting_remote = pin.cloned();
+        self.reconcile_request_view_forge();
+        self.drop_mismatched_host();
+        let changed =
+            self.request_view_restored && previous.as_ref() != self.forge().map(|(_, forge)| forge);
+        if changed {
+            self.request_view = RequestView::default();
+        }
+    }
+
+    pub fn hosting_remote_is_pinned(&self) -> bool {
+        self.hosting_remote.is_some()
+    }
+
+    pub fn hosting_remote_unavailable(&self) -> bool {
+        self.hosting_remote_is_pinned() && self.forge().is_none()
+    }
+
+    fn drop_mismatched_host(&mut self) {
+        if self
+            .host
+            .as_ref()
+            .is_some_and(|host| self.forge().is_none_or(|(_, forge)| *forge != host.forge))
+        {
+            self.clear_host();
+        }
     }
 
     /// The forge of `remote`.
@@ -1820,9 +1876,15 @@ impl RepoTab {
             .map(|(_, f)| f)
     }
 
-    /// The main forge remote: the current branch's upstream remote, else `origin`, else the
-    /// first GitHub or GitLab remote.
+    /// The selected forge remote, or in Automatic mode the current branch's upstream,
+    /// `origin`, or the first eligible remote. A missing or repointed pin selects nothing.
     pub fn forge(&self) -> Option<&(String, Forge)> {
+        if let Some(pin) = &self.hosting_remote {
+            return self
+                .forges
+                .iter()
+                .find(|(name, forge)| pin.matches(name, forge));
+        }
         let upstream_remote = self
             .snap
             .as_ref()
@@ -1849,6 +1911,11 @@ impl RepoTab {
 
     /// Starts (or restarts, when the forge changed) the API thread.
     pub fn ensure_host(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.ensure_host_with(enabled, |forge| HostWorker::spawn(forge, ctx.clone()));
+    }
+
+    fn ensure_host_with(&mut self, enabled: bool, spawn: impl FnOnce(Forge) -> HostWorker) {
+        self.reconcile_request_view_forge();
         let want = if enabled {
             self.forge().map(|(_, f)| f.clone())
         } else {
@@ -1857,11 +1924,16 @@ impl RepoTab {
         if self.host.as_ref().map(|h| &h.forge) == want.as_ref() {
             return;
         }
+        self.clear_host();
+        self.host = want.map(spawn);
+        self.load_requests();
+    }
+
+    fn clear_host(&mut self) {
         self.request_comments = self.request_comment_drafts();
+        self.host = None;
         self.requests = Requests::default();
         self.avatars = crate::avatars::Avatars::default();
-        self.host = want.map(|f| HostWorker::spawn(f, ctx.clone()));
-        self.load_requests();
     }
 
     /// Requests one visible author picture, without I/O on the UI thread.
@@ -2147,6 +2219,18 @@ impl RepoTab {
         if let Some(h) = &self.host {
             h.send(job);
         }
+    }
+
+    /// Bind a mutation to the same project and worker that supplied the displayed request.
+    pub fn host_target(&self) -> Option<Box<HostTarget>> {
+        let (_, forge) = self.forge()?;
+        self.host.as_ref()?.target(&self.path, forge)
+    }
+
+    pub fn matches_host_target(&self, target: &HostTarget) -> bool {
+        self.forge()
+            .zip(self.host.as_ref())
+            .is_some_and(|((_, forge), host)| target.matches(&self.path, forge, host))
     }
 
     /// Starts a user action and records the comment whose completion may clear its draft.
@@ -6473,6 +6557,141 @@ mod tests {
         r.layout = crate::views::resolve::Layout::with_height(1, 0, 99.0);
         r.reload(None, Ok(Arc::new(ConflictFile::parse(TWO))));
         assert!(r.layout.is_empty());
+    }
+
+    #[test]
+    fn hosting_remote_pin_resolves_before_start_and_pauses_without_falling_back() {
+        use canopy_core::model::{BranchInfo, RemoteInfo};
+
+        let (worker, events, _jobs) = Worker::detached();
+        let mut tab = RepoTab::with_worker("fixture".into(), 100, DiffPrefs::default(), worker);
+        let make = |name: &str, url: &str| RemoteInfo {
+            name: name.into(),
+            url: Some(url.into()),
+            default_branch: Some("main".into()),
+        };
+        let primary = make("origin", "https://github.com/example/default.git");
+        let review = make("review", "https://gitlab.com/example/chosen.git");
+        let audit = make("audit", "https://gitlab.com/example/upstream.git");
+        let snapshot = |remotes, upstream| RepoSnapshot {
+            remotes,
+            branches: vec![BranchInfo {
+                name: "topic".into(),
+                is_head: true,
+                upstream,
+                target: None,
+                ahead: 0,
+                behind: 0,
+                worktree: None,
+            }],
+            ..RepoSnapshot::default()
+        };
+        tab.snap = Some(Arc::new(snapshot(
+            vec![review.clone(), primary.clone(), audit.clone()],
+            Some("audit/topic".into()),
+        )));
+        tab.update_forges(&[]);
+        assert_eq!(tab.forge().map(|(name, _)| name.as_str()), Some("audit"));
+        tab.snap = Some(Arc::new(snapshot(
+            vec![review, primary.clone(), audit.clone()],
+            None,
+        )));
+        tab.update_forges(&[]);
+        assert_eq!(tab.forge().map(|(name, _)| name.as_str()), Some("origin"));
+
+        let chosen = tab.forge_of("review").expect("eligible project").clone();
+        let pin = HostingRemote::new("review", &chosen);
+        tab.set_hosting_remote(Some(&pin));
+        tab.ensure_host_with(false, |_| {
+            panic!("disabled hosting must not spawn a worker")
+        });
+        let (host, old_events, jobs) = HostWorker::detached(chosen.clone());
+        tab.ensure_host_with(true, |actual| {
+            assert_eq!(actual, chosen, "never start the default project first");
+            host
+        });
+        assert!(matches!(jobs.try_recv(), Ok(HostJob::List(_))));
+        assert!(jobs.is_empty());
+        tab.requests.selected = Some(7);
+        tab.requests.comment = "Draft for the original project".into();
+        tab.request_view_restored = true;
+        tab.request_view.text = "do not send this search elsewhere".into();
+
+        let moved = make("review", "https://gitlab.com/example/different.git");
+        for remotes in [
+            vec![moved, primary.clone(), audit.clone()],
+            vec![primary, audit.clone()],
+        ] {
+            events
+                .send(Event::Snapshot(Arc::new(snapshot(remotes, None))))
+                .expect("snapshot");
+            tab.poll(&[]);
+            assert!(tab.hosting_remote_unavailable());
+            assert!(
+                tab.host.is_none()
+                    && tab.requests.selected.is_none()
+                    && tab.requests.list.is_none()
+            );
+            assert!(
+                old_events
+                    .send(HostEvent::List(StateFilter::Open.into(), Ok(Vec::new())))
+                    .is_err()
+            );
+            assert!(jobs.is_empty());
+            tab.ensure_host_with(true, |_| panic!("an unavailable pin must not fall back"));
+        }
+        assert!(
+            tab.request_comment_drafts()
+                .iter()
+                .any(|draft| draft.forge == chosen)
+        );
+        tab.set_hosting_remote(None);
+        assert_eq!(tab.forge().map(|(name, _)| name.as_str()), Some("origin"));
+        assert!(
+            tab.request_view.text.is_empty(),
+            "a search from the old project is not reused"
+        );
+        tab.snap = Some(Arc::new(snapshot(vec![audit], None)));
+        tab.update_forges(&[]);
+        assert_eq!(
+            tab.forge().map(|(name, _)| name.as_str()),
+            Some("audit"),
+            "first eligible fallback"
+        );
+    }
+
+    #[test]
+    fn automatic_hosting_target_change_clears_text_and_author_before_reusing_the_view() {
+        let (worker, _events, _jobs) = Worker::detached();
+        let mut tab = RepoTab::with_worker("fixture".into(), 100, DiffPrefs::default(), worker);
+        let github = Forge::parse("https://github.com/example/main.git", &[]).expect("eligible");
+        let gitlab = Forge::parse("https://gitlab.com/example/changed.git", &[]).expect("eligible");
+        tab.forges = vec![("origin".into(), github)];
+        tab.reconcile_request_view_forge();
+        tab.request_view_restored = true;
+        tab.request_view.text = "private text".into();
+        tab.request_view.author = Some("private author".into());
+        tab.request_view.sort = crate::request_view::RequestSort::Oldest;
+        tab.ensure_host_with(false, |_| panic!("hosting off"));
+        assert_eq!(
+            tab.request_view.text, "private text",
+            "same target, same search"
+        );
+        tab.forges[0].1 = gitlab.clone();
+        let (worker, _events, jobs) = HostWorker::detached(gitlab.clone());
+        tab.ensure_host_with(true, |target| {
+            assert_eq!(target, gitlab);
+            worker
+        });
+        assert!(matches!(jobs.try_recv(), Ok(HostJob::List(_))));
+        tab.requests.truncated = Some(StateFilter::Open);
+        assert!(tab.request_view.text.is_empty() && tab.request_view.author.is_none());
+        assert_eq!(
+            tab.request_view.sort,
+            crate::request_view::RequestSort::Oldest
+        );
+        assert_eq!(tab.wanted_query().text, "");
+        assert!(jobs.is_empty(), "there is no extra lookup for the old text");
     }
 
     /// A tab on a forge whose request list is on screen, with request 7 open: the channels to

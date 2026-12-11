@@ -5,8 +5,9 @@
 //! read when the thread starts, held in memory and sent only to the host it belongs to. Canopy
 //! saves no token and takes none from the environment or git's credential helpers.
 
+use std::path::PathBuf;
 use std::sync::{
-    Arc,
+    Arc, Weak,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -272,6 +273,25 @@ pub enum HostAction {
     Approve,
 }
 
+/// Where a request action was offered. A weak handle identifies the worker without keeping its
+/// network switch alive after the tab closes, changes project or restarts its sign-in.
+#[derive(Debug, Clone)]
+pub struct HostTarget {
+    repo: PathBuf,
+    forge: Forge,
+    session: Weak<AtomicBool>,
+}
+
+impl HostTarget {
+    pub fn matches(&self, repo: &std::path::Path, forge: &Forge, host: &HostWorker) -> bool {
+        self.repo == repo
+            && &self.forge == forge
+            && &host.forge == forge
+            && self.session.as_ptr() == Arc::as_ptr(&host.on)
+            && host.on.load(Ordering::SeqCst)
+    }
+}
+
 /// The UI's handle on a hosting thread for one forge.
 #[derive(Debug)]
 pub struct HostWorker {
@@ -330,6 +350,17 @@ impl HostWorker {
             ctx: egui::Context::default(),
         };
         (worker, tx, job_rx)
+    }
+
+    /// Bind a user action only to a worker for the tab's current validated forge.
+    pub fn target(&self, repo: &std::path::Path, forge: &Forge) -> Option<Box<HostTarget>> {
+        (forge == &self.forge && self.on.load(Ordering::SeqCst)).then(|| {
+            Box::new(HostTarget {
+                repo: repo.to_path_buf(),
+                forge: forge.clone(),
+                session: Arc::downgrade(&self.on),
+            })
+        })
     }
 
     pub fn send(&self, job: HostJob) {

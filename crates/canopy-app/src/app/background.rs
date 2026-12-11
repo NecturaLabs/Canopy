@@ -446,6 +446,7 @@ impl CanopyApp {
         self.poll_leftover_reads(ctx);
         self.poll_swept(ctx);
         self.poll_identity(ctx);
+        self.sync_hosting_remotes();
         for tab in &mut self.tabs {
             tab.requests.refresh.interval =
                 requests_refresh_interval(self.settings.auto_fetch_for(&tab.path));
@@ -460,11 +461,26 @@ impl CanopyApp {
                 }
                 tab.sidebar_restored = true;
             }
+            if !tab.request_view_restored {
+                tab.reconcile_request_view_forge();
+            }
             if !tab.request_view_restored
                 && let Some(key) = tab.sidebar_key()
             {
-                if let Some(view) = self.settings.repo_requests.get(key) {
+                if !tab.hosting_remote_is_pinned()
+                    && let Some(view) = self.settings.repo_requests.get(key)
+                {
+                    let target_matches = self
+                        .settings
+                        .repo_request_targets
+                        .get(key)
+                        .zip(tab.forge())
+                        .is_some_and(|(target, (name, forge))| target.matches(name, forge));
                     tab.request_view = view.clone();
+                    if !target_matches {
+                        tab.request_view.text.clear();
+                        tab.request_view.author = None;
+                    }
                     tab.request_view_changed();
                 }
                 tab.request_view_restored = true;
@@ -864,6 +880,49 @@ fn force_delete_body(name: &str, snap: Option<&canopy_core::RepoSnapshot>) -> St
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn startup_restores_a_hosting_remote_without_bypassing_consent_or_settings() {
+        use crate::settings::HostingRemote;
+        use crate::ui::legal::{PRIVACY_VERSION, TERMS_VERSION};
+        use canopy_core::model::RemoteInfo;
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let mut tab = test_tab(canopy_core::RepoSnapshot {
+            remotes: vec![
+                RemoteInfo {
+                    name: "origin".into(),
+                    url: Some("https://github.com/example/default.git".into()),
+                    default_branch: None,
+                },
+                RemoteInfo {
+                    name: "review".into(),
+                    url: Some("https://gitlab.com/example/chosen.git".into()),
+                    default_branch: None,
+                },
+            ],
+            ..canopy_core::RepoSnapshot::default()
+        });
+        tab.update_forges(&[]);
+        assert_eq!(tab.forge().map(|(name, _)| name.as_str()), Some("origin"));
+        let forge = tab.forge_of("review").expect("eligible");
+        app.settings.repo_mut(&tab.path).hosting_remote = Some(HostingRemote::new("review", forge));
+        app.tabs.push(tab);
+        app.settings.hosting_api = true;
+        app.poll(&ctx);
+        assert_eq!(
+            app.tabs[0].forge().map(|(name, _)| name.as_str()),
+            Some("review")
+        );
+        assert!(app.tabs[0].host.is_none(), "consent is unanswered");
+        app.settings.accepted_terms = TERMS_VERSION.into();
+        app.settings.accepted_privacy = PRIVACY_VERSION.into();
+        app.settings.crash_reports = Some(false);
+        app.settings.hosting_api = false;
+        app.poll(&ctx);
+        assert!(app.tabs[0].host.is_none(), "hosting is off");
+    }
 
     #[test]
     fn git_version_check_leaves_pending_startup_nonblocking() {
