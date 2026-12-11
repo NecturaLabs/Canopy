@@ -173,6 +173,9 @@ jobs:
         run: .\packaging\test-windows-swap.ps1
       # Every test binary runs even after one fails, so a run reports every failure at once.
       - run: cargo test --workspace --locked --no-fail-fast
+      - name: Report worktree trust filesystem case behavior
+        if: runner.os == 'Windows' || runner.os == 'macOS'
+        run: cargo test --locked -p canopy-core --test trust_worktree_spelling -- --nocapture
       # A window the compositor is not drawing must keep answering its pings (ADR 0007). The check
       # runs the app on a stand-in compositor with software OpenGL, and must pass.
       - name: Install the tools for the hidden-window check
