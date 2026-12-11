@@ -347,8 +347,8 @@ unavailable, the selected diff showed Retry and the file carried a not-downloade
 Restoring origin caused a refresh but no new fetch until Retry was clicked. The diff then
 appeared and the marker cleared. After opening both changed files and restarting, the commit
 details showed both line counts even with origin unavailable again. Switching to the second
-uncached file briefly showed the previous file's diff below the new filename. The fix is in
-[draft #364](https://github.com/NecturaLabs/Canopy/pull/364).
+uncached file briefly showed the previous file's diff below the new filename; selecting another
+file now clears the old diff first ([#364](https://github.com/NecturaLabs/Canopy/pull/364)).
 
 From the same commits, the first ten file-history entries matched `git log --follow` on both
 blobless clones without a download. Both treeless clones reported a missing tree. Offline blame
