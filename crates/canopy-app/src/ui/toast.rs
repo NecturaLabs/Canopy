@@ -225,7 +225,7 @@ fn error_help(
         ))
     } else if lower.contains("permission denied (publickey)") {
         Some((
-            "SSH did not accept your key. Check the key's access to this repository.",
+            "SSH sign-in did not complete. Try again, or check that your SSH key has access to this repository.",
             None,
         ))
     } else if lower.contains("please tell me who you are")
@@ -1726,6 +1726,22 @@ mod tests {
             Some(Offer::Fetch(repo.to_path_buf()))
         );
         assert!(restored.history[0].unread, "the decision is still waiting");
+    }
+
+    #[test]
+    fn ssh_publickey_failure_does_not_guess_why_sign_in_stopped() {
+        let body = "git fetch failed: git@fixture.invalid: Permission denied (publickey).\nfatal: Could not read from remote repository.";
+        let (help, offer) = error_help("Could not fetch", body, None).expect("a plain explanation");
+        assert_eq!(
+            card_text(ToastKind::Error, body, Some(help)),
+            CardText {
+                body: Some(Cow::Borrowed(
+                    "SSH sign-in did not complete. Try again, or check that your SSH key has access to this repository."
+                )),
+                details: Some(body),
+            }
+        );
+        assert!(offer.is_none());
     }
 
     #[test]
