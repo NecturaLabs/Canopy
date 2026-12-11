@@ -45,6 +45,10 @@ Update this table in the same change that adds or alters a feature.
 | Repository insights: 52 weekly commit counts, mailmap authors, last commit, object storage and local branch comparisons, unique commits, age and merged/stale hints, including conservative tree-based squash hints; local calculations only | Done | ? | ? | ? |
 | Local-only repositories (no remote), with quiet status labels and compact Publish/Add remote actions | Done | ? | ? | ? |
 
+In Changes, a submodule with local edits but no change to its checked-out commit shows
+**Submodule commit unchanged**. If Discard keeps untracked files, the submodule can still appear
+in Changes.
+
 Partial clones differ from a full clone in what the views can show without the network. Commit
 details list the changed files at once and fetch the line counts afterwards (a commit with more
 than 200 files keeps its list without counts). While file contents are not downloaded, a rename
