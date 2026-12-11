@@ -1,0 +1,159 @@
+"""Local package layout, dependency metadata, and output-safety tests."""
+
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+
+import build
+
+
+class DebTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.binary = self.root / "test binary"
+        self.binary.write_bytes(b"test package data\n")
+        self.date = dt.date(2026, 12, 7)
+        self.depends = "libc6 (>= 2.35), git (>= 1:2.30), libxkbcommon0, libgl1 | libegl1, xdg-desktop-portal"
+
+    def make(self, name, number="987"):
+        scratch = self.root / name
+        scratch.mkdir()
+        staging = scratch / "tree"
+        build.stage(build.ROOT, staging, self.binary, number, self.date, self.depends)
+        return scratch, staging
+
+    def test_package_layout_and_build_identity(self):
+        _, tree = self.make("staging")
+        self.assertEqual((tree / "usr/bin/canopy").read_bytes(), self.binary.read_bytes())
+        self.assertEqual((tree / "usr/bin/canopy").stat().st_mode & 0o777, 0o755)
+        desktop = tree / "usr/share/applications" / build.DESKTOP_FILE
+        self.assertIn("Exec=canopy %F", desktop.read_text())
+        metainfo = tree / "usr/share/metainfo" / build.METAINFO_FILE
+        release = ET.parse(metainfo).find("./releases/release")
+        self.assertIsNotNone(release)
+        self.assertEqual(release.attrib, {"version": "987", "date": "2026-12-07"})
+        for size in (64, 256, 512):
+            self.assertTrue((tree / f"usr/share/icons/hicolor/{size}x{size}/apps/{build.APP_ID}.png").is_file())
+        docs = tree / "usr/share/doc/canopy"
+        self.assertEqual((docs / "copyright").read_bytes(), (docs / "LICENSE").read_bytes())
+        for name in build.LEGAL_FILES:
+            self.assertEqual((docs / "legal" / name).read_bytes(), (build.ROOT / "docs/legal" / name).read_bytes())
+        self.assertEqual((docs / "README.md").read_bytes(), (build.ROOT / "README.md").read_bytes())
+        self.assertEqual(sorted(p.name for p in (tree / "DEBIAN").iterdir()), ["control"])
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "requires dpkg-deb")
+    def test_deb_is_reproducible_and_does_not_overwrite(self):
+        first = self.root / "canopy 987.deb"
+        second = self.root / "other 987.deb"
+        for name, output in (("first", first), ("second", second)):
+            scratch, tree = self.make(name)
+            build.package(tree, output, self.date, scratch)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        self.assertEqual(build.run(["dpkg-deb", "-f", first, "Package", "Architecture", "Version"]).splitlines(),
+                         ["Package: canopy", "Architecture: amd64", "Version: 987"])
+        self.assertEqual(build.run(["dpkg-deb", "-f", first, "Depends"]).strip(), self.depends)
+        extracted = self.root / "extracted"
+        subprocess.run(["dpkg-deb", "-x", first, extracted], check=True)
+        self.assertEqual((extracted / "usr/bin/canopy").read_bytes(), self.binary.read_bytes())
+
+        for target in (first, self.root / "dangling.deb"):
+            if not target.exists():
+                target.symlink_to("missing")
+            scratch, tree = self.make("blocked-" + target.stem)
+            with self.assertRaises(FileExistsError):
+                build.package(tree, target, self.date, scratch)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        self.assertEqual(os.readlink(self.root / "dangling.deb"), "missing")
+
+    def test_real_dependency_tool_is_required_to_find_a_glibc_dependency(self):
+        with patch.object(build, "run", return_value="shlibs:Depends=libgcc-s1 (>= 3.0), libc6 (>= 2.38)\n"):
+            deps = build.dependencies(self.binary, self.root)
+        self.assertIn("libc6 (>= 2.38)", deps)
+        self.assertIn("git (>= 1:2.30)", deps)
+        self.assertIn("libgl1 | libegl1", deps)
+        self.assertIn("xdg-desktop-portal", deps)
+
+        older = self.root / "older"
+        older.mkdir()
+        with patch.object(build, "run", return_value="shlibs:Depends=libc6 (>= 2.34)\n"):
+            self.assertIn("libc6 (>= 2.35)", build.dependencies(self.binary, older))
+
+        missing = self.root / "missing-metadata"
+        missing.mkdir()
+        with patch.object(build, "run", return_value=""):
+            with self.assertRaisesRegex(ValueError, "glibc dependency"):
+                build.dependencies(self.binary, missing)
+
+    def test_build_overrides_an_inherited_update_feed(self):
+        notes = self.root / "notes.md"
+        notes.write_text("Fixture release notes.\n", encoding="utf-8")
+        commit = "1" * 40
+        args = argparse.Namespace(notes=notes, output=self.root / "test.deb", number="987",
+                                  commit=commit, date=self.date)
+        canned = ["amd64\n", json.dumps({"target_directory": str(self.root)}), "canopy build 987 (1111111)\n"]
+        with patch.dict(os.environ, {"CANOPY_UPDATE_FEED": "inherited"}), \
+             patch.object(build, "verify_source"), \
+             patch.object(build, "run", side_effect=canned), \
+             patch.object(build.subprocess, "run") as cargo, \
+             patch.object(build, "dependencies", return_value=self.depends), \
+             patch.object(build, "stage"), \
+             patch.object(build, "package"):
+            build.build(args)
+        command = cargo.call_args.args[0]
+        env = cargo.call_args.kwargs["env"]
+        self.assertEqual(env["CANOPY_UPDATE_FEED"], "")
+        self.assertEqual(env["CANOPY_BUILD_NUMBER"], "987")
+        self.assertEqual(env["CANOPY_COMMIT"], commit)
+        self.assertEqual(env["CANOPY_RELEASE_NOTES_FILE"], str(notes))
+        self.assertIn("--locked", command)
+        self.assertIn("--offline", command)
+        self.assertIn("--release", command)
+        self.assertIn(build.TARGET, command)
+
+    def test_source_checks_ignore_routing_overrides(self):
+        with patch.dict(os.environ, {
+            "GIT_DIR": "other", "GIT_WORK_TREE": "other", "GIT_INDEX_FILE": "elsewhere",
+            "GIT_NAMESPACE": "another", "GIT_CONFIG_KEY_0": "core.worktree",
+        }):
+            env = build.source_environment()
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NAMESPACE"):
+            self.assertNotIn(name, env)
+        self.assertEqual(env["GIT_OPTIONAL_LOCKS"], "0")
+        self.assertEqual(env["GIT_CONFIG_KEY_0"], "core.fsmonitor")
+        self.assertEqual(env["GIT_CONFIG_VALUE_0"], "false")
+
+    def test_untagged_source_archive_is_not_enough(self):
+        with self.assertRaisesRegex(ValueError, "Git checkout"):
+            build.verify_source(self.root, "1" * 40, "987", build.source_environment())
+
+    def test_source_checkout_checks_identity_and_dirty_state(self):
+        (self.root / ".git").mkdir()
+        commit = "1" * 40
+        env = build.source_environment()
+        head = [str(self.root) + "\n", commit + "\n"]
+        with patch.object(build, "run", side_effect=[*head, commit + "\n", ""]) as git:
+            build.verify_source(self.root, commit, "987", env)
+        self.assertTrue(all(call.kwargs["env"] is env for call in git.call_args_list))
+        with patch.object(build, "run", return_value=str(self.root.parent) + "\n"):
+            with self.assertRaisesRegex(ValueError, "different source directory"):
+                build.verify_source(self.root, commit, "987", env)
+        with patch.object(build, "run", side_effect=[*head, "2" * 40 + "\n"]):
+            with self.assertRaisesRegex(ValueError, "do not match"):
+                build.verify_source(self.root, commit, "987", env)
+        with patch.object(build, "run", side_effect=[*head, commit + "\n", " M tracked\n"]):
+            with self.assertRaisesRegex(ValueError, "clean checkout"):
+                build.verify_source(self.root, commit, "987", env)
+
+
+if __name__ == "__main__":
+    unittest.main()

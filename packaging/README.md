@@ -263,9 +263,37 @@ compiled in without HTTPS or SSH, so there is no OpenSSL or libssh2 dependency. 
 from Finder sees only the system `PATH` (`/usr/bin`), so on macOS it finds the Xcode Command Line
 Tools' git there.
 
+## Local Debian package prototype
+
+`packaging/linux/deb/build.py` builds an amd64 `.deb` without uploading or installing it.
+Use a clean checkout of a `build-N` tag, including the component submodule, and the release notes
+for that build. The build needs Python 3.9 or later, the Rust toolchain, the locked crate sources
+in Cargo's cache, and `dpkg-dev` on a Debian-family system with its normal package database.
+
+```sh
+python3 packaging/linux/deb/build.py \
+  --build "$BUILD_NUMBER" --commit "$(git rev-parse HEAD)" --date "$RELEASE_DATE" \
+  --notes "$RELEASE_NOTES" --output "$SCRATCH/canopy-${BUILD_NUMBER}_amd64.deb"
+```
+
+The command compiles with Canopy's update feed off. The package uses the release number as its
+Debian version and takes shared-library dependencies from `dpkg-shlibdeps`. It needs glibc 2.35
+or newer; a binary linked against newer symbols may need a newer distribution. Build on the
+oldest distribution you plan to support. The script refuses to produce a package if the build
+system cannot report the library dependencies.
+
+The package stages its application under `/usr` without install or uninstall scripts. Inspect
+it with `dpkg-deb --info` and `dpkg-deb --contents`. For a local trial, use a disposable Debian
+or Ubuntu system and install the package with its package manager. A desktop entry from the
+one-line installer in `~/.local/share/applications` still takes precedence over the system entry
+while both copies are installed.
+
+The prototype is not part of the release workflow. Before distributing packages, choose the
+release channel and check clean installation, update, removal and desktop launch on the systems
+the package will support.
+
 ## Planned
 
 Tracked in GitHub Issues ([#95](https://github.com/NecturaLabs/Canopy/issues/95), [#97](https://github.com/NecturaLabs/Canopy/issues/97)): Flatpak (Flathub manifest with `--filesystem=home` and host `git`
-via `flatpak-spawn` or a bundled git), AUR (`canopy-bin` and a source package), `.deb` with
-`cargo-deb`, `.rpm` with `cargo-generate-rpm`, AppImage, a signed and notarised macOS app, and a
+via `flatpak-spawn` or a bundled git), AUR (`canopy-bin` and a source package), published `.deb` builds, `.rpm` with `cargo-generate-rpm`, AppImage, a signed and notarised macOS app, and a
 signed Windows binary.
