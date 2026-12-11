@@ -34,7 +34,13 @@ impl ReviewRangeForm {
         if !tab.worker.is_alive() {
             return Some("Reopen the repository before reviewing commits.");
         }
-        if !tab.worker.is_started() || tab.running.is_some() || snap.state != RepoState::Clean {
+        if !tab.worker.is_started() || tab.running.is_some() {
+            return Some("Wait for the repository operation to finish.");
+        }
+        if snap.state == RepoState::Bisect {
+            return Some("Reset bisect to review commits.");
+        }
+        if snap.state != RepoState::Clean {
             return Some("Wait for the repository operation to finish.");
         }
         if snap.head.detached || snap.head.branch.is_none() || snap.head.oid.is_none() {
@@ -177,6 +183,32 @@ mod tests {
 
     use super::*;
     use crate::worker::Worker;
+
+    #[test]
+    fn a_bisect_explains_how_to_review_commits() {
+        let head = HeadInfo {
+            branch: Some("main".into()),
+            oid: Some(Oid::from_bytes(&[0x13; 20]).expect("tip")),
+            detached: false,
+        };
+        let snap = RepoSnapshot {
+            head,
+            state: RepoState::Bisect,
+            ..RepoSnapshot::default()
+        };
+        let mut tab = crate::app::test_tab(snap);
+        let (worker, _events, _jobs) = Worker::detached();
+        tab.worker = worker;
+        assert_eq!(
+            ReviewRangeForm::unavailable(&tab),
+            Some("Reset bisect to review commits.")
+        );
+        std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot")).state = RepoState::Merge;
+        assert_eq!(
+            ReviewRangeForm::unavailable(&tab),
+            Some("Wait for the repository operation to finish.")
+        );
+    }
 
     #[test]
     fn a_range_reply_belongs_only_to_the_original_worker_and_checkout() {
