@@ -7727,6 +7727,16 @@ mod tests {
         host_jobs: &crossbeam_channel::Receiver<HostJob>,
         number: u64,
     ) {
+        open_request_with_details(tab, host_events, host_jobs, details_of(number));
+    }
+
+    fn open_request_with_details(
+        tab: &mut RepoTab,
+        host_events: &crossbeam_channel::Sender<HostEvent>,
+        host_jobs: &crossbeam_channel::Receiver<HostJob>,
+        details: RequestDetails,
+    ) {
+        let number = details.summary.number;
         tab.select_request(number);
         let jobs = jobs_of(host_jobs);
         assert!(
@@ -7737,7 +7747,7 @@ mod tests {
             .send(HostEvent::Details(
                 number,
                 tab.requests.details_generation,
-                Box::new(Ok(details_of(number))),
+                Box::new(Ok(details)),
             ))
             .expect("details");
         tab.poll(&[]);
@@ -7769,6 +7779,41 @@ mod tests {
             .expect("late");
         tab.poll(&[]);
         assert!(matches!(&tab.requests.details, Some(Ok(d)) if d.summary.number == 9));
+    }
+
+    #[test]
+    fn gitlab_details_are_reused_until_expiry_or_refresh() {
+        let (mut tab, _, _) = tab_on_a_fresh_host();
+        let forge = Forge::parse("https://gitlab.com/owner/project.git", &[]).expect("GitLab");
+        let (host, host_events, host_jobs) = HostWorker::detached(forge);
+        tab.host = Some(host);
+        let mut details = details_of(9);
+        details.commits = Some(12);
+        open_request_with_details(&mut tab, &host_events, &host_jobs, details);
+        open_request(&mut tab, &host_events, &host_jobs, 4);
+
+        tab.select_request(9);
+        assert!(jobs_of(&host_jobs).is_empty());
+        assert!(
+            matches!(&tab.requests.details, Some(Ok(d)) if d.summary.number == 9 && d.commits == Some(12))
+        );
+
+        let expired = Instant::now()
+            .checked_sub(REQUEST_DETAILS_CACHE_TTL * 2)
+            .expect("representable cache timestamp");
+        let entry = tab
+            .requests
+            .details_cache
+            .iter_mut()
+            .find(|entry| entry.number == 4)
+            .expect("GitLab request 4 was cached");
+        entry.loaded_at = expired;
+        open_request(&mut tab, &host_events, &host_jobs, 4);
+
+        tab.load_requests();
+        // Refresh schedules the list and may refresh the currently selected request too.
+        drop(jobs_of(&host_jobs));
+        open_request(&mut tab, &host_events, &host_jobs, 9);
     }
 
     #[test]
