@@ -100,7 +100,7 @@ impl Repo {
             let author = commit.author();
             rows.push(ReviewCommit {
                 oid: tip,
-                subject: review_text(commit.message_bytes()),
+                subject: review_text(commit.summary_bytes().unwrap_or_default()),
                 author: review_text(author.name_bytes()),
                 time: author.when().seconds(),
             });
@@ -109,12 +109,19 @@ impl Repo {
     }
 }
 
+/// At most 160 characters of `bytes`, with control characters shown as spaces. Cuts the bytes
+/// first (four hold any character) so a huge message costs little, without splitting a character.
 fn review_text(bytes: &[u8]) -> String {
-    const DISPLAY_BYTES: usize = 160;
-    let start = &bytes[..bytes.len().min(DISPLAY_BYTES)];
-    let line = start.split(|&b| b == b'\n').next().unwrap_or_default();
-    String::from_utf8_lossy(line)
+    const DISPLAY_CHARS: usize = 160;
+    let mut cut = &bytes[..bytes.len().min(DISPLAY_CHARS * 4)];
+    if let Err(error) = std::str::from_utf8(cut)
+        && error.error_len().is_none()
+    {
+        cut = &cut[..error.valid_up_to()];
+    }
+    String::from_utf8_lossy(cut)
         .chars()
+        .take(DISPLAY_CHARS)
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
 }
@@ -169,6 +176,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = Repo::init(dir.path(), "main", false).expect("fixture repository");
         (dir, repo)
+    }
+
+    #[test]
+    fn review_text_keeps_whole_characters_and_a_short_limit() {
+        isolate_git!(review_text_keeps_whole_characters_and_a_short_limit);
+        let long = "日本語の件名".repeat(40);
+        let shown = review_text(long.as_bytes());
+        assert_eq!(shown.chars().count(), 160);
+        assert!(!shown.contains('\u{FFFD}'), "{shown}");
+        assert!(long.starts_with(&shown));
+        assert_eq!(review_text(b"tab\there"), "tab here");
     }
 
     #[test]
