@@ -517,7 +517,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 3
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         if: steps.state.outputs.published != 'true'
         with:
           tag_name: ${{ inputs.tag }}
@@ -619,7 +619,7 @@ jobs:
             echo "::notice::Feed release $FEED_TAG is already published with the same files; leaving it as it is."
           fi
           echo "published=$published" >> "$GITHUB_OUTPUT"
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         if: steps.feedstate.outputs.published != 'true'
         with:
           repository: NecturaLabs/app-updates
