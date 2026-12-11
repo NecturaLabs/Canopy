@@ -128,8 +128,23 @@ impl Repo {
             if let Some(tree) = tree {
                 return Ok(Run::Missing(Missing::Tree(tree)));
             }
+            // Older Gits (2.43, as Ubuntu 24.04 ships) name only the object they could not
+            // fetch, tree or blob alike.
+            let unfetched = stderr.lines().find_map(|line| {
+                line.strip_prefix("fatal: could not fetch ")
+                    .and_then(|rest| rest.strip_suffix(" from promisor remote"))
+                    .and_then(|id| Oid::from_str(id).ok())
+                    .filter(|id| !partial::has_object(git, *id))
+            });
+            if let Some(id) = unfetched {
+                return Ok(Run::Missing(if is_commit_tree(git, rev, id)? {
+                    Missing::Tree(id)
+                } else {
+                    Missing::Blob(Some(id))
+                }));
+            }
             if stderr.contains("Cannot read") {
-                return Ok(Run::Missing(Missing::Blob));
+                return Ok(Run::Missing(Missing::Blob(None)));
             }
         }
         Ok(Run::Failed(out.error(&args)))
@@ -167,8 +182,8 @@ impl Repo {
                     }
                     trees
                 }
-                Run::Missing(Missing::Blob) => {
-                    let mut blobs = Vec::new();
+                Run::Missing(Missing::Blob(named)) => {
+                    let mut blobs: Vec<Oid> = named.into_iter().collect();
                     let mut next = 0;
                     loop {
                         for &oid in &walked[next..] {
@@ -214,8 +229,23 @@ impl Repo {
         let mut cmd = cli::command(Some(self.workdir()));
         cmd.env("GIT_NO_LAZY_FETCH", "1");
         let out = cli::output_within(cmd, &args, LIMIT)?;
-        if out.code != Some(0) || !out.stderr.is_empty() {
+        if out.code != Some(0) {
             return Err(out.error(&args));
+        }
+        // Git still exits 0 when it cannot read the attributes (a partial clone without them),
+        // and then may not name the filter that applies: refuse rather than guess, and say what
+        // to do. A warning alone (an ignored pattern) changes nothing blame would apply.
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let only_warnings = stderr.trim_start().starts_with("warning:")
+            && !stderr
+                .lines()
+                .any(|line| line.starts_with("error:") || line.starts_with("fatal:"));
+        if !stderr.trim().is_empty() && !only_warnings {
+            let warning = stderr;
+            return Err(Error::invalid(format!(
+                "Git could not read every attribute for {path}, so Canopy can't tell whether blaming the uncommitted file would run a filter. Trust the folder in Settings, or blame a commit.\n\n{}",
+                warning.trim_end()
+            )));
         }
         let stdout = String::from_utf8_lossy(&out.stdout);
         Ok(
@@ -245,8 +275,24 @@ enum Run {
 enum Missing {
     /// A commit's tree (a treeless clone).
     Tree(Oid),
-    /// One of the file's versions.
-    Blob,
+    /// One of the file's versions, by its ID when Git named it.
+    Blob(Option<Oid>),
+}
+
+/// Whether `id` is the tree of a commit in the history blame reads (from `rev`, or `HEAD`). Only
+/// asked when Git names an object it could not fetch without saying what kind it is.
+fn is_commit_tree(git: &git2::Repository, rev: Option<Oid>, id: Oid) -> Result<bool> {
+    let mut walk = git.revwalk()?;
+    match rev {
+        Some(oid) => walk.push(oid)?,
+        None => walk.push_head()?,
+    }
+    for oid in walk {
+        if git.find_commit(oid?)?.tree_id() == id {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Parses `git blame --porcelain`: a header (`<id> <original line> <final line> [<group size>]`)
