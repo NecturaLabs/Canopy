@@ -1123,6 +1123,8 @@ pub struct RepoTab {
     pub base_serial: u64,
     /// Its answer, `None` while it is on its way.
     pub base_result: Option<Result<canopy_core::PullPreview, String>>,
+    pub integration_serial: Option<u64>,
+    pub integration_result: Option<Result<u64, String>>,
     /// Git LFS: the files stored with it, whether it works here, and the dialog's lists.
     pub lfs: crate::lfs::LfsState,
     pub stale_serial: u64,
@@ -1404,6 +1406,8 @@ impl RepoTab {
             merged_for: None,
             base_serial: 0,
             base_result: None,
+            integration_serial: None,
+            integration_result: None,
             stale_serial: 0,
             stale_result: None,
             worktree_removal_serial: 0,
@@ -1526,6 +1530,18 @@ impl RepoTab {
                 && snap.status.conflicted.is_empty()
                 && (!self.amend || snap.state == canopy_core::RepoState::Clean)
         })
+    }
+
+    /// Asks this tab's worker to prepare a branch integration confirmation.
+    pub fn prepare_integration(&mut self, request: crate::worker::IntegrationRequest) -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_SERIAL: AtomicU64 = AtomicU64::new(1);
+        let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
+        self.integration_serial = Some(serial);
+        self.integration_result = None;
+        self.worker
+            .send(Job::PrepareIntegration { serial, request });
+        serial
     }
 
     /// Queues a mutation.
@@ -2612,6 +2628,11 @@ impl RepoTab {
                     if serial == self.merged_serial {
                         self.merged_applied = serial;
                         self.merged = Some(result.map(|rows| MergedMarks::new(bases, rows)));
+                    }
+                }
+                Event::IntegrationPrepared { serial, result } => {
+                    if Some(serial) == self.integration_serial {
+                        self.integration_result = Some(result);
                     }
                 }
                 Event::BaseCompare { serial, result } => {

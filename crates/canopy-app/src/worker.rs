@@ -24,9 +24,42 @@ pub struct FlowPush {
     pub delete_remote: bool,
 }
 
+/// The exact branch state shown before requesting a worker-owned approval.
+#[derive(Debug, Clone)]
+pub struct IntegrationRequest {
+    pub head_ref: String,
+    pub head_tip: Oid,
+    pub other_ref: String,
+    pub other_tip: Oid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntegrationChoice {
+    Merge(canopy_core::MergeMode),
+    Rebase,
+}
+
+impl IntegrationChoice {
+    fn ordinary_op(self, target: String) -> Op {
+        match self {
+            Self::Merge(mode) => Op::Merge(target, mode),
+            Self::Rebase => Op::Rebase(target),
+        }
+    }
+}
+
+// A reopened worker cannot accept a ticket from its predecessor, even if the path is the same.
+static NEXT_INTEGRATION_TICKET: AtomicU64 = AtomicU64::new(1);
+
 /// A request to change the repository. Each one is followed by a refresh.
 #[derive(Debug, Clone)]
 pub enum Op {
+    /// Consumes one approval prepared by this worker before running the existing integration.
+    ApprovedIntegration {
+        ticket: u64,
+        choice: IntegrationChoice,
+        display_target: String,
+    },
     /// `git flow init`: write the configuration and create the development branch.
     FlowInit(canopy_core::FlowConfig),
     /// Start a git-flow branch of `kind` called `name` from `base` (the kind's own when `None`).
@@ -281,6 +314,11 @@ impl Op {
     /// What finishing this operation means for the tab, whatever its label says.
     pub fn kind(&self) -> OpKind {
         match self {
+            Self::ApprovedIntegration {
+                choice,
+                display_target,
+                ..
+            } => choice.ordinary_op(display_target.clone()).kind(),
             Self::Commit { .. } => OpKind::Commit,
             Self::Merge(target, canopy_core::MergeMode::Squash) => OpKind::Squash(target.clone()),
             Self::Fetch { .. } => OpKind::Fetch,
@@ -313,6 +351,11 @@ impl Op {
     /// Present-tense label shown while the operation runs.
     pub fn label(&self) -> String {
         match self {
+            Self::ApprovedIntegration {
+                choice,
+                display_target,
+                ..
+            } => choice.ordinary_op(display_target.clone()).label(),
             Self::FlowInit(_) => "Initialising git-flow".into(),
             Self::FlowStart { kind, name, .. } => {
                 format!("Starting {} {name}", kind.label().to_lowercase())
@@ -565,6 +608,11 @@ pub enum Job {
     PushTarget,
     /// How the operations that follow have git behave (Settings → Git).
     Options(canopy_core::GitOptions),
+    /// Verify the branch facts the view shows, and keep the open-worktree identity on the worker.
+    PrepareIntegration {
+        serial: u64,
+        request: IntegrationRequest,
+    },
     /// A mutation.
     Op(Op),
 }
@@ -670,6 +718,10 @@ pub enum Event {
         oid: Oid,
         message: String,
         can_download: bool,
+    },
+    IntegrationPrepared {
+        serial: u64,
+        result: Result<u64, String>,
     },
     Diff(DiffKey, Result<Arc<FileDiff>, String>),
     Blame {
@@ -1266,6 +1318,7 @@ impl Job {
             Self::LfsLocks(_) => "lfs-locks",
             Self::LfsPatterns(_) => "lfs-patterns",
             Self::PushTarget => "push-target",
+            Self::PrepareIntegration { .. } => "prepare-integration",
             Self::Options(_) => "options",
             Self::Op(_) => "operation",
         }
@@ -1295,6 +1348,7 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
     let mut last_diff: Option<(DiffKey, Arc<FileDiff>)> = None;
     // The repository is opened again for every batch; the options outlive it.
     let mut options = canopy_core::GitOptions::default();
+    let mut integration_approval: Option<(u64, canopy_core::IntegrationApproval)> = None;
     // Why the last download of the working tree status failed: later refreshes show it instead
     // of trying the network again, until the user retries.
     let mut status_failure: Option<canopy_core::StatusUnavailable> = None;
@@ -1330,6 +1384,13 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                 // An operation in the batch will not run: say so, so that whoever waits for its
                 // end (the tab, the limit on background fetches) is not left waiting.
                 for job in &rest {
+                    if let Job::PrepareIntegration { serial, .. } = job {
+                        integration_approval = None;
+                        emit(Event::IntegrationPrepared {
+                            serial: *serial,
+                            result: Err(e.to_string()),
+                        });
+                    }
                     if let Job::Op(op) = job {
                         emit(Event::OpFinished {
                             label: op.label(),
@@ -1389,6 +1450,27 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
             let kind = job.kind();
             let started = Instant::now();
             match job {
+                Job::PrepareIntegration { serial, request } => {
+                    integration_approval = None;
+                    let result = if allowed() {
+                        canopy_core::IntegrationApproval::capture(
+                            &repo,
+                            request.head_ref,
+                            request.head_tip,
+                            request.other_ref,
+                            request.other_tip,
+                        )
+                        .map(|approval| {
+                            let ticket = NEXT_INTEGRATION_TICKET.fetch_add(1, Ordering::Relaxed);
+                            integration_approval = Some((ticket, approval));
+                            ticket
+                        })
+                        .map_err(|error| error.to_string())
+                    } else {
+                        Err(read_only_message(&repo.programs()))
+                    };
+                    emit(Event::IntegrationPrepared { serial, result });
+                }
                 Job::MergedBranches {
                     serial,
                     bases,
@@ -1755,6 +1837,13 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                     let kind = op.kind();
                     // Asked again now: trust may have been withdrawn since the batch began.
                     if !allowed() {
+                        if let Op::ApprovedIntegration { ticket, .. } = &op
+                            && integration_approval
+                                .as_ref()
+                                .is_some_and(|(candidate, _)| candidate == ticket)
+                        {
+                            integration_approval = None;
+                        }
                         tracing::info!(operation = %label, "operation refused: repository not trusted");
                         let announce = op.announce();
                         emit(Event::OpFinished {
@@ -1764,6 +1853,21 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                             result: Err(read_only_message(&repo.programs())),
                         });
                         continue;
+                    }
+                    if let Op::ApprovedIntegration { ticket, choice, .. } = &op {
+                        match consume_integration(&mut integration_approval, *ticket, &path, &repo)
+                        {
+                            Ok(tip) => op = choice.ordinary_op(tip.to_string()),
+                            Err(error) => {
+                                emit(Event::OpFinished {
+                                    label,
+                                    kind,
+                                    announce: true,
+                                    result: Err(error.to_string()),
+                                });
+                                continue;
+                            }
+                        }
                     }
                     let stage_all = matches!(op, Op::StageAll);
                     let announce = op.announce();
@@ -2300,6 +2404,29 @@ fn snapshot_completing(
     Ok(snap)
 }
 
+fn consume_integration(
+    pending: &mut Option<(u64, canopy_core::IntegrationApproval)>,
+    ticket: u64,
+    path: &Path,
+    batch_repo: &Repo,
+) -> canopy_core::Result<Oid> {
+    let expired =
+        || canopy_core::Error::Invalid("The confirmation has expired. Open it again.".into());
+    if pending.as_ref().is_none_or(|(asked, _)| *asked != ticket) {
+        return Err(expired());
+    }
+    let (_, approval) = pending.take().ok_or_else(expired)?;
+    let latest = Repo::open(path)?;
+    approval.verify(batch_repo)?;
+    let tip = approval.verify(&latest)?;
+    if !trusted_now(&latest) {
+        return Err(canopy_core::Error::Invalid(read_only_message(
+            &latest.programs(),
+        )));
+    }
+    Ok(tip)
+}
+
 fn perform(repo: &Repo, op: Op, mut progress: impl FnMut(&str)) -> canopy_core::Result<String> {
     // A pull, rebase or checkout moves what the submodules should be at.
     let moves = matches!(
@@ -2491,6 +2618,9 @@ fn perform_op(repo: &Repo, op: Op, progress: impl FnMut(&str)) -> canopy_core::R
         Op::RenameBranch { old, new } => done(repo.rename_branch(&old, &new)),
         Op::DeleteBranch { name, force: true } => done(repo.force_delete_branch(&name)),
         Op::DeleteBranch { name, force: false } => done(repo.delete_merged_branch(&name)),
+        Op::ApprovedIntegration { .. } => Err(canopy_core::Error::Invalid(
+            "Canopy couldn’t verify this confirmation. Close it and try again.".into(),
+        )),
         Op::Merge(t, mode) => repo.merge(&t, mode),
         Op::Rebase(t) => repo.rebase(&t),
         Op::ContinueOrAbort { state, abort } => repo.continue_or_abort(state, abort),
@@ -3911,6 +4041,80 @@ mod read_tests {
         let made = partial_clone(filter);
         crate::trust::add_for_tests(made.0.path().to_path_buf());
         made
+    }
+
+    #[test]
+    fn approved_integration_uses_a_fresh_single_use_worker_ticket() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::create_dir(root.path().join("home")).expect("home");
+        std::fs::write(root.path().join("home").join("gitconfig"), "").expect("configuration");
+        let path = root.path().join("repo");
+        std::fs::create_dir(&path).expect("repository path");
+        git(&path, &["init", "-q", "-b", "main"]);
+        git(&path, &["config", "user.name", "Worker test"]);
+        git(&path, &["config", "user.email", "worker@example.invalid"]);
+        git(&path, &["commit", "-qm", "base", "--allow-empty"]);
+        let head = git(&path, &["rev-parse", "HEAD"]);
+        git(&path, &["checkout", "-qb", "topic"]);
+        git(&path, &["commit", "-qm", "topic", "--allow-empty"]);
+        let topic = git(&path, &["rev-parse", "HEAD"]);
+        git(&path, &["checkout", "-q", "main"]);
+
+        let ctx = egui::Context::default();
+        let worker = Worker::spawn(path.clone(), &ctx);
+        let ask = |worker: &Worker, serial| {
+            worker.send(Job::PrepareIntegration {
+                serial,
+                request: IntegrationRequest {
+                    head_ref: "refs/heads/main".into(),
+                    head_tip: Oid::from_str(&head).expect("head oid"),
+                    other_ref: "refs/heads/topic".into(),
+                    other_tip: Oid::from_str(&topic).expect("topic oid"),
+                },
+            });
+            let events = events_until(
+                worker,
+                |event| matches!(event, Event::IntegrationPrepared { serial: got, .. } if *got == serial),
+            );
+            let Some(Event::IntegrationPrepared { result, .. }) = events.last() else {
+                panic!("integration preview missing");
+            };
+            result.clone()
+        };
+        let confirm = |worker: &Worker, ticket| {
+            worker.send(Job::Op(Op::ApprovedIntegration {
+                ticket,
+                choice: IntegrationChoice::Merge(canopy_core::MergeMode::FastForwardOnly),
+                display_target: "topic".into(),
+            }));
+            let events = events_until(worker, |event| matches!(event, Event::OpFinished { .. }));
+            let Some(Event::OpFinished { result, .. }) = events.last() else {
+                panic!("integration result missing");
+            };
+            result.clone()
+        };
+        assert!(ask(&worker, 1).is_err(), "untrusted preview");
+        crate::trust::add_for_tests(root.path().to_path_buf());
+        let old_ticket = ask(&worker, 2).expect("first ticket");
+        let replacement = Worker::spawn(path.clone(), &ctx);
+        confirm(&replacement, old_ticket).expect_err("ticket belongs to the original worker");
+        assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+
+        git(&path, &["branch", "-f", "topic", &head]);
+        assert!(confirm(&worker, old_ticket).is_err(), "moved tip");
+        git(&path, &["branch", "-f", "topic", &topic]);
+        assert!(
+            confirm(&worker, old_ticket).is_err(),
+            "ticket consumed on refusal"
+        );
+        assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+        let new_ticket = ask(&replacement, 3).expect("new ticket");
+        confirm(&replacement, new_ticket).expect("merge the approved commit");
+        assert_eq!(git(&path, &["rev-parse", "HEAD"]), topic);
+        assert!(
+            confirm(&replacement, new_ticket).is_err(),
+            "ticket consumed after success"
+        );
     }
 
     /// A clone whose `main` and fetched `origin/main` diverged by one commit each, in `root`.

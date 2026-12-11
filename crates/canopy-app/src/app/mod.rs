@@ -778,13 +778,6 @@ impl CanopyApp {
                     "The authenticity of host 'github.com (140.82.121.4)' can't be established.\nED25519 key fingerprint is SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ",
                 )));
             }
-            Some("merge") => {
-                app.dialogs.open(Dialog::Merge {
-                    target: "feature/search".into(),
-                    rebase: false,
-                    mode: canopy_core::MergeMode::Squash,
-                });
-            }
             Some("identity") => app.dialogs.open(Dialog::Identity {
                 name: String::new(),
                 email: String::new(),
@@ -1407,6 +1400,8 @@ impl eframe::App for CanopyApp {
             let consent = is_consent(d);
             let dialog_tab = match d {
                 Dialog::Insights { repo }
+                | Dialog::Merge { repo, .. }
+                | Dialog::BranchDrop { repo, .. }
                 | Dialog::FileHistory { repo, .. }
                 | Dialog::SearchChanges { repo, .. } => self.tabs.iter().find(|t| t.path == *repo),
                 Dialog::Ignore(form) => self.tabs.iter().find(|t| t.path == form.repo),

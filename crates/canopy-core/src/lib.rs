@@ -23,6 +23,7 @@ mod gone;
 pub mod graph;
 pub mod identity;
 pub mod ignore;
+mod integration_approval;
 pub mod leftovers;
 pub mod lfs;
 mod lines;
@@ -69,6 +70,7 @@ pub use ignore::{
     IgnoreDestination, IgnoreMatch, IgnoreOutcome, IgnorePreview, IgnoreRule, IgnoreTarget,
     IgnoreTemplate, IgnoredPaths,
 };
+pub use integration_approval::IntegrationApproval;
 pub use lfs::{LfsDiff, LfsFile, LfsLock, LfsOmitted, LfsPattern, LfsPointer, LfsSide};
 pub use merged::{BranchBase, MergedBranch, MergedReason, MergedRemoval};
 pub use metrics::{

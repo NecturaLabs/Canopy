@@ -602,6 +602,7 @@ fn spare_tools(tab: &RepoTab, busy: bool, busy_reason: &str) -> Vec<Spare> {
             .shortcut(Command::MergeDialog)
             .tool(Tool::Merge)
             .action(Action::OpenDialog(Dialog::Merge {
+                repo: tab.path.clone(),
                 target: String::new(),
                 rebase: false,
                 mode: canopy_core::MergeMode::Default,
