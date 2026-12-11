@@ -1018,6 +1018,8 @@ pub struct SnapIndex {
     pub branch_tree: Vec<crate::branch_tree::Node>,
     /// The checkout of a bisect can be revealed without loading another page of History.
     pub bisect_checkout_in_history: bool,
+    /// The first bad commit a bisect found has a row in the loaded History.
+    pub bisect_result_in_history: bool,
 }
 
 impl SnapIndex {
@@ -1043,6 +1045,9 @@ impl SnapIndex {
                 && s.head
                     .oid
                     .is_some_and(|oid| s.commits.iter().any(|row| row.oid == oid)),
+            bisect_result_in_history: s.state == canopy_core::RepoState::Bisect
+                && matches!(&s.bisect, Some(canopy_core::BisectView::FirstBad(result))
+                    if s.commits.iter().any(|row| row.oid == result.oid)),
         };
         index.update_submodules(s);
         index

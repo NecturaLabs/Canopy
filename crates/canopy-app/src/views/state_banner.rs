@@ -31,7 +31,13 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     if state == canopy_core::RepoState::Bisect {
         let reset = tab.bisect_reset_action();
         if let Some(canopy_core::BisectView::FirstBad(result)) = &snap.bisect {
-            bisect_result(ui, result, reset, actions);
+            bisect_result(
+                ui,
+                result,
+                tab.snap_index.bisect_result_in_history,
+                reset,
+                actions,
+            );
             return;
         }
         bisect(
@@ -159,6 +165,7 @@ fn bisect(
 fn bisect_result(
     ui: &mut Ui,
     result: &canopy_core::BisectResult,
+    in_history: bool,
     reset: Option<Action>,
     actions: &mut Vec<Action>,
 ) {
@@ -174,7 +181,8 @@ fn bisect_result(
             format!("First bad commit {}", canopy_core::short_id(result.oid)),
         )
         .body(body),
-        result.subject.as_ref().map(|_| result.oid),
+        // Only a loaded row can be selected and scrolled to.
+        (in_history && result.subject.is_some()).then_some(result.oid),
         reset,
         actions,
     );
@@ -400,6 +408,51 @@ mod tests {
             } else {
                 assert!(actions.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn first_bad_commit_is_revealed_only_when_history_has_its_row() {
+        use crate::ui::kit::testkit;
+        use egui::accesskit::Role;
+
+        let oid = canopy_core::Oid::from_bytes(&[0x34; 20]).expect("fixture oid");
+        for loaded in [true, false] {
+            let mut snap = canopy_core::RepoSnapshot {
+                state: canopy_core::RepoState::Bisect,
+                bisect: Some(canopy_core::BisectView::FirstBad(
+                    canopy_core::BisectResult {
+                        oid,
+                        subject: Some("Break the parser".into()),
+                        author: Some("Fixture".into()),
+                    },
+                )),
+                ..Default::default()
+            };
+            if loaded {
+                snap.commits.push(canopy_core::CommitSummary {
+                    oid,
+                    summary: "Break the parser".into(),
+                    author: canopy_core::Signature {
+                        name: "Fixture".into(),
+                        email: "fixture@example.com".into(),
+                        time: 0,
+                        offset_minutes: 0,
+                    },
+                    parents: Vec::new(),
+                });
+            }
+            let tab = crate::app::test_tab(snap);
+            let ctx = testkit::ctx();
+            let mut actions = Vec::new();
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes = testkit::spoken(&ctx, |ui| show(ui, &tab, &mut actions));
+            }
+            let reveal = nodes
+                .iter()
+                .any(|n| n.role == Role::Button && n.label.as_deref() == Some("Show in History"));
+            assert_eq!(reveal, loaded, "{nodes:?}");
         }
     }
 
