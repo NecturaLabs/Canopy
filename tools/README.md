@@ -14,7 +14,7 @@ and print usage with `-h` or when called without required arguments.
 | `check-source-headers.py [--selftest]` | Requires a header comment on every maintained crate Rust source and test file; `--selftest` tests the guard. |
 | `check-ui-colors.py [--selftest]` | Rejects runtime UI colour constructors and named colour constants outside the library's `theme.rs`, except `TRANSPARENT`, `PLACEHOLDER` and the reasoned, staleness-checked texture, contrast and measurement allowlist; `--selftest` tests the guard and every exception. |
 | `usersim.sh start [--kind KIND] [--size WxH]\|x XDOTOOL-ARGS...\|shot OUT.png\|restart\|stop` | The user simulation review (`docs/playbook.md`): Canopy on a private Xvfb display with its own home, XDG folders and Git configuration in a scratch folder, on a fixture with a local bare `origin`; drive it with xdotool, capture the screen, relaunch, then remove everything. `DISPLAY_BASE=N` keeps its Xvfb to displays `:N` to `:N+9` (default `:70` to `:99`), so parallel runs do not collide. |
-| `mkfixture.sh [--force] <dir> [kind]` | Creates a deterministic demo repository with plain `git` (fixed identities and dates, user config ignored). Kinds: `showcase` (default), `conflict`, `linear`, `big`. |
+| `mkfixture.sh [--force] <dir> [kind]` | Creates a deterministic demo repository with plain `git` (fixed identities and dates, user config ignored). Kinds: `showcase` (default), `conflict`, `linear`, `worktrees`, `big`. |
 | `benchmark-core.py [--report-only] [--size 5000 [--size 50000]]` | Measures release-mode core reads on fresh large fixtures and checks the p95 budgets in [Architecture](../docs/architecture.md#core-benchmark). |
 | `screenshot.sh <repo> <out.png> [--light] [--split] [--theme NAME] [--view history\|changes\|requests] [--overlay NAME] [--style S] [--density D] [--request-density D] [--translucent on\|off] [--contrast on\|off] [--custom-theme SPEC] [--motion M] [--gallery-page N] [--demo-requests SCENARIO] [--size WxH] [--zoom 0.8..1.6]` (`-h` lists every value) | Renders Canopy on Xvfb with software OpenGL, or, only when Xvfb is unavailable, in a native Hyprland window (install Xvfb instead of using it on someone else's session), saves one frame once the repository has loaded and prints the PNG path. `DISPLAY_BASE=N` keeps the Xvfb to displays `:N` to `:N+9`. `<repo>` may be `-` for the welcome screen. Overlays (`-h` lists every one): `gallery` (every component in every state; `--gallery-page N` scrolls down N window heights), `settings`, `privacy`, `cheatsheet`, `palette`, `consent`, `crash-consent`, `legal`, `licences`, `credential`, `host-key`, `merge`, `identity`, `settings-git`, `clear-identity`. `--demo-requests` fills the pull/merge requests view with a fixed set of invented requests (`app/demo_requests.rs`), with no network, no mock server and no sign-in: `list`, `list-all`, `list-closed`, `list-overflow` (36 open requests, longer than any window), a request number (`428` open and approved with every check passing, `427` draft with checks running, `425` failing checks and changes requested, `422` merged, `420` closed with conflicts, `419` conflicts, `424` from a fork, `416` draft), `busy` (a merge in flight), `loading`, `details-loading`, `details-error`, `error`, `signed-out` or `empty`; prefix `gitlab:` for merge requests (`gitlab:425`). It implies `--view requests`, works only with `--screenshot`, and needs a repository without a GitHub or GitLab remote (the `mkfixture.sh` repositories have none). |
 | `mock-hosting.py [port]` | A stand-in GitHub API on `127.0.0.1` with four pull requests, reviews, comments, checks and author picture fixtures. Start it and set `CANOPY_HOSTING_API_BASE=http://127.0.0.1:<port>` to screenshot the pull request view without a network or token. |
@@ -58,6 +58,15 @@ tools/screenshot.sh /tmp/canopy-demo screenshots-out/history.png
 tools/screenshot.sh /tmp/canopy-demo screenshots-out/changes-light.png --light --view changes
 ```
 
+To check worktree removal, create a fixture with `tools/mkfixture.sh "$S/repo" worktrees`, where
+`$S` is an empty scratch directory. The main repository stays clean. Its linked worktrees
+include a clean one, a dirty one with an untracked file, a locked one and a missing one. The
+missing folder was moved to `.canopy-worktrees/relocated-copy`, not deleted.
+
+Capture the Worktrees rows, menu and removal confirmation using `tools/screenshot.sh` with
+`--overlay worktrees`, `--overlay menu-worktree` and `--overlay remove-worktree`. Repeat with
+`--light`. Use `--overlay forget-worktrees` for the missing worktree confirmation.
+
 `screenshots-out/` is ignored by git. The images in `docs/screenshots/` are regenerated the same
 way at 1440x900.
 
@@ -84,6 +93,7 @@ run by hand on a desktop session, not in CI.
 | `stress.sh churn [--repos N] [--duration SEC] [--modify-many N] [--conflict-setup] [--restore]` | Mutates N cached clones concurrently (files, commits, branch switches, tags) so the file watchers fire; prepares merge conflicts; restores the clones. Refuses any path that is not a clone made by `clone` inside the cache folder. |
 | `stress.sh report [--run DIR]` | Summarises a run with `stress_report.py`. |
 | `stress_report.py --run DIR` | Reads Canopy's JSON-lines log, the sampler CSV and the churn log; prints error and warning counts, job, operation and git durations (p50, p95, p99, max), slowest repositories, load times, peak memory, threads and descriptors, idle CPU, refresh lag, and a verdict against the pass criteria. Standard library only. |
+| `test-stress-report.py` | Tests refresh verdicts on synthetic log files, without opening Canopy or running the stress workload. Run with `python3 -B tools/test-stress-report.py`. |
 | `stress-repos.txt` | The 30 repositories, one `owner/repo size-class` per line. |
 
 ```sh

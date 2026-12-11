@@ -424,6 +424,15 @@ fails.
 | Open descriptors | peak at most 70 % of `ulimit -n`; back within 50 of baseline | e |
 | Log not truncated | the 20 MiB cap not reached | all |
 
+The refresh-lag report uses successful Git changes inside the selected time window. It
+matches the full repository path under the cache listed in `meta.txt` and requires a prior
+snapshot to identify a loaded repository. Pass `--meta` when reporting standalone log files.
+Lag starts when the Git command completes, not at the exact filesystem change. If no
+new snapshot appears within 30 seconds and the log covers the full interval, the report
+counts a miss even when no refresh succeeded. An unmatched repository, an incomplete log
+or a possibly relevant snapshot taken while the command was still running can leave a
+change unmeasured.
+
 The memory and thread figures are first estimates from reading the code (one worker thread per
 tab that has been shown, and one watcher thread and one inotify backend thread in all; a tab that
 has not been shown has none, see "Tabs load when first shown" under (a)). The thread figure counts

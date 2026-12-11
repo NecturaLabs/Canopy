@@ -338,20 +338,34 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     header(ui, tab, &sel, actions);
 
     if let Some(e) = tab.diff_error.clone() {
-        ui.add_space(20.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new(e).color(p.danger));
+        let refused = e.contains(crate::worker::NOT_TRUSTED);
+        let message = if refused {
+            e.replace(crate::worker::TRUST_IN_STATUS_BAR, "")
+        } else {
+            e
+        };
+        super::read_failed(ui, "Could not show the diff", &message, |ui| {
+            if refused {
+                if Button::new("Trust…")
+                    .icon(icon::SHIELD_CHECK)
+                    .id_salt("diff-trust")
+                    .show(ui)
+                    .clicked()
+                {
+                    actions.push(Action::OpenDialog(crate::views::dialogs::Dialog::Trust {
+                        repo: tab.trust_folders.first().unwrap_or(&tab.path).clone(),
+                        folders: tab.trust_folders.clone(),
+                    }));
+                }
             // A partial clone that could not download the file: asked again only on request.
-            if tab.failed_diff.is_some() {
-                ui.add_space(theme::SM);
-                if Button::new("Retry")
+            } else if tab.failed_diff.is_some()
+                && Button::new("Retry")
                     .secondary()
                     .icon(icon::ARROWS_CLOCKWISE)
                     .show(ui)
                     .clicked()
-                {
-                    tab.retry_diff();
-                }
+            {
+                tab.retry_diff();
             }
         });
         return;
@@ -1352,11 +1366,7 @@ fn diff_options(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             ui.add_space(2.0);
             changed |= Segmented::new(
                 &mut prefs.whitespace,
-                &[
-                    (WhitespaceMode::Show, "Show"),
-                    (WhitespaceMode::IgnoreEol, "Ignore trailing"),
-                    (WhitespaceMode::IgnoreAll, "Ignore all"),
-                ],
+                &WhitespaceMode::ALL.map(|mode| (mode, mode.label())),
             )
             .label("Whitespace")
             .id_salt("diff-whitespace")
@@ -1432,17 +1442,23 @@ fn mode_note(old: u32, new: u32) -> &'static str {
     }
 }
 
-/// A submodule's diff: the commit it moved between and what lies in between.
+/// A submodule's diff: its recorded commits and what changed between them.
 fn submodule_card(ui: &mut Ui, change: &canopy_core::SubmoduleChange) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     let id = |oid: Option<canopy_core::Oid>| {
         oid.map_or_else(|| "none".to_owned(), canopy_core::short_id)
     };
-    let title = match (change.old, change.new) {
-        (None, _) => "Submodule added",
-        (_, None) => "Submodule removed",
-        _ => "Submodule moved",
+    let unchanged = change.old.is_some() && change.old == change.new;
+    let (title, commits) = if unchanged {
+        ("Submodule commit unchanged", id(change.old))
+    } else {
+        let title = match (change.old, change.new) {
+            (None, _) => "Submodule added",
+            (_, None) => "Submodule removed",
+            _ => "Submodule moved",
+        };
+        (title, format!("{} → {}", id(change.old), id(change.new)))
     };
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -1463,11 +1479,14 @@ fn submodule_card(ui: &mut Ui, change: &canopy_core::SubmoduleChange) {
                         .color(p.text),
                 );
                 ui.label(
-                    RichText::new(format!("{} → {}", id(change.old), id(change.new)))
+                    RichText::new(commits)
                         .font(FontId::monospace(m.mono_size))
                         .color(p.text_dim),
                 );
             });
+            if unchanged {
+                return;
+            }
             let note = |ui: &mut Ui, text: &str| {
                 ui.horizontal(|ui| {
                     ui.add_space(theme::MD);
@@ -1765,6 +1784,58 @@ mod tests {
         assert!(
             !added.iter().any(|t| t.contains("No commits between")),
             "an added submodule has nothing to compare: {added:?}"
+        );
+    }
+
+    #[test]
+    fn diff_options_use_the_settings_whitespace_labels() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        let ctx = ctx();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            std::path::PathBuf::from("fixture"),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+
+        let mut nodes = Vec::new();
+        for _ in 0..3 {
+            egui::Popup::open_id(&ctx, options_open_id());
+            nodes = spoken(&ctx, |ui| diff_options(ui, &mut tab, &mut Vec::new()));
+        }
+        let labels: Vec<_> = nodes
+            .iter()
+            .filter_map(|node| node.label.as_deref())
+            .collect();
+        for expected in WhitespaceMode::ALL.map(WhitespaceMode::label) {
+            let appearances = labels.iter().filter(|&&label| label == expected).count();
+            assert_eq!(appearances, 1, "{expected}: {labels:?}");
+        }
+        assert!(!labels.contains(&"Ignore trailing"), "{labels:?}");
+    }
+
+    #[test]
+    fn an_unchanged_submodule_commit_is_not_shown_as_moved() {
+        let oid = canopy_core::Oid::from_bytes(&[2; 20]).expect("oid");
+        let change = canopy_core::SubmoduleChange {
+            old: Some(oid),
+            new: Some(oid),
+            old_present: true,
+            new_present: true,
+            log: canopy_core::SubmoduleLog::default(),
+        };
+        let words = card_texts(&change);
+        assert!(
+            words.iter().any(|t| t == "Submodule commit unchanged"),
+            "{words:?}"
+        );
+        assert!(
+            !words
+                .iter()
+                .any(|t| t.contains("→") || t.contains("No commits between")),
+            "{words:?}"
         );
     }
 

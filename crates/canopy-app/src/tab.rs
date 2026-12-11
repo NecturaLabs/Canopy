@@ -16,7 +16,7 @@ use crate::hosting::{
 use crate::request_view::{RequestDensity, RequestView};
 use crate::settings::{DiffPrefs, PullChoice};
 use crate::views::requests::row_standing;
-use crate::worker::{DiffKey, Event, Job, Op, OpKind, Pin, Worker};
+use crate::worker::{DiffKey, Event, FlowFinishRequest, Job, Op, OpKind, Pin, Worker};
 
 /// The main views of a repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -675,6 +675,7 @@ fn success_body(kind: &OpKind, out: &str, subject: &str, branch: Option<&str>) -
         OpKind::Push
         | OpKind::ForcePush(_)
         | OpKind::Other
+        | OpKind::FlowFinish(_)
         | OpKind::Worktree
         | OpKind::Squash(_)
         | OpKind::SafeDelete(_)
@@ -1015,6 +1016,10 @@ pub struct SnapIndex {
     pub submodules: Vec<(usize, canopy_core::SubmoduleState)>,
     /// The local branches grouped into folders by their prefixes.
     pub branch_tree: Vec<crate::branch_tree::Node>,
+    /// The checkout of a bisect can be revealed without loading another page of History.
+    pub bisect_checkout_in_history: bool,
+    /// The first bad commit a bisect found has a row in the loaded History.
+    pub bisect_result_in_history: bool,
 }
 
 impl SnapIndex {
@@ -1036,6 +1041,13 @@ impl SnapIndex {
             graph_lanes: s.graph.iter().map(|g| g.width).max().unwrap_or(1),
             submodules: Vec::new(),
             branch_tree: crate::branch_tree::build(&s.branches),
+            bisect_checkout_in_history: s.state == canopy_core::RepoState::Bisect
+                && s.head
+                    .oid
+                    .is_some_and(|oid| s.commits.iter().any(|row| row.oid == oid)),
+            bisect_result_in_history: s.state == canopy_core::RepoState::Bisect
+                && matches!(&s.bisect, Some(canopy_core::BisectView::FirstBad(result))
+                    if s.commits.iter().any(|row| row.oid == result.oid)),
         };
         index.update_submodules(s);
         index
@@ -1243,6 +1255,8 @@ pub struct RepoTab {
     pub running: Option<String>,
     pub running_kind: Option<OpKind>,
     pub finished: Option<Finished>,
+    /// The sole Finish in flight, or its answer until the next Finish is sent.
+    flow_finish: Option<FlowFinishRun>,
     /// How this repository pulls by Canopy's settings (kept current by the app every frame).
     pub pull: PullChoice,
     /// The git options last sent to the worker (`None`: none yet).
@@ -1274,6 +1288,8 @@ pub struct RepoTab {
     pub scroll_to_selected: bool,
     /// Scroll just enough to show the selected commit next frame.
     pub reveal_selected: bool,
+    // Kept across a failed bisect read when the checkout did not move.
+    last_bisect_candidate: Option<Oid>,
     /// The sidebar sections and remotes the user (or the tab's start, [`SIDEBAR_CLOSED_AT_START`])
     /// closed, by key.
     pub collapsed: HashSet<String>,
@@ -1327,6 +1343,12 @@ pub struct RepoTab {
     /// or a merge can, and a batch that cannot run answers it with an error), so the first quiet
     /// `OpFinished` belongs to the first of these.
     quiet_fetches: std::collections::VecDeque<bool>,
+}
+
+#[derive(Debug)]
+struct FlowFinishRun {
+    request: FlowFinishRequest,
+    result: Option<Result<(), String>>,
 }
 
 impl RepoTab {
@@ -1464,6 +1486,7 @@ impl RepoTab {
             running: None,
             running_kind: None,
             finished: None,
+            flow_finish: None,
             pull: PullChoice::default(),
             git_options: None,
             pull_config: None,
@@ -1480,6 +1503,7 @@ impl RepoTab {
             commit_limit,
             scroll_to_selected: false,
             reveal_selected: false,
+            last_bisect_candidate: None,
             collapsed: SIDEBAR_CLOSED_AT_START.map(str::to_owned).into(),
             sidebar_restored: false,
             sidebar_changed: false,
@@ -1525,6 +1549,91 @@ impl RepoTab {
                 && self.running.is_none()
                 && snap.status.conflicted.is_empty()
                 && (!self.amend || snap.state == canopy_core::RepoState::Clean)
+        })
+    }
+
+    pub fn flow_finish_pending(&self) -> bool {
+        self.worker.is_alive()
+            && self
+                .flow_finish
+                .as_ref()
+                .is_some_and(|run| run.result.is_none())
+    }
+
+    pub fn tracks_flow_finish(&self, request: FlowFinishRequest) -> bool {
+        self.flow_finish
+            .as_ref()
+            .is_some_and(|run| run.request == request)
+    }
+
+    pub fn flow_finish_result(&self, request: FlowFinishRequest) -> Option<&Result<(), String>> {
+        self.flow_finish
+            .as_ref()
+            .filter(|run| run.request == request)?
+            .result
+            .as_ref()
+    }
+
+    pub fn submit_flow_finish(&mut self, op: Op) -> bool {
+        let Some(request) = op.flow_finish_request() else {
+            return false;
+        };
+        if self.flow_finish_pending()
+            || !self.worker.is_alive()
+            || !self.worker.send_flow_finish(op)
+        {
+            return false;
+        }
+        self.flow_finish = Some(FlowFinishRun {
+            request,
+            result: None,
+        });
+        true
+    }
+
+    /// The mark target last confirmed by this worktree's trusted worker.
+    pub fn bisect_mark_target(&self) -> Option<&canopy_core::BisectCandidate> {
+        if self.trust != RepoTrust::Trusted || self.running.is_some() {
+            return None;
+        }
+        let snap = self.snap.as_ref()?;
+        let canopy_core::BisectView::Candidate(target) = snap.bisect.as_ref()? else {
+            return None;
+        };
+        (snap.state == canopy_core::RepoState::Bisect && snap.head.oid == Some(target.oid))
+            .then_some(target)
+    }
+
+    fn bisect_session(&self) -> Option<&canopy_core::BisectReset> {
+        if self.trust != RepoTrust::Trusted || self.running.is_some() {
+            return None;
+        }
+        let snap = self.snap.as_ref()?;
+        let seen = snap.bisect_reset.as_ref()?;
+        (snap.state == canopy_core::RepoState::Bisect && snap.head == seen.head).then_some(seen)
+    }
+
+    /// The reset action for the ordinary bisect this worktree showed.
+    pub fn bisect_reset_action(&self) -> Option<crate::action::Action> {
+        Some(crate::action::Action::OpIn {
+            repo: self.path.clone(),
+            op: Op::ResetBisect(self.bisect_session()?.clone()),
+        })
+    }
+
+    /// Marks the History commit as good only while Git is waiting for a first good commit.
+    pub fn bisect_first_good_action(&self, oid: Oid) -> Option<crate::action::Action> {
+        let bad = self.snap.as_ref()?.bisect_waiting_for_good?;
+        if bad == oid {
+            return None;
+        }
+        Some(crate::action::Action::OpIn {
+            repo: self.path.clone(),
+            op: Op::BisectFirstGood {
+                seen: self.bisect_session()?.clone(),
+                bad,
+                oid,
+            },
         })
     }
 
@@ -1638,6 +1747,22 @@ impl RepoTab {
                 let (path, rev) = (read.path.clone(), read.rev);
                 self.send_blame(path, rev);
             }
+        }
+    }
+
+    /// The number of the latest blame request.
+    #[cfg(test)]
+    pub fn blame_serial(&self) -> u64 {
+        self.blame_serial
+    }
+
+    /// Reads the open blame again (after a failure), showing progress until the reply.
+    pub fn retry_blame(&mut self) {
+        if let Some(read) = &mut self.blame {
+            read.result = None;
+            read.highlights = None;
+            let (path, rev) = (read.path.clone(), read.rev);
+            self.send_blame(path, rev);
         }
     }
 
@@ -2263,6 +2388,13 @@ impl RepoTab {
             self.worker.send(Job::Signature(oid));
         }
         self.reload_diff();
+        if self
+            .blame
+            .as_ref()
+            .is_some_and(|read| !matches!(read.result, Some(Ok(_))))
+        {
+            self.retry_blame();
+        }
     }
 
     /// Hides the "Downloads off" chip once nothing it explains is left on screen. It explains a
@@ -2285,6 +2417,11 @@ impl RepoTab {
         // With no file open there is no diff to show the error on.
         let diff_refused = self.file.is_some()
             && (self.awaiting_diff || self.diff_error.as_deref().is_some_and(refusal));
+        let blame_refused = self.blame.as_ref().is_some_and(|read| match &read.result {
+            None => true,
+            Some(Err(e)) => refusal(e),
+            Some(Ok(_)) => false,
+        });
         // The worker asks for line counts only of a commit with up to `MAX_STAT_FILES` files.
         let details_open = self.view == View::History
             && self.selected_commit.is_some_and(|oid| {
@@ -2295,7 +2432,7 @@ impl RepoTab {
                                 && d.files.len() <= canopy_core::repo::MAX_STAT_FILES)
                     })
             });
-        if !(status || details_refused || diff_refused || details_open) {
+        if !(status || details_refused || diff_refused || blame_refused || details_open) {
             self.downloads_refused = None;
         }
     }
@@ -2365,12 +2502,20 @@ impl RepoTab {
             self.line_sel = None;
             self.close_blame();
         }
-        if !self.file.as_ref().is_some_and(|f| {
+        let previous = self.file.as_ref().filter(|f| {
             f.source == sel.source
                 && f.entry.path == sel.entry.path
                 && f.conflicted == sel.conflicted
-        }) {
+        });
+        if previous.is_none() {
             self.marked.clear();
+        }
+        if previous.is_none_or(|f| f.entry.old_path != sel.entry.old_path) {
+            // The header already describes the new selection. A diff from another file or
+            // source cannot be shown or acted on under that header while the read is pending.
+            self.diff = None;
+            self.diff_layout = None;
+            self.highlights = None;
         }
         if sel.conflicted {
             if self
@@ -2599,6 +2744,52 @@ impl RepoTab {
         }
     }
 
+    fn displayed_bisect_candidate(snap: &RepoSnapshot) -> Option<Oid> {
+        let Some(canopy_core::BisectView::Candidate(candidate)) = snap.bisect.as_ref() else {
+            return None;
+        };
+        (snap.state == canopy_core::RepoState::Bisect && snap.head.oid == Some(candidate.oid))
+            .then_some(candidate.oid)
+    }
+
+    fn remember_bisect_candidate(
+        &mut self,
+        state: canopy_core::RepoState,
+        head: Option<Oid>,
+        candidate: Option<Oid>,
+    ) {
+        let previous = self.last_bisect_candidate;
+        self.last_bisect_candidate = if state == canopy_core::RepoState::Bisect && previous == head
+        {
+            candidate.or(previous)
+        } else {
+            candidate
+        };
+        self.follow_bisect_candidate(previous, candidate);
+    }
+
+    /// Follow a newly checked-out candidate without taking over an open search or details view.
+    fn follow_bisect_candidate(&mut self, before: Option<Oid>, after: Option<Oid>) {
+        let Some(oid) = after.filter(|_| after != before) else {
+            return;
+        };
+        if self.trust != RepoTrust::Trusted
+            || self.view != View::History
+            || !self.filter.is_empty()
+            || self.history_layout.expanded
+            || (self.history_layout.compact && self.history_layout.compact_details)
+            || !self.snap_index.bisect_checkout_in_history
+            || self
+                .file
+                .as_ref()
+                .is_some_and(|file| file.blame_rev().is_none())
+        {
+            return;
+        }
+        self.select_commit(oid);
+        self.scroll_to_selected = true;
+    }
+
     /// Applies events from the workers. Returns notices for the app to show.
     pub fn poll(&mut self, gitlab_hosts: &[String]) -> Vec<Notice> {
         let mut notices = Vec::new();
@@ -2689,6 +2880,8 @@ impl RepoTab {
                     self.name.clone_from(&s.name);
                     let head = s.head.oid;
                     let had = self.snap.is_some();
+                    let after_bisect = Self::displayed_bisect_candidate(&s);
+                    let state = s.state;
                     self.snap_index = SnapIndex::new(&s);
                     self.snap = Some(s);
                     self.read_merged(false);
@@ -2728,6 +2921,7 @@ impl RepoTab {
                         self.details = None;
                         self.details_error = None;
                     }
+                    self.remember_bisect_candidate(state, head, after_bisect);
                     self.reconcile_file_selection();
                     self.clear_obsolete_refusal();
                 }
@@ -2947,14 +3141,7 @@ impl RepoTab {
                     if serial != self.blame_serial {
                         continue;
                     }
-                    if let Err(error) = &result {
-                        notices.push(Notice {
-                            ok: false,
-                            delivery: Delivery::Card,
-                            title: "Could not blame the file".into(),
-                            body: error.clone(),
-                        });
-                    }
+                    // The blame pane shows a failure itself, with its way out.
                     if let Some(read) = &mut self.blame {
                         read.longest = result.as_ref().map_or(0, |blame| {
                             blame
@@ -3090,6 +3277,13 @@ impl RepoTab {
                     self.running = None;
                     self.running_kind = None;
                     self.progress = None;
+                    if let OpKind::FlowFinish(request) = &kind
+                        && let Some(run) = self.flow_finish.as_mut()
+                        && run.request == *request
+                        && run.result.is_none()
+                    {
+                        run.result = Some(result.as_ref().map(|_| ()).map_err(Clone::clone));
+                    }
                     // The end of a fetch nobody asked for gives its slot back, whatever the result.
                     if kind == OpKind::Fetch
                         && !announce
@@ -4086,6 +4280,85 @@ mod tests {
         assert!(!tab.can_commit());
     }
 
+    #[test]
+    fn history_centres_a_new_bisect_candidate_but_keeps_manual_selection_on_refresh() {
+        let (worker, _, _) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        let earlier = Oid::from_bytes(&[1; 20]).expect("earlier");
+        let next = Oid::from_bytes(&[2; 20]).expect("next");
+        tab.trust = RepoTrust::Trusted;
+        tab.view = View::History;
+        tab.selected_commit = Some(earlier);
+        tab.snap_index.bisect_checkout_in_history = true;
+
+        tab.follow_bisect_candidate(Some(earlier), Some(next));
+        assert_eq!(tab.selected_commit, Some(next));
+        assert!(tab.scroll_to_selected);
+
+        tab.select_commit(earlier);
+        tab.scroll_to_selected = false;
+        tab.follow_bisect_candidate(Some(next), Some(next));
+        assert_eq!(tab.selected_commit, Some(earlier));
+        assert!(!tab.scroll_to_selected);
+    }
+
+    #[test]
+    fn a_bisect_read_failure_does_not_make_the_same_candidate_look_new() {
+        let (worker, _, _) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        let other = Oid::from_bytes(&[1; 20]).expect("other");
+        let candidate = Oid::from_bytes(&[2; 20]).expect("candidate");
+        tab.trust = RepoTrust::Trusted;
+        tab.view = View::History;
+        tab.snap_index.bisect_checkout_in_history = true;
+        let state = canopy_core::RepoState::Bisect;
+
+        tab.remember_bisect_candidate(state, Some(candidate), Some(candidate));
+        assert_eq!(tab.selected_commit, Some(candidate));
+        tab.select_commit(other);
+        tab.scroll_to_selected = false;
+        tab.remember_bisect_candidate(state, Some(candidate), None);
+        tab.remember_bisect_candidate(state, Some(candidate), Some(candidate));
+        assert_eq!(tab.selected_commit, Some(other));
+        assert!(!tab.scroll_to_selected);
+
+        tab.remember_bisect_candidate(canopy_core::RepoState::Clean, Some(other), None);
+        assert_eq!(tab.last_bisect_candidate, None);
+    }
+
+    #[test]
+    fn a_bisect_candidate_does_not_replace_changes_search_or_expanded_details() {
+        let (worker, _, _) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        let earlier = Oid::from_bytes(&[1; 20]).expect("earlier");
+        let next = Oid::from_bytes(&[2; 20]).expect("next");
+        tab.trust = RepoTrust::Trusted;
+        tab.snap_index.bisect_checkout_in_history = true;
+        tab.selected_commit = Some(earlier);
+        tab.view = View::Changes;
+        tab.file = Some(open_unstaged_file());
+
+        tab.follow_bisect_candidate(None, Some(next));
+        assert_eq!(tab.view, View::Changes);
+        assert!(tab.file.is_some());
+
+        tab.view = View::History;
+        tab.file = None;
+        tab.filter = "keep this search".into();
+        tab.follow_bisect_candidate(None, Some(next));
+        assert_eq!(tab.filter, "keep this search");
+        tab.filter.clear();
+
+        tab.history_layout.expanded = true;
+        tab.follow_bisect_candidate(None, Some(next));
+        assert!(tab.history_layout.expanded);
+        assert_eq!(tab.selected_commit, Some(earlier));
+        assert!(!tab.scroll_to_selected);
+    }
+
     /// Opening a repository marks the checked-out branch in the sidebar, as History shows its
     /// commit; a later snapshot leaves the user's own pick alone.
     #[test]
@@ -4594,6 +4867,70 @@ mod tests {
     }
 
     #[test]
+    fn a_different_file_or_source_hides_the_old_diff_until_its_own_reply()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let first = open_unstaged_file();
+        let mut different_path = first.clone();
+        different_path.entry.path = "b.rs".into();
+        let mut different_source = first.clone();
+        different_source.source = DiffSource::Staged;
+        let mut different_old_path = first.clone();
+        different_old_path.entry.old_path = Some("before-rename.rs".into());
+
+        for next in [different_path, different_source, different_old_path] {
+            let (mut tab, events) = tab_with_detached_worker();
+            tab.select_file(first.clone());
+            let old_key = tab.diff_key(&first);
+            let old = Arc::new(FileDiff {
+                path: first.entry.path.clone(),
+                additions: 9,
+                ..Default::default()
+            });
+            events.send(Event::Diff(old_key.clone(), Ok(Arc::clone(&old))))?;
+            events.send(Event::Highlight(
+                old_key.clone(),
+                Arc::clone(&old),
+                Arc::new(Highlights {
+                    lines: Vec::new(),
+                    language: "Rust".into(),
+                }),
+            ))?;
+            tab.poll(&[]);
+            assert!(tab.highlights.is_some());
+
+            tab.reload_diff();
+            assert!(tab.diff.as_ref().is_some_and(|d| Arc::ptr_eq(d, &old)));
+
+            tab.select_file(next.clone());
+            assert!(tab.awaiting_diff);
+            assert!(
+                tab.diff.is_none(),
+                "the old file and counts must not be shown"
+            );
+            assert!(tab.highlights.is_none());
+
+            events.send(Event::Diff(old_key, Ok(old)))?;
+            tab.poll(&[]);
+            assert!(
+                tab.diff.is_none(),
+                "a late reply cannot bring back the old diff"
+            );
+
+            let new = Arc::new(FileDiff {
+                path: next.entry.path.clone(),
+                old_path: next.entry.old_path.clone(),
+                additions: 2,
+                ..Default::default()
+            });
+            events.send(Event::Diff(tab.diff_key(&next), Ok(Arc::clone(&new))))?;
+            tab.poll(&[]);
+            assert!(tab.diff.as_ref().is_some_and(|d| Arc::ptr_eq(d, &new)));
+            assert!(!tab.awaiting_diff);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_highlight_for_an_older_diff_is_dropped() -> Result<(), Box<dyn std::error::Error>> {
         let ctx = egui::Context::default();
         let dir = tempfile::tempdir()?;
@@ -4684,6 +5021,43 @@ mod tests {
         tab.poll(&[]);
         assert_eq!(tab.downloads_refused.as_deref(), Some("origin"));
         assert!(jobs.try_recv().is_err(), "nothing to read again");
+        Ok(())
+    }
+
+    /// #366: a blame refused for trust keeps the Trust… chip while it is shown, and trusting
+    /// the repository reads it again.
+    #[test]
+    fn trusting_the_repository_reads_a_refused_blame_again()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir()?;
+        let mut tab = RepoTab::new(dir.path().to_path_buf(), &ctx, 100, DiffPrefs::default());
+        let (worker, events, jobs) = Worker::detached();
+        tab.worker = worker;
+        tab.snap = Some(Arc::new(RepoSnapshot::default()));
+        tab.read_blame("a.txt".into(), None);
+        events.send(Event::DownloadsRefused {
+            remote: "origin".into(),
+            trust: 0,
+        })?;
+        events.send(Event::Blame {
+            serial: tab.blame_serial,
+            result: Err(crate::worker::NOT_TRUSTED.into()),
+        })?;
+        tab.poll(&[]);
+        assert_eq!(
+            tab.downloads_refused.as_deref(),
+            Some("origin"),
+            "the chip stays"
+        );
+        while jobs.try_recv().is_ok() {}
+
+        tab.trust_changed(1);
+        let read = tab.blame.as_ref().expect("still open");
+        assert!(read.result.is_none(), "read again");
+        let asked = std::iter::from_fn(|| jobs.try_recv().ok())
+            .any(|job| matches!(job, Job::Blame { ref path, .. } if path == "a.txt"));
+        assert!(asked, "the worker was asked for the blame again");
         Ok(())
     }
 
@@ -5968,9 +6342,8 @@ mod tests {
             serial: current,
             result: Err("no such path".into()),
         })?;
-        let notices = tab.poll(&[]);
-        assert_eq!(notices.len(), 1);
-        assert!(!notices[0].ok);
+        // The blame pane shows the error with its Retry; a toast would repeat it (#366).
+        assert_eq!(tab.poll(&[]).len(), 0);
         assert!(matches!(
             tab.blame,
             Some(BlameRead { result: Some(Err(ref error)), .. }) if error == "no such path"
@@ -6760,6 +7133,7 @@ mod tests {
                 web_url: String::new(),
                 labels: Vec::new(),
                 description: String::new(),
+                comment_count: None,
                 rollup: None,
             },
             body: String::new(),
@@ -7104,6 +7478,7 @@ mod tests {
             web_url: String::new(),
             labels: Vec::new(),
             description: String::new(),
+            comment_count: None,
             rollup: None,
         }
     }
@@ -7689,6 +8064,7 @@ mod tests {
                 web_url: String::new(),
                 labels: Vec::new(),
                 description: String::new(),
+                comment_count: None,
                 rollup: None,
             },
             body: String::new(),
@@ -7727,6 +8103,16 @@ mod tests {
         host_jobs: &crossbeam_channel::Receiver<HostJob>,
         number: u64,
     ) {
+        open_request_with_details(tab, host_events, host_jobs, details_of(number));
+    }
+
+    fn open_request_with_details(
+        tab: &mut RepoTab,
+        host_events: &crossbeam_channel::Sender<HostEvent>,
+        host_jobs: &crossbeam_channel::Receiver<HostJob>,
+        details: RequestDetails,
+    ) {
+        let number = details.summary.number;
         tab.select_request(number);
         let jobs = jobs_of(host_jobs);
         assert!(
@@ -7737,7 +8123,7 @@ mod tests {
             .send(HostEvent::Details(
                 number,
                 tab.requests.details_generation,
-                Box::new(Ok(details_of(number))),
+                Box::new(Ok(details)),
             ))
             .expect("details");
         tab.poll(&[]);
@@ -7769,6 +8155,41 @@ mod tests {
             .expect("late");
         tab.poll(&[]);
         assert!(matches!(&tab.requests.details, Some(Ok(d)) if d.summary.number == 9));
+    }
+
+    #[test]
+    fn gitlab_details_are_reused_until_expiry_or_refresh() {
+        let (mut tab, _, _) = tab_on_a_fresh_host();
+        let forge = Forge::parse("https://gitlab.com/owner/project.git", &[]).expect("GitLab");
+        let (host, host_events, host_jobs) = HostWorker::detached(forge);
+        tab.host = Some(host);
+        let mut details = details_of(9);
+        details.commits = Some(12);
+        open_request_with_details(&mut tab, &host_events, &host_jobs, details);
+        open_request(&mut tab, &host_events, &host_jobs, 4);
+
+        tab.select_request(9);
+        assert!(jobs_of(&host_jobs).is_empty());
+        assert!(
+            matches!(&tab.requests.details, Some(Ok(d)) if d.summary.number == 9 && d.commits == Some(12))
+        );
+
+        let expired = Instant::now()
+            .checked_sub(REQUEST_DETAILS_CACHE_TTL * 2)
+            .expect("representable cache timestamp");
+        let entry = tab
+            .requests
+            .details_cache
+            .iter_mut()
+            .find(|entry| entry.number == 4)
+            .expect("GitLab request 4 was cached");
+        entry.loaded_at = expired;
+        open_request(&mut tab, &host_events, &host_jobs, 4);
+
+        tab.load_requests();
+        // Refresh schedules the list and may refresh the currently selected request too.
+        drop(jobs_of(&host_jobs));
+        open_request(&mut tab, &host_events, &host_jobs, 9);
     }
 
     #[test]

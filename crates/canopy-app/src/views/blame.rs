@@ -35,7 +35,6 @@ pub fn shown<'a>(tab: &'a RepoTab, sel: &FileSelection) -> Option<&'a BlameRead>
 
 /// Draws the blame of `sel`, which `tab` is showing ([`shown`]).
 pub fn show(ui: &mut Ui, tab: &mut RepoTab, sel: &FileSelection, actions: &mut Vec<Action>) {
-    let p = palette(ui.ctx());
     let Some(read) = shown(tab, sel).cloned() else {
         return;
     };
@@ -51,9 +50,34 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, sel: &FileSelection, actions: &mut V
             });
         }
         Some(Err(error)) => {
-            ui.add_space(theme::XL);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new(error).color(p.danger));
+            let refused = error.contains(crate::worker::NOT_TRUSTED);
+            let message = if refused {
+                error.replace(crate::worker::TRUST_IN_STATUS_BAR, "")
+            } else {
+                error.clone()
+            };
+            super::read_failed(ui, "Could not blame the file", &message, |ui| {
+                if refused {
+                    if Button::new("Trust…")
+                        .icon(icon::SHIELD_CHECK)
+                        .id_salt("blame-trust")
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(Action::OpenDialog(crate::views::dialogs::Dialog::Trust {
+                            repo: tab.trust_folders.first().unwrap_or(&tab.path).clone(),
+                            folders: tab.trust_folders.clone(),
+                        }));
+                    }
+                } else if Button::new("Retry")
+                    .secondary()
+                    .icon(icon::ARROWS_CLOCKWISE)
+                    .id_salt("blame-retry")
+                    .show(ui)
+                    .clicked()
+                {
+                    tab.retry_blame();
+                }
             });
         }
         Some(Ok(blame)) if blame.lines.is_empty() => {
@@ -317,6 +341,87 @@ fn lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #366: a failed blame says what failed in its own pane with its way out beside it:
+    /// Trust… when downloads were refused (without pointing to the status bar), else Retry,
+    /// which reads the blame again.
+    #[test]
+    fn a_failed_blame_offers_its_way_out() {
+        use crate::ui::kit::testkit::{click, ctx, spoken};
+
+        let ctx = ctx();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            std::path::PathBuf::from("fixture"),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let oid = git2::Oid::from_bytes(&[7; 20]).expect("an id");
+        let sel = FileSelection {
+            source: canopy_core::DiffSource::Commit(oid),
+            entry: canopy_core::FileEntry {
+                path: "a.txt".into(),
+                old_path: None,
+                kind: canopy_core::ChangeKind::Modified,
+                additions: 1,
+                deletions: 1,
+                lfs: false,
+                old_mode: Some(0o100_644),
+                new_mode: Some(0o100_644),
+            },
+            conflicted: false,
+        };
+        let button = |nodes: &[crate::ui::kit::testkit::Spoken], name: &str| {
+            nodes
+                .iter()
+                .find(|n| {
+                    n.role == egui::accesskit::Role::Button && n.label.as_deref() == Some(name)
+                })
+                .and_then(|n| n.bounds)
+                .map(|b| b.center())
+        };
+
+        tab.read_blame("a.txt".into(), Some(oid));
+        let refused = format!(
+            "This content hasn't been downloaded yet (partial clone). {}",
+            crate::worker::NOT_TRUSTED
+        );
+        tab.blame.as_mut().expect("open").result = Some(Err(refused));
+        let mut actions = Vec::new();
+        let mut nodes = Vec::new();
+        for _ in 0..3 {
+            nodes = spoken(&ctx, |ui| show(ui, &mut tab, &sel, &mut actions));
+        }
+        let words: Vec<_> = nodes
+            .iter()
+            .filter_map(|n| n.value.as_deref().or(n.label.as_deref()))
+            .collect();
+        assert!(words.contains(&"Could not blame the file"), "{words:?}");
+        assert!(!words.iter().any(|w| w.contains("status bar")), "{words:?}");
+        assert!(button(&nodes, "Retry").is_none(), "{words:?}");
+        let trust = button(&nodes, "Trust…").expect("a Trust… button");
+        click(&ctx, trust, |ui| show(ui, &mut tab, &sel, &mut actions));
+        assert!(
+            actions.iter().any(|a| matches!(
+                a,
+                Action::OpenDialog(crate::views::dialogs::Dialog::Trust { .. })
+            )),
+            "{actions:?}"
+        );
+
+        tab.blame.as_mut().expect("open").result = Some(Err("fatal: the server hung up".into()));
+        for _ in 0..3 {
+            nodes = spoken(&ctx, |ui| show(ui, &mut tab, &sel, &mut actions));
+        }
+        assert!(button(&nodes, "Trust…").is_none());
+        let retry = button(&nodes, "Retry").expect("a Retry button");
+        let serial = tab.blame_serial();
+        click(&ctx, retry, |ui| show(ui, &mut tab, &sel, &mut actions));
+        let read = tab.blame.as_ref().expect("still open");
+        assert!(read.result.is_none(), "Retry reads the blame again");
+        assert_ne!(tab.blame_serial(), serial, "a new request was sent");
+    }
 
     /// #194: blame writes dates in Settings' calendar format, in the column, the hover and what
     /// a screen reader hears.

@@ -180,6 +180,7 @@ fn matching(section: Section, query: &str) -> Vec<(&'static keymap::Binding, Vec
         .iter()
         .filter(|b| b.section == section && keymap::listed_here(b))
         .map(|b| (b, keymap::all_keys(b.command)))
+        .filter(|(_, keys)| !keys.is_empty())
         .filter(|(b, keys)| {
             query.is_empty()
                 || b.description.to_lowercase().contains(query)
@@ -294,6 +295,12 @@ mod tests {
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
         let chords = keymap::all_keys(keymap::Command::Palette);
+        let modifier = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        assert_eq!(chords, [format!("{modifier}+K"), format!("{modifier}+P")]);
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(

@@ -12,7 +12,7 @@ use canopy_core::forge::Forge;
 use crate::action::Action;
 use crate::keymap::Command;
 use crate::settings::Settings;
-use crate::tab::RepoTab;
+use crate::tab::{RepoTab, RepoTrust};
 use crate::ui::kit::a11y;
 use crate::ui::kit::anim::Flip;
 use crate::ui::kit::avatar::{self, Person};
@@ -27,7 +27,7 @@ use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::{ListRow, Roving, RowKind, caps_galley};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{EmptyState, HeaderKind, PaneHeader};
-use crate::ui::kit::{Button, IconButton, paint};
+use crate::ui::kit::{Button, IconButton, Tone, paint};
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets::forge_icon;
 use crate::ui::{art, widgets};
@@ -651,13 +651,25 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                     .map(egui::TextureHandle::id)
             });
 
-            // Ref pills, then the summary after them.
+            // Bisect mark, ref pills, then the summary.
             let desc_right = author_x - CELL_PAD;
+            let desc_left = desc_x + CELL_PAD;
+            let bisect_mark = snap.bisect_marks.get(&c.oid).copied();
+            let bisect_badge = bisect_mark.and_then(|mark| {
+                let (label, tone) = bisect_mark_style(mark);
+                let badge = Badge::new(label).tone(tone);
+                let size = badge.measure(ui);
+                (desc_left + size.x + PILL_GAP + SUMMARY_MIN <= desc_right).then_some((badge, size))
+            });
+            let refs_left = desc_left
+                + bisect_badge
+                    .as_ref()
+                    .map_or(0.0, |(_, size)| size.x + PILL_GAP);
             let pills = place_pills(
                 ui,
                 snap.refs.get(&c.oid).map_or(&[], Vec::as_slice),
                 lane,
-                desc_x + CELL_PAD,
+                refs_left,
                 desc_right,
             );
             let summary_x = pills.summary_x;
@@ -737,6 +749,13 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                             );
                         }
                     });
+                if let Some((badge, size)) = &bisect_badge {
+                    let rect = Rect::from_min_size(
+                        pos2(desc_left, response.rect.center().y - size.y / 2.0),
+                        *size,
+                    );
+                    badge.paint(ui, rect);
+                }
                 // Over a cut pill or the "+N" badge, the tooltip names what they hide.
                 let mut pill_tip = None;
                 if !pills.shown.is_empty() || pills.overflow.is_some() {
@@ -768,6 +787,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                 let info = commit_name(
                     c,
                     snap.refs.get(&c.oid).map_or(&[], Vec::as_slice),
+                    bisect_mark,
                     &widgets::relative_time_format(c.author.time, now, settings.iso_dates),
                 );
                 ui.ctx()
@@ -793,7 +813,64 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                 let summary = c.summary.clone();
                 let merge = c.parents.len() > 1;
                 menu::context(&response, |m| {
+                    if tab.trust == RepoTrust::Trusted
+                        && tab.running.is_none()
+                        && snap.state == canopy_core::RepoState::Clean
+                        && snap.head.oid != Some(oid)
+                        && let Some(start) = start_bisect(&tab.path, &snap.head, Some(oid))
+                    {
+                        if m.item(icon::GIT_BRANCH, "Start bisect with this as good…")
+                            .shortcut(Command::BisectStartFromGood)
+                            .show(m.ui)
+                            .clicked()
+                        {
+                            actions.push(start);
+                        }
+                        m.separator();
+                    }
+                    if let Some(good) = tab.bisect_first_good_action(oid) {
+                        if m.item(icon::GIT_BRANCH, FIRST_GOOD_ACTION)
+                            .shortcut(Command::BisectFirstGood)
+                            .show(m.ui)
+                            .clicked()
+                        {
+                            actions.push(good);
+                        }
+                        m.separator();
+                    }
+                    if let Some(target) =
+                        tab.bisect_mark_target().filter(|target| target.oid == oid)
+                    {
+                        for (mark, label, _) in state_banner::BISECT_MARKS {
+                            if m.item(icon::GIT_BRANCH, label)
+                                .shortcut(state_banner::bisect_mark_command(mark))
+                                .show(m.ui)
+                                .clicked()
+                            {
+                                actions.push(state_banner::mark_bisect(&tab.path, target, mark));
+                            }
+                        }
+                        m.separator();
+                    }
                     commit_menu(m, oid, &summary, merge, forge.as_ref(), actions);
+                    // A context menu hides a disabled item, so leave out the separator with it.
+                    // Nothing comes after the checked-out commit.
+                    if snap.head.oid != Some(oid)
+                        && crate::views::dialogs::ReviewRangeForm::unavailable(tab).is_none()
+                    {
+                        m.separator();
+                        if m.item(icon::GIT_BRANCH, "Review commits after this…")
+                            .show(m.ui)
+                            .clicked()
+                        {
+                            actions.push(Action::ReviewCommitRange {
+                                repo: tab.path.clone(),
+                                worker: tab.worker.identity(),
+                                head: snap.head.clone(),
+                                base: oid,
+                            });
+                        }
+                    }
                 });
             });
         }
@@ -834,17 +911,30 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     false
 }
 
+fn bisect_mark_style(mark: canopy_core::BisectMark) -> (&'static str, Tone) {
+    match mark {
+        canopy_core::BisectMark::Good => ("Good", Tone::Success),
+        canopy_core::BisectMark::Bad => ("Bad", Tone::Danger),
+        canopy_core::BisectMark::Skip => ("Skipped", Tone::Neutral),
+    }
+}
+
 /// What screen readers call a commit's row: its short id, summary, the branches and tags at it,
 /// author and `when`, in one sentence.
 fn commit_name(
     c: &canopy_core::CommitSummary,
     refs: &[canopy_core::RefLabel],
+    bisect_mark: Option<canopy_core::BisectMark>,
     when: &str,
 ) -> String {
     let mut name = format!("Commit {}, {}", short_id(c.oid), c.summary);
     for r in refs {
         name.push_str(", ");
         name.push_str(&r.name);
+    }
+    if let Some(mark) = bisect_mark {
+        name.push_str(", bisect: ");
+        name.push_str(bisect_mark_style(mark).0);
     }
     name.push_str(", by ");
     name.push_str(&c.author.name);
@@ -873,6 +963,40 @@ fn hard_reset(oid: Oid) -> Action {
             mode: ResetMode::Hard,
         },
     }
+}
+
+const FIRST_GOOD_ACTION: &str = "Use as known good for bisect";
+
+/// A question tied to the worktree and commits the user chose, not the active tab at dispatch.
+pub(crate) fn start_bisect(
+    repo: &std::path::Path,
+    head: &canopy_core::HeadInfo,
+    good: Option<Oid>,
+) -> Option<Action> {
+    let bad = head.oid?;
+    let body = if let Some(good) = good {
+        format!(
+            "{} is good. {} is bad. Git may check out another commit to test.",
+            short_id(good),
+            short_id(bad),
+        )
+    } else {
+        format!(
+            "{} is bad. After starting, open a known good commit’s menu in History and choose {FIRST_GOOD_ACTION}.",
+            short_id(bad),
+        )
+    };
+    Some(Action::OpenDialog(Dialog::Confirm {
+        title: "Start bisect?".into(),
+        body: format!("Worktree: {}\n{body}", repo.display()),
+        repo: repo.to_path_buf(),
+        confirm: "Start bisect".into(),
+        danger: false,
+        op: Op::StartBisect {
+            expected: head.clone(),
+            good,
+        },
+    }))
 }
 
 /// The context menu of a commit row.
@@ -1250,6 +1374,50 @@ mod tests {
         };
         assert_eq!(title, "Hard reset the current branch to 38b14e7?");
         assert_eq!(confirm, "Hard reset");
+    }
+
+    #[test]
+    fn bisect_start_confirmation_names_and_pins_both_commits() {
+        let good = Oid::from_bytes(&[1; 20]).expect("good");
+        let bad = Oid::from_bytes(&[2; 20]).expect("bad");
+        let head = canopy_core::HeadInfo {
+            branch: Some("main".into()),
+            oid: Some(bad),
+            detached: false,
+        };
+        let origin = std::path::Path::new("fixture-worktree");
+        for chosen in [None, Some(good)] {
+            let Action::OpenDialog(Dialog::Confirm {
+                body,
+                repo,
+                danger: false,
+                op:
+                    Op::StartBisect {
+                        expected,
+                        good: pinned_good,
+                    },
+                ..
+            }) = start_bisect(origin, &head, chosen).expect("a commit is checked out")
+            else {
+                panic!("start waits for confirmation");
+            };
+            assert_eq!(repo, origin);
+            assert!(body.contains("fixture-worktree"), "{body}");
+            assert_eq!(expected, head);
+            assert_eq!(pinned_good, chosen);
+            assert!(
+                body.contains(&format!("{} is bad.", short_id(bad))),
+                "{body}"
+            );
+            if let Some(good) = chosen {
+                assert!(
+                    body.contains(&format!("{} is good.", short_id(good))),
+                    "{body}"
+                );
+            } else {
+                assert!(body.contains(FIRST_GOOD_ACTION), "{body}");
+            }
+        }
     }
 
     fn filter_field(ctx: &egui::Context) -> Option<egui::Id> {

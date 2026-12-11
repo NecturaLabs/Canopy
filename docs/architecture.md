@@ -57,9 +57,11 @@ UI-agnostic and synchronous. It returns plain data and never spawns threads of i
 | `metrics.rs` | Local repository activity across refs and HEAD: 52 UTC weeks, mailmap-aware shortlog authors, last commit and object storage. Local branch comparisons against the cached remote default (then main/master) and upstream, unique commits, age and stale/merged hints. It uses conservative tree-entry containment for squash hints without merge-tree, object writes or repository-defined programs, counts only branches, tags and remotes, and stops its walk a week before the 52-week window; effective configuration is read through Git and CLI reads disable lazy fetching. |
 | `merged.rs` | Which local branches are merged into a base (reachable, upstream gone, squash-merged) and which check proved it; the base itself (`branch_base`, `update_base`) and the guarded deletion of merged branches (`remove_merged_branches`). |
 | `gone.rs` | After a fetch that prunes, deletes the local branches whose upstream the remote deleted with `git branch -d` (`remove_gone_branches`), so only merged ones go; reads `remote.<name>.prune` and `fetch.prune` while following the git configuration to know whether the fetch pruned. |
+| `bisect.rs` | Reads a bounded Git bisect log and the marks it records after the worker checks trust. It offers marks only for the checkout Git expects. Before marking or resetting, it checks that the worktree, checkout and bisect log still match. Reset also checks Git’s recorded starting checkout. The worker caches a bounded, local Git estimate by bisect session and candidate. It never executes log entries or variable assignments. |
 | `blame.rs` | `Repo::blame`: `git blame --porcelain` of one file as of a commit or the working tree, parsed into lines and the commits they come from (renames followed; uncommitted lines carry the all-zero id). Never runs a textconv; reading the working tree runs the file's clean filter, so that is refused for a file with one outside a trusted folder. In a partial clone it downloads only when the caller allows it (`NotDownloaded` otherwise). |
 | `signature.rs` | `Repo::commit_signature`: what `git log --format=%G?` says of a commit's signature (unsigned, verified, untrusted, expired, invalid, cannot be checked). Verifying can start the program `gpg.program`/`gpg.ssh.program` names, which a repository's configuration can set, so the worker runs it (`Job::Signature`, `Event::Signature`) only in a trusted folder. |
 | `file_history.rs` | `Repo::file_history`: the commits that changed one path, newest first, from `HEAD` or a given commit, followed through renames with `git --literal-pathspecs log --follow -M --name-status -z` via `cli.rs`. Each entry carries the path the file had in that commit and the old path when it renamed it, so its diff opens with `DiffSource::Commit`. Read by the worker (`Job::FileHistory`, `Event::FileHistory`; only the last queued one runs), with a one-minute limit and `GIT_NO_LAZY_FETCH=1`, so a partial clone is never downloaded into for it. |
+| `commit_range.rs` | `Repo::review_commit_range`: local first-parent commit preview from the current branch tip back to an excluded anchor, oldest first, capped at 200. A merge in the range, missing history, or a changed checkout returns no partial rows. Uses libgit2 only, without downloading objects. |
 | `search_changes.rs` | `Repo::search_changes`: the pickaxe, `git log -S<text>` or `-G<regex> --name-only -z`, newest commit first, one hit per matching file; the text is one argument with its `-S`/`-G` prefix, so it never reads as an option; lazy fetch is off, so a partial clone downloads nothing |
 | `test_support.rs` | Tests only: `isolate_git!` reruns a unit test in a child process with a private home and an empty global Git configuration, as `tests/support` does for the integration tests. |
 | `tools.rs` | The programs a repository needs besides `git` (`git-lfs` for LFS attributes, `ssh` for an SSH remote, the signing program for `commit.gpgsign`/`tag.gpgsign`) and the installation steps per system; `Repo::missing_tools` reads configuration and two small files, so the worker runs it once per tab (`Job::Tools`, `Event::ToolsMissing`). |
@@ -178,6 +180,7 @@ thread.
 | `views/dialogs/merged.rs` | Clean up merged branches from the tab's `merged` reading: proven rows start selected, unproven ones need a confirmation, protected and checked-out branches are never listed. |
 | `views/dialogs/update_base.rs` | Update from base: the comparison the worker made (`Job::BaseCompare`), Rebase (recommended) or Merge when diverged, the files that would conflict, then `Op::UpdateFromBase`. |
 | `views/dialogs/file_history.rs` | File history: the commits of one file from the tab's worker-loaded `file_history`, a row opens that commit in History with the file's diff (`Action::ShowFileVersion`). |
+| `views/dialogs/commit_range.rs` | Read-only History range preview; a one-shot `Job::ReviewCommitRange` reply is accepted only for the original worktree, worker and checkout. |
 | `views/dialogs/search_changes.rs` | Search the history for changed text: the text and regular-expression fields, a Search button that keeps the dialog open (`Outcome::RunKeep`) and the tab's worker-loaded `change_search`, a row opens that commit with the file's diff (`Action::ShowFileVersion`) |
 | `views/dialogs/insights.rs` | Repository insights: the weekly activity painter, top authors and branch table, rendering only worker-loaded tab data, with loading/error states and an explicit refresh. |
 | `views/dialogs/ignore.rs` | Repository-bound ignore form: rule destinations and previews, ignored paths and deciding-rule explanations. Reads and mutations go through the repository worker; serials discard superseded reads and status changes invalidate cached results. |
@@ -318,6 +321,60 @@ repository and update the submodule pointer here.
   `Details` is kept in the tab (`details_error`) and shown in the details pane, with a Retry
   button when downloading can fix it.
 
+### Partial clones from public remotes ([#117](https://github.com/NecturaLabs/Canopy/issues/117))
+
+A Linux probe on `dev` (`0f4c62da`, Git 2.56.1) read four disposable, single-branch clones made
+with `--no-checkout`: both `blob:none` and `tree:0` on GitHub and GitLab. The clones contained real
+missing objects, not just a filter setting.
+
+| Remote and commit | Missing after blobless clone | Missing after treeless clone | First 50 History rows |
+| --- | ---: | ---: | --- |
+| [GitHub · ripgrep](https://github.com/BurntSushi/ripgrep), `3e85c6c1` | 5,207 | 2,337 | Matches Git topo order |
+| [GitLab · CLI](https://gitlab.com/gitlab-org/cli), `871809a9` | 28,928 | 6,118 | Matches Git date order; differs from topo order |
+
+The missing counts did not change after offline reads or after a download refused by the trust
+gate. Trusted reads fetched the objects for the selected diff and two changed files in each
+clone. Line counts agreed with Git's first-parent diff. Before downloading, treeless status
+was unavailable; after fetching the HEAD tree, Canopy could read it. These clones had no checked
+out files, so that status was not a clean working-tree check.
+
+The first Git checkout timed out. Fetching the missing HEAD blobs in one batch let Git check out
+all four working trees. Canopy and Git then agreed on clean status, one unstaged file after an
+edit, and its one-line addition on each clone.
+
+The Linux app was also tested on a fresh GitHub blobless clone. When the test made its origin
+unavailable, the selected diff showed Retry and the file carried a not-downloaded marker.
+Restoring origin caused a refresh but no new fetch until Retry was clicked. The diff then
+appeared and the marker cleared. After opening both changed files and restarting, the commit
+details showed both line counts even with origin unavailable again. Switching to the second
+uncached file briefly showed the previous file's diff below the new filename; selecting another
+file now clears the old diff first ([#364](https://github.com/NecturaLabs/Canopy/pull/364)).
+
+From the same commits, the first ten file-history entries matched `git log --follow` on both
+blobless clones without a download. Both treeless clones reported a missing tree. Offline blame
+on the same files left the missing-object counts unchanged in all four clones: blobless clones
+reported that content had not been downloaded, and treeless clones reported a missing tree.
+Trusted blame on those two blobless files was still fetching when the 55-second test limit
+expired. On a shorter-history file from each blobless clone, trusted blame fetched the missing
+objects, and all 38 GitHub lines and 39 GitLab lines matched Git in text and attributed commit.
+
+A soft reset moved each treeless clone back two first-parent commits to a missing tree.
+Offline and denied status reads reported that the tree was not downloaded without changing
+the object packs. Trusted status fetched the tree and matched Git's staged paths and status
+codes: three on GitHub, seven on GitLab, and no unstaged changes on either.
+
+The Linux app also recovered a selected diff on a fresh GitLab blobless clone. When the test
+restored origin, no fetch started until Retry was clicked. The file's not-downloaded marker
+cleared, and the displayed one deletion and one addition matched Git's first-parent diff.
+
+On fresh treeless clones from both hosts, Changes failed to load with origin unavailable.
+Restoring origin refreshed the view without fetching. Retry fetched the `HEAD` tree and restored
+Changes. Canopy matched Git's staged deletion counts: 231 on GitHub, 2,052 on GitLab. The
+selected diffs matched Git at 26 and eight deletions respectively. Both clones had an empty
+index because they were made without a checkout, so these deletions were expected.
+
+Live Retry was not checked on platforms other than Linux.
+
 ## Window and rendering
 
 eframe draws with OpenGL (glow). The build uses a patched copy of eframe (`vendor/eframe`,
@@ -380,9 +437,10 @@ without any further computation.
   segments as lines and lane changes as cubic curves; it does no graph reasoning of its own.
 - Trailing free lanes are trimmed so the graph column is only as wide as needed.
 
-The layout is linear in the number of commits times the number of active lanes and runs on the
-worker as part of the snapshot. It is covered by unit tests for linear history, branch and merge,
-octopus merges, multiple roots and lane reuse.
+The layout runs on the worker as part of the snapshot. It keeps the active lanes and next colour
+between rows. Given the same commit order, continuing from that state gives the same rows as one
+pass, including at boundaries between merges and disconnected histories. Each snapshot still
+starts a fresh walk and layout.
 
 ## Why libgit2 and the git CLI
 
@@ -400,6 +458,36 @@ octopus merges, multiple roots and lane reuse.
   passphrase and host-key questions come to Canopy's own prompt instead (`askpass.rs`, ADR 0005).
 - Hunk staging builds a single-hunk patch in `diff.rs` and applies it with
   `git apply --cached`, which handles context and whitespace the same way `git add -p` does.
+
+### History walker evaluation ([#102](https://github.com/NecturaLabs/Canopy/issues/102))
+
+Keep libgit2 for History. None of the tested gitoxide orderings preserved Canopy's existing
+commit order on every fixture. Its closest mode, `DateOrder`, returned the same commits and
+parent lists on 24 generated histories but put commits in a different order in 21 of them.
+Since the graph assigns lanes in the order it receives commits, this is not a drop-in change.
+
+The Linux release probe compared the exact ordered IDs and per-commit parents from
+`Repo::commits` on `dev` (`0f4c62da`) with [gix 0.91.0](https://docs.rs/gix/0.91.0/gix/)
+(`sha1` only, default features disabled) and Git 2.56.1. The 24 seeded histories used 18 commits
+each, up to three parents per commit, and a 12-second timestamp range to exercise ties and
+clock skew. Counts below are histories in which the order changed, not counts of wrong commits:
+
+| Order | gitoxide, graph off | gitoxide, graph on | Git CLI |
+| --- | ---: | ---: | ---: |
+| Topological | 24/24 | 24/24 | 24/24 |
+| Date | 21/24 | 21/24 | 21/24 |
+
+Both gitoxide modes matched the full order and parents on the 5,300-commit fixture and its
+blobless clone, including the first 2,000 rows. On the shallow clone, all 106 positions matched,
+but a direct gitoxide object read retained the parent of the shallow boundary where Canopy
+and `git rev-list --parents` omitted it. An unborn repository returned no rows. A separate
+nine-commit fixture with a detached tip, multiple roots, a merge and a tag matched in date order;
+topological order first differed at row three.
+
+This was an order and parent check, not a speed, memory or platform comparison. The probe did not
+enable gitoxide network clients, and the Linux binary linked neither OpenSSL nor libssh2. If
+a future adapter preserves the same ordered rows and shallow behavior, compare equal metadata
+work and first-page time with and without a commit-graph file before revisiting the choice.
 
 ### Repository configuration that runs programs (audit, issue #28)
 

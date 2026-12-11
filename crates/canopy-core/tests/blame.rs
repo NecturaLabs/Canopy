@@ -225,6 +225,22 @@ fn an_untrusted_folder_never_runs_the_repository_s_programs() {
     assert!(p.join("CLEAN").exists());
 }
 
+#[test]
+fn an_ignored_attribute_pattern_does_not_stop_an_untrusted_blame() {
+    isolate_git!(an_ignored_attribute_pattern_does_not_stop_an_untrusted_blame);
+    let (dir, repo) = repository();
+    let p = dir.path();
+    // Git warns that it ignores the negative pattern and still exits 0; no filter applies.
+    fs::write(p.join(".gitattributes"), "!f.txt filter=x\n").expect("write");
+    git_as(p, "Ada", &["add", "--", ".gitattributes"]);
+    commit(p, "Ada", "f.txt", "one\n", "add f");
+    fs::write(p.join("f.txt"), "one\nlocal\n").expect("write");
+    let blame = repo
+        .blame("f.txt", None, MissingObjects::Fail, false)
+        .expect("no filter applies");
+    assert_eq!(blame.lines.len(), 2);
+}
+
 fn git_oid(dir: &Path) -> git2::Oid {
     git2::Oid::from_str(git_as(dir, "Ada", &["rev-parse", "HEAD"]).trim()).expect("id")
 }

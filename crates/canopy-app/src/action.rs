@@ -38,6 +38,13 @@ pub enum Action {
     ForgetWorktrees,
     /// List the branches merged into the base, to delete.
     CleanMerged,
+    /// Review the local linear commits after a clicked History row.
+    ReviewCommitRange {
+        repo: PathBuf,
+        worker: std::sync::Weak<crate::read_limit::Lane>,
+        head: canopy_core::HeadInfo,
+        base: Oid,
+    },
     /// Bring the base branch's new commits into the checked-out branch.
     UpdateFromBase,
     /// Set up git-flow.
@@ -46,6 +53,8 @@ pub enum Action {
     FlowStart(Option<canopy_core::FlowKind>),
     /// Finish a git-flow branch: this one, else the checked-out one.
     FlowFinish(Option<String>),
+    /// Submit the current Finish form, if its request and repository still match.
+    SubmitFlowFinish(Op),
     RememberSidebar {
         repo: PathBuf,
         closed: std::collections::BTreeSet<String>,

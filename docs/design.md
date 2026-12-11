@@ -429,7 +429,10 @@ in the density's metrics:
   is one (texts "Checks passed", "Checks failed", "Checks running"; a neutral state such as a
   skipped pipeline shows nothing), otherwise from the request's remembered details ("All N checks
   passed", "N of M checks failed"…). "Review required" (GitHub only) is `USER_CIRCLE_DASHED` in
-  `Tone::Neutral`: a to-do, not a warning.
+  `Tone::Neutral`: a to-do, not a warning. A positive comment count uses the comment field
+  colour and a chat icon beside these glyphs in both densities. The tooltip and accessible
+  row name say the count in words; they still do when the row is too narrow for the badge.
+  The title keeps its minimum space. Zero and unavailable counts have no badge.
 - The request conversation ends with a primary Comment action. It stays visibly placed below the
   editor when empty, with a short explanation of why it is disabled.
 - Review summaries name each reviewer's state in text as well as showing its icon and colour.
@@ -1057,9 +1060,17 @@ is an ordinary dialog opened once after the consent dialogs. History's column he
 - The `HEAD` commit has an additional soft glow ring (`accent` at 35%, radius +4px).
 - Filtering shows matching commits without graph lanes; clearing the filter restores the graph.
 
+### Repository settings navigation
+
+Settings groups repository pages under a left-aligned **This repository** label only while a repository is open.
+Overview identifies the current repository. Remotes and hosting, Git behavior, Diffs and Git
+configuration keep the remaining controls in their own pages. Editable settings can still be
+changed directly in search results.
+The arrow beside a repository result opens its page and scrolls to that setting.
+
 ### Git configuration editing
 
-The Git page edits the main global Git file; This repository edits its common local Git file.
+The Git page edits the main global Git file; This repository → Git configuration edits the common local Git file.
 Rows use the existing Select/TextField and row layout, with where a value is set in a note mark,
 named by scope and path ("your global git config (~/.gitconfig)"), or by path alone for an
 included file. A row's select reads "Value (Recommended)" while the value is the recommended one,

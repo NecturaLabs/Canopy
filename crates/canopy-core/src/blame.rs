@@ -60,8 +60,8 @@ impl Repo {
     /// Git would run programs the repository's configuration names: a textconv (never run here)
     /// and, to read the working tree, the clean filter of a file that has one. That is refused
     /// unless `trusted` (the folder is one the user trusts). In a partial clone git would also
-    /// download the file's old versions on its own: with [`MissingObjects::Fail`] it fails with
-    /// [`Error::NotDownloaded`] instead.
+    /// download the file's old versions on its own. Downloads are disabled unless both
+    /// [`MissingObjects::Download`] and `trusted` allow them.
     pub fn blame(
         &self,
         path: &str,
@@ -74,32 +74,225 @@ impl Repo {
                 "Blaming uncommitted changes to {path} would run the filter this repository sets for it. Trust the folder in Settings, or blame a commit."
             )));
         }
+        let offline = missing == MissingObjects::Fail || !trusted;
+        let partial = partial::is_partial_clone(self.git());
+        if partial && !offline {
+            self.download_blame_history(path, rev)?;
+        }
+        match self.run_blame(path, rev, offline, partial)? {
+            Run::Read(text) => Ok(parse(&text)),
+            Run::Missing(_) => Err(partial::not_downloaded(self.git(), None)),
+            Run::Failed(error) => Err(error),
+        }
+    }
+
+    /// Runs `git blame`. Offline in a partial clone, it reports what is missing instead of
+    /// fetching it.
+    fn run_blame(&self, path: &str, rev: Option<Oid>, offline: bool, partial: bool) -> Result<Run> {
+        let git = self.git();
+        if offline && partial {
+            // When the starting tree is absent Git may report that the path itself does not
+            // exist. Read the commit's known tree ID before trusting that diagnostic.
+            let start = match rev {
+                Some(oid) => git
+                    .find_commit(oid)
+                    .ok()
+                    .map(|commit| commit.tree_id())
+                    .filter(|tree| !partial::has_object(git, *tree)),
+                None => partial::missing_head_tree(git),
+            };
+            if let Some(tree) = start {
+                return Ok(Run::Missing(Missing::Tree(tree)));
+            }
+        }
         let id = rev.map(|oid| oid.to_string());
         let mut args = vec!["blame", "--porcelain", "--no-textconv"];
         args.extend(id.as_deref());
         args.extend(["--", path]);
         let mut cmd = cli::command(Some(self.workdir()));
-        if missing == MissingObjects::Fail {
+        if offline {
             cmd.env("GIT_NO_LAZY_FETCH", "1");
         }
         let out = cli::output_within(cmd, &args, LIMIT)?;
-        if out.code != Some(0) {
-            let error = out.error(&args);
-            let unread = String::from_utf8_lossy(&out.stderr).contains("Cannot read");
-            if missing == MissingObjects::Fail && unread && partial::is_partial_clone(self.git()) {
-                return Err(partial::not_downloaded(self.git(), None));
-            }
-            return Err(error);
+        if out.code == Some(0) {
+            return Ok(Run::Read(String::from_utf8_lossy(&out.stdout).into_owned()));
         }
-        Ok(parse(&String::from_utf8_lossy(&out.stdout)))
+        if offline && partial {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let tree = stderr.lines().find_map(|line| {
+                line.strip_prefix("fatal: unable to read tree (")
+                    .and_then(|rest| rest.strip_suffix(')'))
+                    .and_then(|id| Oid::from_str(id).ok())
+                    .filter(|id| !partial::has_object(git, *id))
+            });
+            if let Some(tree) = tree {
+                return Ok(Run::Missing(Missing::Tree(tree)));
+            }
+            // Older Gits (2.43, as Ubuntu 24.04 ships) name only the object they could not
+            // fetch, tree or blob alike.
+            let unfetched = stderr.lines().find_map(|line| {
+                line.strip_prefix("fatal: could not fetch ")
+                    .and_then(|rest| rest.strip_suffix(" from promisor remote"))
+                    .and_then(|id| Oid::from_str(id).ok())
+                    .filter(|id| !partial::has_object(git, *id))
+            });
+            if let Some(id) = unfetched {
+                return Ok(Run::Missing(if is_commit_tree(git, rev, id)? {
+                    Missing::Tree(id)
+                } else {
+                    Missing::Blob(Some(id))
+                }));
+            }
+            if stderr.contains("Cannot read") {
+                return Ok(Run::Missing(Missing::Blob(None)));
+            }
+        }
+        Ok(Run::Failed(out.error(&args)))
+    }
+
+    /// Downloads what blame needs in a partial clone, in a few large fetches through the download
+    /// gate rather than the one fetch per object Git's own lazy fetching makes: the trees of the
+    /// commits it walks, newest first, then the file's versions in them (a blobless clone has the
+    /// trees, so there only the versions are fetched). Stops as soon as an
+    /// offline blame can read the file, so a recent file costs little. Whatever is still missing
+    /// then (a renamed file's older versions) Git fetches itself.
+    fn download_blame_history(&self, path: &str, rev: Option<Oid>) -> Result<()> {
+        let git = self.git();
+        let mut walk = git.revwalk()?;
+        match rev {
+            Some(oid) => walk.push(oid)?,
+            None => walk.push_head()?,
+        }
+        let mut walked: Vec<Oid> = Vec::new();
+        loop {
+            let wanted = match self.run_blame(path, rev, true, true)? {
+                Run::Read(_) | Run::Failed(_) => return Ok(()),
+                Run::Missing(Missing::Tree(tree)) => {
+                    let mut trees = vec![tree];
+                    for oid in walk.by_ref() {
+                        let commit = git.find_commit(oid?)?;
+                        walked.push(commit.id());
+                        let id = commit.tree_id();
+                        if !partial::has_object(git, id) && !trees.contains(&id) {
+                            trees.push(id);
+                        }
+                        if trees.len() >= TREES_PER_DOWNLOAD {
+                            break;
+                        }
+                    }
+                    trees
+                }
+                Run::Missing(Missing::Blob(named)) => {
+                    let mut blobs: Vec<Oid> = named.into_iter().collect();
+                    let mut next = 0;
+                    loop {
+                        for &oid in &walked[next..] {
+                            let Ok(entry) = git
+                                .find_commit(oid)
+                                .and_then(|c| c.tree()?.get_path(std::path::Path::new(path)))
+                            else {
+                                continue;
+                            };
+                            let id = entry.id();
+                            if !partial::has_object(git, id) && !blobs.contains(&id) {
+                                blobs.push(id);
+                            }
+                        }
+                        next = walked.len();
+                        if blobs.len() >= BLOBS_PER_DOWNLOAD {
+                            break;
+                        }
+                        // A blobless clone has every tree, so blame first misses a blob and the
+                        // tree rounds never walked the history: walk it here, stopping at a
+                        // commit whose tree is missing (the next round downloads that first).
+                        let Some(oid) = walk.next() else { break };
+                        let commit = git.find_commit(oid?)?;
+                        walked.push(commit.id());
+                        if !partial::has_object(git, commit.tree_id()) {
+                            break;
+                        }
+                    }
+                    if blobs.is_empty() {
+                        return Ok(());
+                    }
+                    blobs
+                }
+            };
+            partial::download(git, self.workdir(), &wanted)?;
+        }
     }
 
     /// Whether the attributes name a filter driver for `path` (which `git check-attr` finds
     /// without running anything).
     fn has_filter(&self, path: &str) -> Result<bool> {
-        let out = cli::run(self.workdir(), &["check-attr", "filter", "--", path])?;
-        Ok(!out.trim_end().ends_with(": unspecified") && !out.trim_end().ends_with(": unset"))
+        let args = ["check-attr", "filter", "--", path];
+        let mut cmd = cli::command(Some(self.workdir()));
+        cmd.env("GIT_NO_LAZY_FETCH", "1");
+        let out = cli::output_within(cmd, &args, LIMIT)?;
+        if out.code != Some(0) {
+            return Err(out.error(&args));
+        }
+        // Git still exits 0 when it cannot read the attributes (a partial clone without them),
+        // and then may not name the filter that applies: refuse rather than guess, and say what
+        // to do. A warning alone (an ignored pattern) changes nothing blame would apply.
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let only_warnings = stderr.trim_start().starts_with("warning:")
+            && !stderr
+                .lines()
+                .any(|line| line.starts_with("error:") || line.starts_with("fatal:"));
+        if !stderr.trim().is_empty() && !only_warnings {
+            let warning = stderr;
+            return Err(Error::invalid(format!(
+                "Git could not read every attribute for {path}, so Canopy can't tell whether blaming the uncommitted file would run a filter. Trust the folder in Settings, or blame a commit.\n\n{}",
+                warning.trim_end()
+            )));
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        Ok(
+            !stdout.trim_end().ends_with(": unspecified")
+                && !stdout.trim_end().ends_with(": unset"),
+        )
     }
+}
+
+/// How many commits' trees one download asks for at most.
+const TREES_PER_DOWNLOAD: usize = 1000;
+
+/// The most file versions one blame download asks for.
+const BLOBS_PER_DOWNLOAD: usize = 1000;
+
+/// What `git blame` did.
+enum Run {
+    /// It read the file: its `--porcelain` output.
+    Read(String),
+    /// It stopped on an object a partial clone has not downloaded.
+    Missing(Missing),
+    /// It failed for another reason.
+    Failed(Error),
+}
+
+/// The object a blame stopped on.
+enum Missing {
+    /// A commit's tree (a treeless clone).
+    Tree(Oid),
+    /// One of the file's versions, by its ID when Git named it.
+    Blob(Option<Oid>),
+}
+
+/// Whether `id` is the tree of a commit in the history blame reads (from `rev`, or `HEAD`). Only
+/// asked when Git names an object it could not fetch without saying what kind it is.
+fn is_commit_tree(git: &git2::Repository, rev: Option<Oid>, id: Oid) -> Result<bool> {
+    let mut walk = git.revwalk()?;
+    match rev {
+        Some(oid) => walk.push(oid)?,
+        None => walk.push_head()?,
+    }
+    for oid in walk {
+        if git.find_commit(oid?)?.tree_id() == id {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Parses `git blame --porcelain`: a header (`<id> <original line> <final line> [<group size>]`)
