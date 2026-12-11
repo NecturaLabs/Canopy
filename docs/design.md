@@ -1057,9 +1057,17 @@ is an ordinary dialog opened once after the consent dialogs. History's column he
 - The `HEAD` commit has an additional soft glow ring (`accent` at 35%, radius +4px).
 - Filtering shows matching commits without graph lanes; clearing the filter restores the graph.
 
+### Repository settings navigation
+
+Settings groups repository pages under a left-aligned **This repository** label only while a repository is open.
+Overview identifies the current repository. Remotes and hosting, Git behavior, Diffs and Git
+configuration keep the remaining controls in their own pages. Editable settings can still be
+changed directly in search results.
+The arrow beside a repository result opens its page and scrolls to that setting.
+
 ### Git configuration editing
 
-The Git page edits the main global Git file; This repository edits its common local Git file.
+The Git page edits the main global Git file; This repository → Git configuration edits the common local Git file.
 Rows use the existing Select/TextField and row layout, with where a value is set in a note mark,
 named by scope and path ("your global git config (~/.gitconfig)"), or by path alone for an
 included file. A row's select reads "Value (Recommended)" while the value is the recommended one,
