@@ -79,8 +79,10 @@ pub const OVERLAYS: &[&str] = &[
     "settings-keyboard-capture",
     "settings-keyboard-refused",
     "settings-repository",
+    "settings-repository-remotes",
     "settings-repository-pull",
     "settings-repository-diffs",
+    "settings-repository-config",
     "settings-search",
     "settings-search-none",
     "about",
@@ -728,16 +730,22 @@ impl CanopyApp {
             Some("settings-keyboard-capture") => {
                 app.settings_screen = Some(SettingsScreen::capturing_a_key(&cc.egui_ctx));
             }
-            Some("settings-repository") => {
-                app.settings_screen = Some(SettingsScreen::awaiting_repository());
-            }
-            Some("settings-repository-pull" | "settings-repository-diffs") => {
-                let group = if launch.overlay.as_deref() == Some("settings-repository-pull") {
-                    "Pull and fetch"
-                } else {
-                    "Diffs"
+            Some(
+                name @ ("settings-repository"
+                | "settings-repository-remotes"
+                | "settings-repository-pull"
+                | "settings-repository-diffs"
+                | "settings-repository-config"),
+            ) => {
+                use settings_screen::RepositorySection;
+                let page = match name {
+                    "settings-repository-remotes" => RepositorySection::Remotes,
+                    "settings-repository-pull" => RepositorySection::Git,
+                    "settings-repository-diffs" => RepositorySection::Diffs,
+                    "settings-repository-config" => RepositorySection::Configuration,
+                    _ => RepositorySection::Overview,
                 };
-                app.settings_screen = Some(SettingsScreen::awaiting_repository_at(group));
+                app.settings_screen = Some(SettingsScreen::awaiting_repository_at(page));
             }
             Some("settings-search-none") => {
                 app.settings_screen = Some(SettingsScreen::searching("xyzzy"));
@@ -1412,6 +1420,7 @@ impl eframe::App for CanopyApp {
                 Dialog::Ignore(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 Dialog::Lfs(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 Dialog::CleanStale(form) => self.tabs.iter().find(|t| t.path == form.repo),
+                Dialog::ReviewCommitRange(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 Dialog::RemoveWorktree(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 Dialog::ForgetWorktrees(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 _ => self.tabs.get(self.active),

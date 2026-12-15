@@ -71,7 +71,53 @@ pub enum Section {
     /// Export, import and reset.
     Data,
     /// The active repository's own settings (shown while a repository is open).
-    Repository,
+    Repository(RepositorySection),
+}
+
+/// Pages under This repository, in navigation order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepositorySection {
+    Overview,
+    Remotes,
+    Git,
+    Diffs,
+    Configuration,
+}
+
+impl RepositorySection {
+    const ALL: [Self; 5] = [
+        Self::Overview,
+        Self::Remotes,
+        Self::Git,
+        Self::Diffs,
+        Self::Configuration,
+    ];
+
+    fn label(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Overview => (icon::FOLDER_SIMPLE, "Overview"),
+            Self::Remotes => (icon::CLOUD, "Remotes and hosting"),
+            Self::Git => (icon::GIT_BRANCH, "Git behavior"),
+            Self::Diffs => (icon::FILE_TEXT, "Diffs"),
+            Self::Configuration => (icon::SLIDERS_HORIZONTAL, "Git configuration"),
+        }
+    }
+}
+
+const REPO_SCOPE: &str = "This repository";
+
+/// A matching repository row or block, identified within its page and group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RepoSearchTarget {
+    section: RepositorySection,
+    group: Option<String>,
+    title: String,
+}
+
+impl RepoSearchTarget {
+    fn pending_id() -> egui::Id {
+        egui::Id::new("settings-repo-result-open")
+    }
 }
 
 impl Section {
@@ -98,7 +144,7 @@ impl Section {
             Self::Privacy => (icon::SHIELD_CHECK, "Privacy"),
             Self::Keyboard => (icon::KEYBOARD, "Keyboard"),
             Self::Data => (icon::ARCHIVE, "Backup and reset"),
-            Self::Repository => (icon::FOLDER_SIMPLE, "This repository"),
+            Self::Repository(page) => page.label(),
         }
     }
 
@@ -106,7 +152,7 @@ impl Section {
     fn shown(has_repo: bool) -> Vec<Self> {
         let mut v = Self::ALL.to_vec();
         if has_repo {
-            v.push(Self::Repository);
+            v.extend(RepositorySection::ALL.map(Self::Repository));
         }
         v
     }
@@ -149,6 +195,8 @@ pub struct SettingsScreen {
     remote_drafts: HashMap<String, String>,
     /// Scroll the page to this group heading on the next frame.
     reveal: Option<&'static str>,
+    /// The repository row to scroll to after opening it from search.
+    reveal_repo_row: Option<RepoSearchTarget>,
     /// The URL last saved for a remote, and when, until the configuration shows it.
     remote_saved: Option<(String, String, Instant)>,
     /// An export or import waiting on its file chooser.
@@ -389,21 +437,12 @@ impl SettingsScreen {
         }
     }
 
-    /// The screen opened at This repository, staying there until the repository's tab opens
-    /// (the settings-repository screenshot).
-    pub fn awaiting_repository() -> Self {
+    /// A repository page that stays selected while the screenshot fixture opens its tab.
+    pub fn awaiting_repository_at(page: RepositorySection) -> Self {
         Self {
-            section: Section::Repository,
+            section: Section::Repository(page),
             awaiting_repository: true,
             ..Self::default()
-        }
-    }
-
-    /// This repository, scrolled to a group once its tab opens.
-    pub fn awaiting_repository_at(group: &'static str) -> Self {
-        Self {
-            reveal: Some(group),
-            ..Self::awaiting_repository()
         }
     }
 
@@ -515,7 +554,10 @@ pub fn show(
     if repo.is_some() {
         screen.awaiting_repository = false;
     }
-    if screen.section == Section::Repository && repo.is_none() && !screen.awaiting_repository {
+    if matches!(screen.section, Section::Repository(_))
+        && repo.is_none()
+        && !screen.awaiting_repository
+    {
         // The repository's tab was closed while its page was open.
         screen.section = Section::Appearance;
     }
@@ -544,8 +586,7 @@ pub fn show(
             ));
             let content = if sidebar {
                 let nav = Rect::from_min_size(shell.min, vec2(NAV_WIDTH, shell.height()));
-                let look = repo.map(|path| RepoLook::of(settings, path));
-                navigation(ui, nav, r, screen, look.as_ref());
+                navigation(ui, nav, r, screen, repo.is_some());
                 shell.with_min_x(nav.right())
             } else {
                 shell
@@ -606,6 +647,7 @@ pub fn show(
                                         } else {
                                             page.screen.reveal.take()
                                         },
+                                        reveal_repo_row: page.screen.reveal_repo_row.take(),
                                         ..Filter::default()
                                     },
                                 );
@@ -784,7 +826,7 @@ impl Page<'_, '_> {
             }
             Section::Keyboard => keyboard(ui, screen, settings),
             Section::Data => backup(ui, screen, settings, actions),
-            Section::Repository => repository(ui, screen, settings, data, actions),
+            Section::Repository(page) => repository(ui, screen, settings, data, actions, page),
         }
     }
 
@@ -822,6 +864,19 @@ impl Page<'_, '_> {
             counts.push((section, Filter::get(ui.ctx()).count));
         }
         Filter::set(ui.ctx(), Filter::default());
+        if let Some(target) = ui.ctx().data_mut(|data| {
+            let id = RepoSearchTarget::pending_id();
+            let target = data.get_temp::<RepoSearchTarget>(id);
+            data.remove::<RepoSearchTarget>(id);
+            target
+        }) {
+            self.screen.search.query.clear();
+            self.screen.search.jump = None;
+            self.screen.search.focus = false;
+            self.screen.section = Section::Repository(target.section);
+            self.screen.reveal_repo_row = Some(target);
+            ui.ctx().request_repaint();
+        }
         if counts != self.screen.search.counts {
             self.screen.search.counts = counts;
             ui.ctx().request_repaint();
@@ -877,6 +932,10 @@ struct Filter {
     count: usize,
     /// The group heading to scroll to once drawn.
     reveal: Option<&'static str>,
+    /// The source group, retained after its heading has been drawn.
+    source_group: Option<String>,
+    /// The row to scroll to when leaving search.
+    reveal_repo_row: Option<RepoSearchTarget>,
 }
 
 impl Filter {
@@ -924,6 +983,50 @@ fn matches_all(words: &[String], texts: &[&str]) -> bool {
     words.iter().all(|w| haystack.contains(w.as_str()))
 }
 
+/// Search keys that do not depend on the words used for a row's label.
+#[derive(Clone, Copy)]
+enum SettingSearchKey {
+    Dates,
+    CommitDateFormat,
+}
+
+impl SettingSearchKey {
+    fn keywords(self) -> &'static str {
+        match self {
+            Self::Dates | Self::CommitDateFormat => "time relative calendar iso",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RowSearch<'a> {
+    title: &'a str,
+    key: Option<SettingSearchKey>,
+}
+
+impl<'a> RowSearch<'a> {
+    /// Existing rows keep their English-title lookup until they move to a stable key.
+    fn legacy(title: &'a str) -> Self {
+        Self { title, key: None }
+    }
+
+    fn keyed(title: &'a str, key: SettingSearchKey) -> Self {
+        Self {
+            title,
+            key: Some(key),
+        }
+    }
+
+    fn matches(self, words: &[String], section: &str, text: &[&str]) -> bool {
+        let keywords = self
+            .key
+            .map_or_else(|| synonyms(self.title), SettingSearchKey::keywords);
+        let mut texts = vec![self.title, keywords, section];
+        texts.extend_from_slice(text);
+        matches_all(words, &texts)
+    }
+}
+
 /// Other words people use for a setting, so a search finds it by them too.
 fn synonyms(title: &str) -> &'static str {
     match title {
@@ -937,7 +1040,6 @@ fn synonyms(title: &str) -> &'static str {
         "Graph lines" => "commit graph curves metro circuit lines edges branches history",
         "Motion" => "animation animations reduce reduced motion",
         "Zoom" => "scale size bigger smaller font text",
-        "Dates" | "Commit date format" => "time relative calendar iso",
         "Number format" => "digits thousands separator grouping comma dot counts",
         "Author avatars" | "Download profile pictures" => {
             "avatar picture photo gravatar image profile"
@@ -999,14 +1101,31 @@ fn synonyms(title: &str) -> &'static str {
 /// while searching, when the query matches it, its group heading or its section. A match first
 /// draws the section header and group heading it sits under.
 fn reveal(ui: &mut Ui, title: &str, text: &[&str]) -> bool {
+    reveal_row(ui, RowSearch::legacy(title), text)
+}
+
+fn reveal_row(ui: &mut Ui, row: RowSearch<'_>, text: &[&str]) -> bool {
+    let title = row.title;
     let mut f = Filter::get(ui.ctx());
     if f.words.is_empty() {
+        if f.reveal_repo_row
+            .as_ref()
+            .is_some_and(|target| target.title == title && target.group == f.source_group)
+        {
+            let at = Rect::from_min_size(ui.cursor().min, Vec2::ZERO);
+            ui.scroll_to_rect_animation(at, Some(Align::TOP), egui::style::ScrollAnimation::none());
+            f.reveal_repo_row = None;
+            Filter::set(ui.ctx(), f);
+        }
         return true;
     }
     let section = f.section.map_or("", |s| s.label().1);
-    let mut texts = vec![title, synonyms(title), section];
+    let mut texts = Vec::with_capacity(text.len() + 1);
+    if matches!(f.section, Some(Section::Repository(_))) {
+        texts.push(REPO_SCOPE);
+    }
     texts.extend_from_slice(text);
-    let shown = f.group_matches || matches_all(&f.words, &texts);
+    let shown = f.group_matches || row.matches(&f.words, section, &texts);
     f.shown = shown;
     if shown {
         f.count += 1;
@@ -1014,6 +1133,30 @@ fn reveal(ui: &mut Ui, title: &str, text: &[&str]) -> bool {
     }
     Filter::set(ui.ctx(), f);
     shown
+}
+
+/// Opens this match on its repository page without changing its value.
+fn repo_result_link(ui: &mut Ui, title: &str) {
+    let filter = Filter::get(ui.ctx());
+    let Some(Section::Repository(section)) = filter.section else {
+        return;
+    };
+    let group = filter.source_group.as_deref().unwrap_or(section.label().1);
+    let name = format!("Show {title} in {group}");
+    if IconButton::new(icon::ARROW_RIGHT, name)
+        .size(Size::Xs)
+        .id_salt(("settings-repo-result", section, &filter.source_group, title))
+        .show(ui)
+        .clicked()
+    {
+        let target = RepoSearchTarget {
+            section,
+            group: filter.source_group,
+            title: title.to_owned(),
+        };
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(RepoSearchTarget::pending_id(), target));
+    }
 }
 
 /// Draws the section header and group heading a match sits under, the first time.
@@ -1038,6 +1181,7 @@ fn result_header(ui: &mut Ui, section: Section, first: bool, jump: bool) {
         ui.add_space(theme::XL);
     }
     let (glyph, label) = section.label();
+    let label = section_name(section, label);
     let response = ui
         .horizontal(|ui| {
             ui.label(RichText::new(glyph).size(m.icon_md).color(p.text_faint));
@@ -1100,13 +1244,7 @@ fn marked(
 
 /// The section list on the chrome: the screen's title, then one row per section. While
 /// searching, each row counts its section's matches and a click scrolls the results to it.
-fn navigation(
-    ui: &mut Ui,
-    rect: Rect,
-    radius: u8,
-    screen: &mut SettingsScreen,
-    repo: Option<&RepoLook>,
-) {
+fn navigation(ui: &mut Ui, rect: Rect, radius: u8, screen: &mut SettingsScreen, has_repo: bool) {
     let p = palette(ui.ctx());
     let s = theme::surfaces(ui.ctx());
     let m = theme::metrics();
@@ -1159,7 +1297,7 @@ fn navigation(
             ui.spacing_mut().item_spacing.y = 1.0;
             let searching = !screen.search.words().is_empty();
             // One Tab stop for the list, the arrows between its sections.
-            let sections = Section::shown(repo.is_some());
+            let sections = Section::shown(has_repo);
             let list = Roving::new(
                 ui.ctx(),
                 "settings-sections",
@@ -1167,18 +1305,13 @@ fn navigation(
                 sections.iter().position(|s| *s == screen.section),
             );
             for (index, section) in sections.into_iter().enumerate() {
-                let (mut glyph, mut label) = section.label();
-                let name = if let (Section::Repository, Some(look)) = (section, repo) {
-                    // Its own group, named and drawn as the repository's tab.
+                let (glyph, label) = section.label();
+                if section == Section::Repository(RepositorySection::Overview) {
                     ui.add_space(theme::LG);
-                    column_label(ui, "This repository");
+                    column_label(ui, REPO_SCOPE);
                     ui.add_space(theme::XS);
-                    label = &look.name;
-                    glyph = look.icon;
-                    format!("This repository: {label}")
-                } else {
-                    label.to_owned()
-                };
+                }
+                let name = section_name(section, label);
                 let found = screen.search.count(section);
                 let mut row = ListRow::new(("settings-section", section))
                     .kind(RowKind::Sidebar)
@@ -1201,6 +1334,14 @@ fn navigation(
                 }
             }
         });
+}
+
+fn section_name(section: Section, label: &str) -> String {
+    if matches!(section, Section::Repository(_)) {
+        format!("{REPO_SCOPE}: {label}")
+    } else {
+        label.to_owned()
+    }
 }
 
 /// The search field's widest and narrowest.
@@ -1253,9 +1394,13 @@ fn header_bar(
                 .color(p.text),
         );
     } else {
-        let options: Vec<(Section, &str)> = Section::shown(has_repo)
+        let names: Vec<(Section, String)> = Section::shown(has_repo)
             .into_iter()
-            .map(|s| (s, s.label().1))
+            .map(|s| (s, section_name(s, s.label().1)))
+            .collect();
+        let options: Vec<(Section, &str)> = names
+            .iter()
+            .map(|(s, label)| (*s, label.as_str()))
             .collect();
         let before = screen.section;
         Select::new(&mut screen.section, &options)
@@ -1337,6 +1482,32 @@ fn row_explained(
     control: impl FnOnce(&mut Ui),
 ) {
     row_more(ui, title, help, detail, control);
+    row_end(ui);
+}
+
+/// Preference row with search words attached to a stable key rather than its label.
+fn keyed_row(
+    ui: &mut Ui,
+    key: SettingSearchKey,
+    title: &str,
+    help: &str,
+    detail: &str,
+    control: impl FnOnce(&mut Ui),
+) {
+    laid_out_row(
+        ui,
+        RowSearch::keyed(title, key),
+        None,
+        help,
+        &|ui| {
+            if !help.is_empty() {
+                help_label(ui, help);
+            }
+        },
+        detail,
+        None,
+        control,
+    );
     row_end(ui);
 }
 
@@ -1983,9 +2154,36 @@ fn noted_row_layout(
     note: Option<&Note>,
     control: impl FnOnce(&mut Ui),
 ) {
-    if !reveal(ui, title, &[text, detail]) {
+    laid_out_row(
+        ui,
+        RowSearch::legacy(title),
+        tag,
+        text,
+        help,
+        detail,
+        note,
+        control,
+    );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the row's search, text, note and control"
+)]
+fn laid_out_row(
+    ui: &mut Ui,
+    search: RowSearch<'_>,
+    tag: Option<&str>,
+    text: &str,
+    help: &dyn Fn(&mut Ui),
+    detail: &str,
+    note: Option<&Note>,
+    control: impl FnOnce(&mut Ui),
+) {
+    if !reveal_row(ui, search, &[text, detail]) {
         return;
     }
+    let title = search.title;
     let p = palette(ui.ctx());
     let m = theme::metrics();
     let words = Filter::get(ui.ctx()).words;
@@ -2006,6 +2204,7 @@ fn noted_row_layout(
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::XS;
                 ui.label(shown);
+                repo_result_link(ui, title);
                 if !detail.is_empty() {
                     HelpMark::new(title, detail).show(ui);
                 }
@@ -2035,7 +2234,10 @@ fn noted_row_layout(
             );
         }
     };
-    ui.push_id(title, |ui| {
+    // A repository row can share its title with a global one (Rebase when pulling), and a
+    // search lists both: keep their measured heights apart, or each frame undoes the other's.
+    let repository = matches!(Filter::get(ui.ctx()).section, Some(Section::Repository(_)));
+    let row = |ui: &mut Ui| {
         if width < 620.0 {
             label(ui);
             ui.add_space(theme::XS);
@@ -2106,7 +2308,12 @@ fn noted_row_layout(
                 }
             });
         }
-    });
+    };
+    if repository {
+        ui.push_id((title, "repository"), row);
+    } else {
+        ui.push_id(title, row);
+    }
 }
 
 /// An uppercase group label over a few rows. While searching it waits until a row under it
@@ -2114,9 +2321,14 @@ fn noted_row_layout(
 fn heading(ui: &mut Ui, text: &str) {
     let mut f = Filter::get(ui.ctx());
     if f.words.is_empty() {
+        if f.reveal_repo_row.is_some() {
+            f.source_group = Some(text.to_owned());
+            Filter::set(ui.ctx(), f);
+        }
         heading_now(ui, text);
         return;
     }
+    f.source_group = Some(text.to_owned());
     f.group_matches = matches_all(&f.words, &[text]);
     f.group = Some(text.to_owned());
     Filter::set(ui.ctx(), f);
@@ -2147,7 +2359,16 @@ fn group_gap(ui: &mut Ui, space: f32) {
 /// A part of a page that is not a row (theme cards, token cards, the version line): drawn
 /// always, or while searching when `title` or `text` matches.
 fn block(ui: &mut Ui, title: &str, text: &str) -> bool {
-    reveal(ui, title, &[text])
+    if !reveal(ui, title, &[text]) {
+        return false;
+    }
+    if matches!(Filter::get(ui.ctx()).section, Some(Section::Repository(_))) {
+        ui.horizontal(|ui| {
+            ui.label(title);
+            repo_result_link(ui, title);
+        });
+    }
+    true
 }
 
 /// Lays `add` out in a `width`-wide column, so a kit field sits where a right-to-left row puts
@@ -2497,10 +2718,12 @@ fn appearance(ui: &mut Ui, s: &mut Settings, preview: &mut Option<f32>) {
             zoom_slider(ui, s, preview);
         },
     );
-    row(
+    keyed_row(
         ui,
+        SettingSearchKey::Dates,
         "Dates",
         "How the history shows when a commit was made.",
+        "",
         |ui| {
             revert(ui, &mut s.relative_dates, &DEFAULTS.relative_dates, "Dates");
             Segmented::new(
@@ -2511,8 +2734,9 @@ fn appearance(ui: &mut Ui, s: &mut Settings, preview: &mut Option<f32>) {
             .show(ui);
         },
     );
-    row_explained(
+    keyed_row(
         ui,
+        SettingSearchKey::CommitDateFormat,
         "Commit date format",
         "How calendar dates appear in History and commit details.",
         "Older commits shown with relative dates use it too. Exact-time tooltips always include the author's UTC offset.",
@@ -2626,12 +2850,25 @@ fn notifications(ui: &mut Ui, n: &mut crate::settings::NotificationPrefs) {
     // One scope for every topic row: a scope per row added a gap between scopes, so these rows
     // stood taller than the first.
     ui.add_enabled_ui(cards, |ui| {
+        if !cards {
+            a11y::group(
+                ui,
+                egui::accesskit::Role::Group,
+                "Notification cards are off.",
+            );
+        }
         for topic in crate::ui::toast::Topic::ALL {
             let default = *DEFAULTS.notifications.clone().topic_mut(topic);
             let on = n.topic_mut(topic);
             row(ui, topic.label(), topic.help(), |ui| {
                 revert(ui, on, &default, topic.label());
-                switch(ui, on, topic.label());
+                let topic_switch = Switch::new(on, topic.label()).show_label(false);
+                let topic_switch = if cards {
+                    topic_switch
+                } else {
+                    topic_switch.disabled_reason("Turn on Notification cards first.")
+                };
+                topic_switch.show(ui);
             });
         }
     });
@@ -3139,6 +3376,16 @@ fn identity_group(
     );
 }
 
+fn git_config_disabled_reason(facts_loaded: bool, saving: bool) -> Option<&'static str> {
+    if saving {
+        Some("Wait for the Git configuration to finish saving.")
+    } else if !facts_loaded {
+        Some("Wait for the Git configuration to load.")
+    } else {
+        None
+    }
+}
+
 /// Edits the selected Git file; inherited and included values remain visible and removable
 /// only from their own source. All writes go through the serial background worker.
 fn git_config_editor(
@@ -3176,7 +3423,7 @@ fn git_config_editor(
         ui.add_space(theme::SM);
     }
     // A read error stays editable: saving a valid value is how the user repairs it.
-    let ready = editable && facts.is_some() && !screen.git_config_pending;
+    let disabled_reason = git_config_disabled_reason(facts.is_some(), screen.git_config_pending);
     if screen.git_config_pending && !Filter::searching(ui.ctx()) {
         help_label(ui, "Saving Git configuration…");
     }
@@ -3222,7 +3469,7 @@ fn git_config_editor(
                 ));
                 return;
             }
-            ui.add_enabled_ui(ready, |ui| {
+            ui.add_enabled_ui(disabled_reason.is_none(), |ui| {
                 let mut selected = value.map(|value| value.value.clone());
                 if setting == Setting::InitialBranch {
                     let id = ui
@@ -3244,10 +3491,18 @@ fn git_config_editor(
                     if marked {
                         field = field.helper("(Recommended)");
                     }
+                    if let Some(reason) = disabled_reason {
+                        field = field.disabled_reason(reason);
+                    }
                     field.error(problem).id_salt("git-first-branch").show(ui);
                     if Button::new("Save")
                         .enabled(!text.trim().is_empty() && problem.is_none())
                         .id_salt("save-git-first-branch")
+                        .disabled_reason(
+                            disabled_reason
+                                .or(problem)
+                                .unwrap_or("Enter a branch name first."),
+                        )
                         .show(ui)
                         .clicked()
                     {
@@ -3283,6 +3538,11 @@ fn git_config_editor(
                         ))
                         .id_salt(("git-setting", setting, scope == Scope::Global))
                         .recommended(Some(recommended.to_owned()));
+                    let select = if let Some(reason) = disabled_reason {
+                        select.disabled_reason(reason)
+                    } else {
+                        select
+                    };
                     if select.show(ui).changed() {
                         actions.push(Action::SaveGitConfig {
                             repo: repo.map(Path::to_path_buf),
@@ -3301,24 +3561,27 @@ fn git_config_editor(
                 });
                 // A repository's own value can go back to the global one; a global value is
                 // changed by choosing another, never cleared.
-                if direct
-                    && scope == Scope::Local
-                    && IconButton::new(
+                if direct && scope == Scope::Local {
+                    let reset = IconButton::new(
                         icon::ARROW_COUNTER_CLOCKWISE,
                         format!("Reset {} to the global value", setting.label()),
                     )
                     .size(Size::Sm)
-                    .id_salt(("unset-git", setting))
-                    .show(ui)
-                    .clicked()
-                {
-                    actions.push(Action::SaveGitConfig {
-                        repo: repo.map(Path::to_path_buf),
-                        scope,
-                        setting,
-                        value: None,
-                    });
-                    screen.git_config_pending = true;
+                    .id_salt(("unset-git", setting));
+                    let reset = if let Some(reason) = disabled_reason {
+                        reset.disabled_reason(reason)
+                    } else {
+                        reset
+                    };
+                    if reset.show(ui).clicked() {
+                        actions.push(Action::SaveGitConfig {
+                            repo: repo.map(Path::to_path_buf),
+                            scope,
+                            setting,
+                            value: None,
+                        });
+                        screen.git_config_pending = true;
+                    }
                 }
             });
         });
@@ -3458,7 +3721,11 @@ fn git(
             "Recommended settings",
             "Writes the recommended values to your global git config. Signing and line endings stay.",
             |ui| {
-                ui.add_enabled_ui(!screen.git_config_pending && f.is_some(), |ui| {
+                let reason = git_config_disabled_reason(f.is_some(), screen.git_config_pending);
+                ui.add_enabled_ui(reason.is_none(), |ui| {
+                    if let Some(reason) = reason {
+                        a11y::group(ui, egui::accesskit::Role::Group, reason);
+                    }
                     if confirm_button(
                         ui,
                         "use-recommended-git",
@@ -3916,38 +4183,69 @@ fn repository(
     s: &mut Settings,
     data: &SettingsData<'_>,
     actions: &mut Vec<Action>,
+    page: RepositorySection,
 ) {
     let Some(path) = data.identity.repo else {
         return;
     };
     let facts = screen.facts.repo(ui.ctx(), path).cloned();
-    if block(ui, "This repository", &path.display().to_string()) {
-        repo_header(ui, path, &RepoLook::of(s, path));
+
+    if page != RepositorySection::Overview {
         facts_error(ui, facts.as_deref());
     }
-    repo_tab(ui, s, path);
-    repo_remotes(ui, screen, path, facts.as_deref(), actions);
-    repo_identity(ui, screen, path, &data.identity, actions);
+    match page {
+        RepositorySection::Overview => {
+            if block(ui, REPO_SCOPE, &path.display().to_string()) {
+                repo_header(ui, path, &RepoLook::of(s, path));
+                facts_error(ui, facts.as_deref());
+            }
+            repo_tab(ui, s, path);
+            repo_identity(ui, screen, path, &data.identity, actions);
+        }
+        RepositorySection::Remotes => {
+            repo_remotes(ui, screen, path, facts.as_deref(), actions);
+            heading(ui, "Hosting");
+            if block(
+                ui,
+                "Pull and merge requests",
+                "hosting account sign in github gitlab",
+            ) && let Some(tab) = data.tabs.iter().find(|t| t.path == path)
+            {
+                hosting_account(ui, screen, s, tab);
+            }
+        }
+        RepositorySection::Git => repo_git_behavior(ui, s, path, facts.as_deref(), actions),
+        RepositorySection::Diffs => {
+            heading(ui, "Diffs");
+            repo_diff_rows(ui, s, path, actions);
+        }
+        RepositorySection::Configuration => git_config_editor(
+            ui,
+            screen,
+            Some(path),
+            Scope::Local,
+            facts.as_deref(),
+            s.edit_git_config,
+            actions,
+        ),
+    }
+}
 
-    git_config_editor(
-        ui,
-        screen,
-        Some(path),
-        Scope::Local,
-        facts.as_deref(),
-        s.edit_git_config,
-        actions,
-    );
-
+fn repo_git_behavior(
+    ui: &mut Ui,
+    s: &mut Settings,
+    path: &Path,
+    facts: Option<&GitFacts>,
+    actions: &mut Vec<Action>,
+) {
     let mut own = s.repo(path);
-    group_gap(ui, theme::LG);
     heading(ui, "Pull and fetch");
     let pull = s.pull_for(path);
     repo_row(
         ui,
         "Follow my git config for pulls",
         "Pulls use this repository's git configuration when it sets a strategy.",
-        facts.as_ref().and_then(|f| pull_note(f, pull)).as_ref(),
+        facts.and_then(|f| pull_note(f, pull)).as_ref(),
         |ui| {
             override_select(
                 ui,
@@ -3961,9 +4259,8 @@ fn repository(
         },
     );
     // While the git configuration decides a choice, Canopy's own is not offered: the
-    // configuration's row below is where it changes, as on the Git page.
+    // configuration's row on Git configuration is where it changes.
     let configured_pull = facts
-        .as_ref()
         .and_then(|f| f.pull.as_ref())
         .is_some_and(|p| p.strategy.is_some());
     if !(pull.follow_config && configured_pull) {
@@ -3986,7 +4283,7 @@ fn repository(
         );
     }
     let prune = own.prune_on_fetch.unwrap_or(s.prune_on_fetch);
-    let configured_prune = facts.as_ref().is_some_and(|f| {
+    let configured_prune = facts.is_some_and(|f| {
         !fetch_values(f, f.fetch_prune.as_ref(), &f.remote_prune, "prune").is_empty()
     });
     if !(s.follow_git_config && configured_prune) {
@@ -3995,7 +4292,6 @@ fn repository(
             "Prune on fetch",
             "Removes remote branches that were deleted on the remote.",
             facts
-                .as_ref()
                 .and_then(|f| prune_note(f, prune, s.follow_git_config))
                 .as_ref(),
             |ui| {
@@ -4063,24 +4359,11 @@ fn repository(
             );
         },
     );
-    if let Some(facts) = &facts {
+    if let Some(facts) = facts {
         signing_row(ui, facts, actions);
     }
     if own != s.repo(path) {
         *s.repo_mut(path) = own;
-    }
-
-    heading(ui, "Diffs");
-    repo_diff_rows(ui, s, path, actions);
-
-    heading(ui, "Hosting");
-    if block(
-        ui,
-        "Pull and merge requests",
-        "hosting account sign in github gitlab",
-    ) && let Some(tab) = data.tabs.iter().find(|t| t.path == path)
-    {
-        hosting_account(ui, screen, s, tab);
     }
 }
 
@@ -6216,7 +6499,7 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                 ui,
                 concat!(
                     "Anywhere keys also work while typing; single keys only outside text fields. ",
-                    "Change sets a row's shortcut to the one you press; Esc cancels."
+                    "Set or Change records the key you press; Esc cancels."
                 ),
             );
         });
@@ -6282,7 +6565,7 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                             );
                             return;
                         }
-                        if Button::new("Change")
+                        if Button::new(if keys.is_empty() { "Set" } else { "Change" })
                             .icon(icon::KEYBOARD)
                             .id_salt(("keys-change", &id))
                             .show(ui)
@@ -6302,8 +6585,16 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                             s.keybindings.remove(&id);
                             screen.key_note = None;
                         }
-                        for key in keys.rsplit("  ·  ") {
-                            Keycap::new(key.to_owned()).show(ui);
+                        if keys.is_empty() {
+                            ui.label(
+                                RichText::new("Not set")
+                                    .size(theme::metrics().meta_size)
+                                    .color(p.text_dim),
+                            );
+                        } else {
+                            for key in keys.rsplit("  ·  ") {
+                                Keycap::new(key.to_owned()).show(ui);
+                            }
                         }
                     },
                 );
@@ -7873,16 +8164,19 @@ mod tests {
         let mut settings = Settings::default();
         let repo = Path::new("/work/canopy");
         let (with, _) = draw_screen_in(
-            SettingsScreen::at(Section::Repository),
+            SettingsScreen::at(Section::Repository(RepositorySection::Git)),
             &mut settings,
             Some(repo),
         );
-        assert_eq!(with.section, Section::Repository);
-        let (without, _) =
-            draw_screen_in(SettingsScreen::at(Section::Repository), &mut settings, None);
+        assert_eq!(with.section, Section::Repository(RepositorySection::Git));
+        let (without, _) = draw_screen_in(
+            SettingsScreen::at(Section::Repository(RepositorySection::Git)),
+            &mut settings,
+            None,
+        );
         assert_ne!(
             without.section,
-            Section::Repository,
+            Section::Repository(RepositorySection::Git),
             "with no repository open, Settings opens elsewhere"
         );
         // A search covers the repository's settings too, and only while one is open.
@@ -7892,7 +8186,10 @@ mod tests {
             Some(repo),
         );
         assert!(
-            found.search.count(Section::Repository) >= 1,
+            found
+                .search
+                .count(Section::Repository(RepositorySection::Git))
+                >= 1,
             "{:?}",
             found.search
         );
@@ -7902,7 +8199,113 @@ mod tests {
             &mut settings,
             None,
         );
-        assert_eq!(alone.search.count(Section::Repository), 0);
+        assert_eq!(
+            alone
+                .search
+                .count(Section::Repository(RepositorySection::Git)),
+            0
+        );
+    }
+
+    #[test]
+    fn repository_search_keeps_the_scope_and_finds_the_right_page() {
+        let repo = Path::new("/work/canopy");
+        let mut settings = Settings::default();
+        for (query, page) in [
+            ("this repository tab name", RepositorySection::Overview),
+            ("this repository hosting", RepositorySection::Remotes),
+            ("this repository pull strategy", RepositorySection::Git),
+            ("this repository context lines", RepositorySection::Diffs),
+            (
+                "this repository submodule.recurse",
+                RepositorySection::Configuration,
+            ),
+        ] {
+            let (found, _) =
+                draw_screen_in(SettingsScreen::searching(query), &mut settings, Some(repo));
+            assert!(
+                found.search.count(Section::Repository(page)) > 0,
+                "{query}: {:?}",
+                found.search
+            );
+        }
+        assert!(
+            Section::shown(false)
+                .iter()
+                .all(|s| !matches!(s, Section::Repository(_)))
+        );
+    }
+
+    #[test]
+    fn a_repository_search_link_opens_its_page_and_scrolls_to_the_setting() {
+        use crate::ui::kit::testkit::{find, press, release, spoken_with};
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, ThemeId::Midnight, theme::Appearance::STILL);
+        let repo = Path::new("/work/canopy");
+        let mut screen = SettingsScreen::searching("this repository submodule.recurse");
+        screen.facts.repo.asked = true;
+        screen.facts.repo.path = Some(repo.to_path_buf());
+        screen.facts.repo.facts = Some(Arc::new(GitFacts::default()));
+        screen.facts.repo.read_at = Some(Instant::now());
+        let mut settings = Settings {
+            edit_git_config: true,
+            ..Settings::default()
+        };
+        let mut actions = Vec::new();
+        let mut draw = |events| {
+            spoken_with(&ctx, events, |ui| {
+                show(
+                    ui.ctx(),
+                    &mut screen,
+                    &mut settings,
+                    &SettingsData {
+                        tabs: &[],
+                        update: &UpdateState::Idle,
+                        identity: IdentityView {
+                            repo: Some(repo),
+                            identity: None,
+                            error: None,
+                        },
+                    },
+                    &mut actions,
+                );
+            })
+        };
+        for _ in 0..3 {
+            draw(Vec::new());
+        }
+        let nodes = draw(Vec::new());
+        let arrow = find(
+            &nodes,
+            "Show Recurse into submodules in Repository Git configuration",
+        )
+        .and_then(|n| n.bounds)
+        .expect("the repository result has an open button");
+        draw(press(arrow.center()));
+        draw(release(arrow.center()));
+        let mut row_was_visible = false;
+        for _ in 0..5 {
+            let nodes = draw(Vec::new());
+            let modal = ctx
+                .memory(|m| m.area_rect(egui::Id::new("settings")))
+                .expect("settings");
+            row_was_visible |= find(&nodes, "Recurse into submodules")
+                .and_then(|node| node.bounds)
+                .is_some_and(|r| modal.contains_rect(r));
+        }
+        assert_eq!(
+            screen.section,
+            Section::Repository(RepositorySection::Configuration)
+        );
+        assert_eq!(screen.search.query, "");
+        assert!(row_was_visible, "the destination row is visible");
+        assert!(
+            actions.is_empty(),
+            "opening the row does not change settings"
+        );
     }
 
     #[test]
@@ -7912,7 +8315,7 @@ mod tests {
         settings.repo_mut(repo).signoff = Some(true);
         let before = settings.clone();
         let (_, actions) = draw_screen_in(
-            SettingsScreen::at(Section::Repository),
+            SettingsScreen::at(Section::Repository(RepositorySection::Git)),
             &mut settings,
             Some(repo),
         );
@@ -8590,6 +8993,22 @@ mod tests {
     }
 
     #[test]
+    fn date_search_does_not_depend_on_the_display_label() {
+        let words = search_words("calendar iso");
+        for key in [SettingSearchKey::Dates, SettingSearchKey::CommitDateFormat] {
+            assert!(RowSearch::keyed("Changed label", key).matches(&words, "Appearance", &[]));
+            assert!(RowSearch::keyed("Changed label", key).matches(
+                &search_words("changed iso"),
+                "Appearance",
+                &[]
+            ));
+        }
+        let mut settings = Settings::default();
+        let found = draw_screen(SettingsScreen::searching("calendar iso"), &mut settings).search;
+        assert_eq!(found.count(Section::Appearance), 2, "{found:?}");
+    }
+
+    #[test]
     fn a_search_finds_rows_by_title_help_synonym_and_section() {
         let mut settings = Settings::default();
         let found = |query: &str, settings: &mut Settings| {
@@ -9152,6 +9571,69 @@ mod tests {
         }
     }
 
+    #[test]
+    fn notification_topics_explain_why_they_are_unavailable() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        let ctx = ctx();
+        let mut prefs = crate::settings::NotificationPrefs {
+            cards: false,
+            ..Default::default()
+        };
+        let nodes = spoken(&ctx, |ui| notifications(ui, &mut prefs));
+        for topic in crate::ui::toast::Topic::ALL {
+            assert!(
+                nodes.iter().any(|node| {
+                    node.disabled
+                        && node.label.as_deref() == Some(topic.label())
+                        && node.description.as_deref() == Some("Turn on Notification cards first.")
+                }),
+                "{topic:?}: {nodes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn git_configuration_controls_explain_why_they_are_unavailable() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        for (saving, reason) in [
+            (false, "Wait for the Git configuration to load."),
+            (true, "Wait for the Git configuration to finish saving."),
+        ] {
+            let ctx = ctx();
+            let mut screen = SettingsScreen {
+                git_config_pending: saving,
+                ..Default::default()
+            };
+            let facts = GitFacts::default();
+            let nodes = spoken(&ctx, |ui| {
+                git_config_editor(
+                    ui,
+                    &mut screen,
+                    None,
+                    Scope::Global,
+                    saving.then_some(&facts),
+                    true,
+                    &mut Vec::new(),
+                );
+            });
+            for setting in [Setting::PullRebase, Setting::InitialBranch] {
+                assert!(
+                    nodes.iter().any(|node| {
+                        node.disabled
+                            && node
+                                .label
+                                .as_deref()
+                                .is_some_and(|label| label.starts_with(setting.label()))
+                            && node.description.as_deref() == Some(reason)
+                    }),
+                    "{setting:?}: {nodes:?}"
+                );
+            }
+        }
+    }
+
     /// A search shows rows only: the editor's captions would sit apart from every result.
     #[test]
     fn a_search_leaves_the_git_editors_captions_out() {
@@ -9711,7 +10193,7 @@ mod tests {
         ctx.enable_accesskit();
         theme::apply(&ctx, ThemeId::Midnight, theme::Appearance::STILL);
         let repo = Some(Path::new("/work/canopy"));
-        let mut screen = SettingsScreen::at(Section::Repository);
+        let mut screen = SettingsScreen::at(Section::Repository(RepositorySection::Git));
         screen.facts.global.asked = true;
         screen.facts.global.facts = Some(Arc::new(GitFacts::default()));
         screen.facts.repo.asked = true;
@@ -10828,7 +11310,7 @@ mod tests {
         for (follow, section, width) in [true, false].into_iter().flat_map(|follow| {
             Section::ALL
                 .into_iter()
-                .chain([Section::Repository])
+                .chain(RepositorySection::ALL.map(Section::Repository))
                 .flat_map(move |section| {
                     [1440.0_f32, 900.0, 562.0].map(move |width| (follow, section, width))
                 })
