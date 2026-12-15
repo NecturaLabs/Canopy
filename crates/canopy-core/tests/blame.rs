@@ -227,7 +227,12 @@ fn an_untrusted_folder_never_runs_the_repository_s_programs() {
 
 #[test]
 fn an_ignored_attribute_pattern_does_not_stop_an_untrusted_blame() {
-    isolate_git!(an_ignored_attribute_pattern_does_not_stop_an_untrusted_blame);
+    // Exercise translated Git diagnostics where the French catalogue is installed.
+    isolate_git!(
+        an_ignored_attribute_pattern_does_not_stop_an_untrusted_blame,
+        "",
+        &[("LC_ALL", "en_US.UTF-8"), ("LANGUAGE", "fr")]
+    );
     let (dir, repo) = repository();
     let p = dir.path();
     // Git warns that it ignores the negative pattern and still exits 0; no filter applies.

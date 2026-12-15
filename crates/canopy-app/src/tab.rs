@@ -1740,7 +1740,7 @@ impl RepoTab {
             return;
         }
         self.highlight_diff = on;
-        self.reload_diff();
+        self.reload_file_diff();
         if let Some(read) = &mut self.blame {
             read.highlights = None;
             if on {
@@ -2387,13 +2387,13 @@ impl RepoTab {
             self.worker.send(Job::Details(oid));
             self.worker.send(Job::Signature(oid));
         }
-        self.reload_diff();
-        if self
-            .blame
-            .as_ref()
-            .is_some_and(|read| !matches!(read.result, Some(Ok(_))))
-        {
-            self.retry_blame();
+        self.reload_file_diff();
+        if let Some(read) = &self.blame {
+            if !matches!(read.result, Some(Ok(_))) {
+                self.retry_blame();
+            } else if read.rev.is_none() {
+                self.send_blame(read.path.clone(), None);
+            }
         }
     }
 
@@ -2554,6 +2554,10 @@ impl RepoTab {
         if let Some(read) = self.blame.as_ref().filter(|b| b.rev.is_none()) {
             self.send_blame(read.path.clone(), None);
         }
+        self.reload_file_diff();
+    }
+
+    fn reload_file_diff(&mut self) {
         if let Some(sel) = self.file.clone() {
             if sel.conflicted {
                 self.worker.send(Job::Conflict(sel.entry.path.clone()));
@@ -3141,7 +3145,14 @@ impl RepoTab {
                     if serial != self.blame_serial {
                         continue;
                     }
-                    // The blame pane shows a failure itself, with its way out.
+                    if let Err(error) = &result {
+                        notices.push(Notice {
+                            ok: false,
+                            delivery: Delivery::Card,
+                            title: "Could not blame the file".into(),
+                            body: error.clone(),
+                        });
+                    }
                     if let Some(read) = &mut self.blame {
                         read.longest = result.as_ref().map_or(0, |blame| {
                             blame
@@ -5056,8 +5067,9 @@ mod tests {
         let read = tab.blame.as_ref().expect("still open");
         assert!(read.result.is_none(), "read again");
         let asked = std::iter::from_fn(|| jobs.try_recv().ok())
-            .any(|job| matches!(job, Job::Blame { ref path, .. } if path == "a.txt"));
-        assert!(asked, "the worker was asked for the blame again");
+            .filter(|job| matches!(job, Job::Blame { path, .. } if path == "a.txt"))
+            .count();
+        assert_eq!(asked, 1, "one retry for the open blame");
         Ok(())
     }
 
@@ -6342,8 +6354,14 @@ mod tests {
             serial: current,
             result: Err("no such path".into()),
         })?;
-        // The blame pane shows the error with its Retry; a toast would repeat it (#366).
-        assert_eq!(tab.poll(&[]).len(), 0);
+        let notices = tab.poll(&[]);
+        assert!(
+            matches!(
+                notices.as_slice(),
+                [Notice { ok: false, delivery: Delivery::Card, body, .. }] if body == "no such path"
+            ),
+            "{notices:?}"
+        );
         assert!(matches!(
             tab.blame,
             Some(BlameRead { result: Some(Err(ref error)), .. }) if error == "no such path"
@@ -6384,16 +6402,19 @@ mod tests {
         tab.set_highlight(false);
         assert!(!coloured(&tab), "turned off, the blame stays coloured");
         tab.set_highlight(true);
-        let asked = std::iter::from_fn(|| jobs.try_recv().ok()).any(|job| {
-            matches!(
-                job,
-                Job::Blame {
-                    highlight: true,
-                    ..
-                }
-            )
-        });
-        assert!(asked, "turned on, the blame is not coloured again");
+        let asked = jobs
+            .try_iter()
+            .filter(|job| {
+                matches!(
+                    job,
+                    Job::Blame {
+                        highlight: true,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(asked, 1, "one highlight request when turned back on");
         Ok(())
     }
 

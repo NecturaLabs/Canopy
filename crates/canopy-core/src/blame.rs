@@ -76,8 +76,11 @@ impl Repo {
         }
         let offline = missing == MissingObjects::Fail || !trusted;
         let partial = partial::is_partial_clone(self.git());
-        if partial && !offline {
-            self.download_blame_history(path, rev)?;
+        if partial
+            && !offline
+            && let Some(text) = self.download_blame_history(path, rev)?
+        {
+            return Ok(parse(&text));
         }
         match self.run_blame(path, rev, offline, partial)? {
             Run::Read(text) => Ok(parse(&text)),
@@ -111,6 +114,9 @@ impl Repo {
         args.extend(["--", path]);
         let mut cmd = cli::command(Some(self.workdir()));
         if offline {
+            if partial {
+                cli::english(&mut cmd);
+            }
             cmd.env("GIT_NO_LAZY_FETCH", "1");
         }
         let out = cli::output_within(cmd, &args, LIMIT)?;
@@ -156,7 +162,8 @@ impl Repo {
     /// trees, so there only the versions are fetched). Stops as soon as an
     /// offline blame can read the file, so a recent file costs little. Whatever is still missing
     /// then (a renamed file's older versions) Git fetches itself.
-    fn download_blame_history(&self, path: &str, rev: Option<Oid>) -> Result<()> {
+    /// Returns the completed read so Git need not run the working-tree filter again.
+    fn download_blame_history(&self, path: &str, rev: Option<Oid>) -> Result<Option<String>> {
         let git = self.git();
         let mut walk = git.revwalk()?;
         match rev {
@@ -166,7 +173,8 @@ impl Repo {
         let mut walked: Vec<Oid> = Vec::new();
         loop {
             let wanted = match self.run_blame(path, rev, true, true)? {
-                Run::Read(_) | Run::Failed(_) => return Ok(()),
+                Run::Read(text) => return Ok(Some(text)),
+                Run::Failed(_) => return Ok(None),
                 Run::Missing(Missing::Tree(tree)) => {
                     let mut trees = vec![tree];
                     for oid in walk.by_ref() {
@@ -213,7 +221,7 @@ impl Repo {
                         }
                     }
                     if blobs.is_empty() {
-                        return Ok(());
+                        return Ok(None);
                     }
                     blobs
                 }
@@ -227,6 +235,7 @@ impl Repo {
     fn has_filter(&self, path: &str) -> Result<bool> {
         let args = ["check-attr", "filter", "--", path];
         let mut cmd = cli::command(Some(self.workdir()));
+        cli::english(&mut cmd);
         cmd.env("GIT_NO_LAZY_FETCH", "1");
         let out = cli::output_within(cmd, &args, LIMIT)?;
         if out.code != Some(0) {

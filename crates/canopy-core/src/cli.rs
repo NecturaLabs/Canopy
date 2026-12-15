@@ -554,7 +554,7 @@ pub fn run_unchecked(workdir: &Path, args: &[&str]) -> Result<Output> {
 
 /// Asks git for its messages in English: `LC_ALL=C` outranks every other locale variable and
 /// `LANGUAGE` is set as well, which gettext reads first when the locale is not `C`.
-fn english(cmd: &mut Command) {
+pub(crate) fn english(cmd: &mut Command) {
     cmd.env("LC_ALL", "C").env("LANGUAGE", "C");
 }
 

@@ -368,6 +368,37 @@ fn blame_downloads_only_when_allowed_and_matches_the_source() {
 }
 
 #[test]
+fn cached_partial_blame_runs_the_worktree_filter_only_once() {
+    isolate_git!(cached_partial_blame_runs_the_worktree_filter_only_once);
+    let fx = Fixture::new();
+    let dir = fx.clone("blobless", &["--filter=blob:none"]);
+    let repo = Repo::open(&dir).expect("open");
+    repo.blame("a.txt", None, Download, true)
+        .expect("prime history");
+    fs::write(dir.join(".gitattributes"), "a.txt filter=record\n").expect("attributes");
+    git(
+        &dir,
+        &[
+            "config",
+            "filter.record.clean",
+            "echo read >>filter-log && cat",
+        ],
+    );
+    git(
+        &dir,
+        &["blame", "--porcelain", "--no-textconv", "--", "a.txt"],
+    );
+    let log = dir.join("filter-log");
+    let expected = fs::read(&log).expect("Git ran the filter");
+    assert_eq!(String::from_utf8_lossy(&expected).trim(), "read");
+    fs::remove_file(&log).expect("clear log");
+
+    repo.blame("a.txt", None, Download, true)
+        .expect("cached blame");
+    assert_eq!(fs::read(&log).expect("filter log"), expected);
+}
+
+#[test]
 fn treeless_blame_downloads_missing_history_only_when_allowed() {
     isolate_git!(treeless_blame_downloads_missing_history_only_when_allowed);
     let fx = Fixture::new();
@@ -416,7 +447,12 @@ fn treeless_blame_downloads_missing_history_only_when_allowed() {
 
 #[test]
 fn treeless_blame_distinguishes_missing_history_from_an_absent_path() {
-    isolate_git!(treeless_blame_distinguishes_missing_history_from_an_absent_path);
+    // Exercise translated Git diagnostics where the French catalogue is installed.
+    isolate_git!(
+        treeless_blame_distinguishes_missing_history_from_an_absent_path,
+        "",
+        &[("LC_ALL", "en_US.UTF-8"), ("LANGUAGE", "fr")]
+    );
     let fx = Fixture::new();
     let dir = fx.clone("treeless-with-checkout", &["--filter=tree:0"]);
     let before = missing(&dir);
