@@ -814,6 +814,17 @@ hear it as a group named for its tone (Note, Success, Warning, Error) holding th
 actions once each; the icon is painted, never spoken. `Card::compact`
 gives picture-led cards (the settings theme cards) `SM` padding instead of `card_pad`.
 
+### Bisect in History
+
+During a checkout bisect, the banner identifies the checked-out commit. History marks
+the commits Git has already classified. In the [dark example](screenshots/bisect.png)
+and [light example](screenshots/bisect-light.png), the selected row is the commit to
+test. **Bad** marks the upper bound and **Good** marks the lower bound. The buttons
+below the banner apply to the checkout even if you select another row.
+
+When Git finds the first bad commit, the banner names that commit and the test buttons
+disappear. The checkout can still be on a different commit.
+
 ### Document tabs
 
 `kit::tabs::DocTabs` are the repository tabs in the title bar (spec 4.8): 30 / 24 points tall, at
