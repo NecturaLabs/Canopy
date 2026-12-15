@@ -314,13 +314,14 @@ pub fn userinfo(after: &str, stop: impl Fn(char) -> bool) -> Option<std::ops::Ra
     Some(start..start + at)
 }
 
-/// Whether `git args…` finished with an answer: success, or `git config` reporting an unset key
-/// (exit 1 with nothing on standard error).
+/// An unset config key and an absent ref in a quiet lookup both give an answer
+/// with exit 1 and no diagnostic.
 fn answered(args: &[&str], status: Option<i32>, stderr: &[u8]) -> bool {
     status == Some(0)
         || (status == Some(1)
-            && subcommand(args) == "config"
-            && stderr.iter().all(u8::is_ascii_whitespace))
+            && stderr.iter().all(u8::is_ascii_whitespace)
+            && (subcommand(args) == "config"
+                || args.starts_with(&["rev-parse", "--verify", "--quiet"])))
 }
 
 /// Logs a finished git command: at debug level when it answered, at warn level when it failed.
@@ -1275,8 +1276,32 @@ mod tests {
             .expect("git config");
         assert!(!broken.status.success() && !broken.stderr.is_empty());
         assert!(!answered(&get, broken.status.code(), &broken.stderr));
-        // Exit 1 from anything else is still a failure.
+        // An unsuccessful fetch is still a failure.
         assert!(!answered(&["fetch", "origin"], Some(1), b""));
+    }
+
+    #[test]
+    fn quiet_bisect_ref_lookup_can_report_absence_without_a_warning() {
+        isolate_git!(quiet_bisect_ref_lookup_can_report_absence_without_a_warning);
+        let dir = tempfile::tempdir().expect("tempdir");
+        run(dir.path(), &["init", "-q"]).expect("init");
+        for args in [
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--symbolic-full-name",
+                "BISECT_HEAD",
+            ][..],
+            &["rev-parse", "--verify", "--quiet", "BISECT_EXPECTED_REV"],
+        ] {
+            let out = run_unchecked(dir.path(), args).expect("lookup");
+            assert_eq!(out.code, Some(1));
+            assert!(answered(args, out.code, &out.stderr));
+            assert!(!answered(args, out.code, b"read error"));
+            assert!(!answered(args, Some(128), b""));
+        }
+        assert!(!answered(&["rev-parse", "--verify", "HEAD"], Some(1), b""));
     }
 
     #[test]
