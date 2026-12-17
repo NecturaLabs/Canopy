@@ -4,6 +4,7 @@ use egui::{RichText, Sense, Ui};
 
 use super::{Dialog, DialogWidth, InitialFocus, KitDialog, Outcome, answer};
 use crate::action::Action;
+use crate::number_format::{self, NumberFormat};
 use crate::tab::RepoTab;
 use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::progress::Spinner;
@@ -54,10 +55,11 @@ fn body(ui: &mut Ui, data: &Insights, iso: bool) {
     let m = theme::metrics();
     let p = palette(ui.ctx());
     let repo = &data.repository;
+    let format = number_format::in_view(ui);
     ui.label(format!(
         "{} objects · {} KiB of Git objects",
-        repo.objects,
-        repo.size_bytes / 1024
+        format.integer(i128::from(repo.objects)),
+        format.integer(i128::from(repo.size_bytes / 1024))
     ));
     if let Some(commit) = &repo.last_commit {
         ui.label(format!(
@@ -76,8 +78,8 @@ fn body(ui: &mut Ui, data: &Insights, iso: bool) {
         RichText::new("The last 52 weeks (UTC), counted on every branch, remote branch and tag.")
             .color(p.text_dim),
     );
-    chart(ui, &repo.weeks, iso);
-    weekly_counts(ui, &repo.weeks, iso);
+    chart(ui, &repo.weeks, iso, format);
+    weekly_counts(ui, &repo.weeks, iso, format);
     ui.add_space(m.section_gap);
     ui.label(RichText::new("Top authors").strong());
     if repo.authors.is_empty() {
@@ -85,7 +87,7 @@ fn body(ui: &mut Ui, data: &Insights, iso: bool) {
     }
     for author in repo.authors.iter().take(10) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(author.commits.to_string()).color(p.accent));
+            ui.label(RichText::new(format.integer(i128::from(author.commits))).color(p.accent));
             ui.label(&author.name);
             ui.label(RichText::new(&author.email).color(p.text_dim));
         });
@@ -112,19 +114,25 @@ fn body(ui: &mut Ui, data: &Insights, iso: bool) {
     if data.branches.is_empty() {
         ui.label("No local branches yet");
     }
-    branch_table(ui, &data.branches, iso);
+    branch_table(ui, &data.branches, iso, format);
     ui.add_space(m.dialog_gap);
     ui.label(RichText::new("Local history only; shallow clones omit older commits. Squash merged? means every changed branch path already matches the default branch. This hint can miss merges after further edits and does not prove a merge occurred.").color(p.text_dim));
 }
 
-fn divergence(value: Option<canopy_core::Divergence>) -> String {
+fn divergence(value: Option<canopy_core::Divergence>, format: NumberFormat) -> String {
     value.map_or_else(
         || "—".into(),
-        |value| format!("{} / {}", value.ahead, value.behind),
+        |value| {
+            format!(
+                "{} / {}",
+                format.integer(value.ahead as i128),
+                format.integer(value.behind as i128)
+            )
+        },
     )
 }
 
-fn chart(ui: &mut Ui, weeks: &[canopy_core::WeekActivity], iso: bool) {
+fn chart(ui: &mut Ui, weeks: &[canopy_core::WeekActivity], iso: bool, format: NumberFormat) {
     let m = theme::metrics();
     let p = palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(
@@ -159,7 +167,7 @@ fn chart(ui: &mut Ui, weeks: &[canopy_core::WeekActivity], iso: bool) {
             .kit_tooltip(format!(
                 "Week of {} · {} commits",
                 week_date(week.start, iso),
-                week.commits
+                format.integer(i128::from(week.commits))
             ))
             .show();
     }
@@ -168,7 +176,10 @@ fn chart(ui: &mut Ui, weeks: &[canopy_core::WeekActivity], iso: bool) {
             ui.label(week_date(first.start, iso));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(format!("Peak: {max} commits/week"));
+            ui.label(format!(
+                "Peak: {} commits/week",
+                format.integer(i128::from(max))
+            ));
         });
     });
 }
@@ -183,34 +194,77 @@ fn text_width(ui: &Ui, text: &str) -> f32 {
     })
 }
 
-/// One row per branch in columns that always fit the dialog: the branch name takes what the
-/// other columns leave and is cut short when it must be (its tooltip has the full name), and the
-/// last commit's author, date and age are in that tooltip rather than a column of their own.
-fn branch_table(ui: &mut Ui, branches: &[canopy_core::BranchMetrics], iso: bool) {
+/// One row per branch. The branch name takes the space left by the metrics and elides as needed.
+/// Its tooltip holds the full name and the last commit's author, date and age.
+fn branch_table(
+    ui: &mut Ui,
+    branches: &[canopy_core::BranchMetrics],
+    iso: bool,
+    format: NumberFormat,
+) {
     let m = theme::metrics();
     let spacing = m.item_spacing.x;
     let columns = ["Default ↑/↓", "Upstream ↑/↓", "Unique"];
-    let widths: Vec<f32> = columns
-        .iter()
-        .map(|header| text_width(ui, header))
-        .collect();
+    // Formatted numbers can be wider than their headers. Reserve room for them before
+    // giving the remainder to the branch name, otherwise Grid grows past the dialog edge.
+    let mut largest_default = canopy_core::Divergence {
+        ahead: 0,
+        behind: 0,
+    };
+    let mut largest_upstream = largest_default;
+    let mut largest_unique = 0;
+    for branch in branches {
+        for (largest, value) in [
+            (&mut largest_default, branch.default_divergence),
+            (&mut largest_upstream, branch.upstream_divergence),
+        ] {
+            if let Some(value) = value {
+                largest.ahead = largest.ahead.max(value.ahead);
+                largest.behind = largest.behind.max(value.behind);
+            }
+        }
+        largest_unique = largest_unique.max(branch.unique_commits);
+    }
+    let values = [
+        divergence(Some(largest_default), format),
+        divergence(Some(largest_upstream), format),
+        format.integer(i128::from(largest_unique)),
+    ];
+    // Use the widest digit for each slot so a different number of the same length still fits.
+    let digit_width = ('0'..='9')
+        .map(|digit| text_width(ui, &digit.to_string()))
+        .fold(0.0, f32::max);
+    let numeric_width = columns
+        .into_iter()
+        .zip(values)
+        .map(|(header, value)| {
+            let digits = value.bytes().filter(u8::is_ascii_digit).count();
+            let separators: String = value.chars().filter(|c| !c.is_ascii_digit()).collect();
+            (text_width(ui, header) + theme::XS)
+                .max(digit_width * crate::ui::count_f32(digits) + text_width(ui, &separators))
+        })
+        .sum::<f32>();
     let state_width = branches
         .iter()
         .map(|b| text_width(ui, &state_label(b)))
         .fold(text_width(ui, "State"), f32::max);
     // The scroll bar's room is kept so a long list does not squeeze the last column.
     let name_width = (ui.available_width()
-        - widths.iter().sum::<f32>()
+        - numeric_width
         - state_width
         - 4.0 * spacing
         - ui.spacing().scroll.allocated_width())
     .max(m.row_height * 2.0);
+    // show_rows and Grid both space their rows. The viewport needs those gaps as well as
+    // the label heights, or the last visible branch is cut through the middle.
+    let height_for =
+        |rows| (m.row_height + m.item_spacing.y) * crate::ui::count_f32(rows) - m.item_spacing.y;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = m.item_spacing;
         egui::ScrollArea::vertical()
             .id_salt("insights-branches")
-            .max_height(m.row_height * 8.0)
-            .min_scrolled_height(m.row_height * crate::ui::count_f32((branches.len() + 1).min(8)))
+            .max_height(height_for(8))
+            .min_scrolled_height(height_for((branches.len() + 1).min(8)))
             .show_rows(ui, m.row_height, branches.len() + 1, |ui, rows| {
                 egui::Grid::new("insights-branch-table")
                     .striped(true)
@@ -226,7 +280,7 @@ fn branch_table(ui: &mut Ui, branches: &[canopy_core::BranchMetrics], iso: bool)
                                     ui.label(RichText::new(header).strong());
                                 }
                             } else {
-                                branch_row(ui, &branches[row - 1], name_width, iso);
+                                branch_row(ui, &branches[row - 1], name_width, iso, format);
                             }
                             ui.end_row();
                         }
@@ -235,7 +289,13 @@ fn branch_table(ui: &mut Ui, branches: &[canopy_core::BranchMetrics], iso: bool)
     });
 }
 
-fn branch_row(ui: &mut Ui, branch: &canopy_core::BranchMetrics, name_width: f32, iso: bool) {
+fn branch_row(
+    ui: &mut Ui,
+    branch: &canopy_core::BranchMetrics,
+    name_width: f32,
+    iso: bool,
+    format: NumberFormat,
+) {
     let last = &branch.last_commit;
     ui.scope(|ui| {
         ui.set_max_width(name_width);
@@ -251,11 +311,11 @@ fn branch_row(ui: &mut Ui, branch: &canopy_core::BranchMetrics, name_width: f32,
             ))
             .show();
     });
-    ui.label(divergence(branch.default_divergence));
-    ui.label(divergence(branch.upstream_divergence))
+    ui.label(divergence(branch.default_divergence, format));
+    ui.label(divergence(branch.upstream_divergence, format))
         .kit_tooltip(branch.upstream.as_deref().unwrap_or("No upstream"))
         .show();
-    ui.label(branch.unique_commits.to_string());
+    ui.label(format.integer(i128::from(branch.unique_commits)));
     ui.label(state_label(branch))
         .kit_tooltip(branch.merged.map_or("", |reason| match reason {
             canopy_core::MergedReason::SquashMerged => {
@@ -266,7 +326,12 @@ fn branch_row(ui: &mut Ui, branch: &canopy_core::BranchMetrics, name_width: f32,
         .show();
 }
 
-fn weekly_counts(ui: &mut Ui, weeks: &[canopy_core::WeekActivity], iso: bool) {
+fn weekly_counts(
+    ui: &mut Ui,
+    weeks: &[canopy_core::WeekActivity],
+    iso: bool,
+    format: NumberFormat,
+) {
     let id = ui.id().with("insights-weekly-counts");
     let mut open = ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
     Disclosure::new("weekly-counts", "Weekly counts", &mut open).show(ui, |ui| {
@@ -275,7 +340,7 @@ fn weekly_counts(ui: &mut Ui, weeks: &[canopy_core::WeekActivity], iso: bool) {
                 egui::Label::new(format!(
                     "Week of {} (UTC) · {} commits",
                     week_date(week.start, iso),
-                    week.commits
+                    format.integer(i128::from(week.commits))
                 ))
                 .sense(Sense::focusable_noninteractive()),
             );
@@ -305,6 +370,109 @@ fn state_label(branch: &canopy_core::BranchMetrics) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn insights_number_formats_group_totals_but_not_dates_or_branch_names() {
+        use crate::ui::kit::testkit;
+
+        let monday = 1_786_924_800;
+        let commit = canopy_core::MetricCommit {
+            oid: canopy_core::Oid::from_bytes(&[8; 20]).unwrap(),
+            summary: "Fixture commit 1234".into(),
+            author: canopy_core::Signature {
+                name: "Fixture Author".into(),
+                email: "author@example.invalid".into(),
+                time: monday,
+                offset_minutes: 0,
+            },
+            committed_at: monday,
+        };
+        let data = Insights {
+            repository: canopy_core::RepositoryMetrics {
+                weeks: vec![canopy_core::WeekActivity {
+                    start: monday,
+                    commits: 56_789,
+                }],
+                authors: vec![canopy_core::AuthorActivity {
+                    name: "Fixture Author".into(),
+                    email: "author@example.invalid".into(),
+                    commits: 9_876,
+                }],
+                last_commit: Some(commit.clone()),
+                objects: 1_234,
+                size_bytes: 6_789 * 1024,
+            },
+            branches: vec![canopy_core::BranchMetrics {
+                name: "topic-1234".into(),
+                default_branch: Some("main".into()),
+                default_divergence: Some(canopy_core::Divergence {
+                    ahead: 12_345,
+                    behind: 67_890,
+                }),
+                upstream: Some("origin/topic-1234".into()),
+                upstream_divergence: Some(canopy_core::Divergence {
+                    ahead: 23_456,
+                    behind: 34_567,
+                }),
+                unique_commits: 4_567,
+                last_commit: commit,
+                age_days: 7_654,
+                stale: false,
+                merged: None,
+            }],
+        };
+
+        for format in NumberFormat::ALL {
+            let ctx = testkit::ctx();
+            assert_eq!(divergence(None, format), "—");
+            number_format::set_for_frame(&ctx, format);
+            let integer = |value| format.integer(value);
+            let expected = [
+                format!(
+                    "{} objects · {} KiB of Git objects",
+                    integer(1_234),
+                    integer(6_789)
+                ),
+                format!("Peak: {} commits/week", integer(56_789)),
+                format!("Week of 2026-08-17 (UTC) · {} commits", integer(56_789)),
+                integer(9_876),
+                format!("{} / {}", integer(12_345), integer(67_890)),
+                format!("{} / {}", integer(23_456), integer(34_567)),
+                integer(4_567),
+                "Last commit · 2026-08-17 · Fixture Author".into(),
+                "topic-1234".into(),
+                "—".into(),
+            ];
+            let mut available_right = 0.0;
+            let spoken = testkit::spoken(&ctx, |ui| {
+                ui.set_max_width(470.0);
+                available_right = ui.max_rect().right();
+                let weekly_disclosure = ui.id().with("insights-weekly-counts");
+                ui.data_mut(|data| data.insert_temp(weekly_disclosure, true));
+                body(ui, &data, true);
+            });
+            for cell in ["State", "—"] {
+                let bounds = spoken
+                    .iter()
+                    .find(|n| n.value.as_deref() == Some(cell))
+                    .and_then(|n| n.bounds)
+                    .expect("the State column is visible");
+                assert!(
+                    bounds.right() <= available_right,
+                    "{cell} clipped: {bounds:?}"
+                );
+            }
+            for expected in &expected {
+                assert!(
+                    spoken
+                        .iter()
+                        .any(|n| n.label.as_deref().or(n.value.as_deref())
+                            == Some(expected.as_str())),
+                    "{format:?} should speak {expected:?}; got {spoken:?}"
+                );
+            }
+        }
+    }
 
     /// F19: the dates read like every other date in the app, and a week's first day is its UTC
     /// date whatever the local zone.

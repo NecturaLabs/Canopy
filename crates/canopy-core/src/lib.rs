@@ -10,8 +10,10 @@
 //! Every function here may block on disk or network I/O. Callers with a user interface must run
 //! them off the UI thread.
 
+mod bisect;
 pub mod blame;
 pub mod cli;
+mod commit_range;
 pub mod config;
 pub mod conflict;
 pub mod diff;
@@ -49,7 +51,12 @@ pub mod tools;
 pub mod update;
 mod worktree;
 
+pub use bisect::{
+    BisectCandidate, BisectMark, BisectProgress, BisectReset, BisectResult, BisectSnapshot,
+    BisectView,
+};
 pub use blame::{Blame, BlameCommit, BlameLine};
+pub use commit_range::{COMMIT_REVIEW_LIMIT, CommitRange, ReviewCommit};
 pub use conflict::{
     Choice, ConflictFile, ConflictKind, ConflictRegion, Segment, Side, has_conflict_markers,
 };

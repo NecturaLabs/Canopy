@@ -321,10 +321,12 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
                 ui,
                 tab.view,
                 changes,
-                forge.map_or_else(
-                    || Err(snap.map(|s| s.remotes.as_slice())),
-                    |(_, f)| Ok((f.kind, open_requests)),
-                ),
+                forge
+                    .map(|(_, f)| (Some(f.kind), open_requests))
+                    .or_else(|| {
+                        (snap.is_some() && tab.hosting_remote_unavailable()).then_some((None, 0))
+                    })
+                    .ok_or_else(|| snap.map(|s| s.remotes.as_slice())),
                 narrow_window || squeezed,
                 actions,
             );
@@ -344,7 +346,7 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
                 .enabled(has_remote && !busy)
                 .disabled_reason(reason(true));
             if behind > 0 {
-                pull = pull.badge(format!("↓{behind}"));
+                pull = pull.badge(format!("↓{}", crate::number_format::count(ui, behind)));
             }
             if running.show(ui, pull, Tool::Pull, Some(Command::Pull)) {
                 actions.push(Action::Pull);
@@ -372,7 +374,7 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
                         reason(true)
                     });
                 if ahead > 0 {
-                    push = push.badge(format!("↑{ahead}"));
+                    push = push.badge(format!("↑{}", crate::number_format::count(ui, ahead)));
                 }
                 if running.show(ui, push, Tool::Push, Some(Command::Push)) {
                     actions.push(Action::Push);
@@ -852,22 +854,22 @@ fn local_status(ui: &mut Ui) {
 
 /// The History / Changes / Requests switcher (design spec 4.8 ViewTabs): the kit's view tabs with
 /// counts on the strong badge, each view's shortcut in its tooltip, Requests off (saying why)
-/// without a GitHub or GitLab remote (`Err` holds the repository's remotes, `None` until they are
-/// loaded), and when `compact` only the active view named.
+/// without a GitHub or GitLab remote (`Err` holds the repository's remotes). A saved remote that
+/// no longer matches stays reachable through Requests (`Ok` with no forge), without starting a request.
 fn view_tabs(
     ui: &mut Ui,
     view: View,
     changes: usize,
-    requests: Result<(ForgeKind, usize), Option<&[RemoteInfo]>>,
+    requests: Result<(Option<ForgeKind>, usize), Option<&[RemoteInfo]>>,
     compact: bool,
     actions: &mut Vec<Action>,
 ) {
-    let (kind, n) = requests.unwrap_or((ForgeKind::GitHub, 0));
+    let (kind, n) = requests.unwrap_or((Some(ForgeKind::GitHub), 0));
     let reason = requests.err().map(requests_reason);
     let requests_label = match (compact, kind) {
-        (true, _) => "Requests",
-        (false, ForgeKind::GitHub) => "Pull requests",
-        (false, ForgeKind::GitLab) => "Merge requests",
+        (true, _) | (false, None) => "Requests",
+        (false, Some(ForgeKind::GitHub)) => "Pull requests",
+        (false, Some(ForgeKind::GitLab)) => "Merge requests",
     };
     let options = [
         (View::History, icon::GRAPH, "History"),
@@ -1204,7 +1206,7 @@ mod tests {
                 ui,
                 View::Requests,
                 123,
-                Ok((ForgeKind::GitLab, 123)),
+                Ok((Some(ForgeKind::GitLab), 123)),
                 false,
                 &mut Vec::new(),
             );
@@ -1214,6 +1216,27 @@ mod tests {
             let text = text_rect(&shapes, label).expect("view label");
             assert!(control.contains_rect(text), "{label} overflows its control");
         }
+    }
+
+    #[test]
+    fn the_request_view_remains_reachable_to_repair_a_saved_remote() {
+        let ctx = context();
+        let mut actions = Vec::new();
+        let draw = |ui: &mut Ui, actions: &mut Vec<Action>| {
+            view_tabs(ui, View::History, 0, Ok((None, 0)), false, actions);
+        };
+        let (_, nodes) = frame(&ctx, Vec::new(), |ui| draw(ui, &mut actions));
+        let requests = node(&nodes, Role::RadioButton, "Requests");
+        assert!(
+            !requests.is_disabled(),
+            "Requests can open its repair screen"
+        );
+        let at = node_rect(requests).center();
+        frame(&ctx, click(at), |ui| draw(ui, &mut actions));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::SetView(View::Requests)]
+        ));
     }
 
     /// usersim F6: the tools after the switcher stay put as the Changes and Requests counts come
@@ -1229,7 +1252,7 @@ mod tests {
                         ui,
                         View::History,
                         changes,
-                        Ok((ForgeKind::GitHub, requests)),
+                        Ok((Some(ForgeKind::GitHub), requests)),
                         false,
                         &mut Vec::new(),
                     );
@@ -1359,6 +1382,7 @@ mod tests {
             web_url: String::new(),
             labels: Vec::new(),
             description: String::new(),
+            comment_count: None,
             rollup: None,
         }
     }
@@ -1735,6 +1759,88 @@ mod tests {
             .expect("finished");
         quiet.poll(&[]);
         assert!(Running::of(&ctx, &quiet).outcome.is_none());
+    }
+
+    #[test]
+    fn pull_and_push_badges_respect_the_number_format() {
+        use crate::number_format::{NumberFormat, set_for_frame};
+
+        let slot = Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 60.0));
+        for density in [theme::Density::Comfortable, theme::Density::Dense] {
+            for (format, ahead, behind, push, pull) in [
+                (
+                    NumberFormat::Plain,
+                    2345,
+                    1234,
+                    Some("↑2345"),
+                    Some("↓1234"),
+                ),
+                (
+                    NumberFormat::Comma,
+                    2345,
+                    1234,
+                    Some("↑2,345"),
+                    Some("↓1,234"),
+                ),
+                (
+                    NumberFormat::Dot,
+                    2345,
+                    1234,
+                    Some("↑2.345"),
+                    Some("↓1.234"),
+                ),
+                (NumberFormat::Dot, 0, 0, None, None),
+            ] {
+                let ctx = context();
+                theme::apply(
+                    &ctx,
+                    ThemeId::Midnight,
+                    theme::Appearance {
+                        density,
+                        ..theme::Appearance::STILL
+                    },
+                );
+                set_for_frame(&ctx, format);
+                let mut tab = repo_tab("alpha");
+                tab.snap = Some(Arc::new(canopy_core::RepoSnapshot {
+                    remotes: vec![remote("origin")],
+                    branches: vec![canopy_core::BranchInfo {
+                        name: "main".into(),
+                        target: None,
+                        is_head: true,
+                        upstream: Some("origin/main".into()),
+                        ahead,
+                        behind,
+                        worktree: None,
+                    }],
+                    ..Default::default()
+                }));
+
+                let mut show = |ui: &mut Ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
+                        actions_bar(ui, &tab, &mut Vec::new());
+                    });
+                };
+                for _ in 0..2 {
+                    frame(&ctx, Vec::new(), &mut show);
+                }
+                let (shapes, nodes) = frame(&ctx, Vec::new(), &mut show);
+                for (name, expected, zero) in [("Push", push, "↑0"), ("Pull", pull, "↓0")] {
+                    let button = node_rect(node(&nodes, Role::Button, name));
+                    assert!(slot.contains_rect(button), "{name} is cut at {density:?}");
+                    if let Some(expected) = expected {
+                        let badge = text_rect(&shapes, expected)
+                            .unwrap_or_else(|| panic!("missing {name} badge {expected}"));
+                        assert!(
+                            button.contains_rect(badge),
+                            "{expected} is cut at {density:?}"
+                        );
+                    } else {
+                        assert!(text_rect(&shapes, zero).is_none(), "zero {name} badge");
+                    }
+                }
+            }
+        }
     }
 
     /// F15: in a narrow window every action is either shown whole on the bar or listed in the
