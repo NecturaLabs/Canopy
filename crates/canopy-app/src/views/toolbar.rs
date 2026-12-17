@@ -89,36 +89,27 @@ pub fn tabs(
         let tools = ui.scope_builder(place, |ui| {
             ui.spacing_mut().item_spacing.x = theme::XS;
             // Search stays reachable when repository tabs take the available width.
-            if compact {
-                if IconButton::new(icon::MAGNIFYING_GLASS, "Search commands")
+            let search = if compact {
+                IconButton::new(icon::MAGNIFYING_GLASS, "Search commands")
                     .shortcut(Command::Palette)
                     .show(ui)
-                    .clicked()
-                {
-                    actions.push(Action::Palette);
-                }
-            } else if search_trigger(ui).clicked() {
-                actions.push(Action::Palette);
-            }
+            } else {
+                search_trigger(ui)
+            };
+            open_overlay_from(&search, Action::Palette, actions);
             let theme_button = IconButton::new(icon::PALETTE, "Theme").show(ui);
             if let Some(Some(action)) = menu::menu(&theme_button, |m| theme_items(m, current_theme))
             {
                 actions.push(action);
             }
-            if IconButton::new(icon::GEAR_SIX, "Settings")
+            let settings = IconButton::new(icon::GEAR_SIX, "Settings")
                 .shortcut(Command::Settings)
-                .show(ui)
-                .clicked()
-            {
-                actions.push(Action::Settings);
-            }
-            if IconButton::new(icon::KEYBOARD, "Keyboard shortcuts")
+                .show(ui);
+            open_overlay_from(&settings, Action::Settings, actions);
+            let shortcuts = IconButton::new(icon::KEYBOARD, "Keyboard shortcuts")
                 .shortcut(Command::Cheatsheet)
-                .show(ui)
-                .clicked()
-            {
-                actions.push(Action::Cheatsheet);
-            }
+                .show(ui);
+            open_overlay_from(&shortcuts, Action::Cheatsheet, actions);
             ui.add_space(theme::SM);
             ui.min_rect().width()
         });
@@ -128,6 +119,14 @@ pub fn tabs(
             ui.ctx().request_repaint();
         }
     });
+}
+
+/// Give a pointer-opened overlay its invoking control as a focus return target.
+fn open_overlay_from(trigger: &egui::Response, action: Action, actions: &mut Vec<Action>) {
+    if trigger.clicked() {
+        trigger.request_focus();
+        actions.push(action);
+    }
 }
 
 /// What a tab's tooltip says besides its name: its path, the shortcut that switches to it (the
@@ -1624,6 +1623,45 @@ mod tests {
             tools.len() == 4 && tools.windows(2).all(|w| w[0] < w[1]),
             "Tab runs against the reading order: {stops:?}"
         );
+    }
+
+    #[test]
+    fn a_pointer_open_gives_each_overlay_its_title_bar_trigger_to_return_to() {
+        let tabs = [repo_tab("alpha")];
+        for screen in [
+            SCREEN,
+            Rect::from_min_max(egui::Pos2::ZERO, pos2(720.0, 100.0)),
+        ] {
+            for (label, expected) in [
+                ("Search commands", Action::Palette),
+                ("Settings", Action::Settings),
+                ("Keyboard shortcuts", Action::Cheatsheet),
+            ] {
+                let ctx = context();
+                let mut actions = Vec::new();
+                let mut draw = |ui: &mut Ui| {
+                    super::tabs(ui, &tabs, 0, ThemeId::Midnight, &mut actions);
+                };
+                frame_in(&ctx, screen, Vec::new(), &mut draw);
+                let (_, nodes) = frame_in(&ctx, screen, Vec::new(), &mut draw);
+                let at = node_rect(node(&nodes, Role::Button, label)).center();
+                let events = click(at);
+                frame_in(&ctx, screen, events[..2].to_vec(), &mut draw);
+                frame_in(&ctx, screen, events[2..].to_vec(), &mut draw);
+                assert!(
+                    actions.len() == 1
+                        && std::mem::discriminant(&actions[0]) == std::mem::discriminant(&expected),
+                    "{label} opens its overlay",
+                );
+                let focused = ctx.memory(egui::Memory::focused);
+                assert!(
+                    focused
+                        .and_then(|id| ctx.read_response(id))
+                        .is_some_and(|response| response.rect.contains(at)),
+                    "{label} did not keep the trigger as the focus return target at {screen:?}",
+                );
+            }
+        }
     }
 
     /// A repository's tab shows the icon chosen for it in its settings, not always the folder.
