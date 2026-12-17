@@ -1770,7 +1770,11 @@ fn merge_risks(d: &RequestDetails) -> Vec<(Tone, String)> {
         .filter(|r| !d.incomplete.reviews && r.state == CHANGES_REQUESTED)
         .map(|r| r.author.as_str())
         .collect();
-    if !askers.is_empty() {
+    if d.incomplete.reviews && d.current_review_decision == Some(ReviewDecision::ChangesRequested) {
+        risks.push((Tone::Danger, "Changes requested".into()));
+    } else if d.incomplete.reviews && d.current_review_decision == Some(ReviewDecision::Required) {
+        risks.push((Tone::Warning, "Review required".into()));
+    } else if !askers.is_empty() {
         risks.push((
             Tone::Danger,
             format!("Changes requested by {}", askers.join(", ")),
@@ -2323,6 +2327,18 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
         ui.add_space(theme::SM);
     }
 
+    // The separate provider verdict says nothing about which historical reviewers still agree.
+    if d.incomplete.reviews
+        && let Some(decision) = d.current_review_decision
+    {
+        let (label, color) = match decision {
+            ReviewDecision::Approved => ("Current review: Approved", p.success),
+            ReviewDecision::ChangesRequested => ("Current review: Changes requested", p.danger),
+            ReviewDecision::Required => ("Current review: Review required", p.warning),
+        };
+        ui.label(RichText::new(label).size(m.meta_size).color(color));
+        ui.add_space(theme::XS);
+    }
     // Reviews.
     if !d.reviews.is_empty() {
         ui.horizontal_wrapped(|ui| {
@@ -2467,6 +2483,7 @@ mod tests {
             deletions: None,
             checks: vec![],
             reviews: vec![],
+            current_review_decision: None,
             comments: vec![],
             incomplete: canopy_hosting::DetailsIncomplete::default(),
         }
@@ -3710,6 +3727,31 @@ mod tests {
         };
         assert_eq!(confirm, "Merge");
         assert!(!danger);
+    }
+
+    #[test]
+    fn capped_reviews_show_the_provider_verdict_separately_from_history() {
+        let mut d = details(RequestState::Open);
+        d.reviews = vec![review("maya", "Approved")];
+        d.incomplete.reviews = true;
+        d.current_review_decision = Some(ReviewDecision::Required);
+        assert_eq!(Signals::of(&d).review, None, "do not cache it in the list");
+        assert!(
+            merge_risks(&d)
+                .iter()
+                .any(|(_, line)| line == "Review required")
+        );
+        let frame = render(theme::ThemeId::Midnight, SCREEN, |ui| {
+            body(ui, &d, 0, &mut Vec::new());
+        });
+        for words in [
+            "Incomplete lists: reviews",
+            "Current review: Review required",
+            "Reviews from loaded pages",
+            "maya: Approved",
+        ] {
+            assert!(frame.mentions(words), "{words}: {:?}", frame.texts);
+        }
     }
 
     #[test]
