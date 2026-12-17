@@ -28,6 +28,9 @@ const INIT_CONFIG_LIMIT: std::time::Duration = std::time::Duration::from_secs(15
 pub struct Repo {
     git: Repository,
     workdir: PathBuf,
+    // libgit2 reads its config backend again when the file changes. Keep our per-handle
+    // override alive until the repository is dropped.
+    pub(crate) excludes_overlay: Option<crate::ignore_overlay::ExcludesOverlay>,
     /// How operations have git behave ([`Repo::set_options`]).
     options: std::cell::Cell<GitOptions>,
 }
@@ -65,11 +68,20 @@ impl Repo {
             },
         })?;
         let workdir = git.workdir().ok_or(Error::Bare)?.to_path_buf();
-        Ok(Self {
+        let mut repo = Self {
             git,
             workdir,
+            excludes_overlay: None,
             options: std::cell::Cell::default(),
-        })
+        };
+        if std::env::var_os("GIT_CONFIG_GLOBAL").is_some() {
+            if let Ok(overlay) = crate::ignore_overlay::ExcludesOverlay::install(&repo) {
+                repo.excludes_overlay = Some(overlay);
+            } else {
+                tracing::debug!("could not apply the alternate Git global excludes file");
+            }
+        }
+        Ok(repo)
     }
 
     /// Creates a new repository in `path` (creating the directory) and opens it. Its first
