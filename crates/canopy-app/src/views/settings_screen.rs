@@ -4204,13 +4204,8 @@ fn repository(
         }
         RepositorySection::Remotes => {
             repo_remotes(ui, screen, path, facts.as_deref(), actions);
-            heading(ui, "Hosting");
-            if block(
-                ui,
-                "Pull and merge requests",
-                "hosting account sign in github gitlab",
-            ) && let Some(tab) = data.tabs.iter().find(|t| t.path == path)
-            {
+            if let Some(tab) = data.tabs.iter().find(|t| t.path == path) {
+                heading(ui, "Hosting");
                 hosting_account(ui, screen, s, tab);
             }
         }
@@ -4890,7 +4885,7 @@ fn hosting_status(
     }
 }
 
-/// One block for the repository's requests: which host and remote, whether the API is on, which
+/// One row for the repository's requests: which host and remote, whether the API is on, which
 /// credential serves it and whether reads work now, with the one action that fits the state.
 fn hosting_account(
     ui: &mut Ui,
@@ -4898,6 +4893,8 @@ fn hosting_account(
     s: &Settings,
     tab: &crate::tab::RepoTab,
 ) {
+    const TITLE: &str = "Pull and merge requests";
+    const SEARCH_TERMS: &str = "hosting account sign in github gitlab";
     let p = palette(ui.ctx());
     let m = theme::metrics();
     let Some((remote, forge)) = tab.forge() else {
@@ -4906,7 +4903,15 @@ fn hosting_account(
         } else {
             "Reading the repository's remotes…"
         };
-        help_label(ui, text);
+        row_layout(
+            ui,
+            TITLE,
+            None,
+            SEARCH_TERMS,
+            &|ui| help_label(ui, text),
+            "",
+            |_| {},
+        );
         row_end(ui);
         return;
     };
@@ -4982,9 +4987,9 @@ fn hosting_account(
         .collect();
     row_layout(
         ui,
-        "Pull and merge requests",
+        TITLE,
         None,
-        "",
+        SEARCH_TERMS,
         &|ui: &mut Ui| {
             ui.label(RichText::new(&text).size(m.meta_size).color(color));
             help_label(ui, &format!("{} remote {remote}.", forge.kind.name()));
@@ -8208,12 +8213,129 @@ mod tests {
     }
 
     #[test]
+    fn settings_search_counts_the_rows_it_draws() {
+        let (worker, _events, _jobs) = crate::worker::Worker::detached();
+        let path = Path::new("fixture");
+        let mut tab = crate::tab::RepoTab::with_worker(
+            path.to_path_buf(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let url = "https://github.com/acme/demo.git";
+        tab.forges = vec![("origin".into(), Forge::parse(url, &[]).unwrap())];
+        let mut settings = Settings {
+            hosting_api: false,
+            check_updates: false,
+            ..Settings::default()
+        };
+
+        for (query, tabs, mut titles) in [
+            (
+                "hosting remote",
+                std::slice::from_ref(&tab),
+                vec!["origin", "Pull and merge requests"],
+            ),
+            (
+                "this repository hosting remote",
+                std::slice::from_ref(&tab),
+                vec!["origin", "Pull and merge requests"],
+            ),
+            ("hosting remote", &[][..], vec!["origin"]),
+            (
+                "number",
+                &[][..],
+                vec!["Number format", "Logs and crash files"],
+            ),
+        ] {
+            if query == "number" && Updater::enabled() {
+                titles.push("Check for updates");
+            }
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            crate::ui::fonts::install(&ctx);
+            theme::apply(&ctx, ThemeId::Midnight, theme::Appearance::STILL);
+            let mut screen = SettingsScreen::searching(query);
+            screen.facts.repo = FactsSlot {
+                path: Some(path.to_path_buf()),
+                asked: true,
+                facts: Some(Arc::new(GitFacts {
+                    remotes: vec![crate::repo_config::Remote {
+                        name: "origin".into(),
+                        url: url.into(),
+                    }],
+                    ..GitFacts::default()
+                })),
+                ..FactsSlot::default()
+            };
+            let mut painted = Vec::new();
+            for _ in 0..4 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(1280.0, 800.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        show(
+                            ui.ctx(),
+                            &mut screen,
+                            &mut settings,
+                            &SettingsData {
+                                tabs,
+                                update: &UpdateState::Idle,
+                                identity: IdentityView {
+                                    repo: Some(path),
+                                    identity: None,
+                                    error: None,
+                                },
+                            },
+                            &mut Vec::new(),
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                painted = output
+                    .platform_output
+                    .accesskit_update
+                    .unwrap()
+                    .nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| {
+                        (n.role() == egui::accesskit::Role::Label)
+                            .then(|| n.label().or(n.value()).map(str::to_owned))
+                            .flatten()
+                    })
+                    .collect();
+            }
+            let header = match titles.len() {
+                1 => "1 result".to_owned(),
+                n => format!("{n} results"),
+            };
+            assert!(painted.contains(&header), "{query}: {painted:?}");
+            let rows: Vec<_> = painted
+                .iter()
+                .filter(|label| titles.contains(&label.as_str()))
+                .collect();
+            assert_eq!(rows.len(), screen.search.total(), "{query}: {rows:?}");
+            for title in titles {
+                assert_eq!(
+                    rows.iter().filter(|label| label.as_str() == title).count(),
+                    1,
+                    "{query}: {rows:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
     fn repository_search_keeps_the_scope_and_finds_the_right_page() {
         let repo = Path::new("/work/canopy");
         let mut settings = Settings::default();
         for (query, page) in [
             ("this repository tab name", RepositorySection::Overview),
-            ("this repository hosting", RepositorySection::Remotes),
             ("this repository pull strategy", RepositorySection::Git),
             ("this repository context lines", RepositorySection::Diffs),
             (
