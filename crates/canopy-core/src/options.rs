@@ -156,7 +156,8 @@ pub struct GitOptions {
 }
 
 impl Default for GitOptions {
-    /// Today's recommended practice (`docs/adr/0012-git-defaults.md`), with the user's git
+    /// Today's recommended practice
+    /// (`docs/adr/0024-follow-git-configuration-and-guard-pulls.md`), with the user's git
     /// configuration followed where it sets something.
     fn default() -> Self {
         Self {

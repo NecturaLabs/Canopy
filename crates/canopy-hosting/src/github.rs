@@ -6,12 +6,13 @@ use std::fmt::Write as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::client::{PER_PAGE, is_login, optional, search_words, unix};
+use crate::client::{PER_PAGE, is_login, optional_pages, search_words, unix};
 use crate::error::{Error, Result, map_head_conflict};
-use crate::http::{Http, Method, encode, visible_name};
+use crate::http::{DetailPageOrder, Http, Method, encode, visible_name};
 use crate::model::{
-    Check, CheckState, Comment, ListPage, MergeMethod, NewRequest, RequestDetails, RequestQuery,
-    RequestState, RequestSummary, Review, ReviewDecision, Rollup, SearchOrder, StateFilter,
+    Check, CheckState, Comment, DetailsIncomplete, ListPage, MergeMethod, NewRequest,
+    RequestDetails, RequestQuery, RequestState, RequestSummary, Review, ReviewDecision, Rollup,
+    SearchOrder, StateFilter,
 };
 use crate::preview::description_preview;
 
@@ -115,6 +116,7 @@ impl Pull {
             web_url: self.html_url.clone(),
             labels: self.labels.iter().filter_map(label_name).collect(),
             description: description_preview(self.body.as_deref().unwrap_or_default()),
+            comment_count: None,
             rollup: None,
         }
     }
@@ -287,7 +289,7 @@ const SEARCH_QUERY: &str = "query($q: String!, $first: Int!, $after: String) { \
      search(query: $q, type: ISSUE, first: $first, after: $after) { \
      pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number title isDraft state \
      createdAt updatedAt url body headRefName baseRefName isCrossRepository \
-     author { login } labels(first: 20) { nodes { name } } } } } }";
+     author { login } labels(first: 20) { nodes { name } } comments(first: 1) { totalCount } } } } }";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -327,6 +329,13 @@ struct SearchPull {
     is_cross_repository: bool,
     author: Option<User>,
     labels: LabelNodes,
+    comments: Option<CommentCount>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CommentCount {
+    total_count: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -355,6 +364,7 @@ impl SearchPull {
             web_url: self.url.clone(),
             labels: self.labels.nodes.iter().filter_map(label_name).collect(),
             description: description_preview(self.body.as_deref().unwrap_or_default()),
+            comment_count: self.comments.as_ref().and_then(|c| c.total_count),
             rollup: None,
         })
     }
@@ -431,7 +441,8 @@ pub(crate) fn search_page(
 
 /// What [`rollup`] reads for each pull request.
 const ROLLUP_FRAGMENT: &str = "fragment Rollup on PullRequest { number reviewDecision \
-     statusCheckRollup { state } latestOpinionatedReviews(first: 50) { nodes { state } } }";
+     statusCheckRollup { state } latestOpinionatedReviews(first: 50) { nodes { state } } \
+     comments(first: 1) { totalCount } }";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -447,6 +458,7 @@ struct PullRollup {
     review_decision: Option<String>,
     status_check_rollup: Option<StateJson>,
     latest_opinionated_reviews: Option<ReviewNodes>,
+    comments: Option<CommentCount>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -489,6 +501,7 @@ impl PullRollup {
                 .as_ref()
                 .map(|s| status_state(&s.state.to_ascii_lowercase())),
             review: review_decision(self.review_decision.as_deref(), &opinions),
+            comment_count: self.comments.as_ref().and_then(|c| c.total_count),
         }
     }
 }
@@ -537,57 +550,60 @@ pub(crate) fn details(http: &Http, repo: &str, number: u64) -> Result<RequestDet
     let summary = pull.summary();
     let head_sha = Some(pull.head.sha.clone()).filter(|s| !s.is_empty());
 
-    let reviews = optional(
+    let reviews = optional_pages(
         "reviews",
-        http.json::<Vec<ReviewJson>>(
-            Method::Get,
+        http.detail_pages(
             &format!("{repo}/pulls/{number}/reviews?per_page={PER_PAGE}"),
-            None,
+            DetailPageOrder::LatestReviews,
+            |page: Vec<ReviewJson>| page,
         ),
-    )
-    .map(fold_reviews)
-    .unwrap_or_default();
-
-    let comments = optional(
+    )?;
+    let comments = optional_pages(
         "comments",
-        http.json::<Vec<CommentJson>>(
-            Method::Get,
+        http.detail_pages(
             &format!("{repo}/issues/{number}/comments?per_page={PER_PAGE}"),
-            None,
+            DetailPageOrder::Forward,
+            |page: Vec<CommentJson>| page,
         ),
-    )
-    .unwrap_or_default()
-    .into_iter()
-    .map(|c| Comment {
-        author: login(c.user.as_ref()),
-        body: c.body.unwrap_or_default(),
-        created_at: unix(c.created_at.as_deref()),
-    })
-    .collect();
+    )?;
+    let mut incomplete = DetailsIncomplete {
+        reviews: reviews.incomplete,
+        comments: comments.incomplete,
+        checks: false,
+    };
+    let reviews = fold_reviews(reviews.items);
+    let comments = comments
+        .items
+        .into_iter()
+        .map(|c| Comment {
+            author: login(c.user.as_ref()),
+            body: c.body.unwrap_or_default(),
+            created_at: unix(c.created_at.as_deref()),
+        })
+        .collect();
 
     let mut checks = Vec::new();
     if let Some(sha) = &head_sha {
         let sha = encode(sha);
-        if let Some(runs) = optional(
+        let runs = optional_pages(
             "check runs",
-            http.json::<CheckRuns>(
-                Method::Get,
+            http.detail_pages(
                 &format!("{repo}/commits/{sha}/check-runs?per_page={PER_PAGE}"),
-                None,
+                DetailPageOrder::Forward,
+                |page: CheckRuns| page.check_runs,
             ),
-        ) {
-            checks.extend(runs.check_runs.into_iter().map(check_from_run));
-        }
-        if let Some(combined) = optional(
+        )?;
+        let statuses = optional_pages(
             "commit statuses",
-            http.json::<Combined>(
-                Method::Get,
+            http.detail_pages(
                 &format!("{repo}/commits/{sha}/status?per_page={PER_PAGE}"),
-                None,
+                DetailPageOrder::Forward,
+                |page: Combined| page.statuses,
             ),
-        ) {
-            checks.extend(combined.statuses.into_iter().map(check_from_status));
-        }
+        )?;
+        incomplete.checks = runs.incomplete || statuses.incomplete;
+        checks.extend(runs.items.into_iter().map(check_from_run));
+        checks.extend(statuses.items.into_iter().map(check_from_status));
     }
 
     Ok(RequestDetails {
@@ -602,6 +618,7 @@ pub(crate) fn details(http: &Http, repo: &str, number: u64) -> Result<RequestDet
         reviews,
         checks,
         comments,
+        incomplete,
     })
 }
 
@@ -917,7 +934,8 @@ mod tests {
             reviewed.rollup(),
             Rollup {
                 checks: None,
-                review: Some(ReviewDecision::Approved)
+                review: Some(ReviewDecision::Approved),
+                comment_count: None
             }
         );
     }

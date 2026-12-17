@@ -445,12 +445,7 @@ impl Repo {
 
     /// `git lfs <args>`, streaming git-lfs's progress lines.
     fn lfs_stream(&self, args: &[&str], progress: impl FnMut(&str)) -> Result<String> {
-        cli::run_streaming_env(
-            Some(self.workdir()),
-            &lfs_args(args),
-            &[FORCE_PROGRESS],
-            progress,
-        )
+        cli::run_lfs_streaming(self.workdir(), &lfs_args(args), &[FORCE_PROGRESS], progress)
     }
 
     /// `git lfs pull`: downloads the LFS objects of the current checkout and writes them into

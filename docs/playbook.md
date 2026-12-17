@@ -83,6 +83,25 @@ and ImageMagick's `import` do the rest, and `tools/screenshot.sh` already prefer
 Never `pkill -f` a pattern that appears in your own command line: it kills the shell. Use
 `pgrep -x canopy` to see whether the app is still running.
 
+### Legacy partial-clone confirmation
+
+Use a disposable copy of a real blobless clone. Put its promisor remote in
+`extensions.partialClone` instead of `remote.<name>.promisor` to simulate the older layout.
+Leave the copy outside every trusted folder, and point its origin at an unavailable local
+location so the check does not need the network.
+
+Open the copy in the Linux app. Check that the conversion prompt names the two settings and
+leaves the Git configuration unchanged until you answer. Cancel, compare the file byte for
+byte, then reopen the clone. Confirm **Convert and open**. Compare the configuration again:
+the old key should be gone, the remote should be marked as a promisor, and the other settings
+should be unchanged. Decline the separate trust prompt and check that History opens read-only.
+
+On `dev` (`0f4c62da`, Git 2.56.1), this passed on a copy of the GitHub ripgrep fixture from
+[#117](https://github.com/NecturaLabs/Canopy/issues/117). Cancel left the config byte for byte
+unchanged. Approval changed only those two settings. History opened without trusting the
+folder, and the app log had no fetch. This checks conversion from the older settings layout,
+not an old Git executable.
+
 ## User simulation review (before every release)
 
 A standing review: once every change planned for a release is in, and before the release is cut,
@@ -187,7 +206,10 @@ or how flows feel end to end.
   build 119 failed there (git's "dubious ownership"), so its tag was deleted and the fix released
   as build 120. A release job's composite actions come from the tag's own commit, so a workflow fix
   needs a new build, not a rerun of the old tag.
-- `APP_UPDATES_TOKEN` must exist in the Canopy repository's `release` environment (main only) or the feed step is skipped.
+- If `APP_UPDATES_TOKEN` is missing from Canopy's `release` environment (main only),
+  publishing the update feed fails and pruning does not run. If the token is missing when pruning
+  runs, that job fails too. Store the token in the `release` environment, then rerun the failed jobs
+  with `gh run rerun <run-id> --failed`. Do not create another tag to retry a failed job.
   `MANIFEST_SIGNING_KEY` (the PEM Ed25519 key of `packaging/update-signing.pub`; ADR 0021) must be
   there too, or the release fails before it touches the feed; the owner keeps an offline copy.
   `NETLIFY_AUTH_TOKEN` is the `site`

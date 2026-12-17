@@ -176,15 +176,25 @@ pub struct RequestSummary {
     /// [`description_preview`](crate::description_preview)); empty when it has none. The list
     /// response carries the description, so a row needs no request of its own.
     pub description: String,
+    /// Conversation comments from the list itself; `None` if the provider did not report it.
+    pub comment_count: Option<u64>,
     /// Where the checks and the reviews stand, when the list came with them (see [`Rollup`]);
     /// `None` when they are not known.
     pub rollup: Option<Rollup>,
 }
 
-/// What a reviewer scans a request list for: where the request's CI checks and reviews stand.
+impl RequestSummary {
+    /// The comment count the server supplied; GitHub's list may learn it from its rollup.
+    pub fn listed_comment_count(&self) -> Option<u64> {
+        self.rollup
+            .and_then(|r| r.comment_count)
+            .or(self.comment_count)
+    }
+}
+
+/// What a reviewer scans a request list for: checks, reviews, and (on GitHub) comment count.
 ///
-/// [`crate::Client::rollup`] reads it for a whole page of requests in one query; the request
-/// list itself carries neither.
+/// [`crate::Client::rollup`] reads it for a whole page of requests in one query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Rollup {
     /// The combined state of the checks on the head commit (GitHub's status check rollup,
@@ -193,6 +203,8 @@ pub struct Rollup {
     /// The review standing; `None` when nobody has approved or asked for changes and no review
     /// is required.
     pub review: Option<ReviewDecision>,
+    /// GitHub conversation comments, not inline review comments; `None` when not supplied.
+    pub comment_count: Option<u64>,
 }
 
 /// Where a request's reviews stand, as a whole.
@@ -238,6 +250,17 @@ pub struct Comment {
     pub created_at: i64,
 }
 
+/// Lists whose available pages did not cover their whole history.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DetailsIncomplete {
+    /// The review history is incomplete; do not infer an overall verdict from it.
+    pub reviews: bool,
+    /// The check list is incomplete; do not infer an overall status from it.
+    pub checks: bool,
+    /// There are comments beyond those shown.
+    pub comments: bool,
+}
+
 /// Everything the request detail view shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestDetails {
@@ -264,6 +287,8 @@ pub struct RequestDetails {
     pub checks: Vec<Check>,
     /// Conversation comments, oldest first.
     pub comments: Vec<Comment>,
+    /// Detail lists that were cut short.
+    pub incomplete: DetailsIncomplete,
 }
 
 /// What [`crate::Client::create`] opens.

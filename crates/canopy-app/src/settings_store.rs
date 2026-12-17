@@ -371,6 +371,38 @@ mod tests {
     }
 
     #[test]
+    fn older_or_unrecognized_number_format_preserves_local_settings() {
+        use crate::number_format::NumberFormat;
+        use crate::ui::theme::ThemeId;
+
+        let settings = Settings {
+            theme: ThemeId::Daylight,
+            number_format: NumberFormat::Dot,
+            ..sample()
+        };
+        for format in [Some("future_format"), None] {
+            let mut disk: Value =
+                serde_json::from_slice(&encode(&settings).expect("encode")).expect("settings JSON");
+            let fields = disk["settings"].as_object_mut().expect("settings object");
+            if let Some(format) = format {
+                fields.insert("number_format".to_owned(), Value::String(format.to_owned()));
+            } else {
+                fields.remove("number_format");
+            }
+            let bytes = serde_json::to_vec(&disk).expect("fixture bytes");
+            let dir = tempfile::tempdir().expect("tmp");
+            let path = store(dir.path());
+            fs::write(&path, &bytes).expect("write fixture");
+            let read_back = loaded(&path);
+            assert_eq!(read_back.number_format, NumberFormat::Comma);
+            assert_eq!(read_back.theme, ThemeId::Daylight);
+            assert!((read_back.zoom - settings.zoom).abs() < f32::EPSILON);
+            assert_eq!(fs::read(&path).expect("settings retained"), bytes);
+            assert!(!aside_path(&path).exists());
+        }
+    }
+
+    #[test]
     fn a_write_cut_short_at_any_point_leaves_the_previous_file_whole() {
         let dir = tempfile::tempdir().expect("tmp");
         let path = store(dir.path());
