@@ -59,6 +59,9 @@ python3 -B tools/check-pr-commits.py --selftest
 step "pre-commit hook regressions"
 python3 tools/test-hooks.py
 
+step "stress report regressions (synthetic logs only)"
+python3 -B tools/test-stress-report.py
+
 step "tools/notices.py --check"
 python3 tools/notices.py --check
 # LICENSES/ (REUSE layout, which licence scanners look for) holds the root licence texts unchanged.

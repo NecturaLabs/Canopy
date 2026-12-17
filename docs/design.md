@@ -284,7 +284,9 @@ kit's helpers in `nectura-ui/src/kit/anim.rs`.
 
 | Token | Duration | Use |
 |---|---|---|
-| (none) | 0 | Rows, selection, menu-item highlight, palette filtering, keyboard-opened menus change at once |
+| (none) | 0 | Selection, menu-item highlight, palette filtering and keyboard-opened menus change at once |
+| `ROW_MOVE` | 200ms | Existing Changes and History rows slide to their new positions after a data update |
+| `ROW_IN` / `ROW_OUT` | 180 / 140ms | New rows fade in where they land; removed rows fade out behind the remaining rows |
 | `FAST` / `FAST_OUT` | 80 / 120ms | Hover in and out, press release, focus ring in |
 | `PRESS_IN` / `PRESS_MIN` | 50 / 100ms | A press eases in; it stays visible at least this long after the button goes up, so a quick click (or one that starts an operation) is seen |
 | `BASE` | 150ms | Chevrons, label crossfades, tooltips, field halo |
@@ -295,6 +297,10 @@ kit's helpers in `nectura-ui/src/kit/anim.rs`.
 | `EXIT_POPUP` / `EXIT_DIALOG` / `EXIT_TOAST` | 100 / 120 / 160ms | Exits |
 | `TOOLTIP_DELAY` / `TOOLTIP_SKIP` | 450 / 300ms | First tooltip delay (Settings' Tooltip delay: Quick 150ms, Normal, Slow 1s); no delay right after one closed |
 | `LOADING_DELAY` / `LOADING_MIN` | 150 / 400ms | Passive loading (skeleton rows, a field checking its value) appears late and stays a minimum time. A button's own operation (Fetch, Pull) is the user's action: its spinner starts at the click and crossfades in over `BASE` |
+
+In Changes and History, row motion starts only when repository data changes. Layout and
+interaction use the new positions immediately; only the painting moves, including the graph
+segments in History. Scrolling and resizing do not trigger row motion.
 
 Curves are cubic Béziers (`EASE_OUT` by default); springs (`SWITCH`, `PRESS`, the indicator
 pair) use the exact damped solution and repaint only while moving. Buttons scale their content
@@ -423,7 +429,10 @@ in the density's metrics:
   is one (texts "Checks passed", "Checks failed", "Checks running"; a neutral state such as a
   skipped pipeline shows nothing), otherwise from the request's remembered details ("All N checks
   passed", "N of M checks failed"…). "Review required" (GitHub only) is `USER_CIRCLE_DASHED` in
-  `Tone::Neutral`: a to-do, not a warning.
+  `Tone::Neutral`: a to-do, not a warning. A positive comment count uses the comment field
+  colour and a chat icon beside these glyphs in both densities. The tooltip and accessible
+  row name say the count in words; they still do when the row is too narrow for the badge.
+  The title keeps its minimum space. Zero and unavailable counts have no badge.
 - The request conversation ends with a primary Comment action. It stays visibly placed below the
   editor when empty, with a short explanation of why it is disabled.
 - Review summaries name each reviewer's state in text as well as showing its icon and colour.
@@ -805,6 +814,17 @@ hear it as a group named for its tone (Note, Success, Warning, Error) holding th
 actions once each; the icon is painted, never spoken. `Card::compact`
 gives picture-led cards (the settings theme cards) `SM` padding instead of `card_pad`.
 
+### Bisect in History
+
+During a checkout bisect, the banner identifies the checked-out commit. History marks
+the commits Git has already classified. In the [dark example](screenshots/bisect.png)
+and [light example](screenshots/bisect-light.png), the selected row is the commit to
+test. **Bad** marks the upper bound and **Good** marks the lower bound. The buttons
+below the banner apply to the checkout even if you select another row.
+
+When Git finds the first bad commit, the banner names that commit and the test buttons
+disappear. The checkout can still be on a different commit.
+
 ### Document tabs
 
 `kit::tabs::DocTabs` are the repository tabs in the title bar (spec 4.8): 30 / 24 points tall, at
@@ -1051,9 +1071,17 @@ is an ordinary dialog opened once after the consent dialogs. History's column he
 - The `HEAD` commit has an additional soft glow ring (`accent` at 35%, radius +4px).
 - Filtering shows matching commits without graph lanes; clearing the filter restores the graph.
 
+### Repository settings navigation
+
+Settings groups repository pages under a left-aligned **This repository** label only while a repository is open.
+Overview identifies the current repository. Remotes and hosting, Git behavior, Diffs and Git
+configuration keep the remaining controls in their own pages. Editable settings can still be
+changed directly in search results.
+The arrow beside a repository result opens its page and scrolls to that setting.
+
 ### Git configuration editing
 
-The Git page edits the main global Git file; This repository edits its common local Git file.
+The Git page edits the main global Git file; This repository → Git configuration edits the common local Git file.
 Rows use the existing Select/TextField and row layout, with where a value is set in a note mark,
 named by scope and path ("your global git config (~/.gitconfig)"), or by path alone for an
 included file. A row's select reads "Value (Recommended)" while the value is the recommended one,
