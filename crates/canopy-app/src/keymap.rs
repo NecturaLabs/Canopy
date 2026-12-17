@@ -767,8 +767,8 @@ impl Binding {
     }
 
     fn current_chords_for(&self, macos: bool) -> Vec<Chord> {
-        if let Some(chord) = custom(self) {
-            return vec![chord];
+        if let Some(choice) = custom(self) {
+            return choice.chord().into_iter().collect();
         }
         self.chords
             .iter()
@@ -786,15 +786,18 @@ impl Binding {
                         key: alias.shifted_bracket(),
                         ..*alias
                     };
-                    settings.chords.iter().any(|(_, _, chord)| {
-                        chord.same_key_as(*alias) || chord.same_key_as(shifted)
+                    settings.remaps.iter().any(|(_, _, choice)| {
+                        choice.chord().is_some_and(|chord| {
+                            chord.same_key_as(*alias) || chord.same_key_as(shifted)
+                        })
                     })
                 })
         })
     }
 
     fn matching_chord(&self, key: Key, m: Modifiers, macos: bool) -> Option<(usize, Chord)> {
-        if let Some(chord) = custom(self) {
+        if let Some(choice) = custom(self) {
+            let chord = choice.chord()?;
             return chord.matches_for(key, m, macos).then_some((0, chord));
         }
         self.chords
@@ -923,20 +926,40 @@ pub fn consume(input: &mut egui::InputState, command: Command) -> bool {
 
 /// What the user changed in Settings → Keyboard, for the UI thread (the only one that draws or
 /// dispatches keys): the saved text as the settings hold it, and the chords it came to.
+/// A kept settings entry that explicitly removes the shortcut instead of resetting it.
+pub const UNBOUND: &str = "unbound";
+
+#[derive(Debug, Clone, Copy)]
+enum Assignment {
+    Key(Chord),
+    Unbound,
+}
+
+impl Assignment {
+    fn chord(self) -> Option<Chord> {
+        match self {
+            Self::Key(chord) => Some(chord),
+            Self::Unbound => None,
+        }
+    }
+}
+
+type Remap = (Command, Section, Assignment);
+
 #[derive(Debug, Default)]
 struct Custom {
     saved: BTreeMap<String, String>,
-    chords: Vec<(Command, Section, Chord)>,
+    remaps: Vec<Remap>,
 }
 
 thread_local! {
     static CUSTOM: RefCell<Custom> = RefCell::new(Custom::default());
 }
 
-/// The chord the user gave `binding`, if any.
-fn custom(binding: &Binding) -> Option<Chord> {
+/// The user's replacement shortcut or explicit unbinding, if any.
+fn custom(binding: &Binding) -> Option<Assignment> {
     CUSTOM.with_borrow(|c| {
-        c.chords
+        c.remaps
             .iter()
             .find(|(command, section, _)| {
                 *command == binding.command && *section == binding.section
@@ -966,33 +989,41 @@ pub fn is_remappable(binding: &Binding) -> bool {
     binding.command != Command::JumpTab
 }
 
-/// The keys `saved` maps to that stand: `saved` maps a row ([`binding_id`]) to a chord's text.
+/// The assignments that stand: `saved` maps a row ([`binding_id`]) to a chord or [`UNBOUND`].
 /// An entry that is not a row, does not read as a chord, breaks a rule of [`shape_problem`] or
 /// would share its key with another row does not.
-fn usable(saved: &BTreeMap<String, String>) -> Vec<(Command, Section, Chord)> {
-    let mut chords: Vec<(Command, Section, Chord)> = BINDINGS
+fn usable(saved: &BTreeMap<String, String>) -> Vec<Remap> {
+    let mut remaps: Vec<Remap> = BINDINGS
         .iter()
         .filter(|b| is_remappable(b))
         .filter_map(|b| {
-            let chord = Chord::from_text(saved.get(&binding_id(b))?)?;
-            shape_problem(b.section, chord)
-                .is_none()
-                .then_some((b.command, b.section, chord))
+            let text = saved.get(&binding_id(b))?;
+            if text == UNBOUND {
+                return Some((b.command, b.section, Assignment::Unbound));
+            }
+            let chord = Chord::from_text(text)?;
+            shape_problem(b.section, chord).is_none().then_some((
+                b.command,
+                b.section,
+                Assignment::Key(chord),
+            ))
         })
         .collect();
     // Drop the changes that collide until none do; a swap of two keys is not a collision.
-    while let Some(clash) = (0..chords.len()).find(|i| {
-        let (command, section, chord) = chords[*i];
-        BINDINGS.iter().any(|other| {
-            (other.command, other.section) != (command, section)
-                && effective(other, &chords)
-                    .iter()
-                    .any(|c| c.same_key_as(chord))
+    while let Some(clash) = (0..remaps.len()).find(|i| {
+        let (command, section, assignment) = remaps[*i];
+        assignment.chord().is_some_and(|chord| {
+            BINDINGS.iter().any(|other| {
+                (other.command, other.section) != (command, section)
+                    && effective(other, &remaps)
+                        .iter()
+                        .any(|c| c.same_key_as(chord))
+            })
         })
     }) {
-        chords.remove(clash);
+        remaps.remove(clash);
     }
-    chords
+    remaps
 }
 
 /// Takes the keys the settings hold ([`usable`] says which stand). An entry that does not is
@@ -1003,7 +1034,7 @@ pub fn apply_saved(saved: &BTreeMap<String, String>) {
     }
     CUSTOM.set(Custom {
         saved: saved.clone(),
-        chords: usable(saved),
+        remaps: usable(saved),
     });
 }
 
@@ -1022,12 +1053,15 @@ pub fn drop_ignored(saved: &mut BTreeMap<String, String>) -> usize {
     before - saved.len()
 }
 
-/// `binding`'s chords given `chords` as the user's changes.
-fn effective(binding: &Binding, chords: &[(Command, Section, Chord)]) -> Vec<Chord> {
-    chords
+/// The shortcuts that are active given the user's assignments.
+fn effective(binding: &Binding, remaps: &[Remap]) -> Vec<Chord> {
+    remaps
         .iter()
         .find(|(command, section, _)| *command == binding.command && *section == binding.section)
-        .map_or_else(|| binding.chords.to_vec(), |(_, _, chord)| vec![*chord])
+        .map_or_else(
+            || binding.chords.to_vec(),
+            |(_, _, choice)| choice.chord().into_iter().collect(),
+        )
 }
 
 /// Why `chord` cannot be a key of a row in `section`, in words for the user.
@@ -1061,12 +1095,27 @@ pub fn rebind_problem(binding: &Binding, chord: Chord) -> Option<String> {
     BINDINGS
         .iter()
         .filter(|other| (other.command, other.section) != (binding.command, binding.section))
-        .find(|other| {
-            let custom = custom(other);
-            let chords = custom.as_ref().map_or(other.chords, std::slice::from_ref);
-            chords.iter().any(|c| c.same_key_as(chord))
+        .find(|other| match custom(other) {
+            None => other.chords.iter().any(|c| c.same_key_as(chord)),
+            Some(choice) => choice.chord().is_some_and(|key| key.same_key_as(chord)),
         })
         .map(|other| format!("{} already uses {}.", other.description, chord.label()))
+}
+
+/// Why resetting this row would take a shortcut that another row now owns.
+pub fn reset_problem(binding: &Binding) -> Option<String> {
+    // The shipped defaults already coexist, including some chords the remapper cannot assign.
+    BINDINGS
+        .iter()
+        .filter(|other| (other.command, other.section) != (binding.command, binding.section))
+        .find_map(|other| {
+            let chord = custom(other)?.chord()?;
+            binding
+                .chords
+                .iter()
+                .any(|key| key.same_key_as(chord))
+                .then(|| format!("{} already uses {}.", other.description, chord.label()))
+        })
 }
 
 /// The text a chord is saved as: `ctrl+shift+symbol+Slash` (the modifiers that apply, then the
@@ -2007,6 +2056,66 @@ mod tests {
             Some(vec![bare(Key::P)])
         );
         apply_saved(&BTreeMap::new());
+    }
+
+    #[test]
+    fn a_cleared_key_stays_unbound_until_reset_and_can_be_reused() {
+        let fetch = binding_by_id("Fetch.Repository").expect("Fetch row");
+        let stage = binding_by_id("ToggleStage.Changes").expect("Stage row");
+        let id = binding_id(fetch);
+        let mut saved = BTreeMap::from([(id, UNBOUND.to_owned())]);
+        assert_eq!(
+            drop_ignored(&mut saved),
+            0,
+            "unbinding survives load and import"
+        );
+        apply_saved(&saved);
+        assert!(is_customised(fetch));
+        assert_eq!(fetch.current_chords(), Vec::<Chord>::new());
+        assert!(!all_keys(Command::Fetch).iter().any(|label| label == "f"));
+        assert!(
+            !fire(vec![press(Key::F)])
+                .iter()
+                .any(|key| key.command == Command::Fetch)
+        );
+        assert_eq!(rebind_problem(stage, bare(Key::F)), None);
+
+        saved.insert(binding_id(stage), bare(Key::F).to_text());
+        assert_eq!(
+            drop_ignored(&mut saved),
+            0,
+            "the released key may be reused"
+        );
+        apply_saved(&saved);
+        assert_eq!(stage.current_chords(), vec![bare(Key::F)]);
+        let reason = reset_problem(fetch).expect("the released key now belongs to Stage");
+        assert!(reason.contains(stage.description), "{reason}");
+        assert!(
+            fetch.current_chords().is_empty(),
+            "reset did not take the key back"
+        );
+        apply_saved(&BTreeMap::new());
+        assert_eq!(fetch.current_chords(), vec![bare(Key::F)]);
+        assert_eq!(stage.current_chords(), vec![bare(Key::Space)]);
+    }
+
+    #[test]
+    fn resetting_a_cleared_multi_key_navigation_row_restores_all_shipped_keys() {
+        let row = binding_by_id("PageDown.Navigate").expect("Page down row");
+        let mut saved = BTreeMap::from([(binding_id(row), UNBOUND.to_owned())]);
+        apply_saved(&saved);
+        assert_eq!(row.current_chords(), Vec::<Chord>::new());
+        assert_eq!(
+            reset_problem(row),
+            None,
+            "a shipped Ctrl key is valid on Reset"
+        );
+        saved.remove(&binding_id(row));
+        apply_saved(&saved);
+        assert_eq!(
+            row.current_chords(),
+            vec![bare(Key::PageDown), ctrl(Key::D)]
+        );
     }
 
     #[test]

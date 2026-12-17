@@ -7,6 +7,9 @@ draws the cheatsheet (`?`, or Ctrl+/) and Settings → Keyboard, so those two al
 code. This page is a reference copy of that table: change the table first, then this page (the
 `add-keybinding` skill is the recipe).
 
+In **Settings → Keyboard**, use **Clear** to remove a shortcut without removing the action. **Reset** restores that row's default unless another row now uses it. Tab jump
+digits are fixed.
+
 ## Why the keys are what they are
 
 Omarchy's own bindings (`/usr/share/omarchy/default/hypr/bindings/`, its tmux and terminal

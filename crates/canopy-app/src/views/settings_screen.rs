@@ -6565,15 +6565,26 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                             );
                             return;
                         }
-                        if Button::new(if keys.is_empty() { "Set" } else { "Change" })
+                        let change = Button::new(if keys.is_empty() { "Set" } else { "Change" })
                             .icon(icon::KEYBOARD)
                             .id_salt(("keys-change", &id))
-                            .show(ui)
-                            .clicked()
-                        {
+                            .show(ui);
+                        if change.clicked() {
                             keymap::start_capture(ui.ctx());
                             screen.rebinding = Some(id.clone());
                             screen.key_note = None;
+                        }
+                        if !keys.is_empty()
+                            && Button::new("Clear")
+                                .ghost()
+                                .tooltip("The action stays available without this shortcut.")
+                                .id_salt(("keys-clear", &id))
+                                .show(ui)
+                                .clicked()
+                        {
+                            s.keybindings.insert(id.clone(), keymap::UNBOUND.to_owned());
+                            screen.key_note = None;
+                            change.request_focus();
                         }
                         if keymap::is_customised(b)
                             && Button::new("Reset")
@@ -6582,8 +6593,13 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                                 .show(ui)
                                 .clicked()
                         {
-                            s.keybindings.remove(&id);
-                            screen.key_note = None;
+                            if let Some(why) = keymap::reset_problem(b) {
+                                screen.key_note = Some((id.clone(), why));
+                            } else {
+                                s.keybindings.remove(&id);
+                                screen.key_note = None;
+                            }
+                            change.request_focus();
                         }
                         if keys.is_empty() {
                             ui.label(
