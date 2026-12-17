@@ -6,12 +6,13 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::client::{PER_PAGE, optional, search_words, unix};
+use crate::client::{PER_PAGE, optional, optional_pages, search_words, unix};
 use crate::error::{Error, Result, head_changed, map_head_conflict};
-use crate::http::{Http, Method, encode, shorten, status, visible_name};
+use crate::http::{DetailPageOrder, Http, Method, encode, shorten, status, visible_name};
 use crate::model::{
-    Check, CheckState, Comment, ListPage, MergeMethod, NewRequest, RequestDetails, RequestQuery,
-    RequestState, RequestSummary, Review, ReviewDecision, Rollup, SearchOrder, StateFilter,
+    Check, CheckState, Comment, DetailsIncomplete, ListPage, MergeMethod, NewRequest,
+    RequestDetails, RequestQuery, RequestState, RequestSummary, Review, ReviewDecision, Rollup,
+    SearchOrder, StateFilter,
 };
 use crate::preview::description_preview;
 
@@ -59,6 +60,7 @@ struct Mr {
     labels: Vec<Value>,
     /// The description; the list carries it too.
     description: Option<String>,
+    user_notes_count: Option<u64>,
     // Single-MR fields only.
     sha: Option<String>,
     has_conflicts: bool,
@@ -110,6 +112,7 @@ impl Mr {
                 .filter(|name| !name.is_empty())
                 .collect(),
             description: description_preview(self.description.as_deref().unwrap_or_default()),
+            comment_count: self.user_notes_count,
             rollup: None,
         }
     }
@@ -482,6 +485,7 @@ impl MrRollup {
                 .as_ref()
                 .map(|p| pipeline_state(&p.status.to_ascii_lowercase(), false)),
             review: approved.then_some(ReviewDecision::Approved),
+            comment_count: None,
         }
     }
 }
@@ -539,23 +543,28 @@ pub(crate) fn details(http: &Http, project: &str, iid: u64) -> Result<RequestDet
     })
     .unwrap_or_default();
 
-    let comments = optional(
+    let comments = optional_pages(
         "notes",
-        http.json::<Vec<Note>>(
-            Method::Get,
+        http.detail_pages(
             &format!("{mr_path}/notes?sort=asc&order_by=created_at&per_page={PER_PAGE}"),
-            None,
+            DetailPageOrder::Forward,
+            |page: Vec<Note>| page,
         ),
-    )
-    .unwrap_or_default()
-    .into_iter()
-    .filter(|n| !n.system)
-    .map(|n| Comment {
-        author: username(n.author.as_ref()),
-        body: n.body,
-        created_at: unix(n.created_at.as_deref()),
-    })
-    .collect();
+    )?;
+    let mut incomplete = DetailsIncomplete {
+        comments: comments.incomplete,
+        ..DetailsIncomplete::default()
+    };
+    let comments = comments
+        .items
+        .into_iter()
+        .filter(|n| !n.system)
+        .map(|n| Comment {
+            author: username(n.author.as_ref()),
+            body: n.body,
+            created_at: unix(n.created_at.as_deref()),
+        })
+        .collect();
 
     let mut checks = Vec::new();
     if let Some(p) = &mr.head_pipeline {
@@ -564,16 +573,16 @@ pub(crate) fn details(http: &Http, project: &str, iid: u64) -> Result<RequestDet
             state: pipeline_state(&p.status, false),
             url: p.web_url.clone().filter(|u| !u.is_empty()),
         });
-        if let Some(jobs) = optional(
+        let jobs = optional_pages(
             "pipeline jobs",
-            http.json::<Vec<Job>>(
-                Method::Get,
+            http.detail_pages(
                 &format!("{project}/pipelines/{}/jobs?per_page={PER_PAGE}", p.id),
-                None,
+                DetailPageOrder::Forward,
+                |page: Vec<Job>| page,
             ),
-        ) {
-            checks.extend(jobs.into_iter().map(check_from_job));
-        }
+        )?;
+        incomplete.checks = jobs.incomplete;
+        checks.extend(jobs.items.into_iter().map(check_from_job));
     }
 
     let changed_files = mr
@@ -592,6 +601,7 @@ pub(crate) fn details(http: &Http, project: &str, iid: u64) -> Result<RequestDet
         reviews,
         checks,
         comments,
+        incomplete,
     })
 }
 

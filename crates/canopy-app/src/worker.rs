@@ -51,6 +51,17 @@ impl IntegrationChoice {
 // A reopened worker cannot accept a ticket from its predecessor, even if the path is the same.
 static NEXT_INTEGRATION_TICKET: AtomicU64 = AtomicU64::new(1);
 
+/// The reply belongs only to the Finish form that submitted this request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlowFinishRequest(u64);
+
+impl FlowFinishRequest {
+    pub fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// A request to change the repository. Each one is followed by a refresh.
 #[derive(Debug, Clone)]
 pub enum Op {
@@ -70,6 +81,7 @@ pub enum Op {
     },
     /// Finish a git-flow branch, then push what it changed when `push` says so.
     FlowFinish {
+        request: FlowFinishRequest,
         kind: canopy_core::FlowKind,
         name: String,
         options: canopy_core::FlowFinish,
@@ -185,6 +197,20 @@ pub enum Op {
         branch: String,
     },
     CheckoutDetached(Oid),
+    StartBisect {
+        expected: canopy_core::HeadInfo,
+        good: Option<Oid>,
+    },
+    MarkBisect {
+        candidate: canopy_core::BisectCandidate,
+        mark: canopy_core::BisectMark,
+    },
+    ResetBisect(canopy_core::BisectReset),
+    BisectFirstGood {
+        seen: canopy_core::BisectReset,
+        bad: Oid,
+        oid: Oid,
+    },
     RenameBranch {
         old: String,
         new: String,
@@ -311,6 +337,14 @@ pub enum Op {
 }
 
 impl Op {
+    /// The request that owns a Finish result, if this operation is a Flow Finish.
+    pub fn flow_finish_request(&self) -> Option<FlowFinishRequest> {
+        match self {
+            Self::FlowFinish { request, .. } => Some(*request),
+            _ => None,
+        }
+    }
+
     /// What finishing this operation means for the tab, whatever its label says.
     pub fn kind(&self) -> OpKind {
         match self {
@@ -319,6 +353,7 @@ impl Op {
                 display_target,
                 ..
             } => choice.ordinary_op(display_target.clone()).kind(),
+            Self::FlowFinish { request, .. } => OpKind::FlowFinish(*request),
             Self::Commit { .. } => OpKind::Commit,
             Self::Merge(target, canopy_core::MergeMode::Squash) => OpKind::Squash(target.clone()),
             Self::Fetch { .. } => OpKind::Fetch,
@@ -435,6 +470,15 @@ impl Op {
             Self::Checkout(b) => format!("Checking out {b}"),
             Self::CheckoutRemote { remote, branch } => format!("Checking out {remote}/{branch}"),
             Self::CheckoutDetached(o) => format!("Checking out {}", canopy_core::short_id(*o)),
+            Self::StartBisect { .. } => "Starting bisect".into(),
+            Self::MarkBisect { mark, .. } => match mark {
+                canopy_core::BisectMark::Good => "Marking bisect commit good",
+                canopy_core::BisectMark::Bad => "Marking bisect commit bad",
+                canopy_core::BisectMark::Skip => "Skipping bisect commit",
+            }
+            .into(),
+            Self::ResetBisect(_) => "Resetting bisect".into(),
+            Self::BisectFirstGood { .. } => "Marking known good commit".into(),
             Self::RenameBranch { new, .. } => format!("Renaming to {new}"),
             Self::DeleteBranch { name, .. } => format!("Deleting {name}"),
             Self::Merge(t, canopy_core::MergeMode::Squash) => format!("Squashing {t}"),
@@ -562,6 +606,12 @@ pub enum Job {
     WatchFailed(String),
     /// Details of one commit.
     Details(Oid),
+    /// One local History review, bound to the requested checkout and its requesting dialog.
+    ReviewCommitRange {
+        base: Oid,
+        head: canopy_core::HeadInfo,
+        reply: Sender<canopy_core::CommitRange>,
+    },
     /// Whether one commit's signature verifies (runs gpg or ssh-keygen: trusted folders only).
     Signature(Oid),
     /// Diff of one file.
@@ -987,6 +1037,8 @@ pub enum OpKind {
     Publish,
     /// `git worktree add`: its result goes back to the New worktree dialog that asked for it.
     Worktree,
+    /// A finish dispatched by a particular git-flow dialog.
+    FlowFinish(FlowFinishRequest),
     /// A Git LFS command: its lists (patterns, locks, files) are read again.
     Lfs,
     Other,
@@ -1212,6 +1264,17 @@ impl Worker {
         (worker, ev_tx, job_rx)
     }
 
+    /// A weak identity of this worker, for a form or action that must act only on the worker it
+    /// started from. Holding it keeps nothing of the worker alive.
+    pub fn identity(&self) -> std::sync::Weak<Lane> {
+        Arc::downgrade(&self.lane)
+    }
+
+    /// Submit a Finish operation without leaving a dialog waiting on a closed job queue.
+    pub fn send_flow_finish(&self, op: Op) -> bool {
+        self.is_started() && self.jobs.send(Job::Op(op)).is_ok()
+    }
+
     /// Queues a job. A worker that has not started drops it, and says so (WARN): the shown tab is
     /// always loaded, and what runs for a background tab asks [`Worker::is_started`] first (its
     /// tab loads everything when it starts), so a job that gets here is a mistake in the caller.
@@ -1286,6 +1349,31 @@ pub fn wait_for_threads(within: Duration) {
     }
 }
 
+fn review_worktree_matches(requested: &Path, opened: &Path) -> bool {
+    matches!(
+        (requested.canonicalize(), opened.canonicalize()),
+        (Ok(current), Ok(opened)) if current == requested && opened == requested
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn review_worktree_does_not_treat_an_ancestor_as_the_requested_worktree() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let root = dir.path().canonicalize().expect("canonical fixture");
+    let nested = root.join("nested");
+    std::fs::create_dir(&nested).expect("fixture directory");
+    assert!(review_worktree_matches(&root, &root));
+    assert!(!review_worktree_matches(&nested, &root));
+    assert!(!review_worktree_matches(&nested.join("missing"), &root));
+    #[cfg(unix)]
+    {
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&nested, &alias).expect("fixture alias");
+        assert!(!review_worktree_matches(&alias, &nested));
+    }
+}
+
 impl Job {
     /// A short name for logs.
     fn kind(&self) -> &'static str {
@@ -1301,6 +1389,7 @@ impl Job {
             Self::RefreshStatus => "status",
             Self::WatchFailed(_) => "watch-failed",
             Self::Details(_) => "details",
+            Self::ReviewCommitRange { .. } => "review-commit-range",
             Self::Signature(_) => "signature",
             Self::Diff(_) => "diff",
             Self::Blame { .. } => "blame",
@@ -1352,6 +1441,7 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
     // Why the last download of the working tree status failed: later refreshes show it instead
     // of trying the network again, until the user retries.
     let mut status_failure: Option<canopy_core::StatusUnavailable> = None;
+    let mut bisect_progress = None;
     // Whether `git lfs` works, asked once: installing it needs a restart of Canopy anyway.
     let mut lfs_missing: Option<Option<canopy_core::MissingTool>> = None;
     let mut trust_folders = Vec::new();
@@ -1588,6 +1678,17 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         None
                     };
                     emit(Event::Signature { oid, status });
+                }
+                Job::ReviewCommitRange { base, head, reply } => {
+                    // Repo::open can discover an ancestor if this worktree disappears.
+                    // Do not answer the old dialog from that ancestor, even at the same tip.
+                    let result = if review_worktree_matches(&path, repo.workdir()) {
+                        repo.review_commit_range(base, &head)
+                    } else {
+                        canopy_core::CommitRange::Stale
+                    };
+                    let _ = reply.try_send(result);
+                    ctx.request_repaint();
                 }
                 Job::Details(oid) => {
                     // The file list needs no file contents, so it is shown first, offline. A
@@ -1961,9 +2062,11 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                             {
                                 *checked = tip;
                             }
-                            perform(&repo, op, progress).map_err(|e| e.to_string())
+                            perform_authorized(&repo, op, progress, &allowed)
+                                .map_err(|e| e.to_string())
                         }
-                        None => perform(&repo, op, progress).map_err(|e| e.to_string()),
+                        None => perform_authorized(&repo, op, progress, &allowed)
+                            .map_err(|e| e.to_string()),
                     };
                     if let Some((prune, quiet)) = fetched
                         && result.is_ok()
@@ -2098,7 +2201,14 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
         };
         if want_full.is_some() || mutated {
             let started = Instant::now();
-            match snapshot_completing(&repo, limit, &emit, &allowed, &mut status_failure) {
+            match snapshot_completing(
+                &repo,
+                limit,
+                &emit,
+                &allowed,
+                &mut status_failure,
+                &mut bisect_progress,
+            ) {
                 Ok(s) => {
                     tracing::debug!(
                         commits = s.commits.len(),
@@ -2241,6 +2351,11 @@ const CHANGE_SEARCH_LIMIT: usize = 300;
 pub(crate) const NOT_TRUSTED: &str = "Canopy downloads it only for a trusted repository. \
                            Choose Trust… in the status bar to allow it for this one.";
 
+/// The end of [`NOT_TRUSTED`] that points to the status bar, left out where a Trust… button
+/// stands beside the message.
+pub(crate) const TRUST_IN_STATUS_BAR: &str =
+    " Choose Trust… in the status bar to allow it for this one.";
+
 /// How a refusal in a repository that is not trusted begins.
 pub(crate) const READ_ONLY: &str = "This repository is not trusted, so it is read-only";
 
@@ -2360,8 +2475,43 @@ fn snapshot_completing(
     emit: &impl Fn(Event),
     allowed: &impl Fn() -> bool,
     failure: &mut Option<canopy_core::StatusUnavailable>,
+    bisect_progress: &mut Option<(
+        canopy_core::BisectReset,
+        Option<canopy_core::BisectProgress>,
+    )>,
 ) -> canopy_core::Result<RepoSnapshot> {
     let mut snap = repo.snapshot(limit)?;
+    if snap.state == RepoState::Bisect && allowed() {
+        // Without a trusted, matching session, History can still show the checked-out commit.
+        match repo.bisect_snapshot(allowed) {
+            Ok(Some(bisect)) if bisect.reset.head == snap.head => {
+                if bisect.can_estimate {
+                    if bisect_progress
+                        .as_ref()
+                        .is_none_or(|(seen, _)| *seen != bisect.reset)
+                    {
+                        let progress = repo.bisect_progress(&bisect, allowed).unwrap_or_else(|error| {
+                            tracing::debug!(error = %redacted(&error), "bisect progress not read");
+                            None
+                        });
+                        *bisect_progress = Some((bisect.reset.clone(), progress));
+                    }
+                    snap.bisect_progress =
+                        bisect_progress.as_ref().and_then(|(_, progress)| *progress);
+                }
+                snap.bisect = bisect.view;
+                snap.bisect_reset = Some(bisect.reset);
+                snap.bisect_waiting_for_good = bisect.waiting_for_good;
+                snap.bisect_marks = bisect.marks;
+            }
+            Ok(_) => {}
+            Err(error) => tracing::debug!(error = %redacted(&error), "bisect state not read"),
+        }
+    }
+    if snap.state != RepoState::Bisect || !allowed() {
+        *bisect_progress = None;
+        snap.bisect_progress = None;
+    }
     if snap.status_unavailable.is_none() {
         *failure = None;
     }
@@ -2427,7 +2577,17 @@ fn consume_integration(
     Ok(tip)
 }
 
-fn perform(repo: &Repo, op: Op, mut progress: impl FnMut(&str)) -> canopy_core::Result<String> {
+#[cfg(test)]
+fn perform(repo: &Repo, op: Op, progress: impl FnMut(&str)) -> canopy_core::Result<String> {
+    perform_authorized(repo, op, progress, &|| true)
+}
+
+fn perform_authorized(
+    repo: &Repo,
+    op: Op,
+    mut progress: impl FnMut(&str),
+    allowed: &impl Fn() -> bool,
+) -> canopy_core::Result<String> {
     // A pull, rebase or checkout moves what the submodules should be at.
     let moves = matches!(
         op,
@@ -2440,14 +2600,35 @@ fn perform(repo: &Repo, op: Op, mut progress: impl FnMut(&str)) -> canopy_core::
             | Op::CreateBranch { checkout: true, .. }
     );
     let continuing = matches!(op, Op::ContinueOrAbort { abort: false, .. });
-    let out = perform_op(repo, op, &mut progress)?;
-    if moves || (continuing && repo.git().state() == git2::RepositoryState::Clean) {
+    let bisect_before = match &op {
+        Op::StartBisect { expected, .. } => expected.oid,
+        Op::MarkBisect { candidate, .. } => Some(candidate.oid),
+        Op::ResetBisect(seen) | Op::BisectFirstGood { seen, .. } => seen.head.oid,
+        _ => None,
+    };
+    let out = perform_op(repo, op, &mut progress, allowed)?;
+    let bisect_moved = match bisect_before {
+        Some(bad) => repo.head()?.oid != Some(bad),
+        None => false,
+    };
+    if bisect_moved && !allowed() {
+        return Err(canopy_core::Error::Invalid(
+            "Git moved the checkout, but trust was withdrawn before submodules could update."
+                .into(),
+        ));
+    }
+    if moves || bisect_moved || (continuing && repo.git().state() == git2::RepositoryState::Clean) {
         repo.follow_submodules(&mut progress)?;
     }
     Ok(out)
 }
 
-fn perform_op(repo: &Repo, op: Op, progress: impl FnMut(&str)) -> canopy_core::Result<String> {
+fn perform_op(
+    repo: &Repo,
+    op: Op,
+    progress: impl FnMut(&str),
+    allowed: &impl Fn() -> bool,
+) -> canopy_core::Result<String> {
     let done = |r: canopy_core::Result<()>| r.map(|()| String::new());
     match op {
         Op::FlowInit(config) => repo.flow_init(&config).map(|()| {
@@ -2464,6 +2645,7 @@ fn perform_op(repo: &Repo, op: Op, progress: impl FnMut(&str)) -> canopy_core::R
             name,
             options,
             push,
+            ..
         } => {
             let mut message = repo.flow_finish(kind, &name, &options)?;
             if let Some(push) = push {
@@ -2615,6 +2797,12 @@ fn perform_op(repo: &Repo, op: Op, progress: impl FnMut(&str)) -> canopy_core::R
             done(repo.checkout_remote_branch(&remote, &branch))
         }
         Op::CheckoutDetached(oid) => done(repo.checkout_detached(oid)),
+        Op::StartBisect { expected, good } => done(repo.start_bisect(&expected, good, allowed)),
+        Op::MarkBisect { candidate, mark } => repo.mark_bisect(&candidate, mark, allowed),
+        Op::ResetBisect(seen) => repo
+            .reset_bisect(&seen, allowed)
+            .map(|()| "Bisect reset".into()),
+        Op::BisectFirstGood { seen, bad, oid } => repo.bisect_first_good(&seen, bad, oid, allowed),
         Op::RenameBranch { old, new } => done(repo.rename_branch(&old, &new)),
         Op::DeleteBranch { name, force: true } => done(repo.force_delete_branch(&name)),
         Op::DeleteBranch { name, force: false } => done(repo.delete_merged_branch(&name)),
@@ -3108,6 +3296,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn flow_finish_rejection_before_execution_carries_its_exact_request() {
+        let request = super::FlowFinishRequest::new();
+        let finish = Op::FlowFinish {
+            request,
+            kind: canopy_core::FlowKind::Feature,
+            name: "example".into(),
+            options: canopy_core::FlowFinish::default(),
+            push: None,
+        };
+        let (answers, failed) = answers_for_an_unopenable_repository(vec![Job::Op(finish)]);
+        assert_eq!(answers, [(OpKind::FlowFinish(request), true, true)]);
+        assert_eq!(failed, 0, "the specific refusal is enough");
+    }
+
     /// #62: a batch the thread cannot run because the repository will not open answers every
     /// operation in it, so whoever waits for the end of one (the limit on background fetches
     /// counts it) hears of it; and the user sees one error for it, not two.
@@ -3339,6 +3542,7 @@ mod tests {
         );
 
         worker.send(Job::Op(Op::FlowFinish {
+            request: super::FlowFinishRequest::new(),
             kind: FlowKind::Feature,
             name: "login".into(),
             options: FlowFinish::default(),
@@ -5269,6 +5473,12 @@ mod read_tests {
         crate::trust::publish(&settings(true, &[&repo]));
         assert!(told(&worker), "the folder is trusted, not merely unchecked");
         assert_eq!(refusal_of(&worker, Op::UnstageAll), None);
+    }
+
+    /// A pane with its own Trust… button leaves out the pointer to the status bar.
+    #[test]
+    fn the_status_bar_pointer_ends_the_refusal() {
+        assert!(NOT_TRUSTED.ends_with(TRUST_IN_STATUS_BAR));
     }
 
     #[test]

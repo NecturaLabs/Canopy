@@ -1,10 +1,15 @@
 //! Keyboard handling: bare keys, chords and the commands they run.
 
 use super::*;
+use crate::tab::RepoTrust;
 
 impl CanopyApp {
     /// Runs the keyboard table for this frame.
-    pub(super) fn keyboard(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    pub(super) fn keyboard(&mut self, ui: &egui::Ui, actions: &mut Vec<Action>) {
+        let ctx = ui.ctx();
+        let sidebar_focused = self.tabs.get(self.active).is_some()
+            && ctx.content_rect().width() >= theme::COMPACT_WIDTH
+            && ctx.memory(|m| m.has_focus(SplitHandle::id_in(ui, SIDEBAR_SPLIT)));
         let modal =
             self.dialogs.current().is_some() || self.settings_screen.is_some() || self.palette.open;
         let overlay = modal || self.cheatsheet.open;
@@ -26,6 +31,19 @@ impl CanopyApp {
         // Settings → Keyboard may be waiting for a row's new key: it takes the press first.
         keymap::capture_key(ctx);
         let fired = keymap::dispatch(ctx, |b, chord| {
+            // The sidebar uses Home and End to clamp its size. Leave these keys for its
+            // focused handle instead of jumping in the repository view.
+            if sidebar_focused
+                && !overlay
+                && !chord.ctrl
+                && !chord.shift
+                && matches!(chord.key, egui::Key::Home | egui::Key::End)
+            {
+                return false;
+            }
+            if b.command.is_bisect() && (overlay || menu_open) {
+                return false;
+            }
             if b.command == Command::ContextMenu {
                 // Listed for the cheatsheet; the focused row consumes the key itself.
                 return false;
@@ -240,6 +258,63 @@ impl CanopyApp {
                     }));
                 }
             }
+            C::BisectStart | C::BisectStartFromGood => {
+                if let Some(tab) = self.tabs.get(self.active)
+                    && tab.trust == RepoTrust::Trusted
+                    && tab.running.is_none()
+                    && let Some(snap) = &tab.snap
+                    && snap.state == canopy_core::RepoState::Clean
+                {
+                    let good = if command == C::BisectStartFromGood {
+                        if tab.view != View::History
+                            || tab.selected_commit.is_none()
+                            || tab.selected_commit == snap.head.oid
+                        {
+                            return;
+                        }
+                        tab.selected_commit
+                    } else {
+                        None
+                    };
+                    if let Some(start) = history::start_bisect(&tab.path, &snap.head, good) {
+                        actions.push(start);
+                    }
+                }
+            }
+            C::BisectFirstGood => {
+                if let Some(tab) = self
+                    .tabs
+                    .get(self.active)
+                    .filter(|tab| tab.view == View::History)
+                    && let Some(good) = tab.selected_commit
+                    && let Some(action) = tab.bisect_first_good_action(good)
+                {
+                    actions.push(action);
+                }
+            }
+            C::BisectMarkGood | C::BisectMarkBad | C::BisectSkip => {
+                if let Some(tab) = self.tabs.get(self.active)
+                    && let Some(target) = tab.bisect_mark_target()
+                {
+                    let mark = match command {
+                        C::BisectMarkGood => canopy_core::BisectMark::Good,
+                        C::BisectMarkBad => canopy_core::BisectMark::Bad,
+                        _ => canopy_core::BisectMark::Skip,
+                    };
+                    actions.push(crate::views::state_banner::mark_bisect(
+                        &tab.path, target, mark,
+                    ));
+                }
+            }
+            C::BisectReset => {
+                if let Some(reset) = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(RepoTab::bisect_reset_action)
+                {
+                    actions.push(reset);
+                }
+            }
             C::CopySha => {
                 if let Some(oid) = self.tabs.get(self.active).and_then(|t| t.selected_commit) {
                     actions.push(Action::Copy(oid.to_string()));
@@ -388,6 +463,7 @@ mod tests {
                 web_url: String::new(),
                 labels: Vec::new(),
                 description: String::new(),
+                comment_count: None,
                 rollup: None,
             })
             .collect();
@@ -398,6 +474,58 @@ mod tests {
             ..Default::default()
         }));
         tab
+    }
+
+    #[test]
+    fn bisect_start_keys_open_the_same_scoped_confirmation() {
+        let mut app = test_app();
+        let mut tab = requests_tab(0);
+        tab.trust = RepoTrust::Trusted;
+        tab.view = View::History;
+        let oid = canopy_core::Oid::from_bytes(&[1; 20]).expect("bad");
+        let picked = canopy_core::Oid::from_bytes(&[2; 20]).expect("good");
+        let head = canopy_core::HeadInfo {
+            branch: Some("main".into()),
+            oid: Some(oid),
+            detached: false,
+        };
+        tab.snap = Some(std::sync::Arc::new(canopy_core::RepoSnapshot {
+            head: head.clone(),
+            ..Default::default()
+        }));
+        let repo = tab.path.clone();
+        tab.selected_commit = Some(picked);
+        app.tabs.push(tab);
+
+        for (key, expected_good) in [
+            (Command::BisectStart, None),
+            (Command::BisectStartFromGood, Some(picked)),
+        ] {
+            let actions = run(&mut app, key);
+            assert!(
+                matches!(actions.as_slice(), [Action::OpenDialog(Dialog::Confirm {
+                repo: worktree,
+                op: Op::StartBisect { expected, good },
+                ..
+            })] if worktree == &repo && expected == &head && *good == expected_good),
+                "{actions:?}"
+            );
+        }
+        assert!(
+            run(&mut app, Command::BisectReset).is_empty(),
+            "no active session"
+        );
+        assert!(
+            run(&mut app, Command::BisectMarkBad).is_empty(),
+            "no candidate"
+        );
+        app.tabs[0].view = View::Changes;
+        assert!(
+            run(&mut app, Command::BisectStartFromGood).is_empty(),
+            "requires a History selection"
+        );
+        app.tabs[0].trust = RepoTrust::Untrusted;
+        assert!(run(&mut app, Command::BisectStart).is_empty());
     }
 
     #[test]
@@ -448,7 +576,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    app.keyboard(ui.ctx(), &mut actions);
+                    app.keyboard(ui, &mut actions);
                     let tab = &mut app.tabs[0];
                     requests::show(ui, tab, true, &mut actions);
                 },
@@ -607,7 +735,7 @@ mod tests {
         let mut actions = Vec::new();
         let mut left = false;
         let mut output = ctx.run_ui(raw, |ui| {
-            app.keyboard(ui.ctx(), &mut actions);
+            app.keyboard(ui, &mut actions);
             left = ui.ctx().input(|i| {
                 i.events.iter().any(|e| {
                     matches!(
@@ -646,7 +774,7 @@ mod tests {
             let mut press = |k: Key, modifiers: Modifiers| {
                 let mut actions = Vec::new();
                 frame(&ctx, key_with(k, modifiers), |ui| {
-                    app.keyboard(ui.ctx(), &mut actions);
+                    app.keyboard(ui, &mut actions);
                 });
                 actions
             };
@@ -661,7 +789,7 @@ mod tests {
             assert!(matches!(quit.as_slice(), [Action::Quit]), "{quit:?}");
             let mut press = |k: Key, modifiers: Modifiers| {
                 frame(&ctx, key_with(k, modifiers), |ui| {
-                    app.keyboard(ui.ctx(), &mut Vec::new());
+                    app.keyboard(ui, &mut Vec::new());
                 });
             };
             press(Key::Num0, Modifiers::COMMAND);
@@ -695,7 +823,7 @@ mod tests {
         let mut trigger = egui::Id::NULL;
         let mut draw = |events| {
             frame(&ctx, events, |ui| {
-                app.keyboard(ui.ctx(), &mut Vec::new());
+                app.keyboard(ui, &mut Vec::new());
                 let button = crate::ui::kit::Button::new("Stash").show(ui);
                 trigger = button.id;
                 if button.clicked() {
@@ -773,7 +901,7 @@ mod tests {
         let run = |app: &mut CanopyApp, events: Vec<egui::Event>, open: bool| {
             let mut actions = Vec::new();
             frame(&ctx, events, |ui| {
-                app.keyboard(ui.ctx(), &mut actions);
+                app.keyboard(ui, &mut actions);
                 let button = ui.button("Row");
                 let _ = egui::Popup::menu(&button)
                     .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
@@ -841,7 +969,7 @@ mod tests {
         };
         frame(&ctx, vec![press], |ui| {
             build(ui);
-            app.keyboard(ui.ctx(), &mut actions);
+            app.keyboard(ui, &mut actions);
         });
         actions
     }
@@ -903,7 +1031,7 @@ mod tests {
         let mut actions = Vec::new();
         let mut text_left = false;
         frame(&ctx, events, |ui| {
-            app.keyboard(ui.ctx(), &mut actions);
+            app.keyboard(ui, &mut actions);
             text_left = ui.input(|i| {
                 i.events
                     .iter()
@@ -923,7 +1051,7 @@ mod tests {
         assert!(!egui::Popup::is_any_open(&ctx), "Escape closed the list");
         let mut actions = Vec::new();
         frame(&ctx, key(egui::Key::S), |ui| {
-            app.keyboard(ui.ctx(), &mut actions);
+            app.keyboard(ui, &mut actions);
             show(ui);
         });
         assert!(!actions.is_empty(), "a closed list leaves the key alone");

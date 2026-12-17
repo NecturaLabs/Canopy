@@ -29,6 +29,12 @@ package metadata and the corresponding entries in `Cargo.lock`. The earlier
 curl -fsSL https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy/install.sh | sh
 ```
 
+**On Windows, use a dedicated folder for Canopy.** Older installers could remove unrelated
+files on upgrade. The current script moves only the listed installer-owned entries, keeps the
+install receipt in place during the swap, and cleans only this attempt's backup. Older backups
+may contain unrelated files, so an upgrade leaves them alone
+([#39](https://github.com/NecturaLabs/Canopy/issues/39)).
+
 ```powershell
 irm https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy/install.ps1 | iex
 ```
@@ -187,8 +193,9 @@ A new folder, or a new name, needs the same change in both scripts and in this t
 test-only `CANOPY_INSTALL_BASE_URL`. The scripts accept that only as `http://127.0.0.1:<port>`
 or `http://localhost:<port>` with at most a trailing `/` (so not `http://127.0.0.1:1@elsewhere`),
 and then allow plain HTTP to exactly that base. On Linux it runs the Linux flow and then the
-macOS flow under a fake `uname`; on macOS it runs the macOS flow natively (`tools/check.sh`
-runs it on either; CI does not). It covers install, reinstall, upgrade, checksum and tampering refusal, a
+macOS flow under a fake `uname`; on macOS it runs the macOS flow natively. `tools/check.sh`
+runs the suite on either host. CI runs it in the Ubuntu checks job; it does not run a native
+macOS installer test. It covers install, reinstall, upgrade, checksum and tampering refusal, a
 manifest URL outside Canopy's releases, `--version` (and a number spanning two lines, a semantic version, a leading zero), builds ordered as integers (99 below 100), an installation from before builds were numbered, `--beta`
 and the refusal to downgrade from it, a missing platform, `--no-path`, a foreign
 `~/.local/bin/canopy`, a foreign or symlinked desktop entry and icons, malformed test feeds, no
@@ -202,12 +209,17 @@ script cut short at several points. `CANOPY_TEST_SHELL` picks the shell (default
 `busybox-static`) bypasses the test's stub `mv` and fake `uname`, so use one that runs commands
 from `PATH`.
 
-Nothing in CI runs `install.ps1` today: its Windows job (parse with Windows PowerShell 5.1 and
-PowerShell 7, argument handling, the malformed test feeds with `CANOPY_INSTALL_DIR` under
-`RUNNER_TEMP`, an unchanged Start Menu, Apps & features and user `PATH`, a run through `iex` that
-leaves nothing in the session, PSScriptAnalyzer) was dropped from `ci.yml`. Run those checks by
-hand on Windows before publishing a change to it; the installer fixes made to `install.sh` are not
-yet in `install.ps1` ([#39](https://github.com/NecturaLabs/Canopy/issues/39)).
+Run `pwsh -NoProfile -File packaging/test-windows-swap.ps1` to check the swap helpers in
+temporary folders. The Windows CI job runs the same test with Windows PowerShell. It parses the
+installer and exercises the swap helpers, without running the installer or touching Start Menu,
+registry or PATH entries.
+
+CI does not run the full Windows installer. The former Windows smoke checks covered parsing with
+Windows PowerShell 5.1 and PowerShell 7, arguments, rejected test feeds, unchanged Start Menu,
+Apps & features and user `PATH` entries, and cleanup after `iex`. They did not test a successful
+install or upgrade. Windows installer hardening and native verification are still open
+([#39](https://github.com/NecturaLabs/Canopy/issues/39) and
+[#70](https://github.com/NecturaLabs/Canopy/issues/70)).
 
 ## Release archives
 

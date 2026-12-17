@@ -37,7 +37,7 @@ pub enum PullMode {
 }
 
 impl PullMode {
-    /// What the diverged-pull dialog recommends (ADR 0012); the recommended pull setting itself
+    /// What the diverged-pull dialog recommends (ADR 0024); the recommended pull setting itself
     /// is fast-forward only.
     pub const RECOMMENDED_WHEN_DIVERGED: Self = Self::Rebase;
 
@@ -85,26 +85,21 @@ impl PullChoice {
     }
 }
 
-/// The choices of Settings → Git, as one value: [`Settings::git_choices`] reads them and
-/// [`Settings::set_git_choices`] writes them, each naming every field (no `..`), so a choice
-/// added to the page cannot be left out of "Use recommended".
+/// Git configuration choices mirrored by Canopy, including whether to follow that
+/// configuration. "Use recommended" resets these, not app-only fetch or cleanup preferences.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitChoices {
     follow_git_config: bool,
     pull_mode: PullMode,
     prune_on_fetch: bool,
     prune_tags: bool,
-    remove_gone_branches: bool,
     autostash: bool,
     follow_tags: bool,
     recurse_submodules: bool,
-    discard_untracked_in_submodules: bool,
     push_default: PushMode,
     conflict_style: ConflictMode,
     cleanup: CleanupMode,
     initial_branch: String,
-    auto_fetch_minutes: u32,
-    stale_inactivity_days: u32,
 }
 
 impl Settings {
@@ -114,17 +109,13 @@ impl Settings {
             pull_mode: self.pull_mode,
             prune_on_fetch: self.prune_on_fetch,
             prune_tags: self.prune_tags,
-            remove_gone_branches: self.remove_gone_branches,
             autostash: self.autostash,
             follow_tags: self.follow_tags,
             recurse_submodules: self.recurse_submodules,
-            discard_untracked_in_submodules: self.discard_untracked_in_submodules,
             push_default: self.push_default,
             conflict_style: self.conflict_style,
             cleanup: self.cleanup,
             initial_branch: self.initial_branch.clone(),
-            auto_fetch_minutes: self.auto_fetch_minutes,
-            stale_inactivity_days: self.stale_inactivity_days,
         }
     }
 
@@ -134,43 +125,35 @@ impl Settings {
             pull_mode,
             prune_on_fetch,
             prune_tags,
-            remove_gone_branches,
             autostash,
             follow_tags,
             recurse_submodules,
-            discard_untracked_in_submodules,
             push_default,
             conflict_style,
             cleanup,
             initial_branch,
-            auto_fetch_minutes,
-            stale_inactivity_days,
         } = choices;
         self.follow_git_config = follow_git_config;
         self.pull_mode = pull_mode;
         self.prune_on_fetch = prune_on_fetch;
         self.prune_tags = prune_tags;
-        self.remove_gone_branches = remove_gone_branches;
         self.autostash = autostash;
         self.follow_tags = follow_tags;
         self.recurse_submodules = recurse_submodules;
-        self.discard_untracked_in_submodules = discard_untracked_in_submodules;
         self.push_default = push_default;
         self.conflict_style = conflict_style;
         self.cleanup = cleanup;
         self.initial_branch = initial_branch;
-        self.auto_fetch_minutes = auto_fetch_minutes;
-        self.stale_inactivity_days = stale_inactivity_days;
     }
 
-    /// Whether every choice of Settings → Git is Canopy's recommendation.
+    /// Whether the choices reset by Use recommended are at their defaults.
     #[cfg(test)]
     pub fn git_choices_are_recommended(&self) -> bool {
         self.git_choices() == Self::default().git_choices()
     }
 
-    /// Settings → Git back to Canopy's recommendations, all at once; what a repository chose
-    /// for itself stays.
+    /// Reset choices backed by Git configuration. Per-repository overrides and application-only
+    /// choices stay as the user set them.
     pub fn use_recommended_git_choices(&mut self) {
         self.set_git_choices(Self::default().git_choices());
     }
@@ -448,6 +431,9 @@ pub struct Settings {
     pub relative_dates: bool,
     /// ISO calendar dates in History and the commit inspector.
     pub iso_dates: bool,
+    /// Digit grouping for counts shown in the interface.
+    #[serde(deserialize_with = "known")]
+    pub number_format: crate::number_format::NumberFormat,
     /// Avatars next to authors.
     pub show_avatars: bool,
     /// Fetch account pictures after consent; initials remain when disabled.
@@ -636,6 +622,7 @@ impl Default for Settings {
             zoom: 1.0,
             relative_dates: true,
             iso_dates: false,
+            number_format: crate::number_format::NumberFormat::default(),
             show_avatars: true,
             download_avatars: true,
             style: Style::Standard,
@@ -732,6 +719,7 @@ impl Settings {
         }
         // Keys the keyboard rules ignore are not kept, so they are not saved or exported again.
         crate::keymap::drop_ignored(&mut self.keybindings);
+        self.custom_theme = self.custom_theme.clamped();
         self.zoom = self.zoom.clamp(0.8, 1.6);
         self.commit_page = self.commit_page.clamp(200, 50_000);
         self.diff.context = self.diff.context.min(25);
@@ -954,7 +942,7 @@ mod tests {
     }
 
     #[test]
-    fn use_recommended_resets_every_git_choice_and_nothing_else() {
+    fn use_recommended_preserves_canopy_only_git_preferences() {
         let mut s = Settings {
             follow_git_config: false,
             pull_mode: PullMode::Rebase,
@@ -975,7 +963,7 @@ mod tests {
             ..Settings::default()
         };
         let default = Settings::default();
-        // Each field is off its recommendation, so a field the reset forgot stays visible.
+        // Each mirrored Git choice starts off its recommendation.
         assert_ne!(s.git_choices(), default.git_choices());
         assert!(!s.git_choices_are_recommended());
         for (changed, name) in [
@@ -986,36 +974,33 @@ mod tests {
             (s.pull_mode != default.pull_mode, "pull_mode"),
             (s.prune_on_fetch != default.prune_on_fetch, "prune_on_fetch"),
             (s.prune_tags != default.prune_tags, "prune_tags"),
-            (
-                s.remove_gone_branches != default.remove_gone_branches,
-                "remove_gone_branches",
-            ),
             (s.autostash != default.autostash, "autostash"),
             (s.follow_tags != default.follow_tags, "follow_tags"),
             (
                 s.recurse_submodules != default.recurse_submodules,
                 "recurse_submodules",
             ),
-            (
-                s.discard_untracked_in_submodules != default.discard_untracked_in_submodules,
-                "discard_untracked_in_submodules",
-            ),
             (s.push_default != default.push_default, "push_default"),
             (s.conflict_style != default.conflict_style, "conflict_style"),
             (s.cleanup != default.cleanup, "cleanup"),
             (s.initial_branch != default.initial_branch, "initial_branch"),
-            (
-                s.auto_fetch_minutes != default.auto_fetch_minutes,
-                "auto_fetch_minutes",
-            ),
-            (
-                s.stale_inactivity_days != default.stale_inactivity_days,
-                "stale_inactivity_days",
-            ),
         ] {
             assert!(changed, "{name} must start off its recommendation");
         }
         s.use_recommended_git_choices();
+        assert_eq!(
+            s.auto_fetch_minutes, 5,
+            "Canopy's automatic fetch cadence stays"
+        );
+        assert_eq!(s.stale_inactivity_days, 7, "Canopy's stale threshold stays");
+        assert!(
+            !s.remove_gone_branches,
+            "Canopy's automatic branch cleanup stays off"
+        );
+        assert!(
+            s.discard_untracked_in_submodules,
+            "Canopy's submodule discard choice stays"
+        );
         assert!(s.git_choices_are_recommended());
         assert_eq!(s.git_choices(), default.git_choices());
         assert!(s.iso_dates, "settings outside Git stay");
@@ -1053,6 +1038,78 @@ mod tests {
             CustomTheme::default().palette().accent
         );
         assert_ne!(chosen.palette().accent, neighbour.palette().accent);
+    }
+
+    #[test]
+    fn custom_themes_on_both_bases_export_import_and_reset() {
+        for light in [false, true] {
+            let chosen = CustomTheme {
+                light,
+                accent_hue: 133,
+                accent_intensity: 79,
+                tint_hue: 17,
+                tint: 40,
+            };
+            let settings = Settings {
+                theme: ThemeId::Custom,
+                custom_theme: chosen,
+                ..Settings::default()
+            };
+            let exported = crate::settings_file::export(&settings).expect("export");
+            let restored = crate::settings_file::import(&Settings::default(), &exported)
+                .expect("import")
+                .settings;
+            assert_eq!(restored.theme, ThemeId::Custom);
+            assert_eq!(restored.custom_theme, chosen);
+            let reset = crate::settings_file::reset(&restored).expect("reset");
+            assert_eq!(reset.theme, ThemeId::Midnight);
+            assert_eq!(reset.custom_theme, CustomTheme::default());
+        }
+    }
+
+    #[test]
+    fn imported_custom_theme_values_are_normalized_before_saving() {
+        for (light, intensity, expected_intensity) in [(false, 0, 20), (true, 250, 140)] {
+            let input = serde_json::json!({
+                "format": crate::settings_file::FORMAT,
+                "version": crate::settings_file::VERSION,
+                "settings": {
+                    "theme": "Custom",
+                    "custom_theme": {
+                        "light": light,
+                        "accent_hue": 721,
+                        "accent_intensity": intensity,
+                        "tint_hue": 542,
+                        "tint": 255,
+                    }
+                }
+            });
+            let expected = CustomTheme {
+                light,
+                accent_hue: 1,
+                accent_intensity: expected_intensity,
+                tint_hue: 182,
+                tint: 100,
+            };
+            let imported = crate::settings_file::import(&Settings::default(), &input.to_string())
+                .expect("import representable values")
+                .settings;
+            assert_eq!(imported.theme, ThemeId::Custom);
+            assert_eq!(imported.custom_theme, expected);
+            let palette = imported.custom_theme.palette();
+            assert!(crate::ui::theme::contrast(palette.text, palette.standard.bg) >= 4.5);
+
+            let exported = crate::settings_file::export(&imported).expect("export");
+            let file: serde_json::Value = serde_json::from_str(&exported).expect("read export");
+            assert_eq!(
+                file["settings"]["custom_theme"],
+                serde_json::to_value(expected).expect("serialize expected values")
+            );
+            let restored = crate::settings_file::import(&Settings::default(), &exported)
+                .expect("import normalized export")
+                .settings;
+            assert_eq!(restored.custom_theme, expected);
+        }
     }
 
     use eframe::Storage as _;
@@ -1366,7 +1423,7 @@ mod tests {
     }
 
     /// Canopy's own choices (Settings → Git with Follow my git config off) are the recommendations
-    /// of ADR 0012's audit: for every git key that has a Canopy choice, what `Settings::default`
+    /// of ADR 0024's audit: for every git key that has a Canopy choice, what `Settings::default`
     /// says is the value `Setting::recommendation_for` gives. Line endings and signing have no
     /// Canopy choice: Canopy leaves them to git. Update submodules is on while git's own
     /// `submodule.recurse` is recommended off.
