@@ -267,6 +267,7 @@ pub enum Dialog {
     },
     NewRequest {
         kind: ForgeKind,
+        destination: Option<crate::action::RequestDestination>,
         request: NewRequest,
         /// Branches on the remote, for the target picker.
         branches: Vec<String>,
@@ -1426,6 +1427,7 @@ pub fn show(
         }
         Dialog::NewRequest {
             kind,
+            destination,
             request,
             branches,
         } => {
@@ -1494,7 +1496,7 @@ pub fn show(
                 result
             };
             answer(result, || {
-                if valid(request) {
+                if let Some(destination) = destination.as_ref().filter(|_| valid(request)) {
                     let mut r = request.clone();
                     #[expect(
                         clippy::assigning_clones,
@@ -1503,7 +1505,10 @@ pub fn show(
                     {
                         r.title = r.title.trim().to_owned();
                     }
-                    Outcome::Run(vec![Action::Host(HostJob::Create(r))])
+                    Outcome::Run(vec![Action::SubmitRequest {
+                        destination: destination.clone(),
+                        request: r,
+                    }])
                 } else {
                     Outcome::Keep
                 }

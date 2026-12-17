@@ -233,3 +233,84 @@ fn remote_branches_are_listed_when_a_remote_has_an_unparsable_setting() {
         .collect();
     assert_eq!(listed, [("origin", "feature")]);
 }
+
+#[test]
+fn snapshot_reads_the_configured_upstream_before_tracking_ref_remapping() {
+    isolate_git!(snapshot_reads_the_configured_upstream_before_tracking_ref_remapping);
+    let (dir, _) = repository();
+    let p = dir.path();
+    git(
+        p,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ],
+    );
+    git(
+        p,
+        &[
+            "remote",
+            "add",
+            "team/origin",
+            "https://gitlab.com/demo/project",
+        ],
+    );
+    git(
+        p,
+        &[
+            "config",
+            "remote.team/origin.fetch",
+            "+refs/heads/feature/topic:refs/remotes/team/origin/cache",
+        ],
+    );
+    git(p, &["update-ref", "refs/remotes/team/origin/cache", "HEAD"]);
+    git(p, &["config", "branch.main.remote", "team/origin"]);
+    git(
+        p,
+        &["config", "branch.main.merge", "refs/heads/feature/topic"],
+    );
+    git(p, &["branch", "normal"]);
+    git(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(p, &["config", "branch.normal.remote", "origin"]);
+    git(p, &["config", "branch.normal.merge", "refs/heads/main"]);
+    git(p, &["branch", "local"]);
+    git(p, &["config", "branch.local.remote", "."]);
+    git(p, &["config", "branch.local.merge", "refs/heads/normal"]);
+    git(p, &["branch", "gone"]);
+    git(p, &["config", "branch.gone.remote", "origin"]);
+    git(p, &["config", "branch.gone.merge", "refs/heads/missing"]);
+
+    let snap = Repo::open(p).expect("open").snapshot(5).expect("snapshot");
+    let main = snap
+        .branches
+        .iter()
+        .find(|b| b.name == "main")
+        .expect("main");
+    assert_eq!(main.upstream.as_deref(), Some("team/origin/cache"));
+    for name in ["main", "normal"] {
+        let git_upstream = git(
+            p,
+            &[
+                "for-each-ref",
+                "--format=%(upstream:remotename) %(upstream:remoteref)",
+                &format!("refs/heads/{name}"),
+            ],
+        );
+        let upstream = snap.branch_upstreams.get(name).expect("hosted upstream");
+        assert_eq!(
+            format!("{} refs/heads/{}", upstream.remote, upstream.branch),
+            git_upstream
+        );
+    }
+    assert_eq!(snap.branch_upstreams["main"].remote, "team/origin");
+    assert_eq!(snap.branch_upstreams["main"].branch, "feature/topic");
+    assert!(!snap.branch_upstreams.contains_key("local"));
+    assert!(!snap.branch_upstreams.contains_key("gone"));
+}
