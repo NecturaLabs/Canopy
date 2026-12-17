@@ -856,6 +856,15 @@ fn filter_choices(ui: &mut Ui, view: &mut RequestView, authors: &[String]) {
     }
 }
 
+/// Keep the visible thumb out of the pane splitter's hit area without taking room from its lane.
+fn request_list_scroll() -> egui::style::ScrollStyle {
+    let mut scroll = theme::solid_scroll();
+    let gap = split::HIT / 2.0 + theme::XS;
+    scroll.bar_outer_margin += gap;
+    scroll.floating_allocated_width += gap;
+    scroll
+}
+
 /// The rows of the list: the requests that pass the view's filters, in its order, each as tall
 /// as its text needs.
 fn rows(
@@ -901,7 +910,7 @@ fn rows(
     // handle never covers a status glyph or a label chip, as in the notification center.
     let out = ui
         .scope(|ui| {
-            ui.spacing_mut().scroll = theme::solid_scroll();
+            ui.spacing_mut().scroll = request_list_scroll();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .id_salt("requests-rows")
@@ -4448,7 +4457,7 @@ mod tests {
     /// every part of a row ends at least a handle, its margin and a gutter short of it.
     #[test]
     fn the_scroll_bar_is_visible_and_keeps_its_lane_clear_of_every_row() {
-        let solid = theme::solid_scroll();
+        let solid = request_list_scroll();
         // The handle at its widest (hovered), its margin and a gutter: the least a row may leave.
         let clear = solid.bar_width + solid.bar_inner_margin + theme::XS;
         for (size, density) in [vec2(420.0, 600.0), vec2(320.0, 480.0), vec2(800.0, 900.0)]
@@ -4485,6 +4494,10 @@ mod tests {
                 handle.height() >= theme::SCROLL_HANDLE_MIN,
                 "{size:?}: a handle of {} is hard to grab",
                 handle.height()
+            );
+            assert!(
+                handle.right() <= right - split::HIT / 2.0,
+                "{size:?}, {density:?}: the visible scroll bar overlaps the split handle"
             );
             // What a row paints: its text, and its label chips (the row's own band, a hover or a
             // selection, is taller than a line and ends at the list's edge by design).
