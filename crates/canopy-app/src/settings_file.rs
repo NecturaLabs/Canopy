@@ -218,6 +218,11 @@ pub fn import(current: &Settings, text: &str) -> Result<Imported, String> {
     let Some(Value::Object(prefs)) = file.remove("settings") else {
         return Err("The settings file has no \"settings\" object.".to_owned());
     };
+    if prefs.get("number_format").is_some_and(|value| {
+        <crate::number_format::NumberFormat as serde::Deserialize>::deserialize(value).is_err()
+    }) {
+        return Err("This settings file has an unsupported number format.".to_owned());
+    }
     let mut merged = to_map(current)?;
     let mut kept = Vec::new();
     let mut keep = |words: &'static str| {
@@ -405,6 +410,39 @@ mod tests {
     use super::*;
     use crate::settings::{CloneProtocol, PullMode, PushMode};
     use crate::ui::theme::ThemeId;
+
+    #[test]
+    fn number_format_round_trips_and_an_unknown_format_is_refused() {
+        use crate::number_format::NumberFormat;
+
+        let settings = Settings {
+            number_format: NumberFormat::Dot,
+            ..Settings::default()
+        };
+        let text = export(&settings).expect("export");
+        assert_eq!(
+            import(&Settings::default(), &text)
+                .expect("import")
+                .settings
+                .number_format,
+            NumberFormat::Dot,
+        );
+
+        let mut invalid: Value = serde_json::from_str(&text).expect("settings JSON");
+        for bad in [
+            Value::String("unknown".to_owned()),
+            Value::Null,
+            Value::from(1),
+        ] {
+            invalid["settings"]["number_format"] = bad;
+            let error =
+                import(&settings, &invalid.to_string()).expect_err("an invalid format is refused");
+            assert_eq!(
+                error,
+                "This settings file has an unsupported number format."
+            );
+        }
+    }
 
     /// A folder trusted on this machine. Settings keep only absolute folders, and `/srv/trusted`
     /// is not one on Windows.

@@ -566,6 +566,16 @@ pub struct RepoSnapshot {
     pub head: HeadInfo,
     /// In-progress operation.
     pub state: RepoState,
+    /// The candidate or result read by the trusted worker for an ordinary checkout bisect.
+    pub bisect: Option<crate::BisectView>,
+    /// The ordinary bisect session the trusted worker observed.
+    pub bisect_reset: Option<crate::BisectReset>,
+    /// The bad commit, when Git is waiting for the first good one.
+    pub bisect_waiting_for_good: Option<Oid>,
+    /// Last logged good, bad or skip mark on each commit.
+    pub bisect_marks: HashMap<Oid, crate::BisectMark>,
+    /// Remaining revisions and steps reported by Git for the current candidate.
+    pub bisect_progress: Option<crate::BisectProgress>,
     /// Local branches, current first, then by name.
     pub branches: Vec<BranchInfo>,
     /// Remote-tracking branches by remote then name.

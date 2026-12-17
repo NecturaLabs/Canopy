@@ -239,7 +239,7 @@ pub(super) fn show(
                         let words = if unproven == 1 { "branch only looks" } else { "branches only look" };
                         Callout::new(
                             Tone::Warning,
-                            format!("{unproven} selected {words} merged (squash-merged or upstream gone). Git cannot prove their commits are in {base}, so they are deleted with git branch -D; the commits stay reachable only from the reflog."),
+                            format!("{unproven} selected {words} merged (squash-merged or upstream gone). Git cannot prove their commits are in {base}, so deleting them requires a force delete. Their commits may become unreachable. Keep a backup branch if you might need the commits."),
                         )
                         .title("Not proven merged")
                         .show(ui);
@@ -401,13 +401,22 @@ mod tests {
 
     /// The texts one frame of the dialog paints.
     fn painted(tab: &RepoTab) -> Vec<String> {
+        painted_with_selection(tab, None)
+    }
+
+    fn painted_with_selection(tab: &RepoTab, pick: Option<&str>) -> Vec<String> {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
         let mut form = MergedForm::new(tab.path.clone(), 1);
         let salt = salt(&Dialog::CleanMerged(Box::new(form.clone())));
         let mut texts = Vec::new();
-        for _ in 0..3 {
+        for frame in 0..3 {
+            if frame == 1
+                && let Some(branch) = pick
+            {
+                form.selected.insert(branch.to_owned());
+            }
             let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
                 show(&ctx, salt, &mut form, Some(tab));
             });
@@ -422,6 +431,19 @@ mod tests {
                 .collect();
         }
         texts
+    }
+
+    #[test]
+    fn selected_unproven_branches_warn_about_unreachable_commits() {
+        let tab = tab_with(
+            &[("main", true), ("squashed", false)],
+            &[("squashed", Some(MergedReason::SquashMerged))],
+        );
+        let text = painted_with_selection(&tab, Some("squashed")).join("\n");
+        assert!(text.contains("squash-merged or upstream gone"), "{text}");
+        assert!(text.contains("commits may become unreachable"), "{text}");
+        assert!(text.contains("Keep a backup branch"), "{text}");
+        assert!(text.contains("Delete them anyway"), "{text}");
     }
 
     /// F21: when every row has the same reason it is said once, above the list; rows with
