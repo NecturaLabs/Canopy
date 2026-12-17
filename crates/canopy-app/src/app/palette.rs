@@ -553,6 +553,17 @@ impl CanopyApp {
                     ),
                 ]);
             }
+            if tab.snap.is_some() && tab.hosting_remote_unavailable() {
+                v.push((
+                    e(
+                        icon::GIT_PULL_REQUEST,
+                        "Show requests",
+                        "View",
+                        Some(C::Requests),
+                    ),
+                    Action::SetView(View::Requests),
+                ));
+            }
             if let Some((_, forge)) = tab.forge() {
                 let kind = forge.kind;
                 v.push((

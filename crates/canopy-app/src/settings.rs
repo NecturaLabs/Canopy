@@ -102,6 +102,9 @@ pub struct GitChoices {
     initial_branch: String,
 }
 
+/// Keep local request views bounded along with their destination markers.
+const MAX_SAVED_REQUEST_VIEWS: usize = 128;
+
 impl Settings {
     fn git_choices(&self) -> GitChoices {
         GitChoices {
@@ -271,6 +274,34 @@ impl CloneProtocol {
 /// The longest name a repository's tab can be given, in characters.
 pub const MAX_TAB_NAME: usize = 60;
 
+/// A remote chosen for hosting, pinned to the parsed host, port and project at selection time.
+/// These fields are never treated as an address to contact; they only match a live parsed remote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostingRemote {
+    name: String,
+    host: String,
+    port: Option<u16>,
+    project: String,
+}
+
+impl HostingRemote {
+    pub fn new(name: &str, forge: &canopy_core::forge::Forge) -> Self {
+        Self {
+            name: name.to_owned(),
+            host: forge.host.clone(),
+            port: forge.port,
+            project: forge.path.clone(),
+        }
+    }
+
+    pub fn matches(&self, name: &str, forge: &canopy_core::forge::Forge) -> bool {
+        self.name == name
+            && self.host == forge.host
+            && self.port == forge.port
+            && self.project == forge.path
+    }
+}
+
 /// One repository's own choices. Each is `None` while the repository follows the default in
 /// [`Settings`] (the value every repository follows unless it overrides it).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +321,8 @@ pub struct RepoSettings {
     pub display_name: Option<String>,
     /// The icon its tab shows: a key of `tab::TAB_ICONS`.
     pub icon: Option<String>,
+    /// Where the repository's requests, author pictures and hosting links come from. Not exported.
+    pub hosting_remote: Option<HostingRemote>,
 }
 
 impl RepoSettings {
@@ -540,6 +573,9 @@ pub struct Settings {
     /// The request list's filters and sort, keyed like [`Settings::repo_sidebar`]. A repository
     /// left at the defaults has no entry.
     pub repo_requests: HashMap<PathBuf, crate::request_view::RequestView>,
+    /// A saved Automatic request view's destination, keyed like `repo_requests`. A view without
+    /// this match cannot restore its free text or author to a hosting project.
+    pub repo_request_targets: HashMap<PathBuf, HostingRemote>,
     /// Comfortable or dense items in the request list. Separate from [`Settings::density`].
     #[serde(deserialize_with = "known")]
     pub request_density: crate::request_view::RequestDensity,
@@ -663,6 +699,7 @@ impl Default for Settings {
             repo_diff: HashMap::new(),
             repo_sidebar: HashMap::new(),
             repo_requests: HashMap::new(),
+            repo_request_targets: HashMap::new(),
             request_density: crate::request_view::RequestDensity::Comfortable,
             repos: HashMap::new(),
             split_diff: false,
@@ -696,8 +733,46 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn remember_request_view(
+        &mut self,
+        repo: &Path,
+        target: HostingRemote,
+        view: crate::request_view::RequestView,
+    ) {
+        if view.is_default() {
+            self.repo_requests.remove(repo);
+            self.repo_request_targets.remove(repo);
+        } else {
+            self.repo_requests.insert(repo.to_path_buf(), view);
+            self.repo_request_targets.insert(repo.to_path_buf(), target);
+            self.prune_request_views(Some(repo));
+        }
+    }
+
+    fn prune_request_views(&mut self, keep: Option<&Path>) {
+        let excess = self
+            .repo_requests
+            .len()
+            .saturating_sub(MAX_SAVED_REQUEST_VIEWS);
+        if excess != 0 {
+            let mut keys: Vec<_> = self
+                .repo_requests
+                .keys()
+                .filter(|path| Some(path.as_path()) != keep)
+                .cloned()
+                .collect();
+            keys.sort_unstable();
+            for key in keys.into_iter().take(excess) {
+                self.repo_requests.remove(&key);
+            }
+        }
+        self.repo_request_targets
+            .retain(|key, _| self.repo_requests.contains_key(key));
+    }
+
     /// Fixes up values from older versions and out-of-range edits.
     pub fn migrate(&mut self) {
+        self.prune_request_views(None);
         if self.dark.take() == Some(false) && self.theme == ThemeId::Midnight {
             self.theme = ThemeId::Daylight;
         }
@@ -1692,6 +1767,68 @@ mod tests {
         s.repo_diff
             .insert(PathBuf::from("/srv/git/diff"), DiffPrefs::default());
         assert_eq!(s.repos_with_overrides(), 2);
+    }
+
+    #[test]
+    fn saved_request_views_and_targets_are_bounded_together() {
+        use crate::request_view::RequestView;
+        use canopy_core::forge::Forge;
+
+        let mut settings = Settings::default();
+        let forge = Forge::parse("https://github.com/example/project.git", &[]).expect("eligible");
+        let pin = HostingRemote::new("origin", &forge);
+        let view = RequestView {
+            text: "query".into(),
+            ..RequestView::default()
+        };
+        for index in 0..=MAX_SAVED_REQUEST_VIEWS {
+            let key = PathBuf::from(format!("/repos/{index}/.git"));
+            settings.remember_request_view(&key, pin.clone(), view.clone());
+            assert!(
+                settings.repo_requests.contains_key(&key),
+                "keep the one just saved"
+            );
+        }
+        assert_eq!(settings.repo_requests.len(), MAX_SAVED_REQUEST_VIEWS);
+        assert_eq!(
+            settings.repo_request_targets.len(),
+            settings.repo_requests.len()
+        );
+        settings
+            .repo_request_targets
+            .insert("/orphan/.git".into(), pin);
+        settings.migrate();
+        assert!(
+            !settings
+                .repo_request_targets
+                .contains_key(Path::new("/orphan/.git"))
+        );
+        assert!(
+            settings
+                .repo_request_targets
+                .keys()
+                .all(|key| settings.repo_requests.contains_key(key))
+        );
+    }
+
+    #[test]
+    fn a_hosting_remote_pin_round_trips_in_local_settings_and_includes_the_web_port() {
+        use canopy_core::forge::Forge;
+        let mut settings = Settings::default();
+        let path = Path::new("/example/checkout");
+        let hosts = ["code.example.com".to_owned()];
+        let forge = Forge::parse("https://code.example.com:8443/team/project.git", &hosts)
+            .expect("eligible");
+        settings.repo_mut(path).hosting_remote = Some(HostingRemote::new("review", &forge));
+        let bytes = serde_json::to_vec(&settings).expect("local settings");
+        let restored: Settings = serde_json::from_slice(&bytes).expect("local settings");
+        let pin = restored.repo(path).hosting_remote.expect("restored pin");
+        assert!(pin.matches("review", &forge));
+        assert!(!pin.matches("origin", &forge));
+        let different_port = Forge::parse("https://code.example.com:8444/team/project.git", &hosts)
+            .expect("eligible");
+        assert!(!pin.matches("review", &different_port));
+        assert!(Forge::parse("https://code.example.com:8443/team/project.git", &[]).is_none());
     }
 
     #[test]
