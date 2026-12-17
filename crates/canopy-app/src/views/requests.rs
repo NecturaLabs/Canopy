@@ -3742,7 +3742,7 @@ mod tests {
                 .any(|(_, line)| line == "Review required")
         );
         let frame = render(theme::ThemeId::Midnight, SCREEN, |ui| {
-            body(ui, &d, 0, &mut Vec::new())
+            body(ui, &d, 0, &mut Vec::new());
         });
         for words in [
             "Incomplete lists: reviews",
