@@ -147,6 +147,26 @@ commit; the branch click showed the first, with `main` still checked out. The De
 top edge stayed at the same pixel across all sampled frames. This pass covers the two named
 themes only. It did not test a deliberately slow details load or revisit the external O2 review.
 
+### Component gallery at wide and compact widths
+
+Use `--overlay gallery --gallery-page N` with the screenshot tool. The argument starts at 0; the
+footer starts at 1. Pass `99` to reach the last page without assuming the page count. Read adjacent
+pages before calling a cut at a vertical page boundary a defect. Compare `On content` with
+`On chrome`, including their labels, focus rings and outside borders.
+
+On Linux/X11 with software rendering (December 17, 2026, `dev` at `8df64c7`), the Daylight,
+Standard, Comfortable gallery at 1440×900 had 20 pages. We inspected pages 5–8 and 17–20 with
+high contrast off. A debug build showed duplicate widget-ID warnings on the small Select and
+several Document tabs examples ([#420](https://github.com/NecturaLabs/Canopy/issues/420)).
+Use a debug build for that check: egui enables duplicate-ID warnings by default only in debug builds.
+
+At 900×560 in Deeper, Dense and High contrast, the Fields caption ran across its panel border
+and the last page hid the chrome panel's Deeper style example in Midnight and Daylight
+([#419](https://github.com/NecturaLabs/Canopy/issues/419)). In the running Daylight app, resizing
+to 1440×900 revealed the example; resizing back hid it again. These checks cover the gallery at
+scale 1, with translucency off and Reduced motion. They do not cover the full gallery matrix or
+the controls in regular app windows.
+
 ## Testing an update end to end, locally
 
 1. Build two binaries with different numbers and a local feed: `CANOPY_BUILD_NUMBER=1000
