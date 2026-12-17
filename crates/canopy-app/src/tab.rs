@@ -643,13 +643,11 @@ fn is_transfer_chatter(line: &str) -> bool {
     PROGRESS.iter().any(|p| line.starts_with(p))
 }
 
-/// What a successfully finished operation says in words, for its notification. Git's own text is
-/// kept only for failures; a success is told from the ref lines and results in `out`, never as
-/// the transfer chatter around them. `subject` is the message the commit composer held and
-/// `branch` the checked-out branch, both from before the operation.
+/// Formats a success notice from Git's ref lines and non-chatter output, then removes recognized
+/// credentials from the result. `subject` and `branch` are from before the operation.
 fn success_body(kind: &OpKind, out: &str, subject: &str, branch: Option<&str>) -> String {
     let changes = RefChanges::parse(out);
-    match kind {
+    let body = match kind {
         OpKind::Commit => match (subject.is_empty(), out.trim()) {
             (false, id) if !id.is_empty() => format!("{subject} ({id})"),
             (false, _) => subject.to_owned(),
@@ -698,7 +696,8 @@ fn success_body(kind: &OpKind, out: &str, subject: &str, branch: Option<&str>) -
                 kept.join("\n").trim().to_owned()
             }
         }
-    }
+    };
+    canopy_core::cli::redact_diagnostic(&body)
 }
 
 /// How the last announced operation ended, for the action bar to show on its tool for a moment.
@@ -3919,6 +3918,22 @@ mod tests {
         }
         // A verb counts only as a whole word.
         assert_eq!(outcome_title("Pushingly", true), "Pushingly — done");
+    }
+
+    #[test]
+    fn a_success_notice_hides_credentials_after_interpreting_output() {
+        let diagnostics =
+            "Note GH_TOKEN=fixture-only-value at https://fixture:private@example.invalid/repo";
+        assert_eq!(
+            success_body(&OpKind::Other, diagnostics, "", None),
+            "Note GH_TOKEN=<token> at https://<redacted>@example.invalid/repo"
+        );
+
+        let refs = " * [new branch] fixture -> origin/GH_TOKEN=fixture-only-value";
+        assert_eq!(
+            success_body(&OpKind::Fetch, refs, "", None),
+            "New branch: origin/GH_TOKEN=<token>"
+        );
     }
 
     #[test]
