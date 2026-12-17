@@ -299,10 +299,11 @@ kit's helpers in `nectura-ui/src/kit/anim.rs`.
 | `LOADING_DELAY` / `LOADING_MIN` | 150 / 400ms | Passive loading (skeleton rows, a field checking its value) appears late and stays a minimum time. A button's own operation (Fetch, Pull) is the user's action: its spinner starts at the click and crossfades in over `BASE` |
 
 In Changes, History and the sidebar's branch, remote branch, tag, stash and submodule lists, row
-motion starts only when repository data changes. Layout and interaction use the new positions
-immediately; only the painting moves, including the graph segments in History. Scrolling,
-resizing and opening or closing sidebar sections do not start row motion. Sidebar rows move
-within their own list; other sections move together with their headings.
+motion starts only when repository data changes. The unfiltered History graph slides as a block,
+with its labels and hit targets, so adjacent lane segments stay joined. Other lists keep their
+hit targets in the final layout while the painting moves. Scrolling, resizing and opening or
+closing sidebar sections do not start row motion. Sidebar rows move within their own list;
+other sections move together with their headings.
 
 Curves are cubic Béziers (`EASE_OUT` by default); springs (`SWITCH`, `PRESS`, the indicator
 pair) use the exact damped solution and repaint only while moving. Buttons scale their content
