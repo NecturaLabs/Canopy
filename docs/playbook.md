@@ -163,8 +163,10 @@ second check must refuse it without requesting the archive. With the correctly s
 manifest restored, serve a disposable damaged archive and verify the installed version and
 binary bytes stay unchanged. Put the original archive back and choose **Try again**. After
 the install, choose **Later**: Settings should name the installed build and ask for a restart,
-not say the running build is up to date. Use **Restart now** there and check that the new
-build opens with its embedded notes and retains the test repository and preferences.
+not say the running build is up to date. The palette’s **Check for updates** should return
+to that restart status without requesting another manifest. Use **Restart now** there and
+check that the new build opens with its embedded notes and retains the test repository and
+preferences.
 
 ## Releasing, and the app-updates repository
 
