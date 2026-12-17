@@ -746,6 +746,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             everywhere: true,
             preview: canopy_core::PullPreview {
                 upstream: "origin/main".into(),
+                remote_tracking: true,
                 tip: None,
                 ahead: 2,
                 behind: 3,
@@ -759,6 +760,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             moved: false,
             preview: canopy_core::PullPreview {
                 upstream: "origin/main".into(),
+                remote_tracking: true,
                 tip: None,
                 ahead: 0,
                 behind: 2,
@@ -772,6 +774,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             moved: true,
             preview: canopy_core::PullPreview {
                 upstream: "origin/main".into(),
+                remote_tracking: true,
                 tip: None,
                 ahead: 0,
                 behind: 3,
