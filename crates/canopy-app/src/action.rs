@@ -16,6 +16,26 @@ use crate::views::dialogs::Dialog;
 use crate::views::settings_screen::Section;
 use crate::worker::Op;
 
+/// The fixed install guide used by Settings and the notification center.
+pub(crate) fn tool_install_guide(guide: canopy_core::ToolGuide) -> (&'static str, &'static str) {
+    use canopy_core::ToolGuide;
+
+    match guide {
+        ToolGuide::GitLfs => ("Install Git LFS", "https://git-lfs.com"),
+        ToolGuide::OpenSsh => {
+            let address = if cfg!(target_os = "macos") {
+                "https://formulae.brew.sh/formula/openssh"
+            } else if cfg!(windows) {
+                "https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse"
+            } else {
+                "https://www.openssh.org/portable.html"
+            };
+            ("Install OpenSSH", address)
+        }
+        ToolGuide::GnuPg => ("Install GnuPG", "https://www.gnupg.org/download/"),
+    }
+}
+
 /// An Appearance option the command palette can set, as Settings → Appearance sets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppearanceChoice {
@@ -29,6 +49,8 @@ pub enum AppearanceChoice {
 /// Something the user asked for, collected during a frame and applied after it.
 #[derive(Debug, Clone)]
 pub enum Action {
+    /// Recheck Git and the tools needed by the repository shown in Settings.
+    CheckPrograms(Option<PathBuf>),
     CleanStale,
     /// Remove this linked working folder of the active repository, after a confirmation that
     /// lists what it would delete.
@@ -254,4 +276,10 @@ pub enum Remember {
     No,
     Repository,
     Everywhere,
+}
+
+impl Action {
+    pub(crate) fn install_tool(guide: canopy_core::ToolGuide) -> Self {
+        Self::OpenUrl(tool_install_guide(guide).1.to_owned())
+    }
 }

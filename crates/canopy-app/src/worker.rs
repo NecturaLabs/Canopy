@@ -761,6 +761,8 @@ pub enum Event {
     PullConfig(Result<canopy_core::PullConfig, String>),
     /// The answer to [`Job::Tools`].
     ToolsMissing(Vec<canopy_core::MissingTool>),
+    /// The repository could not be opened for a tool check.
+    ToolsUnavailable,
     /// The answer to [`Job::Lfs`].
     Lfs(Arc<LfsInfo>),
     /// The answer to [`Job::LfsLocks`]: git-lfs's own message when it cannot list them.
@@ -1223,6 +1225,11 @@ impl Worker {
         self.is_started() && self.jobs.send(Job::Op(op)).is_ok()
     }
 
+    /// Ask for a tool check without leaving Settings waiting on a closed job queue.
+    pub fn send_tool_check(&self) -> bool {
+        self.is_started() && self.jobs.send(Job::Tools).is_ok()
+    }
+
     /// Queues a job. A worker that has not started drops it, and says so (WARN): the shown tab is
     /// always loaded, and what runs for a background tab asks [`Worker::is_started`] first (its
     /// tab loads everything when it starts), so a job that gets here is a mistake in the caller.
@@ -1427,6 +1434,9 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                             announce: op.announce(),
                             result: Err(e.to_string()),
                         });
+                    }
+                    if matches!(job, Job::Tools) {
+                        emit(Event::ToolsUnavailable);
                     }
                 }
                 // The failure reaches the user once. An operation's answer is its own error (a

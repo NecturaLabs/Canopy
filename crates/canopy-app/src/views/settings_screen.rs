@@ -163,6 +163,8 @@ impl Section {
 pub struct SettingsScreen {
     section: Section,
     zoom_preview: Option<f32>,
+    git_missing: bool,
+    git_checking: bool,
     picker: crate::ui::folder_picker::FolderPicker,
     /// What the CLIs said about each host on the Accounts page, by `host[:port]` in lower case.
     checks: HashMap<String, CliCheck>,
@@ -367,6 +369,11 @@ impl std::fmt::Debug for SettingsScreen {
 }
 
 impl SettingsScreen {
+    pub(crate) fn set_git_probe(&mut self, missing: bool, checking: bool) {
+        self.git_missing = missing;
+        self.git_checking = checking;
+    }
+
     pub(crate) fn git_config_finished(&mut self) {
         self.git_config_pending = false;
         self.facts = FactsCache::default();
@@ -797,6 +804,16 @@ impl Page<'_, '_> {
             Section::Notifications => notifications(ui, &mut settings.notifications),
             Section::Git => git(ui, screen, settings, &data.identity, actions),
             Section::Integrations => {
+                let repo = data.identity.repo;
+                let tab = repo.and_then(|path| data.tabs.iter().find(|tab| tab.path == path));
+                programs(
+                    ui,
+                    screen.git_missing,
+                    screen.git_checking || tab.is_some_and(|t| t.tools_checking),
+                    tab.map_or(&[][..], |t| t.missing_tools.as_slice()),
+                    repo,
+                    actions,
+                );
                 let parent = screen.clone_parent(settings);
                 integrations(
                     ui,
@@ -5191,6 +5208,83 @@ fn commit_page(ui: &mut Ui, s: &mut Settings) {
     }
 }
 
+/// Show missing tools from the startup and active-repository probes. No programs run here.
+fn programs(
+    ui: &mut Ui,
+    git_missing: bool,
+    checking: bool,
+    tools: &[canopy_core::MissingTool],
+    repo: Option<&Path>,
+    actions: &mut Vec<Action>,
+) {
+    use crate::views::dialogs::{GIT_DOWNLOADS, INSTALL_GIT, git_install_steps};
+
+    if !git_missing && tools.is_empty() {
+        return;
+    }
+    heading(ui, "Programs");
+    if git_missing {
+        missing_program_row(
+            ui,
+            "Git",
+            "Canopy needs Git to change a repository or contact a remote.",
+            &git_install_steps().join(" "),
+            Some((INSTALL_GIT, GIT_DOWNLOADS)),
+            actions,
+        );
+    }
+    for tool in tools {
+        missing_program_row(
+            ui,
+            &tool.program,
+            tool.needed_for,
+            &tool.install.join(" "),
+            tool.guide.map(crate::action::tool_install_guide),
+            actions,
+        );
+    }
+    row(
+        ui,
+        "Tool checks",
+        "Check again after installing a program. Restart Canopy if your PATH changed.",
+        |ui| {
+            let label = if checking {
+                "Checking…"
+            } else {
+                "Check again"
+            };
+            if Button::new(label)
+                .ghost()
+                .size(Size::Sm)
+                .enabled(!checking)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::CheckPrograms(repo.map(Path::to_path_buf)));
+            }
+        },
+    );
+}
+
+fn missing_program_row(
+    ui: &mut Ui,
+    name: &str,
+    why: &str,
+    steps: &str,
+    guide: Option<(&str, &str)>,
+    actions: &mut Vec<Action>,
+) {
+    let title = format!("{name} not found");
+    row_more(ui, &title, why, steps, |ui| {
+        if let Some((label, address)) = guide
+            && Button::new(label).ghost().size(Size::Sm).show(ui).clicked()
+        {
+            actions.push(Action::OpenUrl(address.to_owned()));
+        }
+    });
+    row_end(ui);
+}
+
 fn integrations(
     ui: &mut Ui,
     s: &mut Settings,
@@ -6780,6 +6874,68 @@ mod tests {
     use super::*;
     use crate::repo_config::Signing;
     use canopy_core::{cli, config};
+
+    #[test]
+    fn programs_offer_only_fixed_install_guides_on_click() {
+        use crate::ui::kit::testkit::{find, press, release, spoken_with};
+        use canopy_core::{MissingTool, ToolGuide};
+
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, ThemeId::Midnight, theme::Appearance::STILL);
+        let tools = [
+            MissingTool {
+                program: "git-lfs".into(),
+                needed_for: "This repository stores files with Git LFS",
+                install: vec!["Install it before working with LFS files.".into()],
+                guide: Some(ToolGuide::GitLfs),
+            },
+            MissingTool {
+                program: "custom-gpg".into(),
+                needed_for: "This repository signs commits",
+                install: vec!["Check the signing program configured in Git.".into()],
+                guide: None,
+            },
+        ];
+        let repo = Path::new("/work/canopy");
+        let draw = |events| {
+            let mut actions = Vec::new();
+            let nodes = spoken_with(&ctx, events, |ui| {
+                programs(ui, true, false, &tools, Some(repo), &mut actions);
+            });
+            (nodes, actions)
+        };
+        let (nodes, actions) = draw(Vec::new());
+        for text in ["Git not found", "git-lfs not found", "custom-gpg not found"] {
+            assert!(
+                nodes.iter().any(|node| node.value.as_deref() == Some(text)),
+                "missing visible label {text:?}: {nodes:?}"
+            );
+        }
+        assert!(find(&nodes, "Download and install Git").is_some());
+        assert!(find(&nodes, "Install GnuPG").is_none());
+        assert!(actions.is_empty());
+
+        let install = find(&nodes, "Install Git LFS")
+            .and_then(|node| node.bounds)
+            .expect("LFS has an install button")
+            .center();
+        let (_, press_actions) = draw(press(install));
+        assert!(press_actions.is_empty());
+        let (_, actions) = draw(release(install));
+        assert!(
+            matches!(actions.as_slice(), [Action::OpenUrl(url)] if url == "https://git-lfs.com")
+        );
+
+        let check = find(&nodes, "Check again")
+            .and_then(|node| node.bounds)
+            .expect("missing programs can be checked again")
+            .center();
+        let (_, press_actions) = draw(press(check));
+        assert!(press_actions.is_empty());
+        let (_, actions) = draw(release(check));
+        assert!(matches!(actions.as_slice(), [Action::CheckPrograms(Some(path))] if path == repo));
+    }
 
     /// Each state of a host's card has a line of its own, in a tone that says how it stands.
     #[test]
