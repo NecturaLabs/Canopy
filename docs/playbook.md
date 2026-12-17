@@ -83,6 +83,26 @@ and ImageMagick's `import` do the rest, and `tools/screenshot.sh` already prefer
 Never `pkill -f` a pattern that appears in your own command line: it kills the shell. Use
 `pgrep -x canopy` to see whether the app is still running.
 
+### Line staging against Git
+
+Use two disposable copies at the same commit. From one repository's root, apply an independent
+patch for only the line you plan to stage: `git apply --cached --unidiff-zero selected.patch`. Open the other
+copy in Canopy, select the same line in Changes, and choose **Stage 1 line**. Read the index
+with `git show :path` in each copy and compare the bytes. For a new file, the patch should create a file with just the
+selected line; for a deleted file, remove one line from the index rather than deleting the
+index entry. Include a CRLF file marked `-text` in `.gitattributes` and a file whose last line
+has no newline. Compare a changed file in Unified and Side by side on fresh copies.
+
+On December 17, 2026, the Linux app on `dev` at `8df64c7` matched Git's index bytes for
+each case. The same selected deletion in Unified (Midnight) and Side by side (Daylight)
+produced identical index bytes, and the file appeared in both lists. With **Ignore all** set,
+clicking a changed line did not select it and the hunk offered no actions; **Stage file**
+remained available for staging the whole file.
+
+In Side by side, **Unstage 1 line** restored the index, and **Discard 1 line…** asked before
+changing the working file. Confirming removed only the selected addition; a separate Cancel
+left the index and working file unchanged. This run did not cover native macOS or Windows.
+
 ### Legacy partial-clone confirmation
 
 Use a disposable copy of a real blobless clone. Put its promisor remote in
