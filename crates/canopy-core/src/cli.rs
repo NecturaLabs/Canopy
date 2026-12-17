@@ -264,7 +264,7 @@ pub fn loggable(args: &[&str]) -> Vec<String> {
             // A history search for text that may be a secret.
             out.push(format!("{flag}<redacted>"));
         } else {
-            out.push(redact_url(a));
+            out.push(redact_diagnostic(a));
         }
     }
     out
@@ -293,6 +293,106 @@ pub fn redact_url(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Known GitHub and GitLab token prefixes shared by Git, API and crash-report redaction.
+pub const TOKEN_PREFIXES: [&str; 17] = [
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "gldt-",
+    "glptt-",
+    "glrt-",
+    "gloas-",
+    "glcbt-",
+    "glft-",
+    "glimt-",
+    "glagent-",
+    "glsoat-",
+    "glffct-",
+];
+
+/// Known prefixes alone are useful diagnostic text, not tokens.
+const MIN_TOKEN_VALUE_LEN: usize = 8;
+
+/// Labels whose value is a secret: the value after them is hidden, the label kept.
+const SECRET_LABELS: [&str; 13] = [
+    "Bearer ",
+    "Basic ",
+    "Authorization: token ",
+    "PRIVATE-TOKEN: ",
+    "PRIVATE-TOKEN=",
+    "private_token=",
+    "access_token=",
+    // The variables the GitHub and GitLab CLIs read tokens from: Canopy reads none of them, but an
+    // environment dump in a report could carry them.
+    "GH_TOKEN=",
+    "GITHUB_TOKEN=",
+    "GITLAB_TOKEN=",
+    "GL_TOKEN=",
+    // Git's credential protocol.
+    "password=",
+    // The credential prompt's token (see `askpass`), should an environment dump reach a report.
+    "CANOPY_ASKPASS_TOKEN=",
+];
+
+/// Characters a token is made of.
+fn token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
+}
+
+/// Replaces recognized tokens and values after known secret labels with `<token>`.
+#[expect(
+    clippy::string_slice,
+    reason = "offsets come from find, match_indices and ASCII lengths, so they fall between characters"
+)]
+pub fn redact_tokens(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    'scan: while i < text.len() {
+        let rest = &text[i..];
+        let at_word_start = text[..i].chars().next_back().is_none_or(|c| !token_char(c));
+        if at_word_start {
+            for prefix in TOKEN_PREFIXES {
+                if let Some(value) = rest.strip_prefix(prefix) {
+                    let len = value.find(|c| !token_char(c)).unwrap_or(value.len());
+                    // Real tokens are long; a bare prefix in prose is left alone.
+                    if len >= MIN_TOKEN_VALUE_LEN {
+                        out.push_str("<token>");
+                        i += prefix.len() + len;
+                        continue 'scan;
+                    }
+                }
+            }
+        }
+        for label in SECRET_LABELS {
+            if let Some(value) = rest.strip_prefix(label) {
+                // A password can hold any character: the value runs to the end of its word.
+                let len = value
+                    .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '&' | '<' | '>'))
+                    .unwrap_or(value.len());
+                if len > 0 {
+                    out.push_str(label);
+                    out.push_str("<token>");
+                    i += label.len() + len;
+                    continue 'scan;
+                }
+            }
+        }
+        let Some(c) = rest.chars().next() else { break };
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// Removes URL credentials and recognized token values from Git diagnostics.
+pub(crate) fn redact_diagnostic(text: &str) -> String {
+    redact_tokens(&redact_url(text))
 }
 
 /// Where the user name and password lie in `after`, the text after a URL's `://`.
@@ -332,18 +432,21 @@ fn record(args: &[&str], started: Instant, status: Option<i32>, stderr: &[u8]) {
     if answered(args, status, stderr) {
         tracing::debug!(%command, args = ?shown, ms, "git finished");
     } else {
-        let text = String::from_utf8_lossy(stderr);
-        let tail: String = text
-            .trim()
-            .chars()
-            .rev()
-            .take(ERROR_TAIL_CHARS)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        tracing::warn!(%command, args = ?shown, exit = ?status, ms, stderr = %redact_url(&tail), "git failed");
+        let tail = diagnostic_tail(&String::from_utf8_lossy(stderr));
+        tracing::warn!(%command, args = ?shown, exit = ?status, ms, stderr = %tail, "git failed");
     }
+}
+
+fn diagnostic_tail(text: &str) -> String {
+    // An identifying label can be before the cutoff.
+    redact_diagnostic(text.trim())
+        .chars()
+        .rev()
+        .take(ERROR_TAIL_CHARS)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
 }
 
 /// Runs `git args…` in `workdir` and returns its standard output.
@@ -701,10 +804,18 @@ pub fn run_streaming_env(
         }
         buf
     });
-    let stderr = read_progress(child.stderr.take(), progress)?;
+    let stderr = read_git_progress(child.stderr.take(), progress)?;
     let status = child.wait()?;
     let stdout = stdout_reader.join().unwrap_or_default();
     finish_streaming(args, started, status, &stdout, &stderr)
+}
+
+/// Sends sanitized status to the UI while keeping Git’s transcript for interpretation.
+fn read_git_progress(
+    stderr: Option<impl Read>,
+    mut progress: impl FnMut(&str),
+) -> std::io::Result<Vec<u8>> {
+    read_progress(stderr, |line| progress(&redact_diagnostic(line)))
 }
 
 /// Git LFS can send transfer status to stdout even when forced to show progress. Forward both
@@ -782,7 +893,7 @@ fn read_lfs_progress(
 /// The activity banner needs plain status text; the original output stays available to errors.
 fn lfs_progress_text(line: &str) -> String {
     let text: String = line.chars().filter(|c| !c.is_control()).collect();
-    redact_url(&text)
+    redact_diagnostic(&text)
 }
 
 /// Read progress as a terminal would show it. A carriage return starts the line over, so the
@@ -883,6 +994,43 @@ pub(crate) fn has_merge_tree_write_tree() -> bool {
 #[cfg(test)]
 mod tests {
     use crate::test_support::isolate_git;
+    #[test]
+    fn failed_git_diagnostics_keep_context_without_credentials() {
+        let fake = "canopy-fake-example";
+        let fake_url = "https://fixture-user:fixture-password@example.invalid/repo";
+        let text = format!("fixture failure GH_TOKEN={fake} {fake_url}");
+        let error = failure(&["fetch"], b"", text.as_bytes());
+        let expected = "fixture failure GH_TOKEN=<token> https://<redacted>@example.invalid/repo";
+        assert_eq!(error.to_string(), format!("git fetch failed: {expected}"));
+        let Error::Cli { stderr, .. } = error else {
+            panic!("expected a Git error");
+        };
+        assert_eq!(
+            stderr, text,
+            "internal classification keeps the original text"
+        );
+        assert_eq!(lfs_progress_text(&text), expected);
+        let mut shown = Vec::new();
+        let transcript =
+            read_git_progress(Some(text.as_bytes()), |line| shown.push(line.to_owned()))
+                .expect("fixture progress");
+        assert_eq!(shown, [expected]);
+        assert_eq!(transcript, text.as_bytes());
+        let long = format!(
+            "GH_TOKEN={} diagnostic end",
+            "x".repeat(ERROR_TAIL_CHARS * 2)
+        );
+        assert_eq!(diagnostic_tail(&long), "GH_TOKEN=<token> diagnostic end");
+        assert_eq!(
+            loggable(&["fetch", fake_url, &format!("access_token={fake}")]),
+            [
+                "fetch",
+                "https://<redacted>@example.invalid/repo",
+                "access_token=<token>"
+            ]
+        );
+    }
+
     #[test]
     fn msys_never_expands_wildcards_and_keeps_the_users_options() {
         isolate_git!(msys_never_expands_wildcards_and_keeps_the_users_options);
