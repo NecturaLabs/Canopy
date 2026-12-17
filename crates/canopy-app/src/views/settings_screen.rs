@@ -6901,7 +6901,7 @@ mod tests {
         let draw = |events| {
             let mut actions = Vec::new();
             let nodes = spoken_with(&ctx, events, |ui| {
-                programs(ui, true, false, &tools, Some(repo), &mut actions)
+                programs(ui, true, false, &tools, Some(repo), &mut actions);
             });
             (nodes, actions)
         };
