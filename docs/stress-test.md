@@ -82,6 +82,31 @@ times and the first frame (items 1 and 2) were on this list too.
    `--log-filter` (for example `warn,canopy=debug,canopy_core=info`, which drops `git finished`) or
    raise the cap for stress runs.
 
+### Small local verification (not a stress run)
+
+On December 17, Linux/X11 with software rendering, build `8df64c7` showed three disposable
+one-commit repositories in the tab strip. With only the first tab shown, the process had 29
+threads, including one repository worker. After showing each tab, it had 31 threads, including
+three repository workers. Both samples had one inotify instance. The Detailed JSON log
+confirmed a first snapshot for each hidden tab only after it was shown.
+
+To repeat on a private display and disposable profile:
+
+1. Launch Canopy with all three paths and `CANOPY_LOG=warn,canopy=debug,canopy_core=info`. Read
+   `Threads` in `/proc/<pid>/status` and count inotify descriptors in `/proc/<pid>/fd`, before
+   and after showing all tabs. Check the log's first-show and first-snapshot entries by path.
+2. While Changes is open, append a line to a tracked file from another shell, without staging
+   it. The active tab showed the edit without a new history snapshot; the repository's
+   `.git` files stayed byte-identical. Next, create a branch in a different, already-shown
+   tab's repository while that tab is hidden. The log recorded its snapshot before the tab
+   was selected, and the branch appeared in its sidebar.
+3. Wait until at least 30 seconds after launch, interact with the app again, then run
+   `python3 tools/stress_report.py --log <jsonl> --expect-repos 3`. The report read both
+   `first frame` and `frame stats` from this run.
+
+This checks the tab, watcher and log paths on small repositories. It does not measure
+working-tree refresh lag, queue wait, 30-repository load or physical-GPU performance.
+
 ## Machine to record
 
 `tools/stress.sh open` writes `meta.txt` into the run folder with the CPU model, thread count,
