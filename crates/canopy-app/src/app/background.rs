@@ -1009,7 +1009,6 @@ mod tests {
                 result: Err("Git was missing".into()),
                 after_git_recovery: false,
             })
-            .ok()
             .expect("prior identity result");
         app.poll_git_version();
         assert!(
@@ -1028,7 +1027,6 @@ mod tests {
                 result: Ok(identity("Maya", "maya@example.com", true)),
                 after_git_recovery: true,
             })
-            .ok()
             .expect("fresh identity result");
         app.poll_identity(&egui::Context::default());
         assert!(
