@@ -6906,10 +6906,13 @@ mod tests {
             (nodes, actions)
         };
         let (nodes, actions) = draw(Vec::new());
-        assert!(find(&nodes, "Git not found").is_some());
+        for text in ["Git not found", "git-lfs not found", "custom-gpg not found"] {
+            assert!(
+                nodes.iter().any(|node| node.value.as_deref() == Some(text)),
+                "missing visible label {text:?}: {nodes:?}"
+            );
+        }
         assert!(find(&nodes, "Download and install Git").is_some());
-        assert!(find(&nodes, "git-lfs not found").is_some());
-        assert!(find(&nodes, "custom-gpg not found").is_some());
         assert!(find(&nodes, "Install GnuPG").is_none());
         assert!(actions.is_empty());
 
