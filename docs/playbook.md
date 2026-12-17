@@ -130,6 +130,29 @@ or how flows feel end to end.
    can catch it, and walk the affected flow again. The release waits until every finding is fixed.
 5. `tools/usersim.sh stop` quits, stops Xvfb and deletes the scratch folder.
 
+### Publishing to a local fixture
+
+Use the private display, home and Git configuration above. Set `S=$(mktemp -d)`. Create a
+source repository with `git init -b main "$S/source"` and an empty destination with
+`git init --bare "$S/destination"`. Open the source in Canopy and trust only the fixture.
+
+1. In Changes, open the sidebar's Remotes section. Look for the local-only labels in the
+   toolbar, status bar, sidebar and clean Changes summary.
+2. From the sidebar choose **Publish…**, select **URL** and enter the absolute path to the bare
+   destination. Before the first commit, the form says to create one. Clicking **Add and push**
+   or pressing Enter must leave the source with no remotes and the destination with no refs.
+3. Make a first commit with fixture identity: `git -C "$S/source" -c user.name="Canopy Fixture"
+   -c user.email=fixture@example.invalid commit --allow-empty -m "First commit"`. Open **Publish**
+   from the toolbar, select **URL**, enter the same path, and choose **Add and push**.
+   Check that `git -C "$S/source" remote get-url origin` returns the
+   destination and that the source's `HEAD`, its upstream and the destination's `refs/heads/main`
+   resolve to the same commit. The local-only labels should give way to the branch's sync status.
+
+Checked on Linux (private Xvfb, 1440×900), build 2210 at `8df64c7`:
+the first attempt left both repositories unchanged; after the first commit, Canopy pushed
+`main` and showed “Up to date with origin/main.” This does not verify publishing to GitHub or
+GitLab, or links that open a page on either provider.
+
 ## Testing an update end to end, locally
 
 1. Build two binaries with different numbers and a local feed: `CANOPY_BUILD_NUMBER=1000
