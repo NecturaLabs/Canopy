@@ -277,6 +277,8 @@ pub struct CanopyApp {
     identity_worker: Option<IdentityWorker>,
     global_identity: Option<Identity>,
     global_identity_error: Option<String>,
+    // The identity worker is FIFO; ignore results queued before its latest recovery read.
+    identity_recovery_reads: usize,
     gitlab_hosts: Vec<String>,
     /// The start-up update check waits until the user has accepted the terms.
     update_check_due: bool,
@@ -469,6 +471,7 @@ impl CanopyApp {
             identity_worker: IdentityWorker::start(&cc.egui_ctx),
             global_identity: None,
             global_identity_error: None,
+            identity_recovery_reads: 0,
             gitlab_hosts,
             update_check_due: false,
             askpass: if shooting {
@@ -1957,6 +1960,7 @@ pub(super) fn test_app() -> CanopyApp {
         identity_worker: None,
         global_identity: None,
         global_identity_error: None,
+        identity_recovery_reads: 0,
         gitlab_hosts: Vec::new(),
         update_check_due: false,
         askpass: None,

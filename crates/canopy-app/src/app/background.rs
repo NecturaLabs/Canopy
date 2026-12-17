@@ -209,11 +209,13 @@ impl CanopyApp {
     }
 
     pub(super) fn request_identity(&mut self, job: IdentityJob) {
+        let after_git_recovery = matches!(job, IdentityJob::ReadGlobalAfterGitRecovery);
         if self
             .identity_worker
             .as_ref()
             .is_some_and(|worker| worker.send(job))
         {
+            self.identity_recovery_reads += usize::from(after_git_recovery);
             return;
         }
         tracing::error!("could not queue Git identity work");
@@ -227,7 +229,7 @@ impl CanopyApp {
     }
 
     pub(super) fn offer_identity_step(&mut self) {
-        if !self.git_version.starts_with("git version ") {
+        if !self.git_version.starts_with("git version ") || self.identity_recovery_reads != 0 {
             return;
         }
         let step = identity_step(
@@ -318,7 +320,16 @@ impl CanopyApp {
                         }
                     }
                 }
-                IdentityEvent::Global(result) => {
+                IdentityEvent::Global {
+                    result,
+                    after_git_recovery,
+                } => {
+                    if after_git_recovery {
+                        self.identity_recovery_reads -= 1;
+                    }
+                    if self.identity_recovery_reads != 0 {
+                        continue;
+                    }
                     match result {
                         Ok(identity) => {
                             self.global_identity = Some(identity);
@@ -409,10 +420,9 @@ impl CanopyApp {
                 // The earlier read ran without Git; ask again before offering identity.
                 self.global_identity = None;
                 self.global_identity_error = None;
-                self.request_identity(IdentityJob::ReadGlobal);
-            } else {
-                self.offer_identity_step();
+                self.request_identity(IdentityJob::ReadGlobalAfterGitRecovery);
             }
+            self.offer_identity_step();
         } else {
             if self.git_version.is_empty() && !self.dialogs.any(|d| matches!(d, Dialog::GitMissing))
             {
@@ -977,6 +987,58 @@ mod tests {
                 assert!(app.settings.identity_asked);
             }
         }
+    }
+
+    #[test]
+    fn restoring_git_ignores_an_identity_failure_from_before_recovery() {
+        let mut app = test_app();
+        app.settings.accepted_terms = crate::ui::legal::TERMS_VERSION.to_owned();
+        app.settings.accepted_privacy = crate::ui::legal::PRIVACY_VERSION.to_owned();
+        app.settings.crash_reports = Some(false);
+        app.settings.crash_reports_version = crate::crash_reports::DATA_VERSION;
+
+        let (worker, jobs, events) = IdentityWorker::test_channels();
+        app.identity_worker = Some(worker);
+        app.git_version = GIT_NOT_FOUND.into();
+        let (send, receive) = crossbeam_channel::bounded(1);
+        app.git_version_check = Some(receive);
+        send.send("git version 2.56.0".into())
+            .expect("Git probe result");
+        events
+            .send(IdentityEvent::Global {
+                result: Err("Git was missing".into()),
+                after_git_recovery: false,
+            })
+            .ok()
+            .expect("prior identity result");
+        app.poll_git_version();
+        assert!(
+            matches!(jobs.try_recv(), Ok(IdentityJob::ReadGlobalAfterGitRecovery)),
+            "recovery requests fresh identity"
+        );
+        app.poll_identity(&egui::Context::default());
+        assert!(
+            app.dialogs.current().is_none(),
+            "the recovery read is pending"
+        );
+        assert!(!app.settings.identity_asked);
+
+        events
+            .send(IdentityEvent::Global {
+                result: Ok(identity("Maya", "maya@example.com", true)),
+                after_git_recovery: true,
+            })
+            .ok()
+            .expect("fresh identity result");
+        app.poll_identity(&egui::Context::default());
+        assert!(
+            app.settings.identity_asked,
+            "configured identity settles onboarding"
+        );
+        assert!(
+            app.dialogs.current().is_none(),
+            "configured identity never prompts"
+        );
     }
 
     /// #266: the force-delete question names what git compared the branch with (its upstream,

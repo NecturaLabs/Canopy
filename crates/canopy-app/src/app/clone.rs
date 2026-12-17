@@ -132,6 +132,7 @@ mod tests {
             identity_worker: None,
             global_identity: None,
             global_identity_error: None,
+            identity_recovery_reads: 0,
             gitlab_hosts: Vec::new(),
             update_check_due: false,
             askpass: None,
