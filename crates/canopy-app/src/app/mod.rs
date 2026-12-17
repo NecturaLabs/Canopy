@@ -1286,7 +1286,8 @@ impl eframe::App for CanopyApp {
                             navigation_menu(ui, |ui| {
                                 ui.set_width(m.sidebar_width);
                                 ui.set_max_height(ctx.content_rect().height() * 0.7);
-                                sidebar::show(ui, tab, &mut actions);
+                                let ground = theme::surfaces(ui.ctx()).overlay;
+                                sidebar::show_on(ui, tab, &mut actions, ground);
                             });
                             toolbar::actions_bar(ui, tab, &mut actions);
                         });
