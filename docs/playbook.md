@@ -102,6 +102,27 @@ unchanged. Approval changed only those two settings. History opened without trus
 folder, and the app log had no fetch. This checks conversion from the older settings layout,
 not an old Git executable.
 
+### Verify the merge request details cache
+
+Use a development build and a disposable Canopy profile and repository.
+Give the repository a `gitlab.com` remote, set `GIT_ALLOW_PROTOCOL=file`,
+and disable update checks and account pictures. Start a fresh loopback fixture
+with `tools/mock-hosting.py 8787 --gitlab`. Start Canopy with
+`CANOPY_HOSTING_API_BASE=http://127.0.0.1:8787` and a stub `glab` on its
+PATH that reports a fictional account. Do not use real credentials.
+
+1. In Merge requests, open !42, then !41, then !42 again within a minute.
+   The description for !42 should still say **load 1**. The fixture log
+   should show only one GET for the !42 details endpoint.
+2. Click Refresh. !42 should say **load 2** and the mock should log one
+   additional details GET for it. An approvals or notes GET is not a
+   details load.
+3. Select !41, wait more than a minute after the last !42 details GET,
+   then reopen !42 without clicking Refresh. It should say **load 3**.
+
+This checks caching and refresh in the running app, not a real GitLab
+account, token switch, or remote write.
+
 ## User simulation review (before every release)
 
 A standing review: once every change planned for a release is in, and before the release is cut,
