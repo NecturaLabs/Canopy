@@ -209,13 +209,19 @@ was local; SSH, a release build from main and native Windows/macOS were not chec
 | Merge modes: fast-forward when possible, no fast-forward, fast-forward only, squash | Done | ? | ? | ? |
 | Built-in 3-way conflict resolver | Done | Yes | Yes | No |
 | Choices and unfinished edits stay with their conflicted file while another one is open in Changes, and come back when it is picked again | Done | Yes | Yes | No |
-| Drag a branch onto another to merge or rebase | Planned | Yes | Yes | ? |
+| Drag a branch onto another to open a merge or rebase confirmation | Done | Yes | Yes | ? |
 | git-flow: set up, start and finish feature, bugfix, release and hotfix branches, optionally pushing the result | Done | Yes | Yes | Yes |
 | Branches group into collapsible folders by their `/` prefixes (open by default, remembered per repository, arrow keys like Remotes) | Done | Yes | Yes | Yes |
 | Branches show merged, upstream gone and possibly squash-merged markers, with the deciding check in the tooltip | Done | ? | ? | ? |
 | Clean up merged branches: `git branch -d` for proven ones, `-D` only after a confirmation, never the checked-out branch, the base or `main`/`master`/`develop` | Done | ? | ? | ? |
 | Update from base: fast-forward, or Rebase (recommended) or Merge when diverged | Done | ? | ? | ? |
 | Bisect: start with a known good commit from History or with only the current bad commit from the palette. The banner shows the checked-out commit. If the next candidate is loaded in the unfiltered History list, Canopy selects it and scrolls to it. Mark good, mark bad or skip a confirmed checkout candidate from the banner, History or palette. While a bisect is active, History shows the marks Git recorded, even after reopening. The banner shows remaining revisions and Git’s rough step count when Git can reproduce the estimate for the current checkout. When Git identifies a first bad commit, Canopy shows it and can open its details in History. Reset from the banner or palette to return to the starting checkout. Git refuses if that would overwrite local edits. After starting with only a bad commit, open the menu for a known good commit in History and choose **Use as known good for bisect**. Assign bisect shortcuts in Settings → Keyboard; none are set by default. | In progress (#100) | ? | ? | ? |
+
+Drag a sidebar branch onto the checked-out branch to start a merge, or drag the
+checked-out branch onto another branch to start a rebase. Dropping opens a confirmation;
+it never runs Git by itself. The worker checks the original worktree and both branch tips
+again when you confirm. A moved branch requires a new confirmation. The branch menu and
+Merge dialog still work without dragging.
 
 git-flow works without the `git flow` program, on the AVH configuration keys (`gitflow.*`). Set
 up from the palette ("Flow: Set up git-flow…") or the Branches menu; Start and Finish are in the
