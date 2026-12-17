@@ -75,7 +75,7 @@ pub const NETWORK_SWITCHES: &[(&str, &str)] = &[
     ("hosting_api", "pull and merge requests"),
     ("download_avatars", "profile pictures"),
     ("check_updates", "update checks"),
-    ("include_prereleases", "beta builds"),
+    ("include_prereleases", "pre-release builds"),
 ];
 
 /// How often a file may have Canopy fetch on its own, with the import message's words: never more
@@ -611,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_cannot_fetch_more_often_or_turn_on_beta_builds() {
+    fn a_file_cannot_fetch_more_often_or_turn_on_pre_release_builds() {
         let off = Settings::default();
         let every_ten = Settings {
             auto_fetch_minutes: 10,
@@ -628,10 +628,11 @@ mod tests {
         );
         assert!(
             !imported.settings.include_prereleases,
-            "beta builds stay off"
+            "pre-release builds stay off"
         );
         assert!(
-            imported.kept.contains(&"automatic fetching") && imported.kept.contains(&"beta builds"),
+            imported.kept.contains(&"automatic fetching")
+                && imported.kept.contains(&"pre-release builds"),
             "{:?}",
             imported.kept
         );
