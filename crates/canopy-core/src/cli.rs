@@ -996,6 +996,7 @@ mod tests {
     use crate::test_support::isolate_git;
     #[test]
     fn failed_git_diagnostics_keep_context_without_credentials() {
+        isolate_git!(failed_git_diagnostics_keep_context_without_credentials);
         let fake = "canopy-fake-example";
         let fake_url = "https://fixture-user:fixture-password@example.invalid/repo";
         let text = format!("fixture failure GH_TOKEN={fake} {fake_url}");
