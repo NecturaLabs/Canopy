@@ -402,10 +402,11 @@ impl CanopyApp {
         if version.starts_with("git version ") {
             self.git_version = version;
         } else {
-            self.git_version = "git not found".into();
-            if !self.dialogs.any(|d| matches!(d, Dialog::GitMissing)) {
+            if self.git_version.is_empty() && !self.dialogs.any(|d| matches!(d, Dialog::GitMissing))
+            {
                 self.dialogs.open(Dialog::GitMissing);
             }
+            self.git_version = GIT_NOT_FOUND.into();
         }
     }
 

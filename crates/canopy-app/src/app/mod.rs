@@ -1121,6 +1121,8 @@ impl Watched {
     }
 }
 
+const GIT_NOT_FOUND: &str = "git not found";
+
 /// The "What's new" dialog for this build: the release notes the release workflow embedded, else
 /// the changelog's Unreleased section (development builds).
 fn whats_new() -> Option<Dialog> {
@@ -1369,6 +1371,10 @@ impl eframe::App for CanopyApp {
         if let Some(screen) = &mut self.settings_screen {
             let before = Watched::of(&self.settings);
             let active_tab = self.tabs.get(self.active);
+            screen.set_git_probe(
+                self.git_version == GIT_NOT_FOUND,
+                self.git_version_check.is_some(),
+            );
             screen.set_picture_note(active_tab.and_then(|tab| {
                 crate::avatars::explain_tab(&self.settings, tab)
                     .map(settings_screen::PictureNote::from)
@@ -1487,20 +1493,13 @@ impl eframe::App for CanopyApp {
                 }
                 Offer::Restart(exe) => actions.push(Action::RestartInto(exe)),
                 Offer::InstallGitLfs => {
-                    actions.push(Action::OpenUrl("https://git-lfs.com".into()));
+                    actions.push(Action::install_tool(canopy_core::ToolGuide::GitLfs));
                 }
                 Offer::InstallOpenSsh => {
-                    let address = if cfg!(target_os = "macos") {
-                        "https://formulae.brew.sh/formula/openssh"
-                    } else if cfg!(windows) {
-                        "https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse"
-                    } else {
-                        "https://www.openssh.org/portable.html"
-                    };
-                    actions.push(Action::OpenUrl(address.into()));
+                    actions.push(Action::install_tool(canopy_core::ToolGuide::OpenSsh));
                 }
                 Offer::InstallGnuPg => {
-                    actions.push(Action::OpenUrl("https://www.gnupg.org/download/".into()));
+                    actions.push(Action::install_tool(canopy_core::ToolGuide::GnuPg));
                 }
             }
         }
