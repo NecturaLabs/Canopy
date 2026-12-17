@@ -130,6 +130,23 @@ or how flows feel end to end.
    can catch it, and walk the affected flow again. The release waits until every finding is fixed.
 5. `tools/usersim.sh stop` quits, stops Xvfb and deletes the scratch folder.
 
+### History click frames
+
+Use a disposable repository checked out on `main`, with three commits that each change one
+line of the same file,
+and a `beta` branch at the first commit. Open History on a private display. In Midnight and
+Daylight at 1440×900 with Full motion, move the pointer onto the second commit, capture the
+hover state, hold the primary button down, then release and capture through the settled state.
+Use separate `mousedown 1` and `mouseup 1` events so the held state is visible. Repeat on
+`beta`. Check the row fill, the commit shown in Details, and the top edge of the Details pane
+across the click. A single branch click should show its commit without checking out the branch.
+
+On Linux/X11 with software rendering (December 17, 2026, `dev` at `8df64c7`), both rows showed
+distinct hover, pressed and selected fills in both themes. The commit click showed the second
+commit; the branch click showed the first, with `main` still checked out. The Details pane's
+top edge stayed at the same pixel across all sampled frames. This pass covers the two named
+themes only. It did not test a deliberately slow details load or revisit the external O2 review.
+
 ## Testing an update end to end, locally
 
 1. Build two binaries with different numbers and a local feed: `CANOPY_BUILD_NUMBER=1000
