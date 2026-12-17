@@ -461,6 +461,69 @@ fn paint_line(
     end
 }
 
+/// Graph edges share row boundaries, so the graph and its interactive rows move together.
+#[derive(Clone, Default)]
+struct GraphSlide {
+    generation: Option<u64>,
+    order: u64,
+    view: Option<(egui::Vec2, f32, f32)>,
+    started: Option<f64>,
+}
+
+fn graph_slide(
+    ui: &Ui,
+    motion_id: egui::Id,
+    tab: &RepoTab,
+    commits: &[canopy_core::CommitSummary],
+    view: Option<(egui::Vec2, f32, f32)>,
+) -> f32 {
+    use crate::ui::motion;
+    use std::hash::{Hash, Hasher};
+
+    let now = ui.input(|i| i.time);
+    let duration = f64::from(motion::time(motion::ROW_MOVE));
+    let offset = ui.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<GraphSlide>(motion_id.with("graph-block"));
+        let stable_view = view.is_some() && state.view == view;
+        if duration <= 0.0 || !stable_view {
+            state.started = None;
+        }
+        if !stable_view || state.generation != Some(tab.generation) {
+            // Compare only the visible order. Loading older commits off-screen must not
+            // animate this window, and steady frames need no scan.
+            let mut ordered = std::hash::DefaultHasher::new();
+            if let Some((size, scroll, row_h)) = view {
+                let rows =
+                    commit_detail::visible_rows(commits.len(), row_h, 0.0, scroll, scroll + size.y);
+                for commit in &commits[rows] {
+                    commit.oid.hash(&mut ordered);
+                }
+            }
+            let order = ordered.finish();
+            if stable_view && duration > 0.0 && state.generation.is_some() && state.order != order {
+                state.started = Some(now);
+            }
+            state.generation = Some(tab.generation);
+            state.order = order;
+        }
+        state.view = view;
+        let (Some(start), Some((_, _, row_h))) = (state.started, view) else {
+            return 0.0;
+        };
+        let elapsed = now - start;
+        if elapsed >= duration {
+            state.started = None;
+            return 0.0;
+        }
+        let progress = nectura_ui::to_f32(elapsed / duration).clamp(0.0, 1.0);
+        -row_h * (1.0 - motion::EASE_OUT.at(progress))
+    });
+    if offset != 0.0 {
+        ui.ctx().request_repaint();
+    }
+    offset
+}
+
 fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<Action>) -> bool {
     let p = palette(ui.ctx());
     let s = p.s();
@@ -599,18 +662,40 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     let mut wanted_pictures = Vec::new();
     let motion = egui::Id::new(("history-motion", &tab.path));
     let generation = tab.generation;
+    let slide_y = graph_slide(
+        ui,
+        motion,
+        tab,
+        &snap.commits,
+        show_graph.then_some((vec2(outer.width(), view_h), offset, row_h)),
+    );
     // One Tab stop for the commits: the selected one; the arrows move the selection and focus.
     let roving = Roving::new(ui.ctx(), ("history-rows", &tab.path), row_count, None);
     let list = area.show_rows(ui, row_h, total_rows, |ui, range| {
+        let mut moved;
+        let ui = if show_graph {
+            // One translated layout keeps nodes, edges, labels and hit targets together.
+            // show_rows includes one extra row below the viewport, enough for this slide.
+            moved = ui.new_child(
+                UiBuilder::new()
+                    .id_salt("history-graph-block")
+                    .max_rect(ui.max_rect().translate(vec2(0.0, slide_y)))
+                    .layout(*ui.layout()),
+            );
+            moved.set_clip_rect(ui.clip_rect());
+            &mut moved
+        } else {
+            ui
+        };
         ui.spacing_mut().item_spacing.y = 0.0;
         a11y::group(ui, Role::List, "Commits");
-        // Rows keep their place on screen as commits arrive or go (a fetch, a commit, a branch
-        // switch): they slide to their new rows instead of jumping.
-        let origin = ui.max_rect().min - vec2(0.0, crate::ui::count_f32(range.start) * row_h);
-        let mut flip = Flip::begin(ui, motion, generation, origin).ground(s.pane);
+        let mut flip = (!show_graph).then(|| {
+            let origin = ui.max_rect().min - vec2(0.0, crate::ui::count_f32(range.start) * row_h);
+            Flip::begin(ui, motion.with("filtered"), generation, origin).ground(s.pane)
+        });
         for ri in range {
             let Some(ci) = commit_at(ri).filter(|_| ri < row_count) else {
-                flip.item(ui, load_more_key(), None, |ui| {
+                {
                     let (rect, _) =
                         ui.allocate_exact_size(vec2(full.width(), row_h), egui::Sense::hover());
                     let mut slot = ui.new_child(
@@ -630,7 +715,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                     {
                         actions.push(Action::LoadMore);
                     }
-                });
+                }
                 continue;
             };
             let Some(c) = snap.commits.get(ci) else {
@@ -677,7 +762,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
             if selected {
                 roving.follow(ui.ctx(), ri);
             }
-            flip.item(ui, row_key(c.oid), None, |ui| {
+            let mut draw = |ui: &mut Ui| {
                 let response = ListRow::new(("history-row", c.oid))
                     .kind(RowKind::History)
                     .index(ri)
@@ -872,13 +957,18 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                         }
                     }
                 });
-            });
+            };
+            if let Some(flip) = &mut flip {
+                flip.item(ui, row_key(c.oid), None, draw);
+            } else {
+                draw(ui);
+            }
         }
-        // Rows that were on screen and are not now fade out only when they left the history.
-        let listed = std::cell::OnceCell::new();
-        flip.end(ui, |key| {
-            key == load_more_key()
-                || listed
+        if let Some(flip) = flip {
+            // Filtered rows that leave the list fade; rows only out of view do not.
+            let listed = std::cell::OnceCell::new();
+            flip.end(ui, |key| {
+                listed
                     .get_or_init(|| {
                         (0..row_count)
                             .filter_map(|ri| commit_at(ri).and_then(|ci| snap.commits.get(ci)))
@@ -886,7 +976,8 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                             .collect::<std::collections::HashSet<_>>()
                     })
                     .contains(&key)
-        });
+            });
+        }
     });
     ui.spacing_mut().item_spacing.y = row_spacing;
 
@@ -943,12 +1034,9 @@ fn commit_name(
     name
 }
 
-/// The [`Flip`] key of a commit's row, and of the "Load more commits" row.
+/// The [`Flip`] key of a filtered commit row.
 fn row_key(oid: Oid) -> egui::Id {
     egui::Id::new(("history-row-motion", oid))
-}
-fn load_more_key() -> egui::Id {
-    egui::Id::new("history-load-more-motion")
 }
 
 /// The confirmation before the current branch is hard reset to `oid`.
@@ -2550,8 +2638,7 @@ mod tests {
     }
 
     /// New commits arriving at the top (a fetch, a commit) push the rows below down
-    /// by sliding them from where they were, and the new row fades in where it lands; with
-    /// reduced motion they land at once.
+    /// by sliding the entire graph into view; with reduced motion it lands at once.
     #[test]
     fn new_commits_slide_the_history_down_instead_of_jumping() {
         for reduced in [false, true] {
@@ -2610,18 +2697,86 @@ mod tests {
                 continue;
             }
             assert_eq!(y(&change, "second"), Some(second0), "starts where it was");
-            assert_eq!(y(&change, "third"), None, "the new row starts transparent");
+            assert_eq!(
+                y(&change, "third"),
+                None,
+                "the new row starts above the clip"
+            );
             let m = y(&mid, "second").expect("second sliding");
             assert!(
                 m > second0 && m < second1,
                 "slides: {second0} -> {m} -> {second1}"
             );
-            assert_eq!(
-                y(&mid, "third"),
-                Some(second0),
-                "the new row fades in in place"
-            );
+            let third = y(&mid, "third").expect("third sliding into the viewport");
+            assert!(third < second0, "the new row enters from above");
+            assert!((m - third - RowKind::History.height()).abs() < 0.5);
         }
+    }
+
+    #[test]
+    fn a_reordered_merge_keeps_the_graph_rows_one_row_apart() {
+        fn fork_graph(merged: bool) -> canopy_core::RepoSnapshot {
+            let order = if merged {
+                &["merge", "main-parent", "side-parent", "base"][..]
+            } else {
+                &["side-parent", "main-parent", "base"][..]
+            };
+            let mut snapshot = history_of(order);
+            let base = snapshot.commits.last().expect("base").oid;
+            let main = snapshot.commits[1].oid;
+            let side = snapshot.commits[if merged { 2 } else { 0 }].oid;
+            for commit in &mut snapshot.commits {
+                commit.parents = match commit.summary.as_str() {
+                    "merge" => vec![main, side],
+                    "main-parent" | "side-parent" => vec![base],
+                    _ => Vec::new(),
+                };
+            }
+            snapshot.graph = canopy_core::graph::layout(
+                snapshot
+                    .commits
+                    .iter()
+                    .map(|c| (c.oid, c.parents.as_slice())),
+            );
+            snapshot
+        }
+
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(
+            &ctx,
+            theme::ThemeId::Midnight,
+            theme::Appearance {
+                reduce_motion: false,
+                ..theme::Appearance::STILL
+            },
+        );
+        let dir = tempfile::tempdir().expect("temporary tab");
+        let mut tab = RepoTab::new(
+            dir.path().into(),
+            &ctx,
+            100,
+            crate::settings::DiffPrefs::default(),
+        );
+        tab.snap = Some(std::sync::Arc::new(fork_graph(false)));
+        table_at(&ctx, &mut tab, 0.0);
+        table_at(&ctx, &mut tab, 0.2);
+        tab.snap = Some(std::sync::Arc::new(fork_graph(true)));
+        tab.generation += 1;
+        let start = table_at(&ctx, &mut tab, 1.0);
+        let mid = table_at(&ctx, &mut tab, 1.08);
+        let rest = table_at(&ctx, &mut tab, 1.4);
+        let y = |frame: &[(String, f32)], label: &str| {
+            frame.iter().find(|(text, _)| text == label).expect(label).1
+        };
+        let row_h = RowKind::History.height();
+        for frame in [&start, &mid, &rest] {
+            assert!((y(frame, "side-parent") - y(frame, "main-parent") - row_h).abs() < 0.5);
+            assert!((y(frame, "base") - y(frame, "side-parent") - row_h).abs() < 0.5);
+        }
+        assert!((y(&mid, "main-parent") - y(&mid, "merge") - row_h).abs() < 0.5);
+        assert!(y(&start, "main-parent") < y(&mid, "main-parent"));
+        assert!(y(&mid, "main-parent") < y(&rest, "main-parent"));
     }
 
     /// The history's ref pills keep their labels readable on every surface a row can have, in

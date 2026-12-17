@@ -1,12 +1,15 @@
 //! The left sidebar: branches, worktrees, remotes, tags, stashes and submodules.
 
+use std::collections::{HashMap, HashSet};
+
 use egui::accesskit::Role;
-use egui::{FontId, RichText, Ui};
+use egui::{Color32, FontId, Id, RichText, Ui};
 use egui_phosphor::regular as icon;
 
 use crate::action::Action;
 use crate::keymap::Command;
 use crate::tab::{RepoTab, SidebarItem};
+use crate::ui::kit::anim::Flip;
 use crate::ui::kit::chip::Badge;
 use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::progress::Skeleton;
@@ -130,7 +133,7 @@ fn no_remotes(ui: &mut Ui, actions: &mut Vec<Action>) {
 
 struct Row<'a> {
     /// Identifies the row across frames (hover, context menu); rows come and go while scrolling.
-    id: egui::Id,
+    id: Id,
     glyph: &'a str,
     label: &'a str,
     /// The row last clicked, while History shows its commit.
@@ -166,7 +169,7 @@ fn row(ui: &mut Ui, r: &Row<'_>, list: Option<(Roving, usize)>) -> egui::Respons
         .layout_no_wrap(
             r.label.to_owned(),
             FontId::new(m.body_size, theme::semibold()),
-            egui::Color32::PLACEHOLDER,
+            Color32::PLACEHOLDER,
         )
         .size()
         .x;
@@ -209,6 +212,12 @@ fn row(ui: &mut Ui, r: &Row<'_>, list: Option<(Roving, usize)>) -> egui::Respons
 
 /// Draws the sidebar.
 pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
+    let ground = theme::surfaces(ui.ctx()).panel;
+    show_on(ui, tab, actions, ground);
+}
+
+/// Draws the same sidebar over a different surface, such as the compact navigation popover.
+pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground: Color32) {
     let row_h = RowKind::Sidebar.height();
     let Some(snap) = tab.snap.clone() else {
         // The first load: placeholder rows, after a moment so a quick load never flashes them.
@@ -228,10 +237,17 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(theme::XS);
 
-        // Branches.
-        let unborn = snap.head.branch.as_ref().filter(|name| {
-            snap.head.oid.is_none() && !snap.branches.iter().any(|branch| &branch.name == *name)
+        let unborn = snap.head.branch.as_deref().filter(|name| {
+            snap.head.oid.is_none() && !snap.branches.iter().any(|branch| branch.name == *name)
         });
+        let motion = ui.id().with(("sidebar-motion", &tab.path));
+        let state_id = motion.with("topology");
+        let lane_paint = LanePaint { motion, row_h, ground };
+        let mut motion_state: SidebarMotion =
+            ui.data_mut(|d| std::mem::take(d.get_temp_mut_or_default(state_id)));
+        motion_state.observe(ui, tab, &snap, unborn);
+
+        // Branches.
         let (branches_open, branches_header) = section_with_action(
             ui,
             tab,
@@ -283,11 +299,14 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             let mut toggles: Vec<(String, bool)> = Vec::new();
             ui.scope(|ui| {
             if shown.len() + first > 0 { a11y::group(ui, if tree.is_empty() { Role::List } else { Role::Tree }, "Branches"); }
+            motion_state.show_lane(ui, lane_paint, MotionLane::Branches, shown.len() + first, |ui, flip| {
             if let Some(name) = unborn {
                 let label = format!("{name} (no commits yet)");
-                let _ = row(ui, &Row { id: ui.id().with("unborn-branch"), glyph: icon::CHECK_CIRCLE, label: &label, selected: false, current: true, ahead: 0, behind: 0, hint: Some("Current branch; make the first commit to create it"), detail: None, spoken: None }, Some((list, 0)));
+                flip.item(ui, MotionRow::Branch(name).key(), None, |ui| {
+                    let _ = row(ui, &Row { id: ui.id().with("unborn-branch"), glyph: icon::CHECK_CIRCLE, label: &label, selected: false, current: true, ahead: 0, behind: 0, hint: Some("Current branch; make the first commit to create it"), detail: None, spoken: None }, Some((list, 0)));
+                });
             }
-            virtual_rows(ui, shown.len(), row_h, |ui, vi| {
+            animated_rows(ui, shown.len(), row_h, flip, |i| Some(branch_motion_key(&tree[shown[i].node], &snap.branches)), |ui, vi| {
                 let at = vi + first;
                 let (node, parent) = (&tree[shown[vi].node], shown[vi].parent);
                 let (b, depth, leaf) = match node {
@@ -467,6 +486,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                 });
             });
             });
+            });
             for (key, open) in toggles {
                 tab.set_sidebar_open(&key, open);
             }
@@ -640,7 +660,11 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                 let branches: &[usize] = tab.snap_index.remote_branches.get(ri).map_or(&[], Vec::as_slice);
                 let base = at;
                 at += branches.len();
-                virtual_rows(ui, branches.len(), row_h, |ui, i| {
+                motion_state.show_lane(ui, lane_paint, MotionLane::Remote(&r.name), branches.len(), |ui, flip| {
+                animated_rows(ui, branches.len(), row_h, flip, |i| {
+                    let b = &snap.remote_branches[branches[i]];
+                    Some(MotionRow::RemoteBranch(&b.remote, &b.branch).key())
+                }, |ui, i| {
                     let b = &snap.remote_branches[branches[i]];
                     let selected = tab.sidebar_shows(|p| matches!(p, SidebarItem::RemoteBranch { remote, branch } if *remote == b.remote && *branch == b.branch), b.target);
                     let shown = TreeRow::new(("remote-branch", &b.remote, &b.branch), 1)
@@ -685,6 +709,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                         }
                     });
                 });
+                });
             }
             });
         }
@@ -696,7 +721,8 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             let list = Roving::new(ui.ctx(), ("sidebar-tags", &tab.path), snap.tags.len(), Some(0));
             ui.scope(|ui| {
             if !snap.tags.is_empty() { a11y::group(ui, Role::List, "Tags"); }
-            virtual_rows(ui, snap.tags.len(), row_h, |ui, i| {
+            motion_state.show_lane(ui, lane_paint, MotionLane::Tags, snap.tags.len(), |ui, flip| {
+            animated_rows(ui, snap.tags.len(), row_h, flip, |i| Some(MotionRow::Tag(&snap.tags[i].name).key()), |ui, i| {
                 let t = &snap.tags[i];
                 let selected = tab.sidebar_shows(|p| matches!(p, SidebarItem::Tag(n) if *n == t.name), t.target);
                 let resp = row(ui, &Row { id: ui.id().with(("tag", &t.name)), glyph: icon::TAG, label: &t.name, selected, current: false, ahead: 0, behind: 0, hint: t.message.as_deref(), detail: None, spoken: None }, Some((list, i)));
@@ -732,6 +758,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                 });
             });
             });
+            });
         }
 
         // Stashes.
@@ -739,7 +766,10 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             let list = Roving::new(ui.ctx(), ("sidebar-stashes", &tab.path), snap.stashes.len(), Some(0));
             ui.scope(|ui| {
             if !snap.stashes.is_empty() { a11y::group(ui, Role::List, "Stashes"); }
-            virtual_rows(ui, snap.stashes.len(), row_h, |ui, i| {
+            let duplicate_stashes = &motion_state.duplicate_stashes;
+            motion_state.lanes.entry(MotionLane::Stashes.key()).or_default().show(
+                ui, lane_paint, MotionLane::Stashes, snap.stashes.len(), |ui, flip| {
+            animated_rows(ui, snap.stashes.len(), row_h, flip, |i| stash_motion_key(duplicate_stashes, snap.stashes[i].oid), |ui, i| {
                 let s = &snap.stashes[i];
                 let label = s.message.trim_start_matches("On ").to_owned();
                 let selected = tab.sidebar_shows(|p| *p == SidebarItem::Stash(s.oid), Some(s.oid));
@@ -763,6 +793,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                         actions.push(drop_stash(s));
                     }
                 });
+            });
             });
             });
         }
@@ -790,7 +821,10 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                 let list = Roving::new(ui.ctx(), ("sidebar-submodules", &tab.path), submodules, Some(0));
                 ui.scope(|ui| {
                 a11y::group(ui, Role::List, "Submodules");
-                virtual_rows(ui, submodules, row_h, |ui, i| {
+                motion_state.show_lane(ui, lane_paint, MotionLane::Submodules, submodules, |ui, flip| {
+                animated_rows(ui, submodules, row_h, flip, |i| {
+                    Some(MotionRow::Submodule(&snap.submodules[tab.snap_index.submodules[i].0].path).key())
+                }, |ui, i| {
                     let (index, state) = tab.snap_index.submodules[i];
                     let sm = &snap.submodules[index];
                     let commit = sm.workdir_id.or(sm.index_id).map(canopy_core::short_id);
@@ -837,8 +871,10 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                     });
                 });
                 });
+                });
             }
         }
+        ui.data_mut(|d| d.insert_temp(state_id, motion_state));
         ui.add_space(theme::LG);
     });
     if pick.is_some() {
@@ -853,6 +889,256 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         }
         tab.sidebar_changed = false;
     }
+}
+
+/// The same identity drives painting and the membership check for removed rows.
+#[derive(Debug, Hash)]
+enum MotionRow<'a> {
+    Branch(&'a str),
+    BranchFolder(&'a str),
+    RemoteBranch(&'a str, &'a str),
+    Tag(&'a str),
+    Stash(canopy_core::Oid),
+    Submodule(&'a str),
+}
+
+impl MotionRow<'_> {
+    fn key(self) -> Id {
+        Id::new(self)
+    }
+}
+
+fn branch_motion_key(node: &crate::branch_tree::Node, branches: &[canopy_core::BranchInfo]) -> Id {
+    match node {
+        crate::branch_tree::Node::Folder { path, .. } => MotionRow::BranchFolder(path).key(),
+        crate::branch_tree::Node::Branch { index, .. } => {
+            MotionRow::Branch(&branches[*index].name).key()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash)]
+enum MotionLane<'a> {
+    Branches,
+    Remote(&'a str),
+    Tags,
+    Stashes,
+    Submodules,
+}
+
+impl MotionLane<'_> {
+    fn key(self) -> Id {
+        Id::new(self)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LanePaint {
+    motion: Id,
+    row_h: f32,
+    ground: Color32,
+}
+
+#[derive(Clone, Default)]
+struct LaneMotion {
+    rows: Vec<Id>,
+    revision: u64,
+    last_drawn: Option<u64>,
+}
+
+impl LaneMotion {
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        lane_paint: LanePaint,
+        lane: MotionLane<'_>,
+        count: usize,
+        paint: impl FnOnce(&mut Ui, &mut Flip),
+    ) {
+        let id = lane_paint.motion.with(lane);
+        let origin = ui.cursor().min;
+        let viewport = ui.clip_rect();
+        let frame = ui.ctx().cumulative_frame_nr();
+        let drawn_last_frame = self
+            .last_drawn
+            .is_some_and(|last| frame.saturating_sub(last) <= 1);
+        self.last_drawn = Some(frame);
+        if !drawn_last_frame {
+            // Discard old painted rows and ghosts when entering a list, including on reopen.
+            // No widgets run while resetting that one Flip.
+            let reduced = crate::ui::motion::reduced();
+            crate::ui::motion::set_reduced(true);
+            Flip::begin(ui, id, self.revision, origin).end(ui, |_| true);
+            crate::ui::motion::set_reduced(reduced);
+        }
+        let lane_clip = egui::Rect::from_x_y_ranges(
+            viewport.x_range(),
+            origin.y..=origin.y + crate::ui::count_f32(count) * lane_paint.row_h,
+        );
+        ui.set_clip_rect(viewport.intersect(lane_clip));
+        let mut flip = Flip::begin(ui, id, self.revision, origin).ground(lane_paint.ground);
+        paint(ui, &mut flip);
+        // A disclosure or scrolling can hide rows that are still in this list.
+        let listed = std::cell::OnceCell::new();
+        flip.end(ui, |key| {
+            listed
+                .get_or_init(|| self.rows.iter().copied().collect::<HashSet<_>>())
+                .contains(&key)
+        });
+        ui.set_clip_rect(viewport);
+    }
+}
+
+#[derive(Clone, Default)]
+struct SidebarMotion {
+    generation: Option<u64>,
+    lanes: HashMap<Id, LaneMotion>,
+    duplicate_stashes: HashSet<canopy_core::Oid>,
+    closed: HashSet<String>,
+    viewport: Option<egui::Rect>,
+}
+
+impl SidebarMotion {
+    fn observe(
+        &mut self,
+        ui: &Ui,
+        tab: &RepoTab,
+        snap: &canopy_core::RepoSnapshot,
+        unborn: Option<&str>,
+    ) {
+        // Compare the viewport relative to content, so scrolling or resizing cannot turn a row
+        // becoming visible into a new repository item. A disclosure can change later in this
+        // paint, so do not start row motion during a possible activation in the sidebar.
+        let viewport = ui.clip_rect().translate(-ui.cursor().min.to_vec2());
+        let may_disclose = ui.input(|i| {
+            i.pointer.any_released()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| ui.clip_rect().contains(p))
+                || [
+                    egui::Key::Space,
+                    egui::Key::Enter,
+                    egui::Key::ArrowLeft,
+                    egui::Key::ArrowRight,
+                ]
+                .into_iter()
+                .any(|key| i.key_pressed(key))
+        });
+        let same_view = self.viewport == Some(viewport) && self.closed == tab.collapsed;
+        self.viewport = Some(viewport);
+        if self.closed != tab.collapsed {
+            self.closed.clone_from(&tab.collapsed);
+        }
+        if self.generation == Some(tab.generation) {
+            return;
+        }
+        let should_animate = self.generation.is_some() && same_view && !may_disclose;
+        self.generation = Some(tab.generation);
+        let mut previous = std::mem::take(&mut self.lanes);
+        let mut update = |lane: MotionLane<'_>, rows: Vec<Id>| {
+            let key = lane.key();
+            let mut state = previous.remove(&key).unwrap_or_default();
+            if should_animate && state.rows != rows {
+                state.revision = state.revision.wrapping_add(1);
+            }
+            state.rows = rows;
+            self.lanes.insert(key, state);
+        };
+        update(
+            MotionLane::Branches,
+            unborn
+                .map(|name| MotionRow::Branch(name).key())
+                .into_iter()
+                .chain(
+                    tab.snap_index
+                        .branch_tree
+                        .iter()
+                        .map(|node| branch_motion_key(node, &snap.branches)),
+                )
+                .collect(),
+        );
+        for (i, remote) in snap.remotes.iter().enumerate() {
+            let branches = tab
+                .snap_index
+                .remote_branches
+                .get(i)
+                .map_or(&[][..], Vec::as_slice);
+            update(
+                MotionLane::Remote(&remote.name),
+                branches
+                    .iter()
+                    .map(|&i| {
+                        let branch = &snap.remote_branches[i];
+                        MotionRow::RemoteBranch(&branch.remote, &branch.branch).key()
+                    })
+                    .collect(),
+            );
+        }
+        update(
+            MotionLane::Tags,
+            snap.tags
+                .iter()
+                .map(|t| MotionRow::Tag(&t.name).key())
+                .collect(),
+        );
+        let mut stashes = HashSet::new();
+        self.duplicate_stashes.clear();
+        for stash in &snap.stashes {
+            if !stashes.insert(stash.oid) {
+                self.duplicate_stashes.insert(stash.oid);
+            }
+        }
+        update(
+            MotionLane::Stashes,
+            snap.stashes
+                .iter()
+                .map(|s| MotionRow::Stash(s.oid).key())
+                .collect(),
+        );
+        update(
+            MotionLane::Submodules,
+            tab.snap_index
+                .submodules
+                .iter()
+                .map(|(i, _)| MotionRow::Submodule(&snap.submodules[*i].path).key())
+                .collect(),
+        );
+    }
+
+    fn show_lane(
+        &mut self,
+        ui: &mut Ui,
+        lane_paint: LanePaint,
+        lane: MotionLane<'_>,
+        count: usize,
+        paint: impl FnOnce(&mut Ui, &mut Flip),
+    ) {
+        self.lanes
+            .entry(lane.key())
+            .or_default()
+            .show(ui, lane_paint, lane, count, paint);
+    }
+}
+
+fn stash_motion_key(duplicates: &HashSet<canopy_core::Oid>, oid: canopy_core::Oid) -> Option<Id> {
+    (!duplicates.contains(&oid)).then(|| MotionRow::Stash(oid).key())
+}
+
+fn animated_rows(
+    ui: &mut Ui,
+    count: usize,
+    row_h: f32,
+    flip: &mut Flip,
+    key: impl Fn(usize) -> Option<Id>,
+    mut row: impl FnMut(&mut Ui, usize),
+) {
+    virtual_rows(ui, count, row_h, |ui, i| {
+        if let Some(key) = key(i) {
+            flip.item(ui, key, None, |ui| row(ui, i));
+        } else {
+            row(ui, i);
+        }
+    });
 }
 
 /// The short word a merged branch's row shows after its name; the tooltip has the full check.
@@ -931,7 +1217,7 @@ mod tests {
             row(
                 ui,
                 &Row {
-                    id: egui::Id::new("row"),
+                    id: Id::new("row"),
                     glyph: icon::GIT_BRANCH,
                     label: "feature/auth",
                     selected: false,
@@ -1190,6 +1476,165 @@ mod tests {
             egui::Shape::Vec(v) => v.iter().for_each(|s| painted_text(s, out)),
             _ => {}
         }
+    }
+
+    #[test]
+    fn sidebar_snapshot_moves_rows_but_disclosure_lands_at_once() {
+        for reduced in [false, true] {
+            let ctx = egui::Context::default();
+            crate::ui::fonts::install(&ctx);
+            theme::apply(
+                &ctx,
+                theme::ThemeId::Midnight,
+                theme::Appearance {
+                    reduce_motion: reduced,
+                    ..theme::Appearance::STILL
+                },
+            );
+            let mut tab = branch_tab();
+            tab.collapsed.insert("worktrees".into());
+            tab.collapsed.remove("tags");
+            let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+            snap.tags.push(canopy_core::TagInfo {
+                name: "sample-version".into(),
+                target: Some(oid(1)),
+                message: None,
+            });
+
+            let positions = |tab: &mut RepoTab, time, texts: &mut Vec<_>| {
+                let mut frame = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(320.0, 700.0),
+                        )),
+                        time: Some(time),
+                        ..Default::default()
+                    },
+                    |ui| show(ui, tab, &mut Vec::new()),
+                );
+                frame.textures_delta.clear();
+                texts.clear();
+                for painted in &frame.shapes {
+                    painted_text(&painted.shape, texts);
+                }
+            };
+            let y = |texts: &[(String, egui::Rect)], label: &str| {
+                texts
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(label))
+                    .unwrap_or_else(|| panic!("{label} should be painted: {texts:?}"))
+                    .1
+                    .top()
+            };
+            let mut before = Vec::new();
+            positions(&mut tab, 0.0, &mut before);
+            positions(&mut tab, 0.1, &mut before);
+            let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+            let mut branch = snap.branches[1].clone();
+            branch.name = "aardvark".into();
+            snap.branches.push(branch);
+            tab.snap_index = crate::tab::SnapIndex::new(tab.snap.as_deref().expect("snapshot"));
+            tab.generation += 1;
+            let mut changed = Vec::new();
+            positions(&mut tab, 1.0, &mut changed);
+            let mut moving = Vec::new();
+            positions(&mut tab, 1.06, &mut moving);
+            let mut settled = Vec::new();
+            positions(&mut tab, 2.0, &mut settled);
+            let (old, new) = (y(&before, "feature"), y(&settled, "feature"));
+            assert!(new > old, "the earlier branch makes room for the new row");
+            if reduced {
+                assert_eq!(y(&changed, "feature"), new);
+                assert_eq!(y(&moving, "feature"), new);
+            } else {
+                assert_eq!(y(&changed, "feature"), old);
+                let mid = y(&moving, "feature");
+                assert!(old < mid && mid < new, "feature: {old} -> {mid} -> {new}");
+            }
+            assert!(y(&before, "sample-version") < y(&settled, "sample-version"));
+            let tag_gap = |frame| y(frame, "sample-version") - y(frame, "Tags");
+            assert_eq!(tag_gap(&changed), tag_gap(&settled));
+            assert_eq!(tag_gap(&moving), tag_gap(&settled));
+
+            tab.collapsed.insert("branches".into());
+            positions(&mut tab, 3.0, &mut changed);
+            assert!(!changed.iter().any(|(name, _)| name == "feature"));
+            assert!(y(&changed, "sample-version") < y(&settled, "sample-version"));
+            tab.collapsed.remove("branches");
+            positions(&mut tab, 3.05, &mut changed);
+            assert_eq!(y(&changed, "feature"), y(&settled, "feature"));
+            assert_eq!(y(&changed, "sample-version"), y(&settled, "sample-version"));
+        }
+    }
+
+    #[test]
+    fn sidebar_motion_does_not_pair_duplicate_stashes_or_replay_mixed_changes() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let mut tab = branch_tab();
+        tab.collapsed.insert("stashes".into());
+        let mut state = SidebarMotion::default();
+        let observe = |state: &mut SidebarMotion, tab: &RepoTab, width| {
+            let _ = crate::ui::kit::testkit::frame(&ctx, Vec::new(), |ui| {
+                ui.set_clip_rect(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 700.0),
+                ));
+                state.observe(ui, tab, tab.snap.as_deref().expect("snapshot"), None);
+            });
+        };
+        observe(&mut state, &tab, 320.0);
+        tab.generation += 1; // A watcher refresh with no sidebar topology change.
+        observe(&mut state, &tab, 320.0);
+        assert_eq!(state.lanes[&MotionLane::Stashes.key()].revision, 0);
+
+        let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+        snap.stashes = [oid(4), oid(4), oid(5)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, oid)| canopy_core::StashInfo {
+                index,
+                message: "On main: wip".into(),
+                oid,
+            })
+            .collect();
+        tab.generation += 1;
+        tab.collapsed.remove("stashes"); // Same frame as the snapshot.
+        observe(&mut state, &tab, 320.0);
+        assert_eq!(
+            state.lanes[&MotionLane::Stashes.key()].revision,
+            0,
+            "opening a list does not animate its contents"
+        );
+        assert_eq!(stash_motion_key(&state.duplicate_stashes, oid(4)), None);
+        assert_eq!(
+            stash_motion_key(&state.duplicate_stashes, oid(5)),
+            Some(MotionRow::Stash(oid(5)).key())
+        );
+
+        let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+        snap.stashes.remove(0);
+        tab.generation += 1;
+        observe(&mut state, &tab, 285.0);
+        assert_eq!(
+            state.lanes[&MotionLane::Stashes.key()].revision,
+            0,
+            "a concurrent resize settles immediately"
+        );
+        assert_eq!(
+            stash_motion_key(&state.duplicate_stashes, oid(4)),
+            Some(MotionRow::Stash(oid(4)).key())
+        );
+
+        let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+        snap.stashes.remove(0);
+        tab.generation += 1;
+        observe(&mut state, &tab, 285.0);
+        assert_eq!(
+            state.lanes[&MotionLane::Stashes.key()].revision,
+            1,
+            "a real removal in a stable viewport animates"
+        );
     }
 
     /// #215: a folder row is its chevron and name, no folder glyph; a merged, gone or
