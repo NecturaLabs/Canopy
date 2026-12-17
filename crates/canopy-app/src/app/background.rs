@@ -227,6 +227,9 @@ impl CanopyApp {
     }
 
     pub(super) fn offer_identity_step(&mut self) {
+        if !self.git_version.starts_with("git version ") {
+            return;
+        }
         let step = identity_step(
             self.settings.identity_asked,
             crate::ui::legal::pending(&self.settings).is_some(),
@@ -400,7 +403,16 @@ impl CanopyApp {
         };
         self.git_version_check = None;
         if version.starts_with("git version ") {
+            let restored = self.git_version == GIT_NOT_FOUND;
             self.git_version = version;
+            if restored && !self.settings.identity_asked {
+                // The earlier read ran without Git; ask again before offering identity.
+                self.global_identity = None;
+                self.global_identity_error = None;
+                self.request_identity(IdentityJob::ReadGlobal);
+            } else {
+                self.offer_identity_step();
+            }
         } else {
             if self.git_version.is_empty() && !self.dialogs.any(|d| matches!(d, Dialog::GitMissing))
             {
@@ -920,6 +932,51 @@ mod tests {
         assert!(matches!(app.dialogs.current(), Some(Dialog::GitMissing)));
         app.dialogs.close();
         assert!(app.dialogs.current().is_none());
+    }
+
+    #[test]
+    fn first_launch_waits_for_git_before_offering_identity() {
+        for (version, identity_first) in [
+            ("", true),
+            ("git version 2.56.0", true),
+            ("git version 2.56.0", false),
+        ] {
+            let mut app = test_app();
+            app.settings.accepted_terms = crate::ui::legal::TERMS_VERSION.to_owned();
+            app.settings.accepted_privacy = crate::ui::legal::PRIVACY_VERSION.to_owned();
+            app.settings.crash_reports = Some(false);
+            app.settings.crash_reports_version = crate::crash_reports::DATA_VERSION;
+            let (send, receive) = crossbeam_channel::bounded(1);
+            app.git_version_check = Some(receive);
+            if identity_first {
+                app.global_identity_error = Some("Git identity is unavailable.".into());
+            }
+
+            app.offer_identity_step();
+            assert!(app.dialogs.current().is_none(), "the Git check is pending");
+            assert!(!app.settings.identity_asked);
+
+            send.send(version.to_owned()).expect("Git probe result");
+            app.poll_git_version();
+            if version.is_empty() {
+                assert!(matches!(app.dialogs.current(), Some(Dialog::GitMissing)));
+                app.dialogs.close();
+                app.offer_identity_step();
+                assert!(app.dialogs.current().is_none(), "Git is still missing");
+                assert!(!app.settings.identity_asked);
+            } else {
+                if !identity_first {
+                    assert!(app.dialogs.current().is_none(), "identity is still pending");
+                    app.global_identity = Some(identity("Maya", "maya@example.com", false));
+                    app.offer_identity_step();
+                }
+                assert!(matches!(
+                    app.dialogs.current(),
+                    Some(Dialog::Identity { .. })
+                ));
+                assert!(app.settings.identity_asked);
+            }
+        }
     }
 
     /// #266: the force-delete question names what git compared the branch with (its upstream,
