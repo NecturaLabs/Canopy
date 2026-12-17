@@ -152,7 +152,7 @@ change when current settings change; Canopy never rewrites existing commits to f
 | Hunk staging, unstaging and discard | Done | Yes | Yes | Yes |
 | Line-level staging | Done | Yes | Yes | Yes |
 | Diff with old and new line numbers | Done | Yes | Yes | Yes |
-| Side-by-side diff (a new or deleted file stays one column) | Done | Yes | Yes | No |
+| Side-by-side diff: scroll both panes together to read long lines; line numbers and change markers stay in place. New or deleted files stay in one column. | Done | Yes | Yes | No |
 | Syntax highlighting in diffs and blame | Done | Yes | Yes | ? |
 | Image diff | Planned | Yes | Yes | ? |
 | Ignore whitespace, context lines setting | Done | Yes | Yes | Yes |
