@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""Usage: tools/mock-hosting.py [port]
+"""Usage: tools/mock-hosting.py [port] [--gitlab]
 
 A stand-in for the GitHub REST API with a few canned pull requests, so the pull request view can
 be developed and screenshotted without a network or a token. Point Canopy at it with
 CANOPY_HOSTING_API_BASE=http://127.0.0.1:<port> (development builds and --screenshot honour it).
-Every repository gets the same pull requests. POST /graphql answers the request list's checks and
+Every repository gets the same pull requests. With --gitlab, use the merge request fixture instead. POST /graphql answers the request list's checks and
 reviews (the rollup query) in GitHub's GraphQL shape; other POST/PUT/PATCH requests succeed and
 are logged.
 """
+import argparse
 import json
 import re
-import sys
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from threading import Lock
+from urllib.parse import parse_qs, unquote, urlsplit
 
 NOW = datetime.now(timezone.utc)
 
@@ -151,7 +152,72 @@ class Handler(BaseHTTPRequestHandler):
     do_PUT = do_PATCH = do_POST
 
 
+def merge_request(pull_request, project, *, reads=None):
+    """Translate the shared fixture into the fields used by GitLab's REST adapter."""
+    iid = pull_request["number"]
+    return {
+        "iid": iid,
+        "title": pull_request["title"],
+        "author": {"username": pull_request["user"]["login"]},
+        "state": "opened",
+        "draft": pull_request["draft"],
+        "source_branch": pull_request["head"]["ref"],
+        "target_branch": pull_request["base"]["ref"],
+        "created_at": pull_request["created_at"],
+        "updated_at": pull_request["updated_at"],
+        "web_url": f"https://gitlab.com/{project}/-/merge_requests/{iid}",
+        "description": f"Fixture detail for request {iid}; load {reads}." if reads is not None else None,
+        "detailed_merge_status": "mergeable",
+        "changes_count": str(pull_request["changed_files"]),
+        "sha": pull_request["head"]["sha"],
+    }
+
+
+class GitLabHandler(Handler):
+    project_pattern = re.compile(r"/projects/([^/]+(?:/[^/]+)+)/merge_requests(?:/(\d+)(/notes|/approvals)?)?")
+    counts = {}
+    counts_lock = Lock()
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path == "/user":
+            return self.reply({"id": 1, "username": "canopy-fixture"})
+        match = self.project_pattern.fullmatch(unquote(url.path))
+        if not match:
+            return self.reply({"message": "Not found"}, 404)
+        project, iid, suffix = match.groups()
+        if iid is None:
+            states = parse_qs(url.query).get("state", ["opened"])
+            return self.reply(
+                [merge_request(pr, project) for pr in PULLS] if states[0] in {"opened", "all"} else []
+            )
+        pr = next((pr for pr in PULLS if str(pr["number"]) == iid), None)
+        if not pr:
+            return self.reply({"message": "Not found"}, 404)
+        if suffix == "/approvals":
+            return self.reply({"approved_by": []})
+        if suffix == "/notes":
+            return self.reply([])
+        key = (project, iid)
+        with self.counts_lock:
+            reads = self.counts.get(key, 0) + 1
+            self.counts[key] = reads
+        return self.reply(merge_request(pr, project, reads=reads))
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if urlsplit(self.path).path != "/graphql":
+            return self.reply({"message": "This fixture is read-only"}, 405)
+        return self.reply({"data": {"project": {"mergeRequests": {"nodes": []}}}})
+
+    do_PUT = do_PATCH = do_POST
+
+
 if __name__ == "__main__":
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8787
-    print(f"mock GitHub API on http://127.0.0.1:{port}", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("port", nargs="?", type=int, default=8787)
+    parser.add_argument("--gitlab", action="store_true", help="serve the GitLab fixture")
+    args = parser.parse_args()
+    forge, handler = ("GitLab", GitLabHandler) if args.gitlab else ("GitHub", Handler)
+    print(f"mock {forge} API on http://127.0.0.1:{args.port}", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", args.port), handler).serve_forever()
