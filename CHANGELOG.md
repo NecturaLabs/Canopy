@@ -22,4 +22,8 @@ only the current build keeps a release, and the notes of every build stay in
   git configuration beside Canopy's recommendations.
 - In-app updates, opt-in crash reports, and no telemetry.
 
+### Fixed
+
+- Load more commits now shows the next page even when a background refresh is queued.
+
 [Unreleased]: https://github.com/NecturaLabs/Canopy/commits/main
