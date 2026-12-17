@@ -626,6 +626,18 @@ fn emulated_symlinks_keep_their_mode_and_diff_target_text() {
     git(p, &["update-index", "--add", "--cacheinfo", &entry]);
     git(p, &["commit", "-q", "-m", "feat: emulated link"]);
     git(p, &["config", "core.symlinks", "false"]);
+    // Exercise Git's checkout, rather than assuming our original plain file is representative.
+    fs::remove_file(p.join("link")).expect("remove the fixture file");
+    git(p, &["checkout", "--", "link"]);
+    let checked_out = fs::symlink_metadata(p.join("link")).expect("checked-out link");
+    assert!(
+        checked_out.is_file(),
+        "Git should materialize a regular file"
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("link")).expect("read the Git fixture"),
+        "first-target"
+    );
     let repo = Repo::open(p).unwrap();
     assert_eq!(git(p, &["status", "--porcelain"]), "");
     assert!(repo.status(MissingObjects::Fail).unwrap().is_clean());
@@ -657,7 +669,32 @@ fn emulated_symlinks_keep_their_mode_and_diff_target_text() {
     repo.stage(&["link".to_owned()]).unwrap();
     let status = repo.status(MissingObjects::Fail).unwrap();
     assert!(status.unstaged.is_empty(), "{status:?}");
+    assert_eq!(status.staged.len(), 1, "{status:?}");
     assert_eq!(status.staged[0].new_mode, Some(0o120_000));
+    assert_eq!(git(p, &["show", ":link"]), "second-target");
+    assert_eq!(
+        git(p, &["diff", "--cached", "--numstat", "--", "link"]).trim_end_matches(['\r', '\n']),
+        "1\t1\tlink"
+    );
+    let staged = repo
+        .file_diff(
+            &DiffSource::Staged,
+            "link",
+            None,
+            3,
+            Whitespace::Show,
+            MissingObjects::Fail,
+        )
+        .expect("read the staged link diff");
+    assert_eq!(staged.old_mode, diff.old_mode);
+    assert_eq!(staged.new_mode, diff.new_mode);
+    assert_eq!(staged.hunks.len(), 1);
+    let staged_lines = &staged.hunks[0].lines;
+    assert_eq!(staged_lines.len(), 2);
+    assert_eq!(staged_lines[0].kind, LineKind::Removed);
+    assert_eq!(staged_lines[0].text, "first-target");
+    assert_eq!(staged_lines[1].kind, LineKind::Added);
+    assert_eq!(staged_lines[1].text, "second-target");
 }
 
 #[cfg(unix)]

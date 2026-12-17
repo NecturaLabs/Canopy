@@ -70,3 +70,9 @@ SPDX-License-Identifier = "MIT"
 # nectura-ui is a separate Git submodule and must document its own licenses.
 # The generated third-party notices and source license-text copies are not Canopy-authored
 # material; do not let the first annotation cover them.
+
+# The two generated notices quote upstream metadata; those quotes do not license
+# either notice file. Report missing file-level metadata until it is known.
+[[annotations]]
+path = ["docs/legal/third-party-notices.txt", "site/third-party-notices.txt"]
+precedence = "override"

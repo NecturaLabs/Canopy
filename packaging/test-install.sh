@@ -227,7 +227,9 @@ server_pid=$!
 port=
 i=0
 while [ -z "$port" ] && [ $i -lt 100 ]; do
-    port=$(sed -n 's/.*port \([0-9][0-9]*\).*/\1/p' "$tmp/server.log" | head -n 1)
+    if [ -s "$tmp/server.log" ]; then
+        port=$(sed -n 's/.*port \([0-9][0-9]*\).*/\1/p' "$tmp/server.log" | head -n 1)
+    fi
     [ -n "$port" ] || sleep 0.1
     i=$((i + 1))
 done

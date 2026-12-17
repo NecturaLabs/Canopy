@@ -4,7 +4,7 @@
 //! on GitLab), so a row needs no request of its own: the Markdown is flattened here, on the
 //! hosting thread, and only the first part is kept.
 
-use crate::http::{BRAILLE_BLANK, plain_text};
+use crate::http::{BRAILLE_BLANK, plain_text, visible_name};
 
 /// The most characters of a description kept for a list row.
 pub const PREVIEW_CHARS: usize = 600;
@@ -13,6 +13,8 @@ pub const PREVIEW_CHARS: usize = 600;
 const SOURCE_CHARS: usize = 8_000;
 /// The fewest characters of a horizontal rule or a table's separator row (`---`).
 const RULE_CHARS: usize = 3;
+/// The largest Markdown ATX heading level.
+const MAX_HEADING_MARKS: usize = 6;
 /// The width of a doubled emphasis mark (`**`, `__`, `~~`).
 const DOUBLE_MARK: usize = 2;
 /// What stands between two paragraphs, so the end of one sentence does not run into the start of
@@ -25,9 +27,9 @@ const TARGET_CHARS: usize = 512;
 /// `markdown` flattened to plain text on one line, at most [`PREVIEW_CHARS`] characters; empty
 /// when the description says nothing.
 ///
-/// Comments, HTML tags, code fences, heading, quote and list marks and emphasis are dropped,
-/// links and images reduced to their text, paragraphs told apart by [`PARAGRAPH_BREAK`], and
-/// control and invisible characters removed ([`plain_text`]).
+/// Headings and list items keep separators. Comments, HTML tags, code fences, block marks and
+/// emphasis are dropped, links and images reduced to their text, paragraphs told apart by
+/// [`PARAGRAPH_BREAK`], and control and invisible characters removed ([`plain_text`]).
 pub fn description_preview(markdown: &str) -> String {
     // The blank becomes a space before the parse, so it ends a heading or list mark like one.
     let source: String = markdown
@@ -38,6 +40,7 @@ pub fn description_preview(markdown: &str) -> String {
     let mut flat = String::new();
     let mut in_fence = false;
     let mut new_paragraph = false;
+    let mut previous = BlockKind::Text;
     for line in without_comments(&source).lines() {
         let line = line.trim();
         if line.starts_with("```") || line.starts_with("~~~") {
@@ -48,20 +51,36 @@ pub fn description_preview(markdown: &str) -> String {
             new_paragraph = true;
             continue;
         }
-        let text = if in_fence {
-            line.to_owned()
-        } else if let Some(text) = block_text(line) {
-            inline(text)
+        let (text, kind) = if in_fence {
+            (line.to_owned(), BlockKind::Text)
+        } else if let Some((text, kind)) = block_text(line) {
+            (inline(text), kind)
         } else {
             continue;
         };
-        if text.trim().is_empty() {
+        // Ignore a blank heading or item before adding punctuation for it.
+        let text = visible_name(&text);
+        if text.is_empty() {
             continue;
         }
         if !flat.is_empty() {
-            flat.push_str(if new_paragraph { PARAGRAPH_BREAK } else { " " });
+            let separator = if kind == BlockKind::Heading {
+                PARAGRAPH_BREAK
+            } else if previous == BlockKind::Heading {
+                if flat.ends_with([':', '.', '?', '!', '…']) {
+                    " "
+                } else {
+                    ": "
+                }
+            } else if new_paragraph || kind == BlockKind::ListItem {
+                PARAGRAPH_BREAK
+            } else {
+                " "
+            };
+            flat.push_str(separator);
         }
         new_paragraph = false;
+        previous = kind;
         flat.push_str(&text);
     }
     plain_text(&flat, usize::MAX)
@@ -85,9 +104,16 @@ fn without_comments(text: &str) -> String {
     out
 }
 
-/// What a line of Markdown says once its block marks are off: `None` for a rule or a table's
-/// separator row.
-fn block_text(line: &str) -> Option<&str> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockKind {
+    Text,
+    Heading,
+    ListItem,
+}
+
+/// A line without its block marks and its kind for separating it. A rule or table separator
+/// row has no text.
+fn block_text(line: &str) -> Option<(&str, BlockKind)> {
     if line.is_empty() {
         return None;
     }
@@ -100,14 +126,23 @@ fn block_text(line: &str) -> Option<&str> {
         text = rest.trim_start();
     }
     let unhashed = text.trim_start_matches('#');
-    if unhashed.len() < text.len()
-        && let Some(rest) = unhashed.strip_prefix(' ')
+    if (1..=MAX_HEADING_MARKS).contains(&(text.len() - unhashed.len()))
+        && (unhashed.is_empty() || unhashed.starts_with([' ', '\t']))
     {
-        text = rest.trim_start();
+        let heading = unhashed.trim_start();
+        let without_closer = heading.trim_end_matches('#');
+        let heading = if without_closer.is_empty() || without_closer.ends_with([' ', '\t']) {
+            without_closer.trim_end()
+        } else {
+            heading
+        };
+        return Some((heading, BlockKind::Heading));
     }
+    let mut kind = BlockKind::Text;
     for mark in ["- ", "* ", "+ "] {
         if let Some(rest) = text.strip_prefix(mark) {
             text = rest.trim_start();
+            kind = BlockKind::ListItem;
             break;
         }
     }
@@ -118,14 +153,27 @@ fn block_text(line: &str) -> Option<&str> {
             .or_else(|| undigited.strip_prefix(") "))
     {
         text = rest.trim_start();
+        kind = BlockKind::ListItem;
     }
     for boxed in ["[ ] ", "[x] ", "[X] "] {
         if let Some(rest) = text.strip_prefix(boxed) {
             text = rest;
+            kind = BlockKind::ListItem;
             break;
         }
     }
-    Some(text)
+    Some((text, kind))
+}
+
+#[cfg(test)]
+thread_local! {
+    static INLINE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count advances and lookahead visits, including recursive labels, without timing a runner.
+#[cfg(test)]
+fn record_inline_visit() {
+    INLINE_VISITS.set(INLINE_VISITS.get() + 1);
 }
 
 /// A line's inline Markdown flattened: links and images keep their text, tags and emphasis
@@ -139,6 +187,8 @@ fn inline(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < c.len() {
+        #[cfg(test)]
+        record_inline_visit();
         match c[i] {
             '!' if c.get(i + 1) == Some(&'[') => {
                 if let Some((label, end)) = bracketed(&c, i + 1) {
@@ -163,7 +213,11 @@ fn inline(text: &str) -> String {
                 // search stops there, so a run of `<` is scanned once, not once each.
                 let close = c[i + 1..]
                     .iter()
-                    .position(|&ch| ch == '>' || ch == '<')
+                    .position(|&ch| {
+                        #[cfg(test)]
+                        record_inline_visit();
+                        ch == '>' || ch == '<'
+                    })
                     .filter(|&at| c[i + 1 + at] == '>')
                     .map(|at| at + 1);
                 let inner: String = close
@@ -229,7 +283,11 @@ fn bracketed(c: &[char], open: usize) -> Option<(String, usize)> {
     let close = start
         + c[start..]
             .iter()
-            .position(|&ch| ch == ']' || ch == '[')
+            .position(|&ch| {
+                #[cfg(test)]
+                record_inline_visit();
+                ch == ']' || ch == '['
+            })
             .filter(|&at| c[start + at] == ']')?;
     let mut end = target_end(c, close + 1)?;
     if badge {
@@ -257,6 +315,8 @@ fn target_end(c: &[char], open: usize) -> Option<usize> {
         .iter()
         .take(TARGET_CHARS)
         .position(|&ch| {
+            #[cfg(test)]
+            record_inline_visit();
             if closer == ')' && ch == '(' {
                 depth += 1;
             } else if ch == closer {
@@ -281,8 +341,50 @@ mod tests {
             ---\n| a | b |\n|---|---|\n| 1 | 2 |";
         assert_eq!(
             description_preview(text),
-            "Summary · Adds bold and soft text, a link, an screenshot and code. · quoted done \
-             open first a b 1 2"
+            "Summary: Adds bold and soft text, a link, an screenshot and code. · quoted · done · \
+             open · first a b 1 2"
+        );
+    }
+
+    #[test]
+    fn atx_heading_markers_are_not_preview_text() {
+        assert_eq!(description_preview("##\n- First item"), "First item");
+        assert_eq!(description_preview("## ##\n- First item"), "First item");
+        assert_eq!(
+            description_preview("## Changes ##\n- First item"),
+            "Changes: First item"
+        );
+        assert_eq!(
+            description_preview("##\tChanges\n- First item"),
+            "Changes: First item"
+        );
+        assert_eq!(description_preview("## C#\n- First item"), "C#: First item");
+        assert_eq!(description_preview("####### Literal"), "####### Literal");
+    }
+
+    #[test]
+    fn headings_and_list_items_keep_description_structure() {
+        let text = "## What changed\n\
+            - Hunks are loaded as needed\n\
+            - Side-by-side uses the same layout\n\
+            \nThe change was checked locally.";
+        assert_eq!(
+            description_preview(text),
+            "What changed: Hunks are loaded as needed · Side-by-side uses the same layout · \
+             The change was checked locally."
+        );
+        assert_eq!(
+            description_preview("## Why?\n\n1. First item\n   continues here\n2. Next item"),
+            "Why? First item continues here · Next item"
+        );
+        assert_eq!(description_preview("## \u{200B}\n- visible"), "visible");
+        assert_eq!(
+            description_preview("Before\n## First\n## Second\n\nAfter\n\n## At the end"),
+            "Before · First · Second: After · At the end"
+        );
+        assert_eq!(
+            description_preview("### Is it ready?\n- [x] Yes\n\n```\n## code\n- literal\n```"),
+            "Is it ready? Yes · ## code - literal"
         );
     }
 
@@ -416,21 +518,14 @@ mod tests {
     }
 
     #[test]
-    fn unclosed_marks_cost_one_pass_and_closed_ones_still_work() {
-        // Far past what a description is cut to, so a pass per mark could not finish. One pass
-        // means twice the input takes about twice the time; a pass per mark would take four
-        // times. The fastest of three runs is compared, so a busy machine slows neither size
-        // alone, and no wall-clock limit depends on how fast the machine is.
+    fn unclosed_marks_take_linear_scan_work_and_closed_ones_still_work() {
+        // Double the input to distinguish linear work from rescanning each suffix. A partial
+        // target at the midpoint can finish a different amount of bounded lookahead.
         let n = 200_000;
-        let fastest = |text: &str| {
-            (0..3)
-                .map(|_| {
-                    let started = std::time::Instant::now();
-                    let flat = inline(text);
-                    (started.elapsed(), flat)
-                })
-                .min_by_key(|(took, _)| *took)
-                .unwrap_or_default()
+        let measure = |text: &str| {
+            INLINE_VISITS.set(0);
+            let flat = inline(text);
+            (INLINE_VISITS.get(), flat)
         };
         for hostile in [
             format!("{}>", "<a".repeat(n / 2)),
@@ -448,12 +543,13 @@ mod tests {
             "[![a][b]](".repeat(n / 4),
             format!("[a]({}", "(".repeat(n)),
         ] {
-            let (full, flat) = fastest(&hostile);
+            let (full, flat) = measure(&hostile);
             assert_ne!(flat, "");
-            let (half, _) = fastest(hostile.get(..hostile.len() / 2).expect("ASCII"));
+            let (half, _) = measure(hostile.get(..hostile.len() / 2).expect("ASCII"));
+            assert!(half > 0, "the visit counter must observe actual work");
             assert!(
-                full < half * 3 + std::time::Duration::from_millis(5),
-                "{:?}…: {full:?} for the whole, {half:?} for half",
+                full < half * 3 + 2 * TARGET_CHARS,
+                "{:?}…: {full} visits for the whole, {half} for half",
                 hostile.get(..12).expect("ASCII")
             );
         }
