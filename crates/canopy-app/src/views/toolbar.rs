@@ -70,7 +70,7 @@ pub fn tabs(
             .size(Size::Sm)
             .show(ui);
         open_overlay(
-            open,
+            &open,
             || Action::OpenDialog(crate::views::dialogs::Dialog::open()),
             actions,
         );
@@ -97,7 +97,7 @@ pub fn tabs(
             } else {
                 search_trigger(ui)
             };
-            open_overlay(search, || Action::Palette, actions);
+            open_overlay(&search, || Action::Palette, actions);
             let theme_button = IconButton::new(icon::PALETTE, "Theme").show(ui);
             if let Some(Some(action)) = menu::menu(&theme_button, |m| theme_items(m, current_theme))
             {
@@ -106,11 +106,11 @@ pub fn tabs(
             let settings = IconButton::new(icon::GEAR_SIX, "Settings")
                 .shortcut(Command::Settings)
                 .show(ui);
-            open_overlay(settings, || Action::Settings, actions);
+            open_overlay(&settings, || Action::Settings, actions);
             let shortcuts = IconButton::new(icon::KEYBOARD, "Keyboard shortcuts")
                 .shortcut(Command::Cheatsheet)
                 .show(ui);
-            open_overlay(shortcuts, || Action::Cheatsheet, actions);
+            open_overlay(&shortcuts, || Action::Cheatsheet, actions);
             ui.add_space(theme::SM);
             ui.min_rect().width()
         });
@@ -125,7 +125,7 @@ pub fn tabs(
 /// Pointer activation does not focus a button in egui. Give the overlay a control to return to
 /// when it opens on the next frame. Keyboard shortcuts still keep their original focus target.
 fn open_overlay(
-    trigger: egui::Response,
+    trigger: &egui::Response,
     action: impl FnOnce() -> Action,
     actions: &mut Vec<Action>,
 ) {
