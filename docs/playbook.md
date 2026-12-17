@@ -157,6 +157,15 @@ or how flows feel end to end.
    the release's `install.sh`, no `.staging.*`, `.previous.*` or `.lock`), run its `uninstall.sh
    --uninstall`, and delete the test.
 
+On Linux, also drive **Settings → Updates** against the loopback feed. Check a signed
+manifest for the running build, then pair the newer manifest with the old signature; the
+second check must refuse it without requesting the archive. With the correctly signed
+manifest restored, serve a disposable damaged archive and verify the installed version and
+binary bytes stay unchanged. Put the original archive back and choose **Try again**. After
+the install, choose **Later**: Settings should name the installed build and ask for a restart,
+not say the running build is up to date. Use **Restart now** there and check that the new
+build opens with its embedded notes and retains the test repository and preferences.
+
 ## Releasing, and the app-updates repository
 
 - Release enforcement uses mandatory Linux workspace tests on the exact commit, in a read-only
