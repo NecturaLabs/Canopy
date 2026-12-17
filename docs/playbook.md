@@ -83,6 +83,33 @@ and ImageMagick's `import` do the rest, and `tools/screenshot.sh` already prefer
 Never `pkill -f` a pattern that appears in your own command line: it kills the shell. Use
 `pgrep -x canopy` to see whether the app is still running.
 
+### Saving a two-region merge conflict
+
+In a disposable repository, make a base file with a first line, 12 distinct numbered
+middle lines, and a last line. On each of two branches, edit the first and last lines
+differently. Set `merge.conflictStyle=zdiff3`, merge the second branch into the first, and
+open Changes in Canopy. **Show ancestor** should show the base text with the correct
+current and incoming branch text.
+
+1. Save `git ls-files -u -- <file>` before resolving anything. Choose **Accept current** in
+   the first region, then **Save progress**. Compare the complete file against the expected
+   partial result: the first choice is written and the second conflict block remains intact.
+   Run `git ls-files -u -- <file>` again; all three entries should match the saved output.
+2. Choose **Accept incoming** in the remaining region, then **Save resolved file**.
+   Compare the file and `git show :<file>` against the expected result. `git ls-files -u`
+   should be empty. Conclude the merge and confirm it has two parents and leaves a clean tree.
+
+On December 17, 2026, this passed in the Linux app on `main` (`c02ce269`, Midnight and Daylight)
+and `dev` (`8df64c7`, Midnight). Separate fixtures on the same `main` build also checked:
+
+- A full marker block in the result was refused without changing the file or staging it.
+  After a marker-free external edit, **Mark resolved** staged exactly what was on disk.
+- Both whole-file choices for each delete/modify direction and for a binary conflict
+  left the expected bytes or deletion in the working tree and index. An added-on-both-sides
+  text conflict resolved with the current region choice.
+- **Continue** finished a rebase and a cherry-pick on their expected branches after staging
+  the incoming choice. The resulting commits contained the expected bytes.
+
 ### Legacy partial-clone confirmation
 
 Use a disposable copy of a real blobless clone. Put its promisor remote in
