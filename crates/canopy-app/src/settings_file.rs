@@ -215,13 +215,29 @@ pub fn import(current: &Settings, text: &str) -> Result<Imported, String> {
             "This settings file is version {version}, from a newer Canopy. Update Canopy to import it."
         ));
     }
-    let Some(Value::Object(prefs)) = file.remove("settings") else {
+    let Some(Value::Object(mut prefs)) = file.remove("settings") else {
         return Err("The settings file has no \"settings\" object.".to_owned());
     };
     if prefs.get("number_format").is_some_and(|value| {
         <crate::number_format::NumberFormat as serde::Deserialize>::deserialize(value).is_err()
     }) {
         return Err("This settings file has an unsupported number format.".to_owned());
+    }
+    if let Some(legacy) = prefs.remove("high_contrast")
+        && !prefs.contains_key("contrast")
+    {
+        let on = legacy
+            .as_bool()
+            .ok_or("This settings file has an unsupported contrast setting.")?;
+        prefs.insert(
+            "contrast".to_owned(),
+            Value::String(if on { "On" } else { "Off" }.to_owned()),
+        );
+    }
+    if prefs.get("contrast").is_some_and(|value| {
+        <crate::settings::ContrastPref as serde::Deserialize>::deserialize(value).is_err()
+    }) {
+        return Err("This settings file has an unsupported contrast setting.".to_owned());
     }
     let mut merged = to_map(current)?;
     let mut kept = Vec::new();
@@ -410,6 +426,33 @@ mod tests {
     use super::*;
     use crate::settings::{CloneProtocol, PullMode, PushMode};
     use crate::ui::theme::ThemeId;
+
+    #[test]
+    fn contrast_import_understands_legacy_booleans_and_prefers_the_new_choice() {
+        use crate::settings::ContrastPref;
+        for (prefs, expected) in [
+            (serde_json::json!({"high_contrast": true}), ContrastPref::On),
+            (
+                serde_json::json!({"high_contrast": false}),
+                ContrastPref::Off,
+            ),
+            (
+                serde_json::json!({"high_contrast": true, "contrast": "System"}),
+                ContrastPref::System,
+            ),
+        ] {
+            let document = serde_json::json!({
+                "format": FORMAT, "version": VERSION, "settings": prefs,
+            })
+            .to_string();
+            let result = import(&Settings::default(), &document).expect("import contrast");
+            assert_eq!(result.settings.contrast_pref(), expected);
+            let exported = export(&result.settings).expect("export contrast");
+            let imported_again =
+                import(&Settings::default(), &exported).expect("reimport contrast");
+            assert_eq!(imported_again.settings.contrast_pref(), expected);
+        }
+    }
 
     #[test]
     fn number_format_round_trips_and_an_unknown_format_is_refused() {
@@ -809,7 +852,7 @@ mod tests {
         )
         .unwrap()
         .settings;
-        assert!(big.zoom <= 1.6);
+        assert_eq!(big.zoom, 2.0);
     }
 
     #[test]

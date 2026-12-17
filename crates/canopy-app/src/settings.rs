@@ -19,6 +19,9 @@ use crate::ui::motion::MotionPref;
 use crate::ui::theme::{Curve, CustomTheme, Density, NodeShape, Style, ThemeId};
 use crate::ui::toast::Topic;
 
+/// Supported interface zoom factors for saved preferences, shortcuts, the slider and CLI.
+pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.8..=2.0;
+
 /// Storage key.
 pub const KEY: &str = "canopy-settings-v1";
 
@@ -418,6 +421,39 @@ impl NotificationPrefs {
     }
 }
 
+/// Whether stronger contrast is automatic or explicitly overridden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ContrastPref {
+    #[default]
+    System,
+    On,
+    Off,
+}
+
+impl ContrastPref {
+    pub const ALL: [Self; 3] = [Self::System, Self::On, Self::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "Match system",
+            Self::On => "On",
+            Self::Off => "Off",
+        }
+    }
+
+    pub fn enabled(self, system: Option<bool>) -> bool {
+        match self {
+            Self::System => system.unwrap_or(false),
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+}
+
+fn legacy_contrast<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(d).map(Some)
+}
+
 /// User preferences and session state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -425,7 +461,7 @@ pub struct Settings {
     // Appearance.
     #[serde(deserialize_with = "known")]
     pub theme: ThemeId,
-    /// Interface zoom (0.8–1.6).
+    /// Interface zoom (0.8–2.0).
     pub zoom: f32,
     /// "3 hours ago" rather than "Sep 21, 2026" in the history.
     pub relative_dates: bool,
@@ -454,7 +490,16 @@ pub struct Settings {
     #[serde(deserialize_with = "known")]
     pub tooltip_delay: TooltipDelay,
     /// The chosen theme at high contrast: stronger text, lines and focus, outlines for shadows.
-    pub high_contrast: bool,
+    #[serde(default, deserialize_with = "known_option")]
+    pub contrast: Option<ContrastPref>,
+    /// Old profiles used a plain switch; preserve either explicit answer on upgrade.
+    #[serde(
+        default,
+        rename = "high_contrast",
+        deserialize_with = "legacy_contrast",
+        skip_serializing
+    )]
+    pub legacy_high_contrast: Option<bool>,
     /// The custom theme's colours (Settings, Appearance, with the Custom theme chosen).
     pub custom_theme: CustomTheme,
     /// Row heights, radii, toolbar layout and type size.
@@ -631,7 +676,8 @@ impl Default for Settings {
             keybindings: BTreeMap::new(),
             tooltips: TooltipLevel::Helpful,
             tooltip_delay: TooltipDelay::Normal,
-            high_contrast: false,
+            contrast: Some(ContrastPref::System),
+            legacy_high_contrast: None,
             custom_theme: CustomTheme::default(),
             density: Density::Comfortable,
             graph_node: NodeShape::Dot,
@@ -696,8 +742,18 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn contrast_pref(&self) -> ContrastPref {
+        self.contrast.unwrap_or_default()
+    }
+
     /// Fixes up values from older versions and out-of-range edits.
     pub fn migrate(&mut self) {
+        let legacy = self.legacy_high_contrast.take();
+        self.contrast.get_or_insert(match legacy {
+            Some(true) => ContrastPref::On,
+            Some(false) => ContrastPref::Off,
+            None => ContrastPref::System,
+        });
         if self.dark.take() == Some(false) && self.theme == ThemeId::Midnight {
             self.theme = ThemeId::Daylight;
         }
@@ -720,7 +776,7 @@ impl Settings {
         // Keys the keyboard rules ignore are not kept, so they are not saved or exported again.
         crate::keymap::drop_ignored(&mut self.keybindings);
         self.custom_theme = self.custom_theme.clamped();
-        self.zoom = self.zoom.clamp(0.8, 1.6);
+        self.zoom = self.zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
         self.commit_page = self.commit_page.clamp(200, 50_000);
         self.diff.context = self.diff.context.min(25);
         let mut kept = Vec::new();
@@ -930,6 +986,30 @@ fn expand_home_in(typed: &str, home: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn contrast_preserves_the_legacy_switch_and_resolves_the_system_answer() {
+        for (on, expected) in [(true, ContrastPref::On), (false, ContrastPref::Off)] {
+            let mut restored: Settings =
+                serde_json::from_value(serde_json::json!({ "high_contrast": on }))
+                    .expect("legacy contrast");
+            restored.migrate();
+            assert_eq!(restored.contrast_pref(), expected);
+            assert_eq!(restored.contrast_pref().enabled(Some(!on)), on);
+            let saved = serde_json::to_value(restored).expect("new settings file");
+            assert!(saved.get("high_contrast").is_none());
+            assert_eq!(saved["contrast"], serde_json::json!(expected));
+        }
+        let mut mixed: Settings =
+            serde_json::from_value(serde_json::json!({"contrast":"System", "high_contrast":true}))
+                .expect("mixed profile");
+        mixed.migrate();
+        assert_eq!(mixed.contrast_pref(), ContrastPref::System);
+        assert_eq!(Settings::default().contrast_pref(), ContrastPref::System);
+        assert!(ContrastPref::System.enabled(Some(true)));
+        assert!(!ContrastPref::System.enabled(Some(false)));
+        assert!(!ContrastPref::System.enabled(None));
+    }
+
     #[test]
     fn the_launcher_commands_are_the_editor_terminal_and_file_manager_settings() {
         let s = Settings {

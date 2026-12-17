@@ -22,4 +22,9 @@ only the current build keeps a release, and the notes of every build stay in
   git configuration beside Canopy's recommendations.
 - In-app updates, opt-in crash reports, and no telemetry.
 
+### Changed
+
+- Interface zoom now goes up to 200%.
+- High contrast can match the system or be set to On or Off.
+
 [Unreleased]: https://github.com/NecturaLabs/Canopy/commits/main

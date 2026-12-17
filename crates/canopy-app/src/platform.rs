@@ -13,14 +13,15 @@
 //! Started programs are reaped on a background thread, so none is left as a zombie.
 //!
 //! It also asks the operating system for settings Canopy follows: reduced motion
-//! ([`prefers_reduced_motion`]) and reduced transparency ([`prefers_reduced_transparency`]).
+//! ([`prefers_reduced_motion`]), reduced transparency ([`prefers_reduced_transparency`]) and
+//! high contrast ([`prefers_high_contrast`]).
 
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Spawns `cmd` and waits for it on a background thread. The askpass port and token never reach
 /// these programs, even when Canopy itself inherited them.
@@ -431,10 +432,109 @@ pub fn prefers_reduced_transparency() -> Option<bool> {
     }
 }
 
+/// Reads the desktop's high-contrast preference. Call off the UI thread.
+#[cfg_attr(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    expect(
+        clippy::disallowed_methods,
+        reason = "reads the platform's high-contrast setting, never git"
+    )
+)]
+pub fn prefers_high_contrast() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut portal = Command::new("gdbus");
+        portal.args([
+            "call",
+            "--session",
+            "--timeout",
+            "2",
+            "--dest",
+            "org.freedesktop.portal.Desktop",
+            "--object-path",
+            "/org/freedesktop/portal/desktop",
+            "--method",
+            "org.freedesktop.portal.Settings.ReadOne",
+            "org.freedesktop.appearance",
+            "contrast",
+        ]);
+        output_within(portal, QUERY_TIMEOUT)
+            .and_then(|out| parse_portal_contrast(&out))
+            .or_else(|| {
+                let mut gsettings = Command::new("gsettings");
+                gsettings.args(["get", "org.gnome.desktop.a11y.interface", "high-contrast"]);
+                output_within(gsettings, QUERY_TIMEOUT).and_then(|out| parse_contrast_bool(&out))
+            })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("/usr/bin/osascript");
+        cmd.args([
+            "-l",
+            "JavaScript",
+            "-e",
+            "ObjC.import('AppKit'); var enabled = \
+             $.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast; \
+             typeof enabled === 'boolean' ? String(enabled) : ''",
+        ]);
+        output_within(cmd, QUERY_TIMEOUT).and_then(|out| parse_contrast_bool(&out))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // Do not search the working directory for an automatically launched executable.
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot")?);
+        if !system.is_absolute() {
+            return None;
+        }
+        let mut cmd = Command::new(
+            system
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe"),
+        );
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Add-Type -AssemblyName PresentationFramework; \
+             [System.Windows.SystemParameters]::HighContrast",
+        ]);
+        output_within(cmd, QUERY_TIMEOUT).and_then(|out| parse_contrast_bool(&out))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_portal_contrast(out: &str) -> Option<bool> {
+    match out.trim() {
+        "(<uint32 0>,)" => Some(false),
+        "(<uint32 1>,)" => Some(true),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
+fn parse_contrast_bool(out: &str) -> Option<bool> {
+    match out.trim() {
+        "true" | "True" => Some(true),
+        "false" | "False" => Some(false),
+        _ => None,
+    }
+}
+
 /// Runs `cmd` and returns its standard output when it exits successfully within `timeout`.
-/// Output is read on its own thread, so a chatty program cannot fill the pipe and stall, and a
-/// program that outlives the timeout is killed and reaped.
+/// A background reader drains the pipe. Both output and exit must finish before the same deadline.
 pub fn output_within(mut cmd: Command, timeout: Duration) -> Option<String> {
+    const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
+    const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+    for var in crate::askpass::CLIENT_ENV {
+        cmd.env_remove(var);
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -444,32 +544,42 @@ pub fn output_within(mut cmd: Command, timeout: Duration) -> Option<String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    let started = Instant::now();
     let mut child = cmd.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
+    let stdout = child.stdout.take()?;
     let (tx, rx) = mpsc::channel();
-    // Ends when the pipe closes: when the program and anything it started have exited, or
-    // after the kill below.
     let reader = std::thread::Builder::new()
         .name("query-output".into())
         .spawn(move || {
             let mut out = String::new();
-            let ok = stdout.read_to_string(&mut out).is_ok();
-            let _ = tx.send(ok.then_some(out));
+            let read = stdout.take(MAX_OUTPUT + 1).read_to_string(&mut out);
+            let _ = tx.send(
+                read.ok()
+                    .filter(|&count| count as u64 <= MAX_OUTPUT)
+                    .map(|_| out),
+            );
         });
-    if reader.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
+    if reader.is_ok() {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if let Ok(Some(out)) = rx.recv_timeout(remaining) {
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => return status.success().then_some(out),
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+                let remaining = timeout.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    break;
+                }
+                std::thread::sleep(remaining.min(EXIT_POLL_INTERVAL));
+            }
+        }
     }
-    if let Ok(out) = rx.recv_timeout(timeout) {
-        let status = child.wait().ok()?;
-        out.filter(|_| status.success())
-    } else {
-        let _ = child.kill();
-        let _ = child.wait();
-        tracing::debug!("system settings query timed out");
-        None
-    }
+    let _ = child.kill();
+    let _ = child.wait();
+    tracing::debug!("system settings query did not complete within its limits");
+    None
 }
 
 /// `(<uint32 1>,)` from the portal: 1 asks for reduced motion.
@@ -566,6 +676,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn contrast_parsers_only_accept_the_platform_values() {
+        assert_eq!(parse_portal_contrast("(<uint32 0>,)"), Some(false));
+        assert_eq!(parse_portal_contrast("(<uint32 1>,)\n"), Some(true));
+        assert_eq!(parse_portal_contrast("(<uint32 2>,)"), None);
+        assert_eq!(parse_portal_contrast("(<int32 1>,)"), None);
+        assert_eq!(parse_portal_contrast("(<uint32 1>,) extra"), None);
+        assert_eq!(parse_contrast_bool("true\n"), Some(true));
+        assert_eq!(parse_contrast_bool("False\r\n"), Some(false));
+        assert_eq!(parse_contrast_bool("1"), None);
+        assert_eq!(parse_contrast_bool("true\nfalse"), None);
+        assert_eq!(parse_contrast_bool(""), None);
+    }
+
+    #[test]
     fn only_web_addresses_open_in_the_browser() {
         assert!(web_address("https://github.com/o/r/pull/1"));
         assert!(web_address("HTTPS://gitlab.com/o/r"));
@@ -640,7 +764,7 @@ mod tests {
         fails.args(["-c", "echo partial; exit 3"]);
         assert_eq!(output_within(fails, Duration::from_secs(5)), None);
 
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let mut slow = Command::new("sh");
         slow.args(["-c", "sleep 30"]);
         assert_eq!(output_within(slow, Duration::from_millis(200)), None);
@@ -648,6 +772,15 @@ mod tests {
             started.elapsed() < Duration::from_secs(5),
             "the slow query was not killed"
         );
+
+        let started = Instant::now();
+        let mut closes_output_first = Command::new("sh");
+        closes_output_first.args(["-c", "exec 1>&-; exec sleep 2"]);
+        assert_eq!(
+            output_within(closes_output_first, Duration::from_millis(200)),
+            None
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
 
         // Lots of output must not stall the program on a full pipe.
         let mut chatty = Command::new("sh");

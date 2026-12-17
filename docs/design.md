@@ -559,8 +559,7 @@ in the density's metrics:
   and amend actions reachable. The primary action uses `EmptyState::action_min_width` to keep
   its button width even with a short label. The conflict resolver’s body can shrink below its
   normal scroll minimum rather than painting code across its fixed Save footer.
-- Minimum window size is 900×560 desktop units (`app::update_window_minimum`); interface zoom does not increase it. Compact layouts are checked at 960×600 and at
-  interface zoom up to 160%; dimensions above are logical points after zoom.
+- Minimum window size is 900×560 desktop units (`app::update_window_minimum`); interface zoom does not increase it. At 200% interface zoom, a 960×600 window gives the layout 480×300 logical points.
 - Below `COMPACT_WIDTH` the view switcher names only the active view; the others keep their icon
   and count. In windows under 600 points tall the history inspector starts at 260 points and the
   commit composer stops at 260, so the lists keep their rows. Prose and its fields (pull request

@@ -8,7 +8,7 @@ use canopy_hosting::RequestSummary;
 
 use crate::hosting::HostJob;
 use crate::keymap::Command;
-use crate::settings::DiffPrefs;
+use crate::settings::{ContrastPref, DiffPrefs};
 use crate::tab::View;
 use crate::ui::motion::MotionPref;
 use crate::ui::theme::{Density, Style, ThemeId};
@@ -22,7 +22,7 @@ pub enum AppearanceChoice {
     Style(Style),
     Density(Density),
     Translucent(bool),
-    HighContrast(bool),
+    HighContrast(ContrastPref),
     Motion(MotionPref),
 }
 
