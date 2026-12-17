@@ -668,15 +668,7 @@ fn copy_into_place(
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let temp = to.with_file_name(format!("{name}.{}.moving", std::process::id()));
-    let placed = copy_flushed(from, &temp).and_then(|()| publish(&temp, to, link));
-    // Publishing a hard link leaves its temporary name in place.
-    let _ = fs::remove_file(&temp);
-    placed
-}
-
-fn copy_flushed(from: &Path, temp: &Path) -> io::Result<()> {
     let mut source = fs::File::open(from)?;
-    let _ = fs::remove_file(temp);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -684,9 +676,14 @@ fn copy_flushed(from: &Path, temp: &Path) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut copy = options.open(temp)?;
-    io::copy(&mut source, &mut copy)?;
-    copy.sync_all()
+    // Clean up only after successfully claiming this name.
+    let mut copy = options.open(&temp)?;
+    let flushed = io::copy(&mut source, &mut copy).and_then(|_| copy.sync_all());
+    drop(copy);
+    let placed = flushed.and_then(|()| publish(&temp, to, link));
+    // Publishing a hard link leaves its temporary name in place.
+    let _ = fs::remove_file(&temp);
+    placed
 }
 
 /// Gives the finished temporary file its real name unless that name is taken.
@@ -1078,6 +1075,25 @@ mod tests {
         assert_eq!(place(&from, &to).expect("place"), Placed::Exists);
         assert_eq!(read(&to), "newer");
         assert_eq!(read(&from), "old", "the old copy stays");
+    }
+
+    #[test]
+    fn migration_leaves_an_existing_temporary_file_and_source_in_place() {
+        let root = tempfile::tempdir().expect("tmp");
+        let from = root.path().join("old/app.ron");
+        let to = root.path().join("new/app.ron");
+        let reserved = to.with_file_name(format!("app.ron.{}.moving", std::process::id()));
+        write(&from, "original settings");
+        write(&reserved, "existing reservation");
+
+        let result = copy_into_place(&from, &to, &hard_link);
+        assert_eq!(read(&reserved), "existing reservation");
+        assert_eq!(read(&from), "original settings");
+        assert!(!to.exists());
+        assert_eq!(
+            result.expect_err("the temporary name is taken").kind(),
+            io::ErrorKind::AlreadyExists,
+        );
     }
 
     #[test]

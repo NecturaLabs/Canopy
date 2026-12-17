@@ -9,6 +9,8 @@ in a document no longer exists.
 | You want to know | Read |
 |---|---|
 | What to work on next; what is open | [GitHub Issues](https://github.com/NecturaLabs/Canopy/issues?q=is%3Aissue+is%3Aopen) ([migration record](backlog.md)) |
+| Learn Canopy with a local practice commit | [First run](guides/first-run.md) |
+| Get through a guarded Git or hosting task | [Diverged pull](guides/pull-diverged.md), [repository trust](guides/repository-trust.md), [hosting sign-in](guides/hosting-sign-in.md), [conflict resolution](guides/resolve-conflicts.md) |
 | Which module owns what, how data and threads flow, where a common change goes | [architecture.md](architecture.md) |
 | Why something was decided the way it was | [adr/](adr/README.md) |
 | What Canopy does today, what is planned, how it compares | [features.md](features.md) |
@@ -23,6 +25,7 @@ in a document no longer exists.
 | What the scripts under `tools/` do | [../tools/README.md](../tools/README.md) |
 | Installers, packaging and the update feed | [../packaging/README.md](../packaging/README.md) |
 | The landing website: running it, deploying it, where its pictures and claims come from | [../site/README.md](../site/README.md) |
+| What Canopy protects, what it trusts, and where those limits are enforced | [security.md](security.md) |
 | What leaves the machine, and under which terms | [legal/privacy-policy.md](legal/privacy-policy.md), [legal/terms-of-service.md](legal/terms-of-service.md) |
 | How to check performance with 30 repositories open | [stress-test.md](stress-test.md) |
 | Which sources each area of the work is audited against, and when it last was | [playbook/practices-audit.md](playbook/practices-audit.md) |
@@ -33,8 +36,8 @@ in a document no longer exists.
 
 - **Kept true with the code, in the same change as the code** (a stale line is a defect):
   `architecture.md`, `design.md`, `features.md`, `keybindings.md`, `playbook.md`, `legal/`,
-  `roadmap.md`, `../tools/README.md`, `../packaging/README.md`, `../site/README.md` and
-  `../AGENTS.md`.
+  `roadmap.md`, `security.md`, `guides/`, `../tools/README.md`, `../packaging/README.md`,
+  `../site/README.md` and `../AGENTS.md`.
   `tools/check-docs.py` checks the parts a script can: that every source module is in its crate's
   section of `architecture.md`, that every path in backticks or link exists (in every Markdown
   document except the ones below and the process skills written for any repository; `EXCLUDED` in
@@ -44,8 +47,9 @@ in a document no longer exists.
 - **The queue**: GitHub Issues holds the open tasks and their verification status. Update
   issue descriptions and close verified work there, not in `backlog.md`, which is now a static
   migration record and tracker link. See `../AGENTS.md` for issue workflow rules.
-- **Research, dated, may lag the code**: [specs/ui-spec.md](specs/ui-spec.md),
-  [specs/lfs-flow-spec.md](specs/lfs-flow-spec.md) and
+- **Historical UI research**: [specs/ui-spec.md](specs/ui-spec.md) records earlier proposals;
+  [design.md](design.md) is the current UI standard.
+- **Research, dated, may lag the code**: [specs/lfs-flow-spec.md](specs/lfs-flow-spec.md) and
   [specs/git-identity.md](specs/git-identity.md) (findings and design of the shipped identity
   settings). Where one disagrees with the code, the code is right: fix or delete the sentence.
 - **Temporary, delete when the status line says so** (check `git log` before trusting any state in
