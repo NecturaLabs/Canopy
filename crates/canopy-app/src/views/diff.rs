@@ -397,7 +397,8 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         });
         return;
     }
-    let Some(d) = tab.diff.clone() else {
+    let current = tab.diff_patch_options_match();
+    let Some(d) = tab.diff.clone().filter(|_| current) else {
         tab.diff_layout = None;
         ui.add_space(20.0);
         ui.vertical_centered(|ui| {
@@ -1449,14 +1450,14 @@ fn diff_options(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             if prefs.whitespace != WhitespaceMode::Show {
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("Hunk staging is off while whitespace is ignored.")
+                    RichText::new("Hunk and line actions are off while whitespace is ignored.")
                         .size(m.meta_size)
                         .color(p.text_faint),
                 );
             }
             if *prefs != default {
                 ui.add_space(theme::MD);
-                if Button::new("Use for every repository")
+                if Button::new("Set as default")
                     .ghost()
                     .id_salt("diff-for-every-repository")
                     .show(ui)
