@@ -45,9 +45,9 @@ pub use client::{Client, SEARCH_WORDS, is_login};
 pub use error::{Error, Result};
 pub use http::{is_loopback_base, plain_text, set_build, visible_name};
 pub use model::{
-    Check, CheckState, Comment, ListPage, MergeMethod, NewRequest, RequestDetails, RequestQuery,
-    RequestState, RequestSummary, Review, ReviewDecision, Rollup, SearchOrder, StateFilter,
-    checkout_ref,
+    Check, CheckState, Comment, DetailsIncomplete, ListPage, MergeMethod, NewRequest,
+    RequestDetails, RequestQuery, RequestState, RequestSummary, Review, ReviewDecision, Rollup,
+    SearchOrder, StateFilter, checkout_ref,
 };
 pub use preview::{PREVIEW_CHARS, description_preview};
 pub use token::TOKEN_PREFIXES;
