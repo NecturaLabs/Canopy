@@ -65,14 +65,15 @@ pub fn tabs(
             Some(DocTabsEvent::Close(i)) => actions.push(Action::CloseTab(i)),
             None => {}
         }
-        if IconButton::new(icon::PLUS, "Open repository")
+        let open = IconButton::new(icon::PLUS, "Open repository")
             .shortcut(Command::Open)
             .size(Size::Sm)
-            .show(ui)
-            .clicked()
-        {
-            actions.push(Action::OpenDialog(crate::views::dialogs::Dialog::open()));
-        }
+            .show(ui);
+        open_overlay(
+            open,
+            || Action::OpenDialog(crate::views::dialogs::Dialog::open()),
+            actions,
+        );
         // The tools sit at the right edge but are laid out left to right, so Tab visits them in
         // the order they read. Their width is the last frame's; the first frame, with none, is
         // laid out unseen.
@@ -89,36 +90,27 @@ pub fn tabs(
         let tools = ui.scope_builder(place, |ui| {
             ui.spacing_mut().item_spacing.x = theme::XS;
             // Search stays reachable when repository tabs take the available width.
-            if compact {
-                if IconButton::new(icon::MAGNIFYING_GLASS, "Search commands")
+            let search = if compact {
+                IconButton::new(icon::MAGNIFYING_GLASS, "Search commands")
                     .shortcut(Command::Palette)
                     .show(ui)
-                    .clicked()
-                {
-                    actions.push(Action::Palette);
-                }
-            } else if search_trigger(ui).clicked() {
-                actions.push(Action::Palette);
-            }
+            } else {
+                search_trigger(ui)
+            };
+            open_overlay(search, || Action::Palette, actions);
             let theme_button = IconButton::new(icon::PALETTE, "Theme").show(ui);
             if let Some(Some(action)) = menu::menu(&theme_button, |m| theme_items(m, current_theme))
             {
                 actions.push(action);
             }
-            if IconButton::new(icon::GEAR_SIX, "Settings")
+            let settings = IconButton::new(icon::GEAR_SIX, "Settings")
                 .shortcut(Command::Settings)
-                .show(ui)
-                .clicked()
-            {
-                actions.push(Action::Settings);
-            }
-            if IconButton::new(icon::KEYBOARD, "Keyboard shortcuts")
+                .show(ui);
+            open_overlay(settings, || Action::Settings, actions);
+            let shortcuts = IconButton::new(icon::KEYBOARD, "Keyboard shortcuts")
                 .shortcut(Command::Cheatsheet)
-                .show(ui)
-                .clicked()
-            {
-                actions.push(Action::Cheatsheet);
-            }
+                .show(ui);
+            open_overlay(shortcuts, || Action::Cheatsheet, actions);
             ui.add_space(theme::SM);
             ui.min_rect().width()
         });
@@ -128,6 +120,21 @@ pub fn tabs(
             ui.ctx().request_repaint();
         }
     });
+}
+
+/// Pointer activation does not focus a button in egui. Give the overlay a control to return to
+/// when it opens on the next frame. Keyboard shortcuts still keep their original focus target.
+fn open_overlay(
+    trigger: egui::Response,
+    action: impl FnOnce() -> Action,
+    actions: &mut Vec<Action>,
+) {
+    if trigger.clicked() {
+        if trigger.clicked_by(egui::PointerButton::Primary) {
+            trigger.request_focus();
+        }
+        actions.push(action());
+    }
 }
 
 /// What a tab's tooltip says besides its name: its path, the shortcut that switches to it (the
@@ -1624,6 +1631,71 @@ mod tests {
             tools.len() == 4 && tools.windows(2).all(|w| w[0] < w[1]),
             "Tab runs against the reading order: {stops:?}"
         );
+    }
+
+    #[test]
+    fn pointer_opened_title_bar_overlays_keep_a_focus_return_target() {
+        use crate::ui::kit::testkit::{key, press, release};
+
+        for width in [1200.0, 900.0] {
+            for label in [
+                "Search commands",
+                "Settings",
+                "Keyboard shortcuts",
+                "Open repository",
+            ] {
+                let ctx = context();
+                let screen = Rect::from_min_max(egui::Pos2::ZERO, pos2(width, 650.0));
+                let repo = [repo_tab("alpha")];
+                let mut palette = crate::ui::palette::CommandPalette::<Action>::default();
+                let mut draw = |events| {
+                    let mut actions = Vec::new();
+                    let (_, nodes) = frame_in(&ctx, screen, events, |ui| {
+                        tabs(ui, &repo, 0, ThemeId::Midnight, &mut actions);
+                        let _ = palette.show(ui.ctx());
+                    });
+                    if matches!(actions.as_slice(), [Action::Palette]) {
+                        palette.open();
+                    }
+                    (nodes, actions, palette.open)
+                };
+                draw(Vec::new());
+                let (nodes, _, _) = draw(Vec::new());
+                let at = node_rect(node(&nodes, Role::Button, label)).center();
+                assert_eq!(ctx.memory(egui::Memory::focused), None);
+                draw(press(at));
+                let (_, actions, _) = draw(release(at));
+                assert!(
+                    matches!(
+                        (label, actions.as_slice()),
+                        ("Search commands", [Action::Palette])
+                            | ("Settings", [Action::Settings])
+                            | ("Keyboard shortcuts", [Action::Cheatsheet])
+                            | ("Open repository", [Action::OpenDialog(_)])
+                    ),
+                    "{width}px: did not open {label}: {actions:?}"
+                );
+                let trigger = ctx
+                    .memory(egui::Memory::focused)
+                    .unwrap_or_else(|| panic!("{width}px: {label} did not take focus"));
+                assert!(
+                    ctx.read_response(trigger)
+                        .expect("trigger")
+                        .rect
+                        .contains(at)
+                );
+
+                if label == "Search commands" {
+                    assert!(draw(Vec::new()).2, "{width}px: palette did not open");
+                    draw(Vec::new());
+                    assert_ne!(ctx.memory(egui::Memory::focused), Some(trigger));
+                    assert!(!draw(key(egui::Key::Escape)).2, "Escape closes Search");
+                    draw(Vec::new());
+                    draw(Vec::new());
+                    assert_eq!(ctx.memory(egui::Memory::focused), Some(trigger));
+                }
+            }
+        }
     }
 
     /// A repository's tab shows the icon chosen for it in its settings, not always the folder.
