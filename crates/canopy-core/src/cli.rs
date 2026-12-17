@@ -391,7 +391,7 @@ pub fn redact_tokens(text: &str) -> String {
 }
 
 /// Removes URL credentials and recognized token values from Git diagnostics.
-pub(crate) fn redact_diagnostic(text: &str) -> String {
+pub fn redact_diagnostic(text: &str) -> String {
     redact_tokens(&redact_url(text))
 }
 
