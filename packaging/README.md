@@ -29,6 +29,12 @@ package metadata and the corresponding entries in `Cargo.lock`. The earlier
 curl -fsSL https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy/install.sh | sh
 ```
 
+**On Windows, use a dedicated folder for Canopy.** Older installers could remove unrelated
+files on upgrade. The current script moves only the listed installer-owned entries, keeps the
+install receipt in place during the swap, and cleans only this attempt's backup. Older backups
+may contain unrelated files, so an upgrade leaves them alone
+([#39](https://github.com/NecturaLabs/Canopy/issues/39)).
+
 ```powershell
 irm https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy/install.ps1 | iex
 ```
@@ -187,8 +193,9 @@ A new folder, or a new name, needs the same change in both scripts and in this t
 test-only `CANOPY_INSTALL_BASE_URL`. The scripts accept that only as `http://127.0.0.1:<port>`
 or `http://localhost:<port>` with at most a trailing `/` (so not `http://127.0.0.1:1@elsewhere`),
 and then allow plain HTTP to exactly that base. On Linux it runs the Linux flow and then the
-macOS flow under a fake `uname`; on macOS it runs the macOS flow natively (`tools/check.sh`
-runs it on either; CI does not). It covers install, reinstall, upgrade, checksum and tampering refusal, a
+macOS flow under a fake `uname`; on macOS it runs the macOS flow natively. `tools/check.sh`
+runs the suite on either host. CI runs it in the Ubuntu checks job; it does not run a native
+macOS installer test. It covers install, reinstall, upgrade, checksum and tampering refusal, a
 manifest URL outside Canopy's releases, `--version` (and a number spanning two lines, a semantic version, a leading zero), builds ordered as integers (99 below 100), an installation from before builds were numbered, `--beta`
 and the refusal to downgrade from it, a missing platform, `--no-path`, a foreign
 `~/.local/bin/canopy`, a foreign or symlinked desktop entry and icons, malformed test feeds, no
@@ -202,12 +209,17 @@ script cut short at several points. `CANOPY_TEST_SHELL` picks the shell (default
 `busybox-static`) bypasses the test's stub `mv` and fake `uname`, so use one that runs commands
 from `PATH`.
 
-Nothing in CI runs `install.ps1` today: its Windows job (parse with Windows PowerShell 5.1 and
-PowerShell 7, argument handling, the malformed test feeds with `CANOPY_INSTALL_DIR` under
-`RUNNER_TEMP`, an unchanged Start Menu, Apps & features and user `PATH`, a run through `iex` that
-leaves nothing in the session, PSScriptAnalyzer) was dropped from `ci.yml`. Run those checks by
-hand on Windows before publishing a change to it; the installer fixes made to `install.sh` are not
-yet in `install.ps1` ([#39](https://github.com/NecturaLabs/Canopy/issues/39)).
+Run `pwsh -NoProfile -File packaging/test-windows-swap.ps1` to check the swap helpers in
+temporary folders. The Windows CI job runs the same test with Windows PowerShell. It parses the
+installer and exercises the swap helpers, without running the installer or touching Start Menu,
+registry or PATH entries.
+
+CI does not run the full Windows installer. The former Windows smoke checks covered parsing with
+Windows PowerShell 5.1 and PowerShell 7, arguments, rejected test feeds, unchanged Start Menu,
+Apps & features and user `PATH` entries, and cleanup after `iex`. They did not test a successful
+install or upgrade. Windows installer hardening and native verification are still open
+([#39](https://github.com/NecturaLabs/Canopy/issues/39) and
+[#70](https://github.com/NecturaLabs/Canopy/issues/70)).
 
 ## Release archives
 
@@ -264,11 +276,11 @@ python3 packaging/linux/deb/build.py \
   --notes "$RELEASE_NOTES" --output "$SCRATCH/canopy-${BUILD_NUMBER}_amd64.deb"
 ```
 
-The command compiles with Canopy's update feed off. The package uses the release number as its
-Debian version and takes shared-library dependencies from `dpkg-shlibdeps`. It needs glibc 2.35
-or newer; a binary linked against newer symbols may need a newer distribution. Build on the
-oldest distribution you plan to support. The script refuses to produce a package if the build
-system cannot report the library dependencies.
+The build disables Canopy's in-app updater and uses the build number as the Debian package
+version. `dpkg-shlibdeps` sets the linked library dependencies. The package also requires the
+graphics libraries Canopy opens at runtime for X11 and Wayland. glibc 2.35 is the minimum; the
+binary may require a newer version. Build on the oldest distribution you plan to support. If
+shared-library dependency metadata is missing, the script stops without writing a package.
 
 The package stages its application under `/usr` without install or uninstall scripts. Inspect
 it with `dpkg-deb --info` and `dpkg-deb --contents`. For a local trial, use a disposable Debian
@@ -276,6 +288,7 @@ or Ubuntu system and install the package with its package manager. A desktop ent
 one-line installer in `~/.local/share/applications` still takes precedence over the system entry
 while both copies are installed.
 
+Run the package tests with `python3 -m unittest discover -s packaging/linux/deb -v`.
 The prototype is not part of the release workflow. Before distributing packages, choose the
 release channel and check clean installation, update, removal and desktop launch on the systems
 the package will support.

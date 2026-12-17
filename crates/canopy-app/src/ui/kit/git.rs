@@ -20,6 +20,49 @@ use crate::ui::widgets;
 const CHANGE_RADIUS: u8 = 4;
 const CHANGE_LETTER: f32 = 10.0;
 
+/// A grouped diff total using the same fixed-width font, spacing and inks as the kit chip.
+pub(crate) fn diff_counts_galley(ui: &Ui, added: usize, removed: usize) -> Arc<Galley> {
+    let p = theme::palette(ui.ctx());
+    let format = crate::number_format::in_view(ui);
+    let font = FontId::new(theme::metrics().sha_size, FontFamily::Monospace);
+    let mut job = egui::text::LayoutJob::default();
+    let fmt = |color| egui::TextFormat::simple(font.clone(), color);
+    job.append(
+        &format!("+{}", format.integer(added as i128)),
+        0.0,
+        fmt(p.diff_added),
+    );
+    job.append(
+        &format!("−{}", format.integer(removed as i128)),
+        6.0,
+        fmt(p.diff_removed),
+    );
+    ui.painter().layout_job(job)
+}
+
+/// Draw grouped line totals as an accessible label.
+pub(crate) fn show_diff_counts(
+    ui: &mut Ui,
+    added: usize,
+    removed: usize,
+    galley: Arc<Galley>,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .galley(rect.left_top(), galley, theme::palette(ui.ctx()).text);
+    }
+    let format = crate::number_format::in_view(ui);
+    let label = format!(
+        "{} addition{}, {} deletion{}",
+        format.integer(added as i128),
+        if added == 1 { "" } else { "s" },
+        format.integer(removed as i128),
+        if removed == 1 { "" } else { "s" },
+    );
+    label_response(response, &label, None)
+}
+
 // -------------------------------------------------------------------------------- ChangeBadge
 
 /// A file's status letter (A, M, D, R, C, U) on an 18% tint of its colour.

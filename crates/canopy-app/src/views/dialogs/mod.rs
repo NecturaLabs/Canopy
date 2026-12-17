@@ -29,6 +29,7 @@ use crate::ui::legal::{Document, Pending};
 use crate::ui::theme::{self, palette};
 use crate::worker::Op;
 
+mod commit_range;
 mod common;
 pub(crate) use common::{tilde_in, valid_ref_name};
 mod credential;
@@ -48,6 +49,7 @@ mod update_base;
 mod url;
 mod worktree;
 
+pub use commit_range::ReviewRangeForm;
 use common::{
     FolderField, alternatives, answer, beside, branch_name_problem, bullet, confirm, document,
     field, field_with_error, file_row, folder_row, home, identity_in_scope, inset_scroll, note,
@@ -146,6 +148,8 @@ pub enum Dialog {
     ForgetWorktrees(Box<ForgetWorktreesForm>),
     /// Delete the branches that are merged into the base.
     CleanMerged(Box<MergedForm>),
+    /// Review which local commits follow a chosen History entry, without changing Git state.
+    ReviewCommitRange(Box<ReviewRangeForm>),
     /// Bring the base branch's new commits into the checked-out branch.
     UpdateFromBase(Box<UpdateBaseForm>),
     FlowInit(Box<FlowInitForm>),
@@ -540,6 +544,7 @@ pub fn show(
         Dialog::RemoveWorktree(form) => return worktree::show(ctx, salt, form, tab),
         Dialog::ForgetWorktrees(form) => return worktree::show_forget(ctx, salt, form, tab),
         Dialog::CleanMerged(form) => return merged::show(ctx, salt, form, tab),
+        Dialog::ReviewCommitRange(form) => return commit_range::show(ctx, salt, form, tab),
         Dialog::UpdateFromBase(form) => return update_base::show(ctx, salt, form, tab),
         Dialog::FlowInit(form) => return flow::show_init(ctx, salt, form, tab),
         Dialog::FlowStart(form) => return flow::show_start(ctx, salt, form, tab),
@@ -1354,8 +1359,15 @@ pub fn show(
                 .map(|s| s.remotes.iter().map(|r| r.name.as_str()).collect())
                 .unwrap_or_default();
             let problem = remote_name_problem(name.trim(), &remotes);
-            let ok = problem.is_none() && builder.resolve().is_some();
-            let reason = if problem.is_some() {
+            let needs_commit = *publish
+                && tab
+                    .and_then(|t| t.snap.as_ref())
+                    .is_none_or(|s| s.head.oid.is_none());
+            let first_commit = "Create the first commit before publishing.";
+            let ok = !needs_commit && problem.is_none() && builder.resolve().is_some();
+            let reason = if needs_commit {
+                first_commit
+            } else if problem.is_some() {
                 "Choose a remote name that is free and valid"
             } else {
                 "Enter the repository"
@@ -1385,6 +1397,9 @@ pub fn show(
                     let shown = problem.as_deref().filter(|_| !name.is_empty());
                     field_with_error(ui, "Name", name, "origin", false, shown);
                     builder.ui(ui, true);
+                    if needs_commit {
+                        ui.label(RichText::new(first_commit).color(p.text_dim));
+                    }
                     if !*publish {
                         Checkbox::new(fetch, "Fetch its branches after adding").show(ui);
                     }
@@ -1392,7 +1407,9 @@ pub fn show(
                 .footer(|f| confirm(f, label, ok, reason))
                 .show(ctx);
             answer(result, || match builder.resolve() {
-                Some(url) if remote_name_problem(name.trim(), &remotes).is_none() => {
+                Some(url)
+                    if !needs_commit && remote_name_problem(name.trim(), &remotes).is_none() =>
+                {
                     let mut run = vec![Action::Op(Op::AddRemote {
                         name: name.trim().to_owned(),
                         url,
@@ -3204,6 +3221,82 @@ mod tests {
             "{:?}",
             b.resolve()
         );
+    }
+
+    #[test]
+    fn publish_needs_a_first_commit_but_adding_a_remote_does_not() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        for (publish, snapshot_has_commit, disabled) in [
+            (true, Some(false), true),
+            (true, Some(true), false),
+            (true, None, true),
+            (false, Some(false), false),
+            (false, None, false),
+        ] {
+            let ctx = ctx();
+            let (worker, _, _) = crate::worker::Worker::detached();
+            let mut tab = crate::tab::RepoTab::with_worker(
+                std::path::PathBuf::from("fixture"),
+                100,
+                crate::settings::DiffPrefs::default(),
+                worker,
+            );
+            tab.snap = snapshot_has_commit.map(|has_commit| {
+                let mut snap = canopy_core::RepoSnapshot::default();
+                snap.head.branch = Some("main".into());
+                snap.head.oid = has_commit.then_some(Oid::ZERO_SHA1);
+                std::sync::Arc::new(snap)
+            });
+            let mut dialog = Dialog::add_remote(&crate::settings::Settings::default());
+            if publish {
+                dialog = dialog.publishing();
+            }
+            if let Dialog::AddRemote { builder, .. } = &mut dialog {
+                builder.project = "demo/project".into();
+            }
+            let mut picker = crate::ui::folder_picker::FolderPicker::default();
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes = spoken(&ctx, |_| {
+                    super::show(
+                        &ctx,
+                        &mut dialog,
+                        Some(&tab),
+                        &mut picker,
+                        false,
+                        &crate::updater::Updater::default(),
+                        "git version 2.55.0",
+                    );
+                });
+            }
+            let label = if publish {
+                "Add and push"
+            } else {
+                "Add remote"
+            };
+            let confirm = nodes
+                .iter()
+                .find(|node| {
+                    node.role == egui::accesskit::Role::Button
+                        && node.label.as_deref().is_some_and(|name| {
+                            name.strip_suffix(", unavailable").unwrap_or(name) == label
+                        })
+                })
+                .unwrap_or_else(|| panic!("{label}: {nodes:?}"));
+            assert_eq!(
+                confirm.disabled, disabled,
+                "publish={publish}, snapshot_has_commit={snapshot_has_commit:?}"
+            );
+            let hint = "Create the first commit before publishing.";
+            assert_eq!(
+                nodes.iter().any(|node| {
+                    node.role == egui::accesskit::Role::Label && node.value.as_deref() == Some(hint)
+                }),
+                disabled
+            );
+            assert_eq!(confirm.description.as_deref() == Some(hint), disabled);
+        }
     }
 
     /// The Add remote form says under the URL field why a typed URL is refused.

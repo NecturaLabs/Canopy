@@ -6,6 +6,10 @@ hold the reasoning behind them. An accepted record is not edited when the code m
 new one that supersedes it and change the old one's status line only. The `project-docs` skill
 has the template and the test for what earns one.
 
+Records 0008–0009 and 0011–0022 predate the consistent use of the current template; their
+headings are kept as written. Records 0001–0007 and 0010 already use its structure. From 0023
+on, use the template's context, options, decision and consequences headings.
+
 | ADR | Decision | Status |
 |---|---|---|
 | [0001](0001-git-cli-for-mutations-libgit2-for-reads.md) | libgit2 reads; the `git` executable runs every mutation and all Git network traffic | accepted |
@@ -18,8 +22,8 @@ has the template and the test for what earns one.
 | [0008](0008-author-profile-pictures.md) | Author profile pictures on approved image hosts, after consent, cached locally for twelve hours, including authors without one | accepted |
 | [0009](0009-partial-clone-downloads-only-in-trusted-folders.md) | A partial clone downloads missing objects on its own only inside a folder the user trusted, because git then runs the repository's own configuration | accepted; amended by 0014 |
 | [0010](0010-unsafe-code-only-for-the-backdrop-blur.md) | Unsafe code only in the backdrop blur's OpenGL module (`nectura-ui/src/kit/glass/gl.rs`), held there by lints and a policy test | accepted |
-| [0011](0011-request-list-rollup-through-graphql.md) | With a token, one GraphQL query per request-list refresh, on the same host, fetches the rows' checks and reviews; GitHub's GraphQL search finds requests not loaded yet | accepted |
-| [0012](0012-git-defaults.md) | Canopy's git defaults are today's recommended practice, passed explicitly; a pull checks for divergence and conflicts before it runs | accepted |
+| [0011](0011-request-list-rollup-through-graphql.md) | With a token, one GraphQL query per request-list refresh, on the same host, fetches the rows' checks and reviews | accepted; extended by 0023 |
+| [0012](0012-git-defaults.md) | Canopy's git defaults are today's recommended practice, passed explicitly; a pull checks for divergence and conflicts before it runs | superseded by 0024 |
 | [0013](0013-hosting-credentials-from-the-cli-first.md) | Hosting credentials come from the signed-in `gh` / `glab` CLI first, then the environment, the saved token and git's credential helper; the CLI token stays in memory | accepted; steps 2 to 4 superseded by 0017 |
 | [0014](0014-every-repository-is-trusted-or-read-only.md) | Every repository Canopy opens is trusted (inside a trusted folder) or read-only: its thread refuses every action, a prompt and a banner ask, folders are compared by identity, and trust safety can be turned off | accepted |
 | [0015](0015-component-library-in-a-private-submodule.md) | The theme, fonts, motion, illustrations and generic widget kit live in the private repository `NecturaLabs/nectura-ui`, a submodule at `crates/nectura-ui` that CI fetches with a read-only deploy key (`SUBMODULE_DEPLOY_KEY`) | superseded in part by 0019 (now public) |
@@ -30,3 +34,5 @@ has the template and the test for what earns one.
 | [0020](0020-dev-branch-and-maintainer-only-merges.md) | Work lands in `dev`, the default branch; `main` takes only `dev` when a build is released; rulesets let only the maintainer merge into either, and only collaborators open issues | accepted |
 | [0021](0021-signed-update-manifests.md) | Update manifests are signed with an Ed25519 key only the release environment holds; Canopy trusts only manifests whose signature verifies against a built-in key | accepted |
 | [0022](0022-pinned-release-toolchain.md) | Local, CI and release builds share an exact Rust pin updated by Dependabot, and releases record the toolchain for each shipped target | accepted |
+| [0023](0023-search-requests-on-the-host.md) | Request search reaches unloaded rows through same-host GitHub GraphQL or GitLab REST | accepted |
+| [0024](0024-follow-git-configuration-and-guard-pulls.md) | Follow existing Git choices by default, preview pulls, and make Git config writes opt-in; records the defaults audits | accepted |

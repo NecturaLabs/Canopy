@@ -204,7 +204,14 @@ pub(super) fn show(
                             ui.add_space(theme::SM);
                             let ignoring = matched.as_ref().is_some_and(|m| !m.negated());
                             note(ui, if ignoring { "Tracked, so the rule does not apply to it." } else { "This path is tracked." }, p.text_dim);
-                            if Button::new("Stop tracking…").secondary().size(Size::Sm).enabled(tab.running.is_none()).show(ui).clicked() {
+                            if Button::new("Stop tracking…")
+                                .secondary()
+                                .size(Size::Sm)
+                                .enabled(tab.running.is_none())
+                                .disabled_reason("Wait for the current Git operation to finish.")
+                                .show(ui)
+                                .clicked()
+                            {
                                 actions.push(Action::OpenDialog(Dialog::Confirm {
                                     title: format!("Stop tracking {}?", form.path.trim()),
                                     body: "Files on disk are kept. Their removal from Git is staged for commit; collaborators will lose the tracked copy when they pull that commit.".into(),
@@ -263,6 +270,40 @@ mod tests {
             });
         }
         ctx.memory(|m| m.focused().is_some())
+    }
+
+    #[test]
+    fn stopping_tracking_explains_why_it_is_unavailable() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        let ctx = ctx();
+        let repo = PathBuf::from("fixture");
+        let mut form = IgnoreForm::new(repo.clone(), Some("tracked.txt".into())).why();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(repo, 100, crate::settings::DiffPrefs::default(), worker);
+        tab.running = Some("Fetching".into());
+        tab.ignore_query = form.query();
+        tab.ignore_result = Some(Ok(std::sync::Arc::new(IgnoreData::Why {
+            matched: None,
+            tracked: true,
+        })));
+        let salt = salt(&Dialog::Ignore(Box::new(form.clone())));
+        let nodes = spoken(&ctx, |_| {
+            show(&ctx, salt, &mut form, Some(&tab));
+        });
+        assert!(
+            nodes.iter().any(|node| {
+                node.disabled
+                    && node
+                        .label
+                        .as_deref()
+                        .is_some_and(|name| name.starts_with("Stop tracking"))
+                    && node.description.as_deref()
+                        == Some("Wait for the current Git operation to finish.")
+            }),
+            "{nodes:?}"
+        );
     }
 
     #[test]

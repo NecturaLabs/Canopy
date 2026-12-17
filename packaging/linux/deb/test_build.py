@@ -23,7 +23,7 @@ class DebTests(unittest.TestCase):
         self.binary = self.root / "test binary"
         self.binary.write_bytes(b"test package data\n")
         self.date = dt.date(2026, 12, 7)
-        self.depends = "libc6 (>= 2.35), git (>= 1:2.30), libxkbcommon0, libgl1 | libegl1, xdg-desktop-portal"
+        self.depends = "libc6 (>= 2.35), git (>= 1:2.30), libxkbcommon0, libgl1, libegl1, xdg-desktop-portal"
 
     def make(self, name, number="987"):
         scratch = self.root / name
@@ -80,8 +80,8 @@ class DebTests(unittest.TestCase):
             deps = build.dependencies(self.binary, self.root)
         self.assertIn("libc6 (>= 2.38)", deps)
         self.assertIn("git (>= 1:2.30)", deps)
-        self.assertIn("libgl1 | libegl1", deps)
         self.assertIn("xdg-desktop-portal", deps)
+        self.assertIn("libxi6", deps.split(", "))
 
         older = self.root / "older"
         older.mkdir()
@@ -93,6 +93,17 @@ class DebTests(unittest.TestCase):
         with patch.object(build, "run", return_value=""):
             with self.assertRaisesRegex(ValueError, "glibc dependency"):
                 build.dependencies(self.binary, missing)
+
+    def test_package_requires_libraries_the_display_backends_load_at_runtime(self):
+        with patch.object(build, "run", return_value="shlibs:Depends=libc6 (>= 2.39), libxi6 (>= 2:1.7)\n"):
+            dependencies = build.dependencies(self.binary, self.root).split(", ")
+        for requirement in (
+            "libx11-6", "libx11-xcb1", "libxcursor1", "libxkbcommon-x11-0",
+            "libwayland-client0", "libwayland-egl1", "libgl1", "libegl1",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, dependencies)
+        self.assertEqual([item for item in dependencies if item.startswith("libxi6")], ["libxi6 (>= 2:1.7)"])
 
     def test_build_overrides_an_inherited_update_feed(self):
         notes = self.root / "notes.md"

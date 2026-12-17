@@ -63,6 +63,14 @@ const RETRY_UNREACHABLE_SECS: i64 = 10 * 60;
 const MAX_UNKNOWN_COMMITS: u8 = 3;
 /// Unknown commits a tab remembers; past this the oldest is forgotten.
 const MAX_UNKNOWN_KEPT: usize = 1024;
+/// After this many disk misses, stop probing until the provider pause ends; never cycle a full set.
+const MAX_PAUSED_MISSES: usize = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    Refresh,
+    DiskOnly,
+}
 /// Longest server message kept for a refusal, in characters, an ellipsis included.
 const MAX_SERVER_TEXT: usize = 160;
 
@@ -288,7 +296,9 @@ pub fn explain_tab(
 pub struct Avatars {
     pub enabled: bool,
     pictures: HashMap<String, Picture>,
-    pending: Option<(Oid, String)>,
+    pending: Option<(Oid, String, Lookup)>,
+    /// Missing or stale disk entries we have already checked during this provider pause.
+    paused_misses: std::collections::HashSet<String>,
     retry_after: i64,
     paused: Option<Pause>,
     blocked: Option<Blocked>,
@@ -348,18 +358,30 @@ impl Avatars {
     }
 
     fn wants(&self, email: &str, now: i64) -> bool {
-        self.enabled
-            && self.blocked.is_none()
-            && now >= self.retry_after
-            && self.pending.is_none()
-            && self
+        self.lookup_for(email, now).is_some()
+    }
+
+    fn lookup_for(&self, email: &str, now: i64) -> Option<Lookup> {
+        if !self.enabled
+            || self.blocked.is_some()
+            || self.pending.is_some()
+            || self
                 .unknown_by_author
                 .get(email)
-                .is_none_or(|tried| *tried < MAX_UNKNOWN_COMMITS)
-            && !self
-                .pictures
-                .get(email)
-                .is_some_and(|p| fresh(p.checked_at, now))
+                .is_some_and(|tried| *tried >= MAX_UNKNOWN_COMMITS)
+        {
+            return None;
+        }
+        let picture = self.pictures.get(email);
+        if now < self.retry_after {
+            // A provider pause does not make fresh records on disk unavailable.
+            return (self.paused == Some(Pause::Limit)
+                && picture.is_none()
+                && self.paused_misses.len() < MAX_PAUSED_MISSES
+                && !self.paused_misses.contains(email))
+            .then_some(Lookup::DiskOnly);
+        }
+        (!picture.is_some_and(|p| fresh(p.checked_at, now))).then_some(Lookup::Refresh)
     }
 
     /// Where this tab's pictures stand, for explaining missing ones ([`explain`]).
@@ -380,16 +402,25 @@ impl Avatars {
         }
     }
 
-    pub fn request(&mut self, oid: Oid, email: &str) -> bool {
-        self.request_at(oid, email, jiff::Timestamp::now().as_second())
+    pub fn request(&mut self, oid: Oid, email: &str) -> Option<Lookup> {
+        self.begin_at(oid, email, jiff::Timestamp::now().as_second())
     }
 
+    #[cfg(test)]
     fn request_at(&mut self, oid: Oid, email: &str, now: i64) -> bool {
-        if !self.wants(email, now) || self.unknown_commits.contains(&oid) {
-            return false;
+        self.begin_at(oid, email, now).is_some()
+    }
+
+    fn begin_at(&mut self, oid: Oid, email: &str, now: i64) -> Option<Lookup> {
+        let lookup = self.lookup_for(email, now)?;
+        if self.unknown_commits.contains(&oid) {
+            return None;
         }
-        self.pending = Some((oid, email.to_owned()));
-        true
+        if lookup == Lookup::Refresh {
+            self.paused_misses.clear();
+        }
+        self.pending = Some((oid, email.to_owned(), lookup));
+        Some(lookup)
     }
 
     fn remember_unknown(&mut self, oid: Oid, email: &str) {
@@ -414,24 +445,35 @@ impl Avatars {
     }
 
     pub fn finish(&mut self, ctx: &egui::Context, oid: Oid, email: String, result: Cached) {
-        if self.pending.as_ref() != Some(&(oid, email.clone())) || !self.enabled {
+        let Some((pending_oid, pending_email, lookup)) = self.pending.as_ref() else {
+            return;
+        };
+        if *pending_oid != oid || *pending_email != email || !self.enabled {
             return;
         }
+        let lookup = *lookup;
         self.pending = None;
-        if let Some(at) = result.retry_at {
-            self.retry_after = at;
-        }
-        self.paused = result.retry_at.map(|_| {
-            if result.note == Some(Note::Unreachable) {
-                Pause::Unreachable
-            } else {
-                Pause::Limit
+        if lookup == Lookup::DiskOnly {
+            if result.checked_at == 0 {
+                self.paused_misses.insert(email);
+                return;
             }
-        });
-        match result.note {
-            Some(Note::UnknownCommit) => self.remember_unknown(oid, &email),
-            Some(Note::Blocked(blocked)) => self.blocked = Some(blocked),
-            Some(Note::Unreachable) | None => {}
+        } else {
+            if let Some(at) = result.retry_at {
+                self.retry_after = at;
+            }
+            self.paused = result.retry_at.map(|_| {
+                if result.note == Some(Note::Unreachable) {
+                    Pause::Unreachable
+                } else {
+                    Pause::Limit
+                }
+            });
+            match result.note {
+                Some(Note::UnknownCommit) => self.remember_unknown(oid, &email),
+                Some(Note::Blocked(blocked)) => self.blocked = Some(blocked),
+                Some(Note::Unreachable) | None => {}
+            }
         }
         if !self.pictures.contains_key(&email) && self.pictures.len() >= MAX_PICTURES {
             let oldest = self
@@ -552,6 +594,7 @@ pub fn load(
     oid: Oid,
     email: &str,
     enabled: &AtomicBool,
+    lookup: Lookup,
 ) -> Cached {
     let dir = crate::storage::layout().map(|l| l.avatars.clone());
     if let Some(dir) = &dir {
@@ -565,7 +608,24 @@ pub fn load(
             canopy_hosting::avatars::cache_key(forge, email)
         ))
     });
-    load_at(path, client, oid, email, enabled)
+    match lookup {
+        Lookup::Refresh => load_at(path, client, oid, email, enabled),
+        Lookup::DiskOnly => {
+            let now = jiff::Timestamp::now().as_second();
+            let record = if enabled.load(Ordering::SeqCst) {
+                fresh_disk_record(path.as_deref(), now)
+            } else {
+                Record::default()
+            };
+            cached_result(record, None, None)
+        }
+    }
+}
+
+fn fresh_disk_record(path: Option<&Path>, now: i64) -> Record {
+    path.and_then(read_record)
+        .filter(|record| fresh(record.checked_at, now))
+        .unwrap_or_default()
 }
 
 /// Deletes the cache files nobody has refreshed for `max_age`. Returns how many went.
@@ -622,6 +682,10 @@ fn load_at(
     {
         tracing::warn!(error = %e, "could not save the author-picture cache");
     }
+    cached_result(record, retry_at, note)
+}
+
+fn cached_result(record: Record, retry_at: Option<i64>, note: Option<Note>) -> Cached {
     Cached {
         image: record
             .pixels
@@ -951,7 +1015,7 @@ mod tests {
     }
 
     #[test]
-    fn a_postponed_lookup_keeps_the_record_due_and_holds_every_request_back() {
+    fn a_postponed_lookup_keeps_the_record_due_and_holds_provider_requests_back() {
         let old = Record {
             checked_at: 100,
             pixels: Some(vec![9; PIXEL_BYTES]),
@@ -978,8 +1042,122 @@ mod tests {
                 note: None,
             },
         );
-        assert!(!pictures.wants("a@example.com", now + 4999));
-        assert!(pictures.wants("a@example.com", now + 5000));
+        assert_eq!(pictures.lookup_for("a@example.com", now + 4999), None);
+        assert_eq!(
+            pictures.lookup_for("other@example.com", now + 4999),
+            Some(Lookup::DiskOnly)
+        );
+        assert_eq!(
+            pictures.lookup_for("a@example.com", now + 5000),
+            Some(Lookup::Refresh)
+        );
+        pictures.paused = Some(Pause::Unreachable);
+        assert_eq!(pictures.lookup_for("other@example.com", now + 4999), None);
+        pictures.paused = Some(Pause::Limit);
+        pictures.set_enabled(false);
+        assert_eq!(pictures.lookup_for("other@example.com", now + 4999), None);
+    }
+
+    #[test]
+    fn an_evicted_picture_can_return_while_provider_lookups_are_paused() {
+        let ctx = egui::Context::default();
+        let mut pictures = Avatars::default();
+        pictures.set_enabled(true);
+        let oid = Oid::ZERO_SHA1;
+        let now = 1_800_000_000;
+        assert!(pictures.request_at(oid, "first-miss@example.com", now));
+        pictures.finish(&ctx, oid, "first-miss@example.com".into(), unavailable(now));
+
+        assert!(pictures.request_at(oid, "cached@example.com", now));
+        pictures.finish(
+            &ctx,
+            oid,
+            "cached@example.com".into(),
+            Cached {
+                image: Some(ColorImage::from_rgba_premultiplied(
+                    [64, 64],
+                    &[255; PIXEL_BYTES],
+                )),
+                checked_at: now - 1,
+                retry_at: None,
+                note: None,
+            },
+        );
+        assert!(pictures.get("cached@example.com").is_some());
+        assert!(
+            matches!(pictures.status_at(now), Status::Paused { until, .. } if until == now + HOUR_SECS)
+        );
+    }
+
+    #[test]
+    fn disk_misses_do_not_evict_pictures_or_loop_at_capacity() {
+        let ctx = egui::Context::default();
+        let mut pictures = Avatars::default();
+        pictures.set_enabled(true);
+        let oid = Oid::ZERO_SHA1;
+        let now = 1_800_000_000;
+        assert!(pictures.request_at(oid, "limited@example.com", now));
+        pictures.finish(&ctx, oid, "limited@example.com".into(), unavailable(now));
+
+        for index in 0..MAX_PAUSED_MISSES {
+            let email = format!("{index}@example.com");
+            assert_eq!(pictures.begin_at(oid, &email, now), Some(Lookup::DiskOnly));
+            pictures.finish(
+                &ctx,
+                oid,
+                email.clone(),
+                cached_result(Record::default(), None, None),
+            );
+            assert!(
+                !pictures.wants(&email, now),
+                "never poll the same missing record"
+            );
+        }
+        assert_eq!(
+            pictures.pictures.len(),
+            1,
+            "disk misses cannot evict a texture"
+        );
+        assert_eq!(pictures.paused_misses.len(), MAX_PAUSED_MISSES);
+        assert!(!pictures.wants("another@example.com", now));
+        assert!(
+            !pictures.wants("0@example.com", now),
+            "at the cap, do not recycle misses"
+        );
+        assert_eq!(
+            pictures.begin_at(oid, "0@example.com", now + HOUR_SECS),
+            Some(Lookup::Refresh)
+        );
+        assert!(pictures.paused_misses.is_empty());
+    }
+
+    #[test]
+    fn a_disk_only_probe_reads_fresh_records_without_refreshing_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("author.json");
+        let now = 1_800_000_000;
+        assert_eq!(fresh_disk_record(Some(&path), now).checked_at, 0);
+        let pixels = vec![11; PIXEL_BYTES];
+        write_record(
+            &path,
+            &Record {
+                checked_at: now - 1,
+                pixels: Some(pixels.clone()),
+            },
+        )
+        .unwrap();
+        let fresh = fresh_disk_record(Some(&path), now);
+        assert_eq!(fresh.checked_at, now - 1);
+        assert_eq!(fresh.pixels, Some(pixels));
+        assert_eq!(
+            fresh_disk_record(Some(&path), now + CACHE_SECS).checked_at,
+            0
+        );
+        assert_eq!(
+            read_record(&path).unwrap().checked_at,
+            now - 1,
+            "no refresh on disk"
+        );
     }
 
     #[test]

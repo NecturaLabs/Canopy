@@ -48,7 +48,6 @@ def dependencies(binary: Path, scratch: Path) -> str:
     lines = [line[len(key):].strip() for line in output.splitlines() if line.startswith(key)]
     if len(lines) != 1 or not re.search(r"(?:^|, )libc6(?: |,|$)", lines[0]):
         raise ValueError("dpkg-shlibdeps did not report a glibc dependency for Canopy.")
-    # OpenGL and xkbcommon may be opened at runtime, rather than linked in.
     needs = lines[0].split(", ")
     for index, requirement in enumerate(needs):
         match = re.fullmatch(r"libc6(?: \(>= ([^() ]+)\))?", requirement)
@@ -65,7 +64,15 @@ def dependencies(binary: Path, scratch: Path) -> str:
         break
     else:
         raise ValueError("dpkg-shlibdeps did not report a usable libc6 dependency.")
-    for requirement in ("git (>= 1:2.30)", "libxkbcommon0", "libgl1 | libegl1", "xdg-desktop-portal"):
+    # dpkg-shlibdeps does not report libraries winit and glutin open at runtime.
+    for requirement in (
+        "git (>= 1:2.30)",
+        "libegl1", "libgl1",
+        "libwayland-client0", "libwayland-egl1",
+        "libx11-6", "libx11-xcb1", "libxcursor1", "libxi6",
+        "libxkbcommon0", "libxkbcommon-x11-0",
+        "xdg-desktop-portal",
+    ):
         if not any(item.split(" ", 1)[0] == requirement.split(" ", 1)[0] for item in needs):
             needs.append(requirement)
     return ", ".join(needs)

@@ -22,7 +22,7 @@ These come from the owner and override anything else in the repository.
   GitHub or GitLab API for pull/merge requests and author profile lookup: REST, plus, with a
   CLI sign-in, one GraphQL query per request-list refresh on the same host (`api.github.com/graphql`,
   `https://<host>[:port]/api/graphql`) for the rows' checks and reviews, and GitHub's GraphQL
-  search for a typed request filter once the list is longer than a page (ADR 0011); profile
+  search for a typed request filter once the list is longer than a page (ADR 0023); profile
   pictures on that host, GitHub's `avatars.githubusercontent.com`, and exact Gravatar/Libravatar
   image hosts returned by GitLab (`canopy-hosting::avatars`, ADR 0008); Canopy's update check and
   its download only when the user chooses Update; opt-in, scrubbed crash reports to Sentry.
@@ -48,7 +48,7 @@ These come from the owner and override anything else in the repository.
   sets one of Canopy's git choices, it decides (Settings → Git → Follow my git config, on by
   default); everywhere else Canopy passes its own choice to git explicitly, so no configuration
   value or git default changes the outcome. Canopy's choices default to today's recommended
-  practice, not git's own defaults (ADR 0012; pull: fast-forward only, asking Rebase or Merge
+  practice, not git's own defaults (ADR 0024; pull: fast-forward only, asking Rebase or Merge
   when branches diverged). Pull configuration lives in Settings only. Settings shows every
   choice with its recommendation and, where the user's configuration sets it, the setting, its
   value and where it is set. Covered: pull strategy, prune, tag pruning, autostash,
