@@ -34,6 +34,7 @@ pub fn tabs(
     tabs: &[RepoTab],
     active: usize,
     current_theme: ThemeId,
+    contrast: crate::settings::ContrastPref,
     actions: &mut Vec<Action>,
 ) {
     let p = palette(ui.ctx());
@@ -101,7 +102,8 @@ pub fn tabs(
                 actions.push(Action::Palette);
             }
             let theme_button = IconButton::new(icon::PALETTE, "Theme").show(ui);
-            if let Some(Some(action)) = menu::menu(&theme_button, |m| theme_items(m, current_theme))
+            if let Some(Some(action)) =
+                menu::menu(&theme_button, |m| theme_items(m, current_theme, contrast))
             {
                 actions.push(action);
             }
@@ -177,8 +179,12 @@ fn doc_tabs(tabs: &[RepoTab]) -> Vec<DocTab<'_>> {
 }
 
 /// The theme menu: every theme with its swatch (ground and accent), the active one checked, then
-/// the High contrast switch.
-fn theme_items(m: &mut menu::Menu<'_>, current: ThemeId) -> Option<Action> {
+/// the high contrast choices.
+fn theme_items(
+    m: &mut menu::Menu<'_>,
+    current: ThemeId,
+    contrast: crate::settings::ContrastPref,
+) -> Option<Action> {
     let metrics = theme::metrics();
     let s = theme::surfaces(m.ui.ctx());
     let mut picked = None;
@@ -203,13 +209,15 @@ fn theme_items(m: &mut menu::Menu<'_>, current: ThemeId) -> Option<Action> {
         }
     }
     m.separator();
-    let on = theme::high_contrast();
-    if m.item(icon::CIRCLE_HALF, "High contrast")
-        .checked(on)
-        .show(m.ui)
-        .clicked()
-    {
-        picked = Some(Action::SetAppearance(AppearanceChoice::HighContrast(!on)));
+    for pref in crate::settings::ContrastPref::ALL {
+        let label = format!("High contrast: {}", pref.label());
+        if m.item(icon::CIRCLE_HALF, &label)
+            .checked(pref == contrast)
+            .show(m.ui)
+            .clicked()
+        {
+            picked = Some(Action::SetAppearance(AppearanceChoice::HighContrast(pref)));
+        }
     }
     picked
 }
@@ -268,14 +276,15 @@ fn search_trigger(ui: &mut Ui) -> egui::Response {
 // ---------------------------------------------------------------------------------- action bar
 
 /// The action bar of the active repository: the view switcher, then the tool groups.
+/// Below this width, remote tools can move into More so the view switcher stays visible.
+const REMOTE_OVERFLOW_WIDTH: f32 = 480.0;
+
 pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     let m = theme::metrics();
     let snap = tab.snap.as_ref();
-    let has_remote = snap.is_some_and(|s| !s.remotes.is_empty());
     let local_only = tab.is_local_only();
     let busy = tab.running.is_some();
     let running = Running::of(ui.ctx(), tab);
-    let branch = snap.and_then(|s| s.current_branch());
     let forge = tab.forge();
     let width = ui.available_width();
     // Deeper floats the bar on a card inset by the pane gutter: the tools keep their padding
@@ -288,17 +297,7 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     let at_left_edge = ui.max_rect().left() <= ui.ctx().content_rect().left() + 0.5;
     let left_pad = theme::SM + if at_left_edge { card_inset } else { 0.0 };
     let right_pad = theme::SM + card_inset;
-    let no_remote = "Add a remote first";
     let busy_reason = "Wait for the running operation to finish";
-    let reason = |remote_needed: bool| {
-        if busy {
-            busy_reason
-        } else if remote_needed && !has_remote {
-            no_remote
-        } else {
-            "Not available here"
-        }
-    };
     // Too narrow for every tool at full size: only the active view keeps its name and the Local
     // only badge goes; past that the tools that still do not fit move, in order, into a More menu
     // at the right end. The bar never scrolls.
@@ -330,55 +329,20 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
             );
             ui.add_space(theme::SM);
             tool_divider(ui);
-            let fetch = ToolButton::new(icon::ARROWS_CLOCKWISE, "Fetch")
-                .tooltip("Fetch all remotes")
-                .enabled(has_remote && !busy)
-                .disabled_reason(reason(true));
-            if running.show(ui, fetch, Tool::Fetch, Some(Command::Fetch)) {
-                actions.push(Action::Fetch);
-            }
-            let behind = branch.map_or(0, |b| b.behind);
-            let (strategy, _) = tab.pull_default();
-            let mut pull = ToolButton::new(icon::ARROW_FAT_LINE_DOWN, "Pull")
-                .tooltip(format!("Pull the current branch: {}", strategy.label()))
-                .enabled(has_remote && !busy)
-                .disabled_reason(reason(true));
-            if behind > 0 {
-                pull = pull.badge(format!("↓{}", crate::number_format::count(ui, behind)));
-            }
-            if running.show(ui, pull, Tool::Pull, Some(Command::Pull)) {
-                actions.push(Action::Pull);
-            }
-            let ahead = branch.map_or(0, |b| b.ahead);
-            if local_only {
-                let publish = ToolButton::new(icon::CLOUD_ARROW_UP, "Publish")
-                    .tooltip("This repository has no remote. Add one on GitHub or GitLab and push")
-                    .enabled(!busy && branch.is_some())
-                    .disabled_reason(if busy {
-                        busy_reason
-                    } else {
-                        "Check out a branch to publish"
-                    });
-                if running.show(ui, publish, Tool::Publish, None) {
-                    actions.push(Action::Publish);
-                }
+            let mut tools = spare_tools(tab, busy, busy_reason);
+            let mut remote = remote_tools(ui, tab, busy, busy_reason);
+            if width < REMOTE_OVERFLOW_WIDTH {
+                remote.append(&mut tools);
+                tools = remote;
             } else {
-                let mut push = ToolButton::new(icon::ARROW_FAT_LINE_UP, "Push")
-                    .tooltip("Push the current branch")
-                    .enabled(has_remote && !busy && branch.is_some())
-                    .disabled_reason(if branch.is_none() && has_remote && !busy {
-                        "Check out a branch to push"
-                    } else {
-                        reason(true)
-                    });
-                if ahead > 0 {
-                    push = push.badge(format!("↑{}", crate::number_format::count(ui, ahead)));
-                }
-                if running.show(ui, push, Tool::Push, Some(Command::Push)) {
-                    actions.push(Action::Push);
+                for tool in remote {
+                    if tool.show(ui, &running)
+                        && let Some(action) = tool.action
+                    {
+                        actions.push(action);
+                    }
                 }
             }
-            let tools = spare_tools(tab, busy, busy_reason);
             let fixed = ui.cursor().min.x - bar_start;
             let badge = local_only && !narrow_window && !squeezed;
             let plan = Shelf::plan(ui.ctx(), &tools, badge, fixed, width - right_pad);
@@ -481,6 +445,7 @@ struct Spare {
     glyph: &'static str,
     label: String,
     tooltip: String,
+    badge: Option<String>,
     enabled: bool,
     reason: String,
     shortcut: Option<Command>,
@@ -496,6 +461,7 @@ impl Spare {
             glyph,
             label: label.into(),
             tooltip: String::new(),
+            badge: None,
             enabled: true,
             reason: String::new(),
             shortcut: None,
@@ -526,12 +492,20 @@ impl Spare {
         self
     }
 
+    fn badge(mut self, badge: Option<String>) -> Self {
+        self.badge = badge;
+        self
+    }
+
     /// Shows it on the bar; returns whether it was clicked.
     fn show(&self, ui: &mut Ui, running: &Running) -> bool {
-        let button = ToolButton::new(self.glyph, self.label.clone())
+        let mut button = ToolButton::new(self.glyph, self.label.clone())
             .tooltip(self.tooltip.clone())
             .enabled(self.enabled)
             .disabled_reason(self.reason.clone());
+        if let Some(badge) = &self.badge {
+            button = button.badge(badge.clone());
+        }
         match self.tool {
             Some(tool) => running.show(ui, button, tool, self.shortcut),
             None => match self.shortcut {
@@ -540,6 +514,71 @@ impl Spare {
             },
         }
     }
+}
+
+/// Fetch, Pull and Publish/Push also go into More when the view tabs leave little room.
+fn remote_tools(ui: &Ui, tab: &RepoTab, busy: bool, busy_reason: &str) -> Vec<Spare> {
+    let snap = tab.snap.as_ref();
+    let branch = snap.and_then(|s| s.current_branch());
+    let has_remote = snap.is_some_and(|s| !s.remotes.is_empty());
+    let remote_reason = if busy {
+        busy_reason
+    } else {
+        "Add a remote first"
+    };
+    let branch_reason = if busy {
+        busy_reason
+    } else {
+        "Check out a branch to push"
+    };
+    let remote = SpareGroup::Remote;
+    let behind = branch.map_or(0, |b| b.behind);
+    let ahead = branch.map_or(0, |b| b.ahead);
+    let (strategy, _) = tab.pull_default();
+
+    let fetch = Spare::new(remote, icon::ARROWS_CLOCKWISE, "Fetch")
+        .tooltip("Fetch all remotes")
+        .enabled(has_remote && !busy, remote_reason)
+        .shortcut(Command::Fetch)
+        .tool(Tool::Fetch)
+        .action(Action::Fetch);
+    let pull = Spare::new(remote, icon::ARROW_FAT_LINE_DOWN, "Pull")
+        .tooltip(format!("Pull the current branch: {}", strategy.label()))
+        .enabled(has_remote && !busy, remote_reason)
+        .shortcut(Command::Pull)
+        .tool(Tool::Pull)
+        .action(Action::Pull)
+        .badge((behind > 0).then(|| format!("↓{}", crate::number_format::count(ui, behind))));
+    let last = if tab.is_local_only() {
+        Spare::new(remote, icon::CLOUD_ARROW_UP, "Publish")
+            .tooltip("This repository has no remote. Add one on GitHub or GitLab and push")
+            .enabled(
+                !busy && branch.is_some(),
+                if busy {
+                    busy_reason
+                } else {
+                    "Check out a branch to publish"
+                },
+            )
+            .tool(Tool::Publish)
+            .action(Action::Publish)
+    } else {
+        Spare::new(remote, icon::ARROW_FAT_LINE_UP, "Push")
+            .tooltip("Push the current branch")
+            .enabled(
+                has_remote && !busy && branch.is_some(),
+                if has_remote && branch.is_none() {
+                    branch_reason
+                } else {
+                    remote_reason
+                },
+            )
+            .shortcut(Command::Push)
+            .tool(Tool::Push)
+            .action(Action::Push)
+            .badge((ahead > 0).then(|| format!("↑{}", crate::number_format::count(ui, ahead))))
+    };
+    vec![fetch, pull, last]
 }
 
 /// The tools after Push, in bar order.
@@ -664,6 +703,27 @@ fn spare_tools(tab: &RepoTab, busy: bool, busy_reason: &str) -> Vec<Spare> {
 /// The rows of the More menu: the `hidden` tools in bar order, a separator between groups.
 /// Returns the chosen tool's action.
 fn more_items(m: &mut menu::Menu<'_>, hidden: &[Spare], running: &Running) -> Option<Action> {
+    // At high zoom the full list can be taller than the window. Keep each group reachable in
+    // a short submenu instead of letting the last menu rows fall past the screen.
+    if m.ui.ctx().content_rect().height() < 350.0 && hidden.len() > 7 {
+        let mut picked = None;
+        for group in hidden.chunk_by(|left, right| left.group == right.group) {
+            let Some(first) = group.first() else { continue };
+            let (glyph, label) = match first.group {
+                SpareGroup::Remote => (icon::CLOUD, "Remote actions"),
+                SpareGroup::Work => (icon::GIT_BRANCH, "Repository actions"),
+                SpareGroup::Places => (icon::FOLDER_OPEN, "Open in"),
+            };
+            if let Some(Some(action)) = m.submenu(glyph, label, |m| more_rows(m, group, running)) {
+                picked = Some(action);
+            }
+        }
+        return picked;
+    }
+    more_rows(m, hidden, running)
+}
+
+fn more_rows(m: &mut menu::Menu<'_>, hidden: &[Spare], running: &Running) -> Option<Action> {
     let mut picked = None;
     let mut group = None;
     for t in hidden {
@@ -672,18 +732,38 @@ fn more_items(m: &mut menu::Menu<'_>, hidden: &[Spare], running: &Running) -> Op
         }
         group = Some(t.group);
         let spinning = t.tool.is_some() && running.tool == t.tool;
+        let label = match t.badge.as_deref() {
+            Some(badge) if badge.starts_with('↓') => {
+                format!("{} ({} behind)", t.label, badge.trim_start_matches('↓'))
+            }
+            Some(badge) if badge.starts_with('↑') => {
+                format!("{} ({} ahead)", t.label, badge.trim_start_matches('↑'))
+            }
+            _ => t.label.clone(),
+        };
+        let enabled = t.enabled && !spinning;
+        let pull = t.tool == Some(Tool::Pull);
         let mut item = m
-            .item(t.glyph, t.label.clone())
-            .enabled(t.enabled && !spinning)
+            .item(t.glyph, label)
+            .enabled(enabled)
             .disabled_reason(if spinning {
                 running.tip.clone()
+            } else if pull && !enabled {
+                format!("{} · {}", t.reason, t.tooltip)
             } else {
                 t.reason.clone()
             });
         if let Some(c) = t.shortcut {
             item = item.shortcut(c);
         }
-        if item.show(m.ui).clicked() {
+        let response = item.show(m.ui);
+        if pull && enabled {
+            response.ctx.accesskit_node_builder(response.id, |node| {
+                node.set_description(t.tooltip.clone());
+            });
+            response.clone().kit_tooltip(t.tooltip.as_str()).show();
+        }
+        if response.clicked() {
             picked.clone_from(&t.action);
         }
     }
@@ -1567,7 +1647,14 @@ mod tests {
         let tabs = [alpha, repo_tab("beta")];
         let mut actions = Vec::new();
         let (shapes, nodes) = frame(&ctx, Vec::new(), |ui| {
-            super::tabs(ui, &tabs, 1, ThemeId::Midnight, &mut actions);
+            super::tabs(
+                ui,
+                &tabs,
+                1,
+                ThemeId::Midnight,
+                crate::settings::ContrastPref::System,
+                &mut actions,
+            );
         });
         assert!(
             nodes
@@ -1594,7 +1681,16 @@ mod tests {
     fn the_title_bar_tools_take_tab_from_left_to_right() {
         let ctx = context();
         let tabs = [repo_tab("alpha")];
-        let mut show = |ui: &mut Ui| super::tabs(ui, &tabs, 0, ThemeId::Midnight, &mut Vec::new());
+        let mut show = |ui: &mut Ui| {
+            super::tabs(
+                ui,
+                &tabs,
+                0,
+                ThemeId::Midnight,
+                crate::settings::ContrastPref::System,
+                &mut Vec::new(),
+            );
+        };
         for _ in 0..3 {
             frame(&ctx, Vec::new(), &mut show);
         }
@@ -1635,7 +1731,14 @@ mod tests {
         let tabs = [alpha];
         let mut actions = Vec::new();
         let (shapes, _) = frame(&ctx, Vec::new(), |ui| {
-            super::tabs(ui, &tabs, 0, ThemeId::Midnight, &mut actions);
+            super::tabs(
+                ui,
+                &tabs,
+                0,
+                ThemeId::Midnight,
+                crate::settings::ContrastPref::System,
+                &mut actions,
+            );
         });
         assert!(
             text_rect(&shapes, egui_phosphor::regular::CODE).is_some(),
@@ -1820,18 +1923,77 @@ mod tests {
         }
     }
 
+    #[test]
+    fn remote_counts_and_pull_strategy_remain_readable_in_more() {
+        use crate::number_format::{NumberFormat, set_for_frame};
+        let ctx = context();
+        theme::apply(&ctx, ThemeId::Midnight, theme::Appearance::STILL);
+        set_for_frame(&ctx, NumberFormat::Comma);
+        let mut tab = repo_tab("alpha");
+        tab.view = View::Requests;
+        tab.snap = Some(Arc::new(canopy_core::RepoSnapshot {
+            remotes: vec![remote("origin")],
+            branches: vec![canopy_core::BranchInfo {
+                name: "main".into(),
+                target: None,
+                is_head: true,
+                upstream: Some("origin/main".into()),
+                ahead: 2_345,
+                behind: 1_234,
+                worktree: None,
+            }],
+            ..Default::default()
+        }));
+        let screen = Rect::from_min_max(egui::Pos2::ZERO, pos2(450.0, 460.0));
+        let slot = Rect::from_min_size(egui::Pos2::ZERO, vec2(415.0, 60.0));
+        let mut show = |ui: &mut Ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
+                actions_bar(ui, &tab, &mut Vec::new());
+            });
+        };
+        for _ in 0..3 {
+            frame_in(&ctx, screen, Vec::new(), &mut show);
+        }
+        let (shapes, nodes) = frame_in(&ctx, screen, Vec::new(), &mut show);
+        let more = node_rect(node(&nodes, Role::Button, "More actions"));
+        assert!(slot.contains_rect(more));
+        frame_in(&ctx, screen, click(more.center()), &mut show);
+        let (_, menu) = frame_in(&ctx, screen, Vec::new(), &mut show);
+        let mut pull_in_more = false;
+        for (badge, label) in [
+            ("↓1,234", "Pull (1,234 behind)"),
+            ("↑2,345", "Push (2,345 ahead)"),
+        ] {
+            if text_rect(&shapes, badge).is_some_and(|rect| slot.contains_rect(rect)) {
+                continue;
+            }
+            let item = menu
+                .iter()
+                .find(|item| item.label() == Some(label))
+                .unwrap_or_else(|| panic!("{label} is missing from More"));
+            if label.starts_with("Pull") {
+                assert_eq!(
+                    item.description(),
+                    Some("Pull the current branch: Fast-forward only")
+                );
+                pull_in_more = true;
+            }
+        }
+        assert!(pull_in_more, "fixture exercises the Pull policy in More");
+    }
+
     /// F15: in a narrow window every action is either shown whole on the bar or listed in the
-    /// More menu at its right end, never cut by the edge; the view switcher and the remote tools
-    /// stay on the bar, and a wide bar needs no menu.
+    /// More menu at its right end. The view switcher never leaves the bar; remote tools join
+    /// the shelf only at the narrowest widths.
     #[test]
     fn every_action_is_on_the_bar_or_in_the_more_menu() {
         const MOVABLE: [&str; 7] = [
             "Branch", "Worktree", "Merge", "Stash", "Pop", "Terminal", "Files",
         ];
-        const STAYING: [&str; 4] = ["History", "Fetch", "Pull", "Publish"];
+        const REMOTE: [&str; 3] = ["Fetch", "Pull", "Publish"];
         let screen = Rect::from_min_max(egui::Pos2::ZERO, pos2(1500.0, 700.0));
         for density in [theme::Density::Comfortable, theme::Density::Dense] {
-            for width in [1440.0, 900.0, 760.0, 640.0] {
+            for width in [1440.0, 900.0, 760.0, 640.0, 415.0] {
                 let ctx = context();
                 theme::apply(
                     &ctx,
@@ -1867,11 +2029,14 @@ mod tests {
                             && node_rect(n).bottom() <= 60.5
                     })
                 };
-                for label in STAYING {
-                    assert!(
-                        on_bar(label),
-                        "{label} left the bar at {width} ({density:?})"
-                    );
+                assert!(on_bar("History"), "view switch left the bar at {width}");
+                if width >= REMOTE_OVERFLOW_WIDTH {
+                    for label in REMOTE {
+                        assert!(
+                            on_bar(label),
+                            "{label} left the bar at {width} ({density:?})"
+                        );
+                    }
                 }
                 let more = nodes
                     .iter()
@@ -1888,7 +2053,10 @@ mod tests {
                         .filter(|n| n.role() == Role::MenuItem)
                         .collect()
                 });
-                for label in MOVABLE {
+                for label in MOVABLE
+                    .into_iter()
+                    .chain(REMOTE.into_iter().filter(|_| width < REMOTE_OVERFLOW_WIDTH))
+                {
                     let shown = on_bar(label)
                         && text_rect(&shapes, label).is_some_and(|r| r.right() <= width + 0.5);
                     let in_menu = listed.iter().any(|n| named(n, label));
