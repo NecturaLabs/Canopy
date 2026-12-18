@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use canopy_core::{COMMIT_REVIEW_LIMIT, CommitRange, HeadInfo, Oid, RepoState, short_id};
+use canopy_core::{
+    COMMIT_REVIEW_LIMIT, CommitRange, HeadInfo, Oid, RepoState, ReviewUpstream, short_id,
+};
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use egui::Ui;
 
@@ -120,7 +122,7 @@ fn body(ui: &mut Ui, range: Option<&CommitRange>) {
             working(ui, "Reading local commits…");
             return;
         }
-        Some(CommitRange::Ready(rows)) if rows.is_empty() => {
+        Some(CommitRange::Ready(rows, _)) if rows.is_empty() => {
             note(
                 ui,
                 "No commits after this one on the checked-out branch.",
@@ -128,12 +130,36 @@ fn body(ui: &mut Ui, range: Option<&CommitRange>) {
             );
             return;
         }
-        Some(CommitRange::Ready(rows)) => {
+        Some(CommitRange::Ready(rows, upstream)) => {
             let count = match rows.len() {
                 1 => "1 commit".to_owned(),
                 n => format!("{n} commits"),
             };
             note(ui, format!("{count}, oldest first."), p.text_dim);
+            let on_upstream = match upstream {
+                ReviewUpstream::NotConfigured => {
+                    note(ui, "This branch has no upstream.", p.text_dim);
+                    0
+                }
+                ReviewUpstream::Unavailable => {
+                    note(ui, "Couldn't check the local upstream.", p.text_dim);
+                    0
+                }
+                ReviewUpstream::Checked {
+                    tip,
+                    count,
+                    complete,
+                } => {
+                    let tip = short_id(*tip);
+                    let snapshot = if *complete {
+                        format!("Local upstream at {tip}. No fetch was run.")
+                    } else {
+                        format!("Local upstream at {tip}. Other commits weren’t verified.")
+                    };
+                    note(ui, snapshot, p.text_dim);
+                    *count
+                }
+            };
             egui::ScrollArea::vertical()
                 .id_salt("commit-range-review")
                 .max_height(RowKind::List.height() * LIST_ROWS)
@@ -144,16 +170,22 @@ fn body(ui: &mut Ui, range: Option<&CommitRange>) {
                         } else {
                             &commit.subject
                         };
-                        ListRow::new(("commit-range-row", i))
+                        let id = short_id(commit.oid);
+                        let row = ListRow::new(("commit-range-row", i))
                             .read_only(true)
                             .label(subject)
                             .detail(format!(
                                 "{} · {}",
                                 commit.author,
                                 absolute_date(commit.time)
-                            ))
-                            .trailing(short_id(commit.oid))
-                            .show(ui);
+                            ));
+                        if i < on_upstream {
+                            row.trailing(format!("{id} · On local upstream"))
+                                .accessible_name(format!("{subject}, {id}, On local upstream"))
+                                .show(ui);
+                        } else {
+                            row.trailing(id).show(ui);
+                        }
                     }
                 });
             return;
@@ -187,6 +219,52 @@ mod tests {
 
     use super::*;
     use crate::worker::Worker;
+
+    #[test]
+    fn only_proven_rows_are_named_as_on_the_local_upstream() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::ui::fonts::install(&ctx);
+        let older = Oid::from_bytes(&[0x13; 20]).expect("first ID");
+        let newer = Oid::from_bytes(&[0x14; 20]).expect("second ID");
+        let commit = |oid, subject: &str| canopy_core::ReviewCommit {
+            oid,
+            subject: subject.into(),
+            author: "Fixture Author".into(),
+            time: 1,
+        };
+        let range = CommitRange::Ready(
+            vec![
+                commit(older, "First subject"),
+                commit(newer, "Second subject"),
+            ],
+            ReviewUpstream::Checked {
+                tip: older,
+                count: 1,
+                complete: false,
+            },
+        );
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| body(ui, Some(&range)));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.expect("a tree").nodes;
+        let labels: Vec<_> = nodes.iter().filter_map(|(_, n)| n.label()).collect();
+        let marked = format!("First subject, {}, On local upstream", short_id(older));
+        assert!(labels.contains(&marked.as_str()), "{labels:?}");
+        assert!(labels.contains(&"Second subject"), "{labels:?}");
+        assert_eq!(
+            labels
+                .iter()
+                .filter(|s| s.contains("On local upstream"))
+                .count(),
+            1
+        );
+        assert!(nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Label
+                && node
+                    .value()
+                    .is_some_and(|s| s.contains("Other commits weren’t verified."))
+        }));
+    }
 
     #[test]
     fn a_bisect_explains_how_to_review_commits() {
@@ -249,15 +327,20 @@ mod tests {
         assert_eq!(sent_head, head);
         assert_eq!(sent_base, base);
         assert!(jobs.is_empty());
-        reply.try_send(CommitRange::Ready(vec![])).expect("reply");
+        reply
+            .try_send(CommitRange::Ready(vec![], ReviewUpstream::NotConfigured))
+            .expect("reply");
         form.update(Some(&tab));
-        assert_eq!(form.result, Some(CommitRange::Ready(vec![])));
+        assert_eq!(
+            form.result,
+            Some(CommitRange::Ready(vec![], ReviewUpstream::NotConfigured))
+        );
         tab.running = Some("Fetching".into());
         let mut during_fetch = form.clone();
         during_fetch.update(Some(&tab));
         assert_eq!(
             during_fetch.result,
-            Some(CommitRange::Ready(vec![])),
+            Some(CommitRange::Ready(vec![], ReviewUpstream::NotConfigured)),
             "a background fetch keeps the list"
         );
         tab.running = None;
@@ -291,6 +374,10 @@ mod tests {
             panic!("not the narrow review job");
         };
         drop(form);
-        assert!(reply.try_send(CommitRange::Ready(vec![])).is_err());
+        assert!(
+            reply
+                .try_send(CommitRange::Ready(vec![], ReviewUpstream::NotConfigured))
+                .is_err()
+        );
     }
 }

@@ -56,7 +56,7 @@ pub use bisect::{
     BisectView,
 };
 pub use blame::{Blame, BlameCommit, BlameLine};
-pub use commit_range::{COMMIT_REVIEW_LIMIT, CommitRange, ReviewCommit};
+pub use commit_range::{COMMIT_REVIEW_LIMIT, CommitRange, ReviewCommit, ReviewUpstream};
 pub use conflict::{
     Choice, ConflictFile, ConflictKind, ConflictRegion, Segment, Side, has_conflict_markers,
 };

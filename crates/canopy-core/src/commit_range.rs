@@ -1,11 +1,34 @@
 //! The local, read-only commit range after a chosen commit on the checked-out branch.
 
-use git2::{Oid, RepositoryState};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use git2::{ErrorCode, Oid, RepositoryState};
 
 use crate::{HeadInfo, Repo};
 
 /// Maximum complete range presented by the History preview.
 pub const COMMIT_REVIEW_LIMIT: usize = 200;
+
+/// Maximum number of local upstream commits examined for one preview.
+const UPSTREAM_REVIEW_LIMIT: usize = 20_000;
+
+/// What the preview verified from the local copy of the upstream, not the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewUpstream {
+    /// The branch has no configured upstream.
+    NotConfigured,
+    /// The configured ref or its target could not be read consistently.
+    Unavailable,
+    /// The local upstream was resolved. Proven ancestors form a prefix of the preview.
+    Checked {
+        /// The exact local upstream tip observed.
+        tip: Oid,
+        /// The number of oldest rows proven reachable.
+        count: usize,
+        /// Whether the remaining rows can be ruled out.
+        complete: bool,
+    },
+}
 
 /// The fields shown in a commit range preview. No message body or email address is needed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,7 +47,7 @@ pub struct ReviewCommit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommitRange {
     /// Commits after the anchor, oldest first. Empty if the anchor is HEAD.
-    Ready(Vec<ReviewCommit>),
+    Ready(Vec<ReviewCommit>, ReviewUpstream),
     /// HEAD is detached or unborn, or a Git operation is in progress.
     NotReady,
     /// The checked-out branch or tip is different from the requested one.
@@ -47,7 +70,13 @@ impl Repo {
             Ok(tip) => tip,
             Err(outcome) => return outcome,
         };
-        let outcome = self.read_review_range(base, tip);
+        let outcome = match self.read_review_range(base, tip) {
+            CommitRange::Ready(rows, _) if !rows.is_empty() => {
+                let upstream = self.review_upstream(expected, base, &rows);
+                CommitRange::Ready(rows, upstream)
+            }
+            other => other,
+        };
         // Never return rows collected from a checkout that visibly changed during the read.
         self.check_review_head(expected)
             .map_or_else(|e| e, |_| outcome)
@@ -72,6 +101,49 @@ impl Repo {
         Ok(oid)
     }
 
+    fn review_upstream(&self, head: &HeadInfo, base: Oid, rows: &[ReviewCommit]) -> ReviewUpstream {
+        let git = self.git();
+        let resolve = || {
+            let branch = head.branch.as_deref().ok_or(ReviewUpstream::Unavailable)?;
+            let config = git.config().map_err(|_error| ReviewUpstream::Unavailable)?;
+            let has_entry = |key| match config.get_entry(&format!("branch.{branch}.{key}")) {
+                Ok(_) => Ok(true),
+                Err(e) if e.code() == ErrorCode::NotFound => Ok(false),
+                Err(_) => Err(ReviewUpstream::Unavailable),
+            };
+            match (has_entry("remote")?, has_entry("merge")?) {
+                (false, false) => return Err(ReviewUpstream::NotConfigured),
+                (true, true) => {}
+                _ => return Err(ReviewUpstream::Unavailable),
+            }
+            let name = git
+                .branch_upstream_name(&format!("refs/heads/{branch}"))
+                .map_err(|_error| ReviewUpstream::Unavailable)?;
+            let name = name
+                .as_str()
+                .map_err(|_error| ReviewUpstream::Unavailable)?;
+            let tip = git
+                .find_reference(name)
+                .and_then(|reference| reference.peel_to_commit())
+                .map_err(|_error| ReviewUpstream::Unavailable)?
+                .id();
+            Ok((name.to_owned(), tip))
+        };
+        let (name, tip) = match resolve() {
+            Ok(resolved) => resolved,
+            Err(state) => return state,
+        };
+        let (count, complete) = walk_review_upstream(git, tip, base, rows, UPSTREAM_REVIEW_LIMIT);
+        if resolve() != Ok((name, tip)) {
+            return ReviewUpstream::Unavailable;
+        }
+        ReviewUpstream::Checked {
+            tip,
+            count,
+            complete,
+        }
+    }
+
     fn read_review_range(&self, base: Oid, mut tip: Oid) -> CommitRange {
         let git = self.git();
         if (base != tip && git.is_shallow()) || git.find_commit(base).is_err() {
@@ -81,7 +153,7 @@ impl Repo {
         loop {
             if tip == base {
                 rows.reverse();
-                return CommitRange::Ready(rows);
+                return CommitRange::Ready(rows, ReviewUpstream::NotConfigured);
             }
             if rows.len() == COMMIT_REVIEW_LIMIT {
                 return CommitRange::TooLong;
@@ -107,6 +179,51 @@ impl Repo {
             tip = parent;
         }
     }
+}
+
+/// Walk all upstream parents. A row proves every earlier row in this linear preview,
+/// so stop walking a path when it reaches either a row or the excluded base.
+fn walk_review_upstream(
+    git: &git2::Repository,
+    tip: Oid,
+    base: Oid,
+    rows: &[ReviewCommit],
+    limit: usize,
+) -> (usize, bool) {
+    let mut queue = VecDeque::from([tip]);
+    let mut seen = HashSet::from([tip]);
+    let slots: HashMap<_, _> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (row.oid, index + 1))
+        .collect();
+    let mut count = 0;
+    let mut complete = true;
+    while let Some(oid) = queue.pop_front() {
+        if let Some(&matched) = slots.get(&oid) {
+            count = count.max(matched);
+            if count == rows.len() {
+                return (count, true);
+            }
+        } else if oid != base {
+            let Ok(commit) = git.find_commit(oid) else {
+                complete = false;
+                continue;
+            };
+            for parent in commit.parent_ids() {
+                if seen.contains(&parent) {
+                    continue;
+                }
+                if seen.len() >= limit {
+                    complete = false;
+                    break;
+                }
+                seen.insert(parent);
+                queue.push_back(parent);
+            }
+        }
+    }
+    (count, complete)
 }
 
 /// At most 160 characters of `bytes`, with control characters shown as spaces. Cuts the bytes
@@ -197,7 +314,7 @@ mod tests {
         let first = commit(&repo, &[root], "first\n\nbody", 900);
         let second = commit(&repo, &[first], "second", 200);
         let expected = checkout(&repo, "main", second);
-        let CommitRange::Ready(rows) = repo.review_commit_range(root, &expected) else {
+        let CommitRange::Ready(rows, _) = repo.review_commit_range(root, &expected) else {
             panic!("complete local range");
         };
         assert_eq!(
@@ -208,7 +325,7 @@ mod tests {
         );
         assert_eq!(
             repo.review_commit_range(second, &expected),
-            CommitRange::Ready(vec![])
+            CommitRange::Ready(vec![], ReviewUpstream::NotConfigured)
         );
         assert_eq!(repo.head().unwrap(), expected);
         checkout(&repo, "main", first);
@@ -220,6 +337,128 @@ mod tests {
         assert_eq!(
             repo.review_commit_range(root, &expected),
             CommitRange::Stale
+        );
+    }
+
+    #[test]
+    fn review_marks_upstream_ancestors_including_a_merge_side() {
+        isolate_git!(review_marks_upstream_ancestors_including_a_merge_side);
+        let (_dir, repo) = fixture();
+        let root = commit(&repo, &[], "root", 100);
+        let first = commit(&repo, &[root], "first", 200);
+        let last = commit(&repo, &[first], "second", 300);
+        let unrelated = commit(&repo, &[root], "second", 300);
+        let upstream = commit(&repo, &[unrelated, first], "upstream merge", 400);
+        let head = checkout(&repo, "main", last);
+        assert!(matches!(
+            repo.review_commit_range(root, &head),
+            CommitRange::Ready(_, ReviewUpstream::NotConfigured)
+        ));
+
+        let git = |args: &[&str]| cli::run(repo.workdir(), args).expect("fixture Git");
+        git(&["config", "branch.main.remote", "."]);
+        assert!(matches!(
+            repo.review_commit_range(root, &head),
+            CommitRange::Ready(_, ReviewUpstream::Unavailable)
+        ));
+        git(&["config", "branch.main.merge", "refs/heads/shared"]);
+        assert!(matches!(
+            repo.review_commit_range(root, &head),
+            CommitRange::Ready(_, ReviewUpstream::Unavailable)
+        ));
+
+        for (tip, expected) in [(upstream, 1), (last, 2), (unrelated, 0)] {
+            git(&["update-ref", "refs/heads/shared", &tip.to_string()]);
+            let CommitRange::Ready(rows, actual) = repo.review_commit_range(root, &head) else {
+                panic!("linear fixture");
+            };
+            assert_eq!(
+                actual,
+                ReviewUpstream::Checked {
+                    tip,
+                    count: expected,
+                    complete: true
+                }
+            );
+            for (index, row) in rows.iter().enumerate() {
+                let status = cli::output_within(
+                    cli::command(Some(repo.workdir())),
+                    &[
+                        "merge-base",
+                        "--is-ancestor",
+                        &row.oid.to_string(),
+                        &tip.to_string(),
+                    ],
+                    std::time::Duration::from_secs(10),
+                )
+                .expect("Git ancestry oracle");
+                assert_eq!(status.code, Some(i32::from(index >= expected)));
+            }
+        }
+        assert_eq!(repo.head().unwrap(), head);
+    }
+
+    #[test]
+    fn bounded_upstream_walk_keeps_only_proven_ancestors() {
+        isolate_git!(bounded_upstream_walk_keeps_only_proven_ancestors);
+        let (_dir, repo) = fixture();
+        let root = commit(&repo, &[], "root", 100);
+        let first = commit(&repo, &[root], "first", 200);
+        let last = commit(&repo, &[first], "last", 300);
+        let side = commit(&repo, &[root], "side", 400);
+        let shared = commit(&repo, &[first, side], "shared", 500);
+        let head = checkout(&repo, "main", last);
+        let CommitRange::Ready(rows, _) = repo.review_commit_range(root, &head) else {
+            panic!("linear fixture");
+        };
+        assert_eq!(
+            walk_review_upstream(repo.git(), shared, root, &rows, 2),
+            (1, false)
+        );
+        assert_eq!(
+            walk_review_upstream(repo.git(), shared, root, &rows, 4),
+            (1, true)
+        );
+        assert_eq!(
+            walk_review_upstream(repo.git(), last, root, &rows, 1),
+            (2, true)
+        );
+    }
+
+    #[test]
+    fn missing_upstream_parent_does_not_make_unchecked_rows_local_only() {
+        isolate_git!(missing_upstream_parent_does_not_make_unchecked_rows_local_only);
+        let (_dir, repo) = fixture();
+        let root = commit(&repo, &[], "root", 100);
+        let first = commit(&repo, &[root], "first", 200);
+        let last = commit(&repo, &[first], "last", 300);
+        let absent = commit(&repo, &[last], "unavailable parent", 400);
+        let shared = commit(&repo, &[first, absent], "upstream merge", 500);
+        let head = checkout(&repo, "main", last);
+        let git = |args: &[&str]| cli::run(repo.workdir(), args).expect("fixture Git");
+        git(&["remote", "add", "origin", "no-fetch-fixture"]);
+        git(&[
+            "update-ref",
+            "refs/remotes/origin/main",
+            &shared.to_string(),
+        ]);
+        git(&["config", "branch.main.remote", "origin"]);
+        git(&["config", "branch.main.merge", "refs/heads/main"]);
+        let id = absent.to_string();
+        let (directory, file) = id.split_at_checked(2).expect("hex commit ID");
+        let object = repo.git().path().join("objects").join(directory).join(file);
+        std::fs::remove_file(object).expect("remove loose fixture object");
+        let repo = Repo::open(repo.workdir()).expect("reopen fixture");
+        let CommitRange::Ready(_, actual) = repo.review_commit_range(root, &head) else {
+            panic!("local range is complete");
+        };
+        assert_eq!(
+            actual,
+            ReviewUpstream::Checked {
+                tip: shared,
+                count: 1,
+                complete: false
+            }
         );
     }
 
@@ -236,7 +475,7 @@ mod tests {
             repo.review_commit_range(root, &head),
             CommitRange::ContainsMerge
         );
-        let CommitRange::Ready(rows) = repo.review_commit_range(merge, &head) else {
+        let CommitRange::Ready(rows, _) = repo.review_commit_range(merge, &head) else {
             panic!("the excluded anchor may be a merge");
         };
         assert_eq!(rows[0].oid, end);
@@ -272,7 +511,7 @@ mod tests {
         }
         let head = checkout(&repo, "main", tip);
         assert!(
-            matches!(repo.review_commit_range(root, &head), CommitRange::Ready(rows) if rows.len() == COMMIT_REVIEW_LIMIT)
+            matches!(repo.review_commit_range(root, &head), CommitRange::Ready(rows, _) if rows.len() == COMMIT_REVIEW_LIMIT)
         );
         let tip = commit(&repo, &[tip], "one more", 500);
         let head = checkout(&repo, "main", tip);
