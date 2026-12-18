@@ -741,18 +741,29 @@ fn more_rows(m: &mut menu::Menu<'_>, hidden: &[Spare], running: &Running) -> Opt
             }
             _ => t.label.clone(),
         };
+        let enabled = t.enabled && !spinning;
+        let pull = t.tool == Some(Tool::Pull);
         let mut item = m
             .item(t.glyph, label)
-            .enabled(t.enabled && !spinning)
+            .enabled(enabled)
             .disabled_reason(if spinning {
                 running.tip.clone()
+            } else if pull && !enabled {
+                format!("{} · {}", t.reason, t.tooltip)
             } else {
                 t.reason.clone()
             });
         if let Some(c) = t.shortcut {
             item = item.shortcut(c);
         }
-        if item.show(m.ui).clicked() {
+        let response = item.show(m.ui);
+        if pull && enabled {
+            response.ctx.accesskit_node_builder(response.id, |node| {
+                node.set_description(t.tooltip.clone());
+            });
+            response.clone().kit_tooltip(t.tooltip.as_str()).show();
+        }
+        if response.clicked() {
             picked.clone_from(&t.action);
         }
     }
@@ -1913,7 +1924,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_counts_in_the_narrow_more_menu_remain_readable() {
+    fn remote_counts_and_pull_strategy_remain_readable_in_more() {
         use crate::number_format::{NumberFormat, set_for_frame};
         let ctx = context();
         theme::apply(&ctx, ThemeId::Midnight, theme::Appearance::STILL);
@@ -1948,7 +1959,7 @@ mod tests {
         assert!(slot.contains_rect(more));
         frame_in(&ctx, screen, click(more.center()), &mut show);
         let (_, menu) = frame_in(&ctx, screen, Vec::new(), &mut show);
-        let mut in_more = false;
+        let mut pull_in_more = false;
         for (badge, label) in [
             ("↓1,234", "Pull (1,234 behind)"),
             ("↑2,345", "Push (2,345 ahead)"),
@@ -1956,13 +1967,19 @@ mod tests {
             if text_rect(&shapes, badge).is_some_and(|rect| slot.contains_rect(rect)) {
                 continue;
             }
-            assert!(
-                menu.iter().any(|item| item.label() == Some(label)),
-                "{label}"
-            );
-            in_more = true;
+            let item = menu
+                .iter()
+                .find(|item| item.label() == Some(label))
+                .unwrap_or_else(|| panic!("{label} is missing from More"));
+            if label.starts_with("Pull") {
+                assert_eq!(
+                    item.description(),
+                    Some("Pull the current branch: Fast-forward only")
+                );
+                pull_in_more = true;
+            }
         }
-        assert!(in_more, "fixture exercises at least one overflowed count");
+        assert!(pull_in_more, "fixture exercises the Pull policy in More");
     }
 
     /// F15: in a narrow window every action is either shown whole on the bar or listed in the
