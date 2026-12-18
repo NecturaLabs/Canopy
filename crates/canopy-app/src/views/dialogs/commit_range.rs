@@ -7,7 +7,8 @@ use std::sync::{Arc, Weak};
 
 use canopy_core::{
     COMMIT_REVIEW_LIMIT, CommitRange, HeadInfo, MAX_REVIEW_MESSAGE_BYTES, Oid, PlanAction,
-    PlanError, PlanRow, RepoState, ReviewCommit, ReviewMessage, ReviewUpstream, short_id,
+    PlanError, PlanRow, RepoState, ReviewCommit, ReviewMessage, ReviewUpstream, SquashMessageError,
+    SquashMessageGroup, combine_squash_messages, short_id, squash_message_group,
     supports_review_message_text, validate_rebase_plan,
 };
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
@@ -16,7 +17,8 @@ use egui::{TextBuffer, Ui};
 
 use super::{DialogWidth, InitialFocus, KitDialog, Outcome, answer, note, working};
 use crate::tab::RepoTab;
-use crate::ui::kit::row::{ListRow, RowKind};
+use crate::ui::kit::overlay::DialogResult;
+use crate::ui::kit::row::{Disclosure, ListRow, RowKind};
 use crate::ui::kit::select::Select;
 use crate::ui::kit::surface::Callout;
 use crate::ui::kit::{Button, IconButton, Size, Tone};
@@ -94,7 +96,9 @@ impl ReviewRangeForm {
                     .as_ref()
                     .is_some_and(|s| s.head == self.head && s.state == RepoState::Clean)
         });
-        if !current || self.messages.poll() {
+        self.messages
+            .reconcile_combined(self.result.as_ref(), self.plan.as_deref());
+        if !current || self.messages.poll() || self.messages.combined.poll() {
             self.result = Some(CommitRange::Stale);
             self.plan = None;
             self.messages = MessageEditor::default();
@@ -105,6 +109,25 @@ impl ReviewRangeForm {
                 Err(TryRecvError::Disconnected) => Some(CommitRange::Unavailable),
                 Err(TryRecvError::Empty) => None,
             };
+        }
+    }
+
+    fn open_combined(&mut self, selected: Oid) {
+        let (Some(range), Some(plan)) = (&self.result, &self.plan) else {
+            return;
+        };
+        self.messages.open_combined(range, plan, selected);
+    }
+
+    fn send_combined_next(&mut self, tab: &RepoTab) {
+        if let Some((oid, reply, wanted)) = self.messages.combined.next() {
+            tab.worker.send(Job::ReviewCommitMessage {
+                base: self.base,
+                expected: self.head.clone(),
+                oid,
+                reply,
+                wanted,
+            });
         }
     }
 
@@ -148,11 +171,24 @@ pub(super) fn show(
             f.cancel().cancel_label("Close");
         })
         .show(ctx);
-    if let (Some(oid), Some(tab)) = (requested, tab) {
-        form.open_message(tab, oid);
-        ctx.request_repaint();
+    if result == DialogResult::Open
+        && let Some(tab) = tab
+    {
+        if let Some(requested) = requested {
+            match requested {
+                MessageRequest::Reword(oid) => form.open_message(tab, oid),
+                MessageRequest::Squash(oid) => form.open_combined(oid),
+            }
+            ctx.request_repaint();
+        }
+        form.send_combined_next(tab);
     }
     answer(result, || Outcome::Close)
+}
+
+enum MessageRequest {
+    Reword(Oid),
+    Squash(Oid),
 }
 
 fn body(
@@ -160,7 +196,7 @@ fn body(
     range: Option<&CommitRange>,
     plan: &mut Option<Vec<PlanRow>>,
     messages: &mut MessageEditor,
-) -> Option<Oid> {
+) -> Option<MessageRequest> {
     let p = palette(ui.ctx());
     let problem = match range {
         None => {
@@ -329,11 +365,11 @@ fn plan_body(
     on_upstream: usize,
     plan: &mut [PlanRow],
     messages: &mut MessageEditor,
-) -> Option<Oid> {
+) -> Option<MessageRequest> {
     let p = palette(ui.ctx());
     note(
         ui,
-        "Canopy won’t run Git or save this plan. Choose Reword, then Edit message to draft a new message. Squash and Edit only mark commits.",
+        "Nothing is saved or applied. After choosing Reword, select Edit message. For a Squash group, select Edit combined message.",
         p.text_dim,
     );
     let original_by_id: HashMap<_, _> = original
@@ -344,6 +380,19 @@ fn plan_body(
     let len = plan.len();
     let mut swap = None;
     let mut requested = None;
+    let valid = validate_rebase_plan(range, plan).is_ok();
+    let mut first_squashes = std::collections::HashSet::new();
+    let mut first = true;
+    for row in plan.iter() {
+        match row.action {
+            PlanAction::Pick | PlanAction::Reword | PlanAction::Edit => first = true,
+            PlanAction::Squash if first => {
+                first_squashes.insert(row.oid);
+                first = false;
+            }
+            _ => {}
+        }
+    }
     egui::ScrollArea::vertical()
         .id_salt("commit-range-plan")
         .max_height(RowKind::List.height() * LIST_ROWS)
@@ -388,7 +437,22 @@ fn plan_body(
                                 node.set_label(format!("Edit message for {id}"));
                             });
                             if edit.clicked() {
-                                requested = Some(row.oid);
+                                requested = Some(MessageRequest::Reword(row.oid));
+                            }
+                        }
+                        if row.action == PlanAction::Squash && first_squashes.contains(&row.oid) {
+                            let edit = Button::new("Edit combined message")
+                                .secondary()
+                                .size(Size::Sm)
+                                .id_salt("combined-message")
+                                .enabled(valid)
+                                .disabled_reason("Fix the invalid fold or action group before editing a combined message.")
+                                .show(ui);
+                            ui.ctx().accesskit_node_builder(edit.id, |node| {
+                                node.set_label(format!("Edit combined message for Squash {id}"));
+                            });
+                            if edit.clicked() {
+                                requested = Some(MessageRequest::Squash(row.oid));
                             }
                         }
                     });
@@ -400,7 +464,25 @@ fn plan_body(
         ui.ctx().request_repaint();
     }
     messages.keep_reword_rows(plan);
+    messages.reconcile_combined(Some(range), Some(plan));
     messages.show(ui);
+    messages.combined.show(ui);
+    messages.show_dormant_combined(ui, range, plan);
+    let count = messages.draft_count();
+    let no_editor = messages.active.is_none() && messages.combined.active.is_none();
+    if (count > 1 || (count == 1 && no_editor))
+        && Button::new(if count == 1 {
+            "Discard message draft"
+        } else {
+            "Discard all message drafts"
+        })
+        .secondary()
+        .size(Size::Sm)
+        .show(ui)
+        .clicked()
+    {
+        *messages = MessageEditor::default();
+    }
     let summary = validate_rebase_plan(range, plan);
     if let Err(problem) = &summary {
         let message = match problem {
@@ -478,6 +560,7 @@ struct MessageDraft {
     original: String,
     text: String,
     rejected: Option<&'static str>,
+    revision: u64,
 }
 
 impl std::fmt::Debug for MessageDraft {
@@ -488,7 +571,7 @@ impl std::fmt::Debug for MessageDraft {
 
 fn message_problem(text: &str, remaining: usize) -> Option<&'static str> {
     if text.len() > remaining {
-        Some("That change would exceed 32 KiB. The draft was kept as it was.")
+        Some("Each message can be up to 32 KiB. Your draft is unchanged.")
     } else if !supports_review_message_text(text) {
         Some("That change contains unsupported control characters. The draft was kept as it was.")
     } else {
@@ -555,6 +638,8 @@ struct MessageEditor {
     wanted: Option<Arc<()>>,
     focus_once: bool,
     problem: Option<&'static str>,
+    revision: u64,
+    combined: CombinedEditor,
 }
 
 impl MessageEditor {
@@ -563,14 +648,15 @@ impl MessageEditor {
             return None;
         }
         self.close();
+        self.combined.close();
         self.active = Some(oid);
         if self.drafts.contains_key(&oid) {
             self.focus_once = true;
             return None;
         }
-        if self.drafts.len() >= MESSAGE_DRAFTS {
+        if self.draft_count() >= MESSAGE_DRAFTS {
             self.problem = Some(
-                "This plan can hold four drafts. Choose Reword on a commit with a draft, then open and discard it.",
+                "This plan has four drafts, including earlier combined drafts when present. Discard one to open another.",
             );
             return None;
         }
@@ -580,6 +666,130 @@ impl MessageEditor {
         self.wanted = Some(wanted);
         self.reply = Some(reply);
         Some((send, gate))
+    }
+
+    fn draft_count(&self) -> usize {
+        self.drafts.len() + self.combined.drafts.len()
+    }
+
+    fn open_combined(&mut self, range: &CommitRange, plan: &[PlanRow], selected: Oid) {
+        let Some(key) = self.combined_key(range, plan, selected) else {
+            return;
+        };
+        let source = self
+            .reword_source(key.group.receiver)
+            .map(|draft| draft.text.clone());
+        let has_space = self.draft_count() < MESSAGE_DRAFTS;
+        self.close();
+        self.combined.open(key, source, has_space);
+    }
+
+    fn reword_source(&self, receiver: PlanRow) -> Option<&MessageDraft> {
+        (receiver.action == PlanAction::Reword)
+            .then(|| self.drafts.get(&receiver.oid))
+            .flatten()
+            .filter(|draft| draft.text != draft.original)
+    }
+
+    fn combined_key(
+        &self,
+        range: &CommitRange,
+        plan: &[PlanRow],
+        selected: Oid,
+    ) -> Option<CombinedKey> {
+        let group = squash_message_group(range, plan, selected).ok()??;
+        let start = plan.iter().position(|row| row.oid == group.receiver.oid)?;
+        let receiver_revision = self
+            .reword_source(group.receiver)
+            .map(|draft| draft.revision);
+        let span = std::iter::once(plan[start])
+            .chain(plan[start + 1..].iter().copied().take_while(|row| {
+                matches!(
+                    row.action,
+                    PlanAction::Squash | PlanAction::Fixup | PlanAction::Drop
+                )
+            }))
+            .collect();
+        Some(CombinedKey {
+            group,
+            receiver_revision,
+            span,
+        })
+    }
+
+    fn reconcile_combined(&mut self, range: Option<&CommitRange>, plan: Option<&[PlanRow]>) {
+        let Some(active) = &self.combined.active else {
+            return;
+        };
+        let current = range.zip(plan).and_then(|(range, plan)| {
+            active
+                .group
+                .squash
+                .first()
+                .and_then(|&oid| self.combined_key(range, plan, oid))
+        });
+        if current.as_ref() != Some(active) {
+            self.combined.close();
+        }
+    }
+
+    fn dormant_combined(&self, range: &CommitRange, plan: &[PlanRow]) -> Vec<(u64, CombinedKey)> {
+        let mut dormant = self
+            .combined
+            .drafts
+            .iter()
+            .filter_map(|(key, stored)| {
+                let current = key
+                    .group
+                    .squash
+                    .first()
+                    .and_then(|&oid| self.combined_key(range, plan, oid));
+                (current.as_ref() != Some(key)).then(|| (stored.ordinal, key.clone()))
+            })
+            .collect::<Vec<_>>();
+        dormant.sort_by_key(|(ordinal, _)| *ordinal);
+        dormant
+    }
+
+    fn show_dormant_combined(&mut self, ui: &mut Ui, range: &CommitRange, plan: &[PlanRow]) {
+        let dormant = self.dormant_combined(range, plan);
+        if dormant.is_empty() {
+            return;
+        }
+        let mut expanded = self.combined.show_dormant;
+        let mut discarded = None;
+        let ink = palette(ui.ctx()).text_dim;
+        Disclosure::new(
+            "older-combined-drafts",
+            format!("Earlier combined drafts ({})", dormant.len()),
+            &mut expanded,
+        )
+        .show(ui, |ui| {
+            for (ordinal, key) in dormant {
+                let receiver = short_id(key.group.receiver.oid);
+                let count = key.group.squash.len();
+                let noun = if count == 1 { "message" } else { "messages" };
+                let name = format!("Draft {ordinal}: {receiver} + {count} Squash {noun}");
+                ui.horizontal_wrapped(|ui| {
+                    note(ui, &name, ink);
+                    let button = Button::new("Discard")
+                        .secondary()
+                        .size(Size::Sm)
+                        .id_salt(("discard-combined-draft", ordinal))
+                        .show(ui);
+                    ui.ctx().accesskit_node_builder(button.id, |node| {
+                        node.set_label(format!("Discard {name}"));
+                    });
+                    if button.clicked() {
+                        discarded = Some(key);
+                    }
+                });
+            }
+        });
+        self.combined.show_dormant = expanded;
+        if let Some(key) = discarded {
+            self.combined.discard(&key);
+        }
     }
 
     fn close(&mut self) {
@@ -624,6 +834,7 @@ impl MessageEditor {
                             text: original.clone(),
                             original,
                             rejected: None,
+                            revision: 0,
                         },
                     );
                     None
@@ -648,54 +859,16 @@ impl MessageEditor {
         let Some(oid) = self.active else { return };
         let p = palette(ui.ctx());
         if let Some(draft) = self.drafts.get_mut(&oid) {
-            let mut edit = MessageBuffer::new(&draft.text);
-            let label = ui.label(format!("Commit message for {}", short_id(oid)));
-            let id = ui.id().with(("reword-message", oid));
-            let m = crate::ui::theme::metrics();
-            let s = p.s();
-            if std::mem::take(&mut self.focus_once) {
-                ui.memory_mut(|memory| memory.request_focus(id));
-                label.scroll_to_me(Some(egui::Align::Center));
-            }
-            let line = ui.text_style_height(&egui::TextStyle::Body);
-            egui::ScrollArea::vertical()
-                .id_salt(("reword-message-scroll", oid))
-                .max_height(6.0 * line + crate::ui::theme::SM)
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut edit)
-                            .id(id)
-                            .desired_rows(3)
-                            .desired_width(ui.available_width())
-                            .font(egui::FontId::proportional(m.body_size))
-                            .text_color(p.text)
-                            .background_color(s.field),
-                    )
-                    .labelled_by(label.id);
-                });
-            // Keep the draft, not a second collection of snapshots in egui's undo stack.
-            if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id) {
-                state.clear_undoer();
-                state.store(ui.ctx(), id);
-            }
-            if let Some(problem) = edit.rejected {
-                draft.rejected = Some(problem);
-            } else if edit.text != draft.text {
-                draft.text = edit.text.into_boxed_str().into_string();
-                draft.rejected = None;
-            }
-            if let Some(problem) = draft.rejected {
-                note(ui, problem, p.warning);
-            }
-            if Button::new("Restore original")
-                .secondary()
-                .size(Size::Sm)
-                .enabled(draft.text != draft.original || draft.rejected.is_some())
-                .show(ui)
-                .clicked()
-            {
-                draft.text.clone_from(&draft.original);
-                draft.rejected = None;
+            if message_field(
+                ui,
+                draft,
+                ("reword-message", oid),
+                &format!("Commit message for {}", short_id(oid)),
+                "Restore original",
+                &mut self.focus_once,
+            ) {
+                self.revision += 1;
+                draft.revision = self.revision;
             }
         } else if let Some(problem) = self.problem {
             note(ui, problem, p.warning);
@@ -725,6 +898,331 @@ impl MessageEditor {
     }
 }
 
+fn message_field(
+    ui: &mut Ui,
+    draft: &mut MessageDraft,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    label: &str,
+    restore: &str,
+    focus_once: &mut bool,
+) -> bool {
+    let mut edit = MessageBuffer::new(&draft.text);
+    let before = draft.text.clone();
+    let p = palette(ui.ctx());
+    let label = ui.label(label);
+    let id = ui.id().with(salt);
+    let m = crate::ui::theme::metrics();
+    let s = p.s();
+    if std::mem::take(focus_once) {
+        ui.memory_mut(|memory| memory.request_focus(id));
+        label.scroll_to_me(Some(egui::Align::Center));
+    }
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    egui::ScrollArea::vertical()
+        .id_salt(id.with("scroll"))
+        .max_height(6.0 * line + crate::ui::theme::SM)
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut edit)
+                    .id(id)
+                    .desired_rows(3)
+                    .desired_width(ui.available_width())
+                    .font(egui::FontId::proportional(m.body_size))
+                    .text_color(p.text)
+                    .background_color(s.field),
+            )
+            .labelled_by(label.id);
+        });
+    // Keep the draft, not a second collection of snapshots in egui's undo stack.
+    if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id) {
+        state.clear_undoer();
+        state.store(ui.ctx(), id);
+    }
+    if let Some(problem) = edit.rejected {
+        draft.rejected = Some(problem);
+    } else if edit.text != draft.text {
+        draft.text = edit.text.into_boxed_str().into_string();
+        draft.rejected = None;
+    }
+    if let Some(problem) = draft.rejected {
+        note(ui, problem, p.warning);
+    }
+    if Button::new(restore)
+        .secondary()
+        .size(Size::Sm)
+        .enabled(draft.text != draft.original || draft.rejected.is_some())
+        .show(ui)
+        .clicked()
+    {
+        draft.text.clone_from(&draft.original);
+        draft.rejected = None;
+    }
+    draft.text != before
+}
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+struct CombinedKey {
+    group: SquashMessageGroup,
+    receiver_revision: Option<u64>,
+    span: Vec<PlanRow>,
+}
+
+#[derive(Clone, Default)]
+struct CombinedRead {
+    sources: Vec<(Oid, String)>,
+    joined_len: usize,
+    trailing_lf: usize,
+    reply: Option<Receiver<ReviewMessage>>,
+    wanted: Option<Arc<()>>,
+}
+
+impl std::fmt::Debug for CombinedRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CombinedRead").finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone)]
+struct StoredCombined {
+    ordinal: u64,
+    draft: MessageDraft,
+}
+
+#[derive(Debug, Clone, Default)]
+struct CombinedEditor {
+    active: Option<CombinedKey>,
+    drafts: HashMap<CombinedKey, StoredCombined>,
+    next_ordinal: u64,
+    show_dormant: bool,
+    read: Option<CombinedRead>,
+    problem: Option<String>,
+    focus_once: bool,
+}
+
+impl CombinedEditor {
+    fn open(&mut self, key: CombinedKey, receiver: Option<String>, has_space: bool) {
+        if self.active.as_ref() == Some(&key) && self.read.is_some() {
+            return;
+        }
+        self.close();
+        let known = self.drafts.contains_key(&key);
+        self.active = Some(key);
+        if known {
+            self.focus_once = true;
+        } else if has_space {
+            self.read = Some(CombinedRead::default());
+            if let Some(receiver) = receiver {
+                self.append(receiver);
+            }
+        } else {
+            self.problem = Some("This plan has four drafts, including earlier combined drafts when present. Discard one to open another.".into());
+        }
+    }
+
+    fn close(&mut self) {
+        self.active = None;
+        self.read = None;
+        self.problem = None;
+        self.focus_once = false;
+    }
+
+    fn source_id(key: &CombinedKey, read: &CombinedRead) -> Option<Oid> {
+        std::iter::once(key.group.receiver.oid)
+            .chain(key.group.squash.iter().copied())
+            .nth(read.sources.len())
+    }
+
+    fn next(&mut self) -> Option<(Oid, crossbeam_channel::Sender<ReviewMessage>, Weak<()>)> {
+        let key = self.active.as_ref()?;
+        let read = self.read.as_mut()?;
+        if read.reply.is_some() {
+            return None;
+        }
+        let oid = Self::source_id(key, read)?;
+        let (send, reply) = bounded(1);
+        let wanted = Arc::new(());
+        let gate = Arc::downgrade(&wanted);
+        read.wanted = Some(wanted);
+        read.reply = Some(reply);
+        Some((oid, send, gate))
+    }
+
+    fn poll(&mut self) -> bool {
+        let (Some(key), Some(read)) = (&self.active, &mut self.read) else {
+            return false;
+        };
+        let Some(reply) = &read.reply else {
+            return false;
+        };
+        let outcome = match reply.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => ReviewMessage::Unavailable,
+        };
+        read.reply = None;
+        read.wanted = None;
+        let id = Self::source_id(key, read).map(short_id).unwrap_or_default();
+        let problem = match outcome {
+            ReviewMessage::Ready(text) => {
+                self.append(text);
+                return false;
+            }
+            ReviewMessage::Stale => return true,
+            ReviewMessage::Unavailable => {
+                format!("Couldn’t read {id} from local Git history. No fetch was attempted.")
+            }
+            ReviewMessage::Unsupported => {
+                format!("Canopy can’t preserve the encoding or characters of {id}.")
+            }
+            ReviewMessage::TooLarge => {
+                format!("The commit data or message for {id} exceeds the size limit.")
+            }
+            ReviewMessage::NotInRange => format!("{id} is no longer in the reviewed range."),
+        };
+        self.read = None;
+        self.problem = Some(problem);
+        false
+    }
+
+    fn append(&mut self, text: String) {
+        let (Some(key), Some(read)) = (&self.active, &mut self.read) else {
+            return;
+        };
+        let Some(oid) = Self::source_id(key, read) else {
+            return;
+        };
+        // Match the combiner's blank-line separator and cap partial reads too. Do not keep a
+        // large list of messages while waiting for the last source or copy text from Fixup/Drop.
+        let separator = if text.is_empty() || read.joined_len == 0 {
+            0
+        } else {
+            2 - read.trailing_lf
+        };
+        if read.joined_len + separator + text.len() > MAX_REVIEW_MESSAGE_BYTES {
+            self.read = None;
+            self.problem =
+                Some("The combined message exceeds 32 KiB. No draft was created.".into());
+            return;
+        }
+        read.joined_len += separator + text.len();
+        if !text.is_empty() {
+            let tail = text.bytes().rev().take_while(|&byte| byte == b'\n').count();
+            read.trailing_lf = if tail == text.len() {
+                (read.trailing_lf + separator + tail).min(2)
+            } else {
+                tail.min(2)
+            };
+        }
+        read.sources.push((oid, text));
+        if Self::source_id(key, read).is_some() {
+            return;
+        }
+        let sources = read
+            .sources
+            .iter()
+            .map(|(oid, text)| (*oid, text.as_str()))
+            .collect::<Vec<_>>();
+        let result = combine_squash_messages(&key.group, &sources);
+        self.read = None;
+        match result {
+            Ok(original) => {
+                self.next_ordinal += 1;
+                self.drafts.insert(
+                    key.clone(),
+                    StoredCombined {
+                        ordinal: self.next_ordinal,
+                        draft: MessageDraft {
+                            text: original.clone(),
+                            original,
+                            rejected: None,
+                            revision: 0,
+                        },
+                    },
+                );
+                self.focus_once = true;
+            }
+            Err(problem) => {
+                self.problem = Some(
+                    match problem {
+                        SquashMessageError::WrongMessages => {
+                            "The messages no longer match this group."
+                        }
+                        SquashMessageError::Unsupported => {
+                            "Canopy can’t preserve the combined message as editable text."
+                        }
+                        SquashMessageError::TooLarge => {
+                            "The combined message exceeds 32 KiB. No draft was created."
+                        }
+                    }
+                    .into(),
+                );
+            }
+        }
+    }
+
+    fn discard(&mut self, key: &CombinedKey) {
+        self.drafts.remove(key);
+        if self.active.as_ref() == Some(key) {
+            self.close();
+        }
+    }
+
+    fn show(&mut self, ui: &mut Ui) {
+        let Some(key) = self.active.as_ref() else {
+            return;
+        };
+        let receiver = short_id(key.group.receiver.oid);
+        let p = palette(ui.ctx());
+        if let Some(stored) = self.drafts.get_mut(key) {
+            note(
+                ui,
+                "Starts with the receiving commit’s message, using its Reword draft if edited. Adds only messages marked Squash. Fixup and Drop messages are left out.",
+                p.text_dim,
+            );
+            message_field(
+                ui,
+                &mut stored.draft,
+                ("combined-message", key),
+                &format!("Combined message for {receiver}"),
+                "Restore combined message",
+                &mut self.focus_once,
+            );
+        } else if let Some(problem) = &self.problem {
+            note(ui, problem, p.warning);
+        } else if let Some(read) = &self.read {
+            working(
+                ui,
+                &format!(
+                    "Reading local messages for {receiver} ({}/{} ready)…",
+                    read.sources.len(),
+                    key.group.squash.len() + 1
+                ),
+            );
+        }
+        let mut close = false;
+        ui.horizontal_wrapped(|ui| {
+            close = Button::new("Close editor (keep draft)")
+                .secondary()
+                .size(Size::Sm)
+                .show(ui)
+                .clicked();
+            if self.drafts.contains_key(key)
+                && Button::new("Discard combined draft")
+                    .secondary()
+                    .size(Size::Sm)
+                    .show(ui)
+                    .clicked()
+            {
+                self.drafts.remove(key);
+                close = true;
+            }
+        });
+        if close {
+            self.close();
+        }
+    }
+}
+
 /// How many commits the list shows before it scrolls.
 const LIST_ROWS: f32 = 8.0;
 
@@ -734,6 +1232,239 @@ mod tests {
 
     use super::*;
     use crate::worker::Worker;
+
+    #[test]
+    fn squash_reads_only_contributing_oids_one_at_a_time() {
+        let ids = [1, 2, 3, 4, 5].map(|b| Oid::from_bytes(&[b; 20]).expect("fixture ID"));
+        let [receiver, fixup, first, drop, last] = ids;
+        let range = CommitRange::Ready(
+            ids.into_iter()
+                .map(|oid| ReviewCommit {
+                    oid,
+                    subject: "Fixture".into(),
+                    author: "Author".into(),
+                    time: 1,
+                })
+                .collect(),
+            ReviewUpstream::NotConfigured,
+        );
+        let mut plan = start_plan(&range).expect("range");
+        for (row, action) in plan.iter_mut().zip([
+            PlanAction::Reword,
+            PlanAction::Fixup,
+            PlanAction::Squash,
+            PlanAction::Drop,
+            PlanAction::Squash,
+        ]) {
+            row.action = action;
+        }
+        let mut messages = MessageEditor::default();
+        messages.drafts.insert(
+            receiver,
+            MessageDraft {
+                original: "Original receiver".into(),
+                text: "Edited receiver\n".into(),
+                rejected: None,
+                revision: 1,
+            },
+        );
+        messages.open_combined(&range, &plan, first);
+        let key = messages.combined.active.clone().expect("combined group");
+        assert_eq!(key.group.squash, [first, last]);
+        for (expected, text) in [(first, "\tFirst squash"), (last, "Last squash\n")] {
+            let (oid, reply, wanted) = messages.combined.next().expect("next local read");
+            assert_eq!(oid, expected);
+            assert!(![receiver, fixup, drop].contains(&oid));
+            assert!(wanted.upgrade().is_some());
+            assert!(
+                messages.combined.next().is_none(),
+                "only one request in flight"
+            );
+            reply
+                .try_send(ReviewMessage::Ready(text.into()))
+                .expect("same local read");
+            assert!(!messages.combined.poll());
+        }
+        assert!(messages.combined.next().is_none());
+        assert_eq!(messages.draft_count(), 2);
+        let combined = &mut messages
+            .combined
+            .drafts
+            .get_mut(&key)
+            .expect("combined draft")
+            .draft;
+        assert_eq!(
+            combined.original,
+            "Edited receiver\n\n\tFirst squash\n\nLast squash\n"
+        );
+        combined.text = "Edited combination".into();
+
+        // Reordering hides this draft; reopening an exact key keeps its edits.
+        plan.swap(2, 4);
+        messages.reconcile_combined(Some(&range), Some(&plan));
+        assert!(messages.combined.active.is_none());
+        plan.swap(2, 4);
+        messages.open_combined(&range, &plan, last);
+        assert_eq!(messages.combined.active.as_ref(), Some(&key));
+        assert!(messages.combined.next().is_none());
+        assert_eq!(
+            messages.combined.drafts[&key].draft.text,
+            "Edited combination"
+        );
+
+        // A new Reword revision invalidates the old combination and cancels a pending read
+        // when its group changes again.
+        messages.drafts.get_mut(&receiver).expect("reword").revision = 2;
+        messages.reconcile_combined(Some(&range), Some(&plan));
+        assert!(messages.combined.active.is_none());
+        messages.open_combined(&range, &plan, first);
+        let (_, reply, wanted) = messages.combined.next().expect("new revision");
+        plan[2].action = PlanAction::Fixup;
+        messages.reconcile_combined(Some(&range), Some(&plan));
+        assert!(wanted.upgrade().is_none());
+        assert!(
+            reply
+                .try_send(ReviewMessage::Ready("Late text".into()))
+                .is_err()
+        );
+        assert_eq!(
+            messages.combined.drafts[&key].draft.text,
+            "Edited combination"
+        );
+    }
+
+    #[test]
+    fn one_dormant_combined_draft_can_free_a_full_shared_budget() {
+        let ids = [1, 2].map(|b| Oid::from_bytes(&[b; 20]).expect("fixture ID"));
+        let [receiver, squash] = ids;
+        let range = CommitRange::Ready(
+            ids.into_iter()
+                .map(|oid| ReviewCommit {
+                    oid,
+                    subject: "Commit".into(),
+                    author: "Fixture".into(),
+                    time: 1,
+                })
+                .collect(),
+            ReviewUpstream::NotConfigured,
+        );
+        let mut plan = start_plan(&range).expect("range");
+        plan[0].action = PlanAction::Reword;
+        plan[1].action = PlanAction::Squash;
+        let make_draft = |revision| MessageDraft {
+            original: "Original".into(),
+            text: format!("Edited {revision}"),
+            rejected: None,
+            revision,
+        };
+        let mut messages = MessageEditor::default();
+        messages.drafts.insert(receiver, make_draft(3));
+        let current = messages.combined_key(&range, &plan, squash).expect("group");
+        let mut expected = Vec::new();
+        for revision in 1..=3 {
+            let mut key = current.clone();
+            key.receiver_revision = Some(revision);
+            messages.combined.drafts.insert(
+                key.clone(),
+                StoredCombined {
+                    ordinal: revision,
+                    draft: make_draft(revision),
+                },
+            );
+            if revision != 3 {
+                expected.push((revision, key));
+            }
+        }
+        assert_eq!(messages.draft_count(), MESSAGE_DRAFTS);
+        assert_eq!(messages.dormant_combined(&range, &plan), expected);
+        messages.combined.discard(&expected[0].1);
+        assert_eq!(messages.dormant_combined(&range, &plan), expected[1..]);
+        assert_eq!(messages.draft_count(), MESSAGE_DRAFTS - 1);
+        assert_eq!(messages.combined.drafts[&current].draft.text, "Edited 3");
+        assert_eq!(
+            messages.combined.drafts[&expected[1].1].draft.text,
+            "Edited 2"
+        );
+        assert_eq!(messages.drafts[&receiver].text, "Edited 3");
+    }
+
+    #[test]
+    fn squash_counts_the_joined_tail_at_the_exact_byte_limit() {
+        let [a, b, c] = [1, 2, 3].map(|byte| Oid::from_bytes(&[byte; 20]).expect("fixture ID"));
+        let receiver = PlanRow {
+            oid: a,
+            action: PlanAction::Pick,
+        };
+        let key = CombinedKey {
+            group: SquashMessageGroup {
+                receiver,
+                squash: vec![b, c],
+            },
+            receiver_revision: None,
+            span: vec![
+                receiver,
+                PlanRow {
+                    oid: b,
+                    action: PlanAction::Squash,
+                },
+                PlanRow {
+                    oid: c,
+                    action: PlanAction::Squash,
+                },
+            ],
+        };
+        let mut editor = CombinedEditor::default();
+        editor.open(key.clone(), Some("A".into()), true);
+        editor.append("\n".into());
+        editor.append("x".repeat(MAX_REVIEW_MESSAGE_BYTES - 4));
+        let stored = editor.drafts.get(&key).expect("exact limit is allowed");
+        assert_eq!(stored.draft.original.len(), MAX_REVIEW_MESSAGE_BYTES);
+        assert!(stored.draft.original.starts_with("A\n\n\nx"));
+    }
+
+    #[test]
+    fn squash_stops_at_the_shared_byte_cap_without_a_partial_draft() {
+        let receiver = Oid::from_bytes(&[1; 20]).expect("receiver");
+        let squash = Oid::from_bytes(&[2; 20]).expect("squash");
+        let receiver = PlanRow {
+            oid: receiver,
+            action: PlanAction::Pick,
+        };
+        let key = CombinedKey {
+            group: SquashMessageGroup {
+                receiver,
+                squash: vec![squash],
+            },
+            receiver_revision: None,
+            span: vec![
+                receiver,
+                PlanRow {
+                    oid: squash,
+                    action: PlanAction::Squash,
+                },
+            ],
+        };
+        let mut editor = CombinedEditor::default();
+        editor.open(key.clone(), None, false);
+        assert!(
+            editor.next().is_none(),
+            "a full shared budget performs no reads"
+        );
+        editor.open(key, Some("x".repeat(MAX_REVIEW_MESSAGE_BYTES - 1)), true);
+        let (_, reply, _) = editor.next().expect("squash read");
+        reply
+            .try_send(ReviewMessage::Ready("y".into()))
+            .expect("reply");
+        assert!(!editor.poll());
+        assert!(editor.drafts.is_empty());
+        assert!(editor.next().is_none());
+        assert!(
+            editor
+                .problem
+                .as_deref()
+                .is_some_and(|text| text.contains("32 KiB"))
+        );
+    }
 
     #[test]
     fn reword_asks_for_only_the_selected_local_message_and_ignores_old_replies() {
@@ -1049,7 +1780,7 @@ mod tests {
         );
         assert!(tree.nodes.iter().any(|(_, node)| {
             node.value()
-                .is_some_and(|value| value.contains("Canopy won’t run Git or save this plan."))
+                .is_some_and(|value| value.contains("Nothing is saved or applied."))
         }));
     }
 

@@ -2,10 +2,13 @@
 
 use std::collections::HashSet;
 
-use crate::{COMMIT_REVIEW_LIMIT, CommitRange, Oid, ReviewUpstream};
+use crate::{
+    COMMIT_REVIEW_LIMIT, CommitRange, MAX_REVIEW_MESSAGE_BYTES, Oid, ReviewUpstream,
+    supports_review_message_text,
+};
 
 /// What a plan does with one original commit. This records intent, not any Git commands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum PlanAction {
     /// Keep the commit in the requested order with its message.
     Pick,
@@ -22,7 +25,7 @@ pub enum PlanAction {
 }
 
 /// A commit's exact identity and intended action, in proposed order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct PlanRow {
     /// Full ID from the original range, not the row position or abbreviated display ID.
     pub oid: Oid,
@@ -145,6 +148,98 @@ pub fn validate_rebase_plan(
         ),
         changed: review_from < original.len(),
     })
+}
+
+/// One group that contributes text to a planned Squash message, in plan order.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct SquashMessageGroup {
+    /// The surviving commit receiving the folded changes, with its current action.
+    pub receiver: PlanRow,
+    /// The Squash commit IDs only. Fixup and Drop messages do not contribute.
+    pub squash: Vec<Oid>,
+}
+
+/// Find the message group containing `selected`, which must itself be marked Squash.
+/// The inputs are the same pinned range and order the preview validated. Nothing is run.
+pub fn squash_message_group(
+    range: &CommitRange,
+    plan: &[PlanRow],
+    selected: Oid,
+) -> Result<Option<SquashMessageGroup>, PlanError> {
+    validate_rebase_plan(range, plan)?;
+    let mut group = None;
+    let mut found = false;
+    for &row in plan {
+        match row.action {
+            PlanAction::Pick | PlanAction::Reword | PlanAction::Edit => {
+                if found {
+                    return Ok(group);
+                }
+                group = Some(SquashMessageGroup {
+                    receiver: row,
+                    squash: Vec::new(),
+                });
+            }
+            PlanAction::Squash => {
+                if let Some(group) = group.as_mut() {
+                    group.squash.push(row.oid);
+                    found |= row.oid == selected;
+                }
+            }
+            PlanAction::Drop | PlanAction::Fixup => {}
+        }
+    }
+    Ok(if found { group } else { None })
+}
+
+/// Why the unsaved combined message cannot be built from the supplied texts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SquashMessageError {
+    /// An original is missing, out of order, duplicated or no longer in the group.
+    WrongMessages,
+    /// One message contains characters this editor cannot preserve.
+    Unsupported,
+    /// The combined draft would exceed the editor's byte limit.
+    TooLarge,
+}
+
+/// Join the receiver and contributing messages without trimming or recoding their contents.
+///
+/// The supplied IDs must exactly follow the group's order. Between two nonempty messages,
+/// add only the line feeds needed to leave a blank line. Git is not run.
+pub fn combine_squash_messages(
+    group: &SquashMessageGroup,
+    messages: &[(Oid, &str)],
+) -> Result<String, SquashMessageError> {
+    let expected = std::iter::once(group.receiver.oid).chain(group.squash.iter().copied());
+    if group.squash.is_empty() || !messages.iter().map(|&(oid, _)| oid).eq(expected) {
+        return Err(SquashMessageError::WrongMessages);
+    }
+    let mut result = String::new();
+    for &(_, text) in messages {
+        if text.len() > MAX_REVIEW_MESSAGE_BYTES {
+            return Err(SquashMessageError::TooLarge);
+        }
+        if !supports_review_message_text(text) {
+            return Err(SquashMessageError::Unsupported);
+        }
+        if text.is_empty() {
+            continue;
+        }
+        let separator = if result.is_empty() || result.ends_with("\n\n") {
+            ""
+        } else if result.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        if result.len() + separator.len() + text.len() > MAX_REVIEW_MESSAGE_BYTES {
+            return Err(SquashMessageError::TooLarge);
+        }
+        result.push_str(separator);
+        result.push_str(text);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -314,6 +409,91 @@ mod tests {
         assert_eq!(
             validate_rebase_plan(&no_commits, &[]),
             Err(PlanError::InvalidRange)
+        );
+    }
+    #[test]
+    fn a_squash_group_keeps_order_and_excludes_fixup_and_drop_messages() {
+        let rows = (1..=7)
+            .map(|n| ReviewCommit {
+                oid: oid(n),
+                subject: format!("Commit {n}"),
+                author: "Fixture Author".into(),
+                time: 0,
+            })
+            .collect();
+        let range = CommitRange::Ready(rows, ReviewUpstream::NotConfigured);
+        let plan = [
+            row(1, PlanAction::Reword),
+            row(2, PlanAction::Fixup),
+            row(3, PlanAction::Squash),
+            row(4, PlanAction::Drop),
+            row(6, PlanAction::Squash),
+            row(5, PlanAction::Pick),
+            row(7, PlanAction::Squash),
+        ];
+        let first = squash_message_group(&range, &plan, oid(6))
+            .expect("plan")
+            .expect("group");
+        assert_eq!(first.receiver, row(1, PlanAction::Reword));
+        assert_eq!(first.squash, vec![oid(3), oid(6)]);
+        let next = squash_message_group(&range, &plan, oid(7))
+            .expect("plan")
+            .expect("group");
+        assert_eq!(
+            (next.receiver, next.squash),
+            (row(5, PlanAction::Pick), vec![oid(7)])
+        );
+        assert_eq!(squash_message_group(&range, &plan, oid(2)), Ok(None));
+        assert_eq!(squash_message_group(&range, &plan, oid(4)), Ok(None));
+    }
+
+    #[test]
+    fn combined_message_preserves_members_bytes_and_refuses_mismatches() {
+        let group = SquashMessageGroup {
+            receiver: row(1, PlanAction::Pick),
+            squash: vec![oid(2), oid(3)],
+        };
+        assert_eq!(
+            combine_squash_messages(
+                &group,
+                &[
+                    (oid(1), "One\n"),
+                    (oid(2), "\tTwo\n\n\n"),
+                    (oid(3), "Three")
+                ],
+            ),
+            Ok("One\n\n\tTwo\n\n\nThree".to_owned())
+        );
+        assert_eq!(
+            combine_squash_messages(
+                &group,
+                &[(oid(1), "one"), (oid(3), "three"), (oid(2), "two")]
+            ),
+            Err(SquashMessageError::WrongMessages)
+        );
+        assert_eq!(
+            combine_squash_messages(&group, &[(oid(1), ""), (oid(2), "no\r"), (oid(3), "")]),
+            Err(SquashMessageError::Unsupported)
+        );
+        let final_fragment = "a".repeat(MAX_REVIEW_MESSAGE_BYTES - "A\n\n\n".len());
+        assert_eq!(
+            combine_squash_messages(
+                &group,
+                &[(oid(1), "A"), (oid(2), "\n"), (oid(3), &final_fragment)],
+            ),
+            Ok(format!("A\n\n\n{final_fragment}"))
+        );
+        let near_limit = "a".repeat(MAX_REVIEW_MESSAGE_BYTES - 1);
+        assert_eq!(
+            combine_squash_messages(
+                &group,
+                &[(oid(1), &near_limit), (oid(2), "b"), (oid(3), "")]
+            ),
+            Err(SquashMessageError::TooLarge)
+        );
+        assert_eq!(
+            combine_squash_messages(&group, &[(oid(1), &near_limit), (oid(2), ""), (oid(3), "")]),
+            Ok(near_limit)
         );
     }
 }

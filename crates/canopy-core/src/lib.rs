@@ -93,7 +93,10 @@ pub use options::{Cleanup, ConflictStyle, GitOptions, PushDefault};
 pub use partial::{MissingObjects, convert_legacy_partial_clone};
 pub use pull::{ConfigScope, ConfigSource, PullConfig, global_pull_config};
 pub use pull_preview::PullPreview;
-pub use rebase_plan::{PlanAction, PlanError, PlanRow, PlanSummary, validate_rebase_plan};
+pub use rebase_plan::{
+    PlanAction, PlanError, PlanRow, PlanSummary, SquashMessageError, SquashMessageGroup,
+    combine_squash_messages, squash_message_group, validate_rebase_plan,
+};
 pub use repo::Repo;
 pub use signature::{SignatureStatus, Signer};
 pub use submodule::{
