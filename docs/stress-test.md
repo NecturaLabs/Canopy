@@ -126,6 +126,45 @@ produced a snapshot for that repository while it stayed hidden. Neither run logg
 watcher failure. These are process samples, not peak thread counts, and do not establish
 refresh latency, queue wait, or the result of the full 30-repository stress test.
 
+### Cloud CPU, memory and responsiveness check (30 shallow repositories)
+
+On December 18, the same exact app source and locked debug build used all 30 repositories from
+the reference list, at depth 1 with no submodules or LFS object downloads. The isolated Debian
+13 Linux x86-64 runtime had nine logical CPUs available, 9.7 GiB of RAM and stock inotify
+limits (80,485 watches). The clones occupied 2.8 GiB in tmpfs; that is not Canopy's process RSS.
+The private Xvfb app used software rendering with network and hosting work disabled. No build
+or clone ran during the measured intervals.
+
+In the run with a disposable Git identity configured, visiting the 30 tabs produced 30
+path-matched first snapshots in 5.34 seconds. The app logged its first frame at 171 ms.
+The ordinary one-second sampler measured Canopy itself, not Git subprocesses or Xvfb.
+CPU percentages use one logical CPU as 100%; RSS is converted from KiB to MiB.
+
+| Phase | Duration | CPU median / p95 | Median RSS |
+|---|---:|---:|---:|
+| Idle after all tabs loaded | 65 s | 0% / 0.9% | 682 MiB |
+| Switching tabs during six local branch-ref changes | 24 s | 240% / 334% | 683 MiB |
+| Recovery idle | 62 s | 0% / 0% | 680 MiB |
+
+The active phase sent 60 tab switches and created one local branch in each of six isolated
+clones. The highest sampled CPU during the initial tab visits was 781%; peak sampled RSS over
+the whole run was 760 MiB. Peak sampled threads were 59. There was one inotify instance
+with up to 39,365 sampled watches, no logged watcher failure, error, or crash, and a normal
+exit. Canopy’s X11 backend logged two display warnings under Xvfb. This is a short cloud
+debug run, not a
+full-history release soak, leak test, or physical GPU measurement.
+
+A separate Xvfb run measured from each tab-switch command to the first capture showing
+the expected branch name in the footer. Both repositories were already loaded. All 24 alternating
+switches landed at idle (median 68.6 ms; max 180.5 ms), and all 24 landed in the phase with
+six staggered branch-ref edits in other repositories (median 68.9 ms; max 130.4 ms).
+The probe includes the input tool and pixel readback at about 12 ms polling intervals;
+it is not full-view or physical-display latency. The command palette also opened and
+dismissed. In the resource run, four wholly active frame windows reported p95 app CPU
+frame times from 7.25 to 12.25 ms and a 56.6 ms maximum. An earlier run recorded one
+129.7 ms active CPU frame. The checks show responsive switching, but not hitch-free
+rendering; the logs do not establish the cause of that frame.
+
 ## Machine to record
 
 `tools/stress.sh open` writes `meta.txt` into the run folder with the CPU model, thread count,
