@@ -618,6 +618,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
                 message: "/home/ada/Downloads is not a Git repository".into(),
                 not_a_repository: true,
                 legacy_partial_clone: None,
+                initialized_reftable: false,
             }),
         },
         "clone" | "clone-running" | "clone-error" => {
