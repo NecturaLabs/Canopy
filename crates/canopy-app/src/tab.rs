@@ -1654,9 +1654,12 @@ impl RepoTab {
     }
 
     /// Asks for the Git LFS dialog's lists: the tracked patterns (needs git-lfs) and the locks
-    /// (the LFS server).
+    /// (the LFS server), unless the worker already found that git-lfs is missing.
     pub fn read_lfs_lists(&mut self) {
         self.lfs.dialog_seen = true;
+        if self.lfs.is_missing() {
+            return;
+        }
         let patterns = self.lfs.next_patterns_serial();
         self.worker.send(Job::LfsPatterns(patterns));
         let locks = self.lfs.next_locks_serial();
@@ -6680,6 +6683,31 @@ mod tests {
         tab.read_file_history(None, "b.txt".into());
         assert!(tab.file_history.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn opening_or_refreshing_lfs_does_not_queue_reads_when_the_tool_is_missing() {
+        let (worker, _events, jobs) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        tab.lfs.set(Arc::new(crate::worker::LfsInfo {
+            in_use: true,
+            files: Vec::new(),
+            missing: Some(canopy_core::MissingTool {
+                guide: Some(canopy_core::ToolGuide::GitLfs),
+                program: "git-lfs".into(),
+                needed_for: "Git LFS files",
+                install: vec!["Install git-lfs with your package manager.".into()],
+            }),
+        }));
+
+        tab.read_lfs_lists();
+        tab.read_lfs_lists();
+        assert!(tab.lfs.dialog_seen);
+        assert!(matches!(
+            jobs.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Empty)
+        ));
     }
 
     #[test]
