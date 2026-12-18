@@ -4180,6 +4180,142 @@ mod tests {
         );
     }
 
+    /// #63: Requests exposes its controls and lets focus move from filtering to the detail pane.
+    #[test]
+    fn request_controls_are_named_and_request_rows_share_one_tab_stop() {
+        use egui::accesskit::Role;
+
+        let first = request(7, "Add keyboard help", "ann", "");
+        let second = request(8, "Tidy settings", "bob", "");
+        let mut loaded = details(RequestState::Open);
+        loaded.summary = first.clone();
+        let mut tab = tab_with(vec![first, second.clone()]);
+        tab.request_view.sort = RequestSort::Title;
+        tab.requests.selected = Some(7);
+        tab.requests.details = Some(Ok(Arc::new(loaded)));
+        tab.forges = vec![(
+            "origin".to_owned(),
+            canopy_core::forge::Forge::parse("https://github.com/acme/widgets.git", &[])
+                .expect("a GitHub remote"),
+        )];
+
+        let ctx = kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let draw = |tab: &mut RepoTab, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show(ui, tab, true, &mut Vec::new());
+                },
+            );
+            out.textures_delta.clear();
+            out.platform_output
+                .accesskit_update
+                .expect("accessibility tree")
+        };
+        draw(&mut tab, Vec::new());
+        let shown = draw(&mut tab, Vec::new());
+        let controls = [
+            Role::Button,
+            Role::CheckBox,
+            Role::Link,
+            Role::ListItem,
+            Role::MenuItem,
+            Role::RadioButton,
+            Role::Splitter,
+            Role::Switch,
+            Role::Tab,
+            Role::TextInput,
+            Role::MultilineTextInput,
+        ];
+        let unnamed: Vec<_> = shown
+            .nodes
+            .iter()
+            .filter(|(_, n)| controls.contains(&n.role()))
+            .filter(|(_, n)| n.label().is_none_or(|name| name.trim().is_empty()))
+            .map(|(_, n)| (n.role(), n.bounds()))
+            .collect();
+        assert!(unnamed.is_empty(), "unnamed request controls: {unnamed:?}");
+        for (role, name) in [
+            (Role::List, "Requests"),
+            (Role::TextInput, "Filter pull requests"),
+            (Role::Splitter, "Resize the request list"),
+            (Role::Button, "Check out"),
+            (Role::Button, "Copy link"),
+            (Role::MultilineTextInput, "Comment"),
+        ] {
+            assert!(
+                shown
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == role && n.label() == Some(name)),
+                "no {role:?} named {name:?}"
+            );
+        }
+        for (name, selected) in [("Add keyboard help", true), ("Tidy settings", false)] {
+            assert!(
+                shown.nodes.iter().any(|(_, n)| n.role() == Role::ListItem
+                    && n.is_selected() == Some(selected)
+                    && n.label().is_some_and(|label| label.contains(name))),
+                "no row named {name:?} with selected={selected}"
+            );
+        }
+
+        let focused = |update: egui::accesskit::TreeUpdate| {
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .map(|(_, n)| (n.role(), n.label().unwrap_or_default().to_owned()))
+        };
+        let mut saw_filter = false;
+        let mut selected = None;
+        for _ in 0..12 {
+            draw(&mut tab, kit::testkit::key(egui::Key::Tab));
+            if let Some((role, label)) = focused(draw(&mut tab, Vec::new())) {
+                saw_filter |= role == Role::TextInput && label == "Filter pull requests";
+                if role == Role::ListItem {
+                    selected = Some(label);
+                    break;
+                }
+            }
+        }
+        assert!(saw_filter, "Tab reaches the filter before the request rows");
+        assert!(selected.is_some_and(|label| label.contains("Add keyboard help")));
+
+        draw(&mut tab, kit::testkit::key(egui::Key::ArrowDown));
+        let moved = focused(draw(&mut tab, Vec::new()));
+        assert_eq!(
+            tab.requests.selected,
+            Some(8),
+            "Down selects the next request"
+        );
+        assert!(
+            moved.is_some_and(
+                |(role, label)| role == Role::ListItem && label.contains("Tidy settings")
+            ),
+            "focus follows the selected request"
+        );
+        // The detached worker does not deliver details. Supply the selected request's result
+        // before testing the transition from its row into the loaded detail pane.
+        let mut loaded = details(RequestState::Open);
+        loaded.summary = second;
+        tab.requests.details = Some(Ok(Arc::new(loaded)));
+        draw(&mut tab, Vec::new());
+        draw(&mut tab, kit::testkit::key(egui::Key::Tab));
+        let next = focused(draw(&mut tab, Vec::new()));
+        assert!(
+            next.as_ref().is_some_and(|(role, label)| {
+                *role == Role::Button && matches!(label.as_str(), "Check out" | "Open on GitHub")
+            }),
+            "the next Tab reaches the request detail actions: {next:?}"
+        );
+    }
+
     #[test]
     fn the_filter_controls_are_named_and_reachable() {
         let mut tab = tab_with(vec![request(7, "Add keyboard help", "ann", "")]);
