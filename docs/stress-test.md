@@ -107,6 +107,25 @@ To repeat on a private display and disposable profile:
 This checks the tab, watcher and log paths on small repositories. It does not measure
 working-tree refresh lag, queue wait, 30-repository load or physical-GPU performance.
 
+On December 18, the same app source (`dev` at `8df64c7`) ran on cloud Linux x86-64 under
+private Xvfb with software rendering, using a debug build with locked dependencies
+and Rust 1.100.0. One `tools/mkfixture.sh big` fixture had 5,300 reachable commits;
+five independent showcase fixtures had 37 each after removing their local origins.
+Midnight and Daylight ran in separate profiles with fresh copies of the six repositories.
+All five inactive tabs had no initial snapshot, then each produced one when first shown.
+The process samples matched in both themes:
+
+| Point sampled | Process threads | Repository workers | inotify instances |
+|---|---:|---:|---:|
+| First tab shown; five waiting | 28 | 1 | 1 |
+| After showing all six tabs in turn | 36 | 6 | 1 |
+
+In each session the active Changes tab showed a new untracked file without a full History
+snapshot for that repository. Creating a local branch in a different, already-loaded tab
+produced a snapshot for that repository while it stayed hidden. Neither run logged a
+watcher failure. These are process samples, not peak thread counts, and do not establish
+refresh latency, queue wait, or the result of the full 30-repository stress test.
+
 ## Machine to record
 
 `tools/stress.sh open` writes `meta.txt` into the run folder with the CPU model, thread count,
