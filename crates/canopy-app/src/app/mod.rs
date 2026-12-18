@@ -894,32 +894,30 @@ impl CanopyApp {
     }
 
     /// A stored path only selects an already open tab. It never opens or trusts a folder.
-    fn open_git_review(&mut self, ctx: &egui::Context, target: crate::ui::toast::GitReviewTarget) {
+    fn open_git_review(&mut self, ctx: &egui::Context, target: &crate::ui::toast::GitReviewTarget) {
         use crate::ui::toast::GitReviewTarget;
-        use settings_screen::{RepositorySection, Section};
-        match target {
-            GitReviewTarget::Global => self.open_settings(SettingsScreen::at(Section::Git)),
-            _ => {
-                let tab = self
-                    .tabs
-                    .iter()
-                    .position(|tab| target.matches_repository(&tab.path));
-                if let Some(tab) = tab {
-                    self.activate(ctx, tab);
-                    self.open_settings(SettingsScreen::at(Section::Repository(
-                        RepositorySection::Configuration,
-                    )));
-                } else {
-                    self.toasts.push(
-                        ctx,
-                        ToastKind::Info,
-                        Topic::Attention,
-                        "Repository is not open",
-                        "Reopen the repository to review its Git configuration.",
-                    );
-                }
-            }
+        use settings_screen::Section;
+
+        if *target == GitReviewTarget::Global {
+            self.open_settings(SettingsScreen::at(Section::Git));
+            return;
         }
+        let Some(tab) = self
+            .tabs
+            .iter()
+            .position(|tab| target.matches_repository(&tab.path))
+        else {
+            self.toasts.push(
+                ctx,
+                ToastKind::Info,
+                Topic::Attention,
+                "Repository is not open",
+                "Reopen the repository to review its Git configuration.",
+            );
+            return;
+        };
+        self.activate(ctx, tab);
+        self.open_settings(SettingsScreen::for_git_review(self.tabs[tab].path.clone()));
     }
 
     /// What accepting a notification's Pull offer does: show the repository's tab, then pull it.
@@ -1509,7 +1507,7 @@ impl eframe::App for CanopyApp {
                 Offer::GitSettings => {
                     self.open_settings(SettingsScreen::at(settings_screen::Section::Git));
                 }
-                Offer::GitReview(review) => self.open_git_review(&ctx, review.target),
+                Offer::GitReview(review) => self.open_git_review(&ctx, &review.target),
                 Offer::ReviewUpdate => {
                     if let UpdateState::Available(a) = &self.updater.state {
                         self.dialogs.open(Dialog::Update(a.clone()));
@@ -2068,7 +2066,7 @@ mod tests {
         app.tabs = vec![source, active];
         app.activate(&ctx, 1);
 
-        app.open_git_review(&ctx, GitReviewTarget::Repository(target));
+        app.open_git_review(&ctx, &GitReviewTarget::Repository(target));
 
         assert_eq!(app.active, 0);
         assert_eq!(
@@ -2092,7 +2090,7 @@ mod tests {
             let mut other = test_tab(canopy_core::RepoSnapshot::default());
             other.path = PathBuf::from("other").join("canopy");
             app.tabs.push(other);
-            app.open_git_review(&ctx, origin);
+            app.open_git_review(&ctx, &origin);
             assert_eq!(app.active, 0);
             assert_eq!(app.tabs.len(), 1);
             assert!(app.settings_screen.is_none());
@@ -2113,7 +2111,7 @@ mod tests {
             test_tab(canopy_core::RepoSnapshot::default()),
         ];
         app.activate(&ctx, 1);
-        app.open_git_review(&ctx, GitReviewTarget::Global);
+        app.open_git_review(&ctx, &GitReviewTarget::Global);
         assert_eq!(app.active, 1);
         assert_eq!(
             app.settings_screen
