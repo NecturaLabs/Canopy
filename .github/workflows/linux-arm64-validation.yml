@@ -65,7 +65,10 @@ jobs:
         run: sh packaging/test-install.sh
       # Exercise the archived release only on this evidence branch. A removed historical
       # archive must not break later opt-in validation of source builds.
-      - name: Install, launch and reinstall the published ARM64 build
+      - name: Install tools for the published build's private X11 session
         if: github.ref == 'refs/heads/dot/canopy-96-linux-arm64'
-        timeout-minutes: 10
+        run: sudo apt-get install -y --no-install-recommends xvfb xauth xdotool
+      - name: Install, launch, exercise Changes and reinstall the published ARM64 build
+        if: github.ref == 'refs/heads/dot/canopy-96-linux-arm64'
+        timeout-minutes: 14
         run: tools/test-published-linux-arm64.sh
