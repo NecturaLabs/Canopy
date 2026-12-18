@@ -377,6 +377,11 @@ impl SettingsScreen {
         self.picture_note = note;
     }
 
+    #[cfg(test)]
+    pub(crate) fn selected_section(&self) -> Section {
+        self.section
+    }
+
     /// The screen opened at `section`.
     pub fn at(section: Section) -> Self {
         Self {
@@ -6625,6 +6630,42 @@ fn reset_all_shortcuts(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Setting
     );
 }
 
+/// Includes can depend on the repository even when Git reports their scope as
+/// global. Only combine notices from the known main config files.
+pub(crate) fn recommendations_are_global(facts: &GitFacts) -> bool {
+    let home = crate::settings::home_dir();
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    let global = std::env::var_os("GIT_CONFIG_GLOBAL").map_or_else(
+        || vec![home.join(".gitconfig"), xdg.join("git/config")],
+        |path| vec![path.into()],
+    );
+    let system = std::env::var_os("GIT_CONFIG_SYSTEM")
+        .map_or_else(|| PathBuf::from("/etc/gitconfig"), PathBuf::from);
+    recommendations_are_global_in(facts, &global, &system)
+}
+
+fn recommendations_are_global_in(facts: &GitFacts, global: &[PathBuf], system: &Path) -> bool {
+    let shared = |v: &ConfigValue| {
+        !v.key.starts_with("branch.")
+            && !v.key.starts_with("remote.")
+            && v.file.as_ref().is_some_and(|file| {
+                file.is_absolute()
+                    && match v.scope.as_str() {
+                        "global" => global.contains(file),
+                        "system" => file == system,
+                        _ => false,
+                    }
+            })
+    };
+    facts.values.iter().all(&shared)
+        && facts.remote_prune.is_empty()
+        && facts.prune_tags.iter().all(&shared)
+        && facts.pull.iter().flat_map(pull_values).all(|v| shared(&v))
+}
+
 /// What the repository's git configuration decides against Canopy's recommendation, one line per
 /// choice, for the notification center. Empty unless Canopy follows the configuration (when it
 /// does not, Canopy's own choice applies and nothing is overruled) and it sets such a value.
@@ -6780,6 +6821,38 @@ mod tests {
     use super::*;
     use crate::repo_config::Signing;
     use canopy_core::{cli, config};
+
+    #[test]
+    fn global_notice_grouping_requires_direct_shared_values_without_remote_context() {
+        let directory = tempfile::tempdir().unwrap();
+        let global = [directory.path().join(".gitconfig")];
+        let system = directory.path().join("gitconfig");
+        let shared = |facts: &GitFacts| recommendations_are_global_in(facts, &global, &system);
+        let mut facts = GitFacts {
+            values: vec![ConfigValue {
+                key: "commit.cleanup".into(),
+                value: "verbatim".into(),
+                scope: "global".into(),
+                origin: "file:.gitconfig".into(),
+                file: Some(global[0].clone()),
+            }],
+            ..GitFacts::default()
+        };
+        assert!(shared(&facts));
+        for scope in ["local", "worktree", "command", ""] {
+            facts.values[0].scope = scope.into();
+            assert!(!shared(&facts), "scope: {scope}");
+        }
+        facts.values[0].scope = "global".into();
+        facts.values[0].file = Some(directory.path().join("team.inc"));
+        assert!(!shared(&facts), "a global include can be conditional");
+        facts.values[0].file = Some(global[0].clone());
+        facts.prune_tags = vec![ConfigValue {
+            key: "remote.origin.pruneTags".into(),
+            ..facts.values[0].clone()
+        }];
+        assert!(!shared(&facts));
+    }
 
     /// Each state of a host's card has a line of its own, in a tone that says how it stands.
     #[test]

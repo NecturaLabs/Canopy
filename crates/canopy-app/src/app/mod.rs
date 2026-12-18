@@ -893,6 +893,35 @@ impl CanopyApp {
         app
     }
 
+    /// A stored path only selects an already open tab. It never opens or trusts a folder.
+    fn open_git_review(&mut self, ctx: &egui::Context, target: crate::ui::toast::GitReviewTarget) {
+        use crate::ui::toast::GitReviewTarget;
+        use settings_screen::{RepositorySection, Section};
+        match target {
+            GitReviewTarget::Global => self.open_settings(SettingsScreen::at(Section::Git)),
+            _ => {
+                let tab = self
+                    .tabs
+                    .iter()
+                    .position(|tab| target.matches_repository(&tab.path));
+                if let Some(tab) = tab {
+                    self.activate(ctx, tab);
+                    self.open_settings(SettingsScreen::at(Section::Repository(
+                        RepositorySection::Configuration,
+                    )));
+                } else {
+                    self.toasts.push(
+                        ctx,
+                        ToastKind::Info,
+                        Topic::Attention,
+                        "Repository is not open",
+                        "Reopen the repository to review its Git configuration.",
+                    );
+                }
+            }
+        }
+    }
+
     /// What accepting a notification's Pull offer does: show the repository's tab, then pull it.
     fn pull_offered(&self, path: &std::path::Path, actions: &mut Vec<Action>) {
         self.offered(path, Action::Pull, actions);
@@ -1480,6 +1509,7 @@ impl eframe::App for CanopyApp {
                 Offer::GitSettings => {
                     self.open_settings(SettingsScreen::at(settings_screen::Section::Git));
                 }
+                Offer::GitReview(review) => self.open_git_review(&ctx, review.target),
                 Offer::ReviewUpdate => {
                     if let UpdateState::Available(a) = &self.updater.state {
                         self.dialogs.open(Dialog::Update(a.clone()));
@@ -2022,6 +2052,76 @@ fn saved_notifications(toasts: &Toasts) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_review_selects_the_exact_open_tab_even_with_a_shared_folder_name() {
+        use crate::ui::toast::GitReviewTarget;
+        use settings_screen::{RepositorySection, Section};
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let mut source = test_tab(canopy_core::RepoSnapshot::default());
+        source.path = PathBuf::from("left").join("canopy");
+        let mut active = test_tab(canopy_core::RepoSnapshot::default());
+        active.path = PathBuf::from("right").join("canopy");
+        let target = source.path.clone();
+        app.tabs = vec![source, active];
+        app.activate(&ctx, 1);
+
+        app.open_git_review(&ctx, GitReviewTarget::Repository(target));
+
+        assert_eq!(app.active, 0);
+        assert_eq!(
+            app.settings_screen
+                .as_ref()
+                .map(SettingsScreen::selected_section),
+            Some(Section::Repository(RepositorySection::Configuration))
+        );
+    }
+
+    #[test]
+    fn git_review_of_a_closed_or_unavailable_tab_leaves_the_active_repo_alone() {
+        use crate::ui::toast::GitReviewTarget;
+
+        let ctx = egui::Context::default();
+        for origin in [
+            GitReviewTarget::Repository(PathBuf::from("closed").join("canopy")),
+            GitReviewTarget::Unavailable,
+        ] {
+            let mut app = test_app();
+            let mut other = test_tab(canopy_core::RepoSnapshot::default());
+            other.path = PathBuf::from("other").join("canopy");
+            app.tabs.push(other);
+            app.open_git_review(&ctx, origin);
+            assert_eq!(app.active, 0);
+            assert_eq!(app.tabs.len(), 1);
+            assert!(app.settings_screen.is_none());
+            assert!(app.opener.is_none());
+            assert_eq!(app.pending_opens, 0);
+            assert!(app.toasts.to_json().contains("Repository is not open"));
+        }
+    }
+
+    #[test]
+    fn global_git_review_keeps_the_selected_tab_and_opens_global_settings() {
+        use crate::ui::toast::GitReviewTarget;
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.tabs = vec![
+            test_tab(canopy_core::RepoSnapshot::default()),
+            test_tab(canopy_core::RepoSnapshot::default()),
+        ];
+        app.activate(&ctx, 1);
+        app.open_git_review(&ctx, GitReviewTarget::Global);
+        assert_eq!(app.active, 1);
+        assert_eq!(
+            app.settings_screen
+                .as_ref()
+                .map(SettingsScreen::selected_section),
+            Some(settings_screen::Section::Git)
+        );
+    }
 
     #[test]
     fn all_repository_views_have_named_accessible_splitters() {
