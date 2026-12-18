@@ -221,6 +221,23 @@ install or upgrade. Windows installer hardening and native verification are stil
 ([#39](https://github.com/NecturaLabs/Canopy/issues/39) and
 [#70](https://github.com/NecturaLabs/Canopy/issues/70)).
 
+### Published Linux installer check
+
+On 2026-12-18, [build 1996](https://github.com/NecturaLabs/app-updates/releases/tag/canopy-build-1996)
+installed and ran on Debian 13 x86-64 (glibc 2.41, dash). The installer used the public
+stable feed and archive with temporary home and XDG folders. The manifest signature verified,
+and the installer and downloaded archive matched their expected SHA-256 hashes.
+
+The command symlink pointed to the installed binary. History opened a local fixture and
+showed the selected commit in both Midnight and Daylight. Reinstalling the same build
+kept a fixture settings file unchanged. Uninstall removed the launcher and binaries but left
+the settings alone. A separate purge removed the marked Canopy settings folder and
+kept an unrelated file.
+
+This checks reinstall, not an upgrade between builds: build 1279's published checksum
+file was no longer available. Linux arm64, Windows and macOS still need native installer
+checks for [#70](https://github.com/NecturaLabs/Canopy/issues/70).
+
 ## Release archives
 
 `.github/workflows/release.yml` builds `canopy-build-<number>-<target>.tar.gz` (Linux, macOS) or
