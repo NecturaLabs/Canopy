@@ -1011,6 +1011,14 @@ fn line_cell(
         fade_edge(painter, rect.y_range(), edge, under);
     }
     let resp = resp?;
+    // A picked line and the line under the keyboard are separate states. Use the visible
+    // part of the cell so a wide diff can keep its ring while scrolled sideways.
+    if resp.has_focus() && crate::ui::kit::focus_visible(ui.ctx()) {
+        let visible = rect.intersect(painter.clip_rect());
+        if visible.is_positive() {
+            paint::inset_ring(painter, visible, CornerRadius::ZERO, p.focus);
+        }
+    }
     if resp.clicked() {
         return Some(ui.input(|i| i.modifiers));
     }
@@ -2610,6 +2618,155 @@ mod tests {
             assert!(
                 title.right() < stage.left(),
                 "title {title:?} runs under {stage:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_keyboard_marks_the_focused_diff_line_before_staging_only_that_line() {
+        for split in [false, true] {
+            let ctx = themed();
+            ctx.enable_accesskit();
+            let (worker, _, _) = crate::worker::Worker::detached();
+            let mut tab = RepoTab::with_worker(
+                std::path::PathBuf::from("fixture"),
+                100,
+                crate::settings::DiffPrefs::default(),
+                worker,
+            );
+            tab.split_diff = split;
+            tab.file = Some(crate::tab::FileSelection {
+                source: DiffSource::Unstaged,
+                entry: canopy_core::FileEntry {
+                    path: "two-edits.txt".into(),
+                    old_path: None,
+                    kind: ChangeKind::Modified,
+                    additions: 2,
+                    deletions: 1,
+                    lfs: false,
+                    old_mode: None,
+                    new_mode: None,
+                },
+                conflicted: false,
+            });
+            let mut edited = hunk("-++");
+            edited.lines[0].old_no = Some(1);
+            edited.lines[0].text = "old text".into();
+            edited.lines[1].new_no = Some(1);
+            edited.lines[1].text = "other change".into();
+            edited.lines[2].new_no = Some(2);
+            edited.lines[2].text = "wanted change".into();
+            tab.diff = Some(Arc::new(FileDiff {
+                path: "two-edits.txt".into(),
+                kind: Some(ChangeKind::Modified),
+                hunks: vec![edited],
+                ..Default::default()
+            }));
+            let mut actions = Vec::new();
+            let mut frame = |tab: &mut RepoTab, key: Option<egui::Key>| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(960.0, 600.0),
+                        )),
+                        events: key.map_or_else(Vec::new, |key| {
+                            vec![egui::Event::Key {
+                                key,
+                                physical_key: None,
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            }]
+                        }),
+                        ..Default::default()
+                    },
+                    |ui| show(ui, tab, &mut actions),
+                );
+                output.textures_delta.clear();
+                output
+            };
+
+            let first = frame(&mut tab, None::<egui::Key>);
+            let nodes = first
+                .platform_output
+                .accesskit_update
+                .expect("diff accessibility tree");
+            let (target, bounds) = nodes
+                .nodes
+                .iter()
+                .find_map(|(id, node)| {
+                    (node.label() == Some("Added line 2: wanted change"))
+                        .then(|| (*id, node.bounds().expect("line bounds")))
+                })
+                .expect("second added line");
+            let other = nodes
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.label() == Some("Added line 1: other change"))
+                        .then(|| node.bounds().expect("other line bounds"))
+                })
+                .expect("first added line");
+            let has_ring = |shapes: &[egui::epaint::ClippedShape],
+                            bounds: egui::accesskit::Rect| {
+                let x = crate::ui::to_f32(f64::midpoint(bounds.x0, bounds.x1));
+                let y = crate::ui::to_f32(f64::midpoint(bounds.y0, bounds.y1));
+                let width = crate::ui::to_f32(bounds.x1 - bounds.x0);
+                shapes.iter().any(|shape| match &shape.shape {
+                    egui::Shape::Rect(r) => {
+                        r.stroke.color == palette(&ctx).focus
+                            && r.stroke.width > 0.0
+                            && (r.rect.center().x - x).abs() < 1.0
+                            && (r.rect.width() - width).abs() < 1.0
+                            && (r.rect.center().y - y).abs() < 1.0
+                            && (r.rect.height() - row_heights().0).abs() < 1.0
+                    }
+                    _ => false,
+                })
+            };
+            assert!(!has_ring(&first.shapes, bounds), "no keyboard focus yet");
+            let focused = (0..24)
+                .find_map(|_| {
+                    let output = frame(&mut tab, Some(egui::Key::Tab));
+                    let at = output.platform_output.accesskit_update.as_ref()?.focus;
+                    (at == target).then_some(output)
+                })
+                .expect("Tab reaches the wanted line");
+            assert!(
+                has_ring(&focused.shapes, bounds),
+                "the wanted line has visible focus, split={split}"
+            );
+            assert!(
+                !has_ring(&focused.shapes, other),
+                "the other line is not focused, split={split}"
+            );
+            frame(&mut tab, Some(egui::Key::Enter));
+            let selected = tab.line_sel.as_ref().expect("Enter picks a line");
+            assert_eq!(selected.lines.iter().copied().collect::<Vec<_>>(), [2]);
+
+            let picked = frame(&mut tab, None);
+            let stage = picked
+                .platform_output
+                .accesskit_update
+                .and_then(|tree| {
+                    tree.nodes
+                        .into_iter()
+                        .find_map(|(id, node)| (node.label() == Some("Stage 1 line")).then_some(id))
+                })
+                .expect("a stage action for the picked line");
+            assert!(
+                (0..24).any(|_| {
+                    frame(&mut tab, Some(egui::Key::Tab))
+                        .platform_output
+                        .accesskit_update
+                        .is_some_and(|tree| tree.focus == stage)
+                }),
+                "Tab reaches the stage action"
+            );
+            frame(&mut tab, Some(egui::Key::Enter));
+            assert!(
+                matches!(actions.as_slice(), [Action::Op(Op::Lines { action: HunkAction::Stage, lines, .. })] if lines == &[2])
             );
         }
     }
