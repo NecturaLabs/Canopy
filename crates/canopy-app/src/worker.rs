@@ -501,6 +501,25 @@ impl Op {
     }
 }
 
+/// Exact facts and draft messages from the open History plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebaseReadinessInput {
+    pub base: Oid,
+    pub expected: canopy_core::HeadInfo,
+    pub pinned_order: Vec<Oid>,
+    pub pinned_upstream: canopy_core::ReviewUpstream,
+    pub plan: Vec<canopy_core::PlanRow>,
+    pub drafts: Vec<canopy_core::RebaseMessageDraft>,
+}
+
+/// What the worker found at the time of the check. This never authorizes a mutation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RebaseReadinessOutcome {
+    Untrusted,
+    Stale,
+    Checked(Result<(), canopy_core::RebaseReadinessError>),
+}
+
 /// Work for the repository thread.
 #[derive(Debug, Clone)]
 pub enum Job {
@@ -568,6 +587,20 @@ pub enum Job {
         base: Oid,
         head: canopy_core::HeadInfo,
         reply: Sender<canopy_core::CommitRange>,
+    },
+    /// Read one original message from the local reviewed range without fetching or writing.
+    ReviewCommitMessage {
+        base: Oid,
+        expected: canopy_core::HeadInfo,
+        oid: Oid,
+        wanted: std::sync::Weak<()>,
+        reply: Sender<canopy_core::ReviewMessage>,
+    },
+    /// Check a pinned plan against the original trusted worktree without running a rebase.
+    ReviewRebaseReadiness {
+        input: Box<RebaseReadinessInput>,
+        wanted: std::sync::Weak<()>,
+        reply: Sender<RebaseReadinessOutcome>,
     },
     /// Whether one commit's signature verifies (runs gpg or ssh-keygen: trusted folders only).
     Signature(Oid),
@@ -1338,6 +1371,8 @@ impl Job {
             Self::WatchFailed(_) => "watch-failed",
             Self::Details(_) => "details",
             Self::ReviewCommitRange { .. } => "review-commit-range",
+            Self::ReviewCommitMessage { .. } => "review-commit-message",
+            Self::ReviewRebaseReadiness { .. } => "review-rebase-readiness",
             Self::Signature(_) => "signature",
             Self::Diff(_) => "diff",
             Self::Blame { .. } => "blame",
@@ -1607,6 +1642,36 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                     };
                     let _ = reply.try_send(result);
                     ctx.request_repaint();
+                }
+                Job::ReviewCommitMessage {
+                    base,
+                    expected,
+                    oid,
+                    wanted,
+                    reply,
+                } => {
+                    if wanted.strong_count() != 0 {
+                        let result = if review_worktree_matches(&path, repo.workdir()) {
+                            repo.read_review_message(base, &expected, oid)
+                        } else {
+                            canopy_core::ReviewMessage::Stale
+                        };
+                        if reply.try_send(result).is_ok() {
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+                Job::ReviewRebaseReadiness {
+                    input,
+                    wanted,
+                    reply,
+                } => {
+                    if wanted.strong_count() != 0 {
+                        let outcome = rebase_readiness(&repo, &path, &input);
+                        if reply.try_send(outcome).is_ok() {
+                            ctx.request_repaint();
+                        }
+                    }
                 }
                 Job::Details(oid) => {
                     // The file list needs no file contents, so it is shown first, offline. A
@@ -2235,6 +2300,35 @@ fn trusted_now(repo: &Repo) -> bool {
     let trust = crate::trust::snapshot();
     TRUST_VERSION.set(trust.version);
     !trust.safety || repo.is_in_trusted_folder(&trust.folders)
+}
+
+fn rebase_readiness(
+    repo: &Repo,
+    path: &Path,
+    input: &RebaseReadinessInput,
+) -> RebaseReadinessOutcome {
+    if !review_worktree_matches(path, repo.workdir()) {
+        return RebaseReadinessOutcome::Stale;
+    }
+    if !trusted_now(repo) {
+        return RebaseReadinessOutcome::Untrusted;
+    }
+    let trust_version = TRUST_VERSION.get();
+    let result = repo.review_rebase_readiness(canopy_core::RebaseReadinessRequest {
+        base: input.base,
+        expected: &input.expected,
+        pinned_order: &input.pinned_order,
+        pinned_upstream: input.pinned_upstream,
+        plan: &input.plan,
+        drafts: &input.drafts,
+    });
+    if !trusted_now(repo) {
+        return RebaseReadinessOutcome::Untrusted;
+    }
+    if TRUST_VERSION.get() != trust_version || !review_worktree_matches(path, repo.workdir()) {
+        return RebaseReadinessOutcome::Stale;
+    }
+    RebaseReadinessOutcome::Checked(result.map(drop))
 }
 
 /// The most commits of one file's history a read returns; the dialog says when there are more.
@@ -3016,6 +3110,140 @@ mod tests {
             &["commit", "-q", "--allow-empty", "-m", "first"],
         );
         dir
+    }
+
+    #[test]
+    fn a_review_message_is_exact_and_returned_only_for_the_requested_checkout() {
+        if !in_isolated_git_env(
+            "worker::tests::a_review_message_is_exact_and_returned_only_for_the_requested_checkout",
+        ) {
+            return;
+        }
+        let fixture = committed_repo();
+        let path = fixture.path().canonicalize().expect("canonical repository");
+        let repo = canopy_core::Repo::open(&path).expect("repository");
+        let base = repo.head().expect("base head").oid.expect("base ID");
+        let payload = tempfile::NamedTempFile::new().expect("message file");
+        let message = "Second subject\n\n  indented body\n\ttabbed body\n\n";
+        std::fs::write(payload.path(), message).expect("fixture message");
+        git(
+            &path,
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "--cleanup=verbatim",
+                "-F",
+                payload.path().to_str().expect("message path"),
+            ],
+        );
+        let head = repo.head().expect("checkout");
+        let tip = head.oid.expect("tip ID");
+        let worker = super::Worker::spawn(path, &egui::Context::default());
+        let read = |expected| {
+            let wanted = Arc::new(());
+            let (reply, answer) = crossbeam_channel::bounded(1);
+            worker.send(Job::ReviewCommitMessage {
+                base,
+                expected,
+                oid: tip,
+                wanted: Arc::downgrade(&wanted),
+                reply,
+            });
+            answer
+                .recv_timeout(Duration::from_secs(10))
+                .expect("local answer")
+        };
+        assert_eq!(
+            read(head.clone()),
+            canopy_core::ReviewMessage::Ready(message.to_owned())
+        );
+        let stale = canopy_core::HeadInfo {
+            oid: Some(base),
+            ..head.clone()
+        };
+        assert_eq!(read(stale), canopy_core::ReviewMessage::Stale);
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        worker.send(Job::ReviewCommitMessage {
+            base,
+            expected: head.clone(),
+            oid: tip,
+            wanted: std::sync::Weak::new(),
+            reply,
+        });
+        assert_eq!(
+            answer.recv_timeout(Duration::from_secs(10)),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected),
+            "a closed editor does not need another local read"
+        );
+        assert_eq!(repo.head().expect("unchanged checkout"), head);
+    }
+
+    #[test]
+    fn the_readiness_job_checks_the_trusted_worktree_without_changing_it() {
+        if !in_isolated_git_env(
+            "worker::tests::the_readiness_job_checks_the_trusted_worktree_without_changing_it",
+        ) {
+            return;
+        }
+        let fixture = committed_repo();
+        let path = fixture.path().canonicalize().expect("canonical repository");
+        let repo = canopy_core::Repo::open(&path).expect("repository");
+        let base = repo.head().expect("base head").oid.expect("base");
+        for subject in ["second", "third"] {
+            git(&path, &["commit", "-q", "--allow-empty", "-m", subject]);
+        }
+        let head = repo.head().expect("current head");
+        let canopy_core::CommitRange::Ready(rows, upstream) = repo.review_commit_range(base, &head)
+        else {
+            panic!("expected local range");
+        };
+        let order = rows.iter().map(|row| row.oid).collect::<Vec<_>>();
+        let input = super::RebaseReadinessInput {
+            base,
+            expected: head.clone(),
+            pinned_order: order.clone(),
+            pinned_upstream: upstream,
+            plan: order
+                .iter()
+                .rev()
+                .map(|&oid| canopy_core::PlanRow {
+                    oid,
+                    action: canopy_core::PlanAction::Pick,
+                })
+                .collect(),
+            drafts: Vec::new(),
+        };
+        let worker = super::Worker::spawn(path.clone(), &egui::Context::default());
+        let read = |input: super::RebaseReadinessInput| {
+            let wanted = Arc::new(());
+            let (reply, answer) = crossbeam_channel::bounded(1);
+            worker.send(Job::ReviewRebaseReadiness {
+                input: Box::new(input),
+                wanted: Arc::downgrade(&wanted),
+                reply,
+            });
+            answer
+                .recv_timeout(Duration::from_secs(10))
+                .expect("readiness answer")
+        };
+        assert_eq!(
+            read(input.clone()),
+            super::RebaseReadinessOutcome::Untrusted
+        );
+        crate::trust::add_for_tests(path.clone());
+        let result = read(input.clone());
+        assert!(
+            matches!(result, super::RebaseReadinessOutcome::Checked(Ok(()))),
+            "{result:?}"
+        );
+        assert_eq!(repo.head().expect("same head"), head);
+        std::fs::write(path.join("untracked"), "untracked fixture file").expect("fixture edit");
+        assert_eq!(
+            read(input),
+            super::RebaseReadinessOutcome::Checked(Err(canopy_core::RebaseReadinessError::Dirty))
+        );
+        assert_eq!(repo.head().expect("still unchanged"), head);
     }
 
     /// Whether a read (a snapshot or a status) arrives within `within`.
