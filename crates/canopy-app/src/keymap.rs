@@ -56,6 +56,7 @@ pub enum Command {
     Tag,
     SearchChanges,
     FocusCommit,
+    FocusChangedLine,
     ToggleStage,
     StageAll,
     UnstageAll,
@@ -510,6 +511,12 @@ pub const BINDINGS: &[Binding] = &[
         C::FocusCommit,
         &[bare(Key::C)],
         "Write the commit message",
+    ),
+    b(
+        S::Changes,
+        C::FocusChangedLine,
+        &[],
+        "Focus first changed line",
     ),
     b(
         S::Changes,

@@ -354,7 +354,12 @@ impl CanopyApp {
                     ));
                     if let Some(target) = crate::views::diff::FocusChangedLine::for_tab(tab) {
                         v.push((
-                            e(icon::CROSSHAIR, "Focus first changed line", "Changes", None),
+                            e(
+                                icon::CROSSHAIR,
+                                "Focus first changed line",
+                                "Changes",
+                                Some(C::FocusChangedLine),
+                            ),
                             Action::FocusChangedLine(target),
                         ));
                     }

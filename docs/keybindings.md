@@ -148,6 +148,7 @@ Only when no text field has focus.
 | Keys | Action |
 |---|---|
 | C | Write the commit message |
+| Not set | Focus the first changed line in Changes without selecting or staging it |
 | Space | Stage or unstage the selected file |
 | A | Stage all changes |
 | U | Unstage all changes |
