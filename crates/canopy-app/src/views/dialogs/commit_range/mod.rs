@@ -1,5 +1,7 @@
 //! Review and plan changes to a local linear range without running Git.
 
+mod readiness;
+
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -38,6 +40,7 @@ pub struct ReviewRangeForm {
     result: Option<CommitRange>,
     plan: Option<Vec<PlanRow>>,
     messages: MessageEditor,
+    readiness: readiness::Readiness,
 }
 
 impl ReviewRangeForm {
@@ -82,6 +85,7 @@ impl ReviewRangeForm {
             result: None,
             plan: None,
             messages: MessageEditor::default(),
+            readiness: readiness::Readiness::default(),
         })
     }
 
@@ -102,6 +106,7 @@ impl ReviewRangeForm {
             self.result = Some(CommitRange::Stale);
             self.plan = None;
             self.messages = MessageEditor::default();
+            self.readiness = readiness::Readiness::default();
             while self.reply.try_recv().is_ok() {}
         } else if self.result.is_none() {
             self.result = match self.reply.try_recv() {
@@ -159,6 +164,7 @@ pub(super) fn show(
     form.update(tab);
     let branch = form.head.branch.as_deref().unwrap_or_default();
     let mut requested = None;
+    let mut readiness = None;
     let result = KitDialog::new(salt)
         .title("Review commits after this")
         .description(format!("On {branch}, after {}", short_id(form.base)))
@@ -166,6 +172,14 @@ pub(super) fn show(
         .initial_focus(InitialFocus::Cancel)
         .body(|ui| {
             requested = body(ui, form.result.as_ref(), &mut form.plan, &mut form.messages);
+            readiness = form.readiness.show(
+                ui,
+                form.base,
+                &form.head,
+                form.result.as_ref(),
+                form.plan.as_deref(),
+                &form.messages,
+            );
         })
         .footer(|f| {
             f.cancel().cancel_label("Close");
@@ -182,6 +196,16 @@ pub(super) fn show(
             ctx.request_repaint();
         }
         form.send_combined_next(tab);
+        if let Some(request) = readiness {
+            tab.worker.send(Job::ReviewRebaseReadiness {
+                input: request.input,
+                wanted: request.wanted,
+                reply: request.reply,
+            });
+            ctx.request_repaint();
+        }
+    } else if result != DialogResult::Open {
+        form.readiness = readiness::Readiness::default();
     }
     answer(result, || Outcome::Close)
 }
@@ -1179,14 +1203,16 @@ impl CombinedEditor {
                 "Starts with the receiving commit’s message, using its Reword draft if edited. Adds only messages marked Squash. Fixup and Drop messages are left out.",
                 p.text_dim,
             );
-            message_field(
+            if message_field(
                 ui,
                 &mut stored.draft,
                 ("combined-message", key),
                 &format!("Combined message for {receiver}"),
                 "Restore combined message",
                 &mut self.focus_once,
-            );
+            ) {
+                stored.draft.revision += 1;
+            }
         } else if let Some(problem) = &self.problem {
             note(ui, problem, p.warning);
         } else if let Some(read) = &self.read {

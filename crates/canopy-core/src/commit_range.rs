@@ -1,10 +1,14 @@
 //! The local, read-only commit range after a chosen commit on the checked-out branch.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 
 use git2::{ErrorCode, ObjectType, Oid, RepositoryState};
 
-use crate::{HeadInfo, Repo};
+use crate::{
+    HeadInfo, MissingObjects, PlanRow, PreparedRebasePlan, RebaseMessageDraft,
+    RebasePreparationError, Repo, prepare_rebase_plan,
+};
 
 /// Maximum complete range presented by the History preview.
 pub const COMMIT_REVIEW_LIMIT: usize = 200;
@@ -98,7 +102,134 @@ pub enum CommitRange {
     Unavailable,
 }
 
+/// The existing preview and edited plan to check again against local repository state.
+#[derive(Clone, Copy, Debug)]
+pub struct RebaseReadinessRequest<'a> {
+    /// Full ID of the excluded commit immediately before the original range.
+    pub base: Oid,
+    /// Checkout used to read the original range.
+    pub expected: &'a HeadInfo,
+    /// The unchanged original commit IDs, oldest first.
+    pub pinned_order: &'a [Oid],
+    /// The upstream facts shown beside the original range.
+    pub pinned_upstream: ReviewUpstream,
+    /// Full original IDs and actions in the proposed order.
+    pub plan: &'a [PlanRow],
+    /// The reviewed drafts destined for exact Reword or Squash targets.
+    pub drafts: &'a [RebaseMessageDraft],
+}
+
+/// Local facts observed by one read-only check; neither a lock nor consent to run a rebase.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebaseReadiness {
+    /// Canonical path of the worktree checked, not the current GUI tab.
+    pub worktree: PathBuf,
+    /// Canonical path of this worktree's private Git metadata directory, not the shared one.
+    pub git_dir: PathBuf,
+    /// Full ID of the excluded base.
+    pub base: Oid,
+    /// Exact branch and tip checked against the original preview.
+    pub head: HeadInfo,
+    /// Checked plan, local upstream facts and edited messages.
+    pub prepared: PreparedRebasePlan,
+}
+
+/// Why the local facts did not support the edited plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebaseReadinessError {
+    /// The preview facts changed, or the directories changed during the check.
+    Stale,
+    /// The current repository, range or working status could not be checked locally.
+    Unavailable,
+    /// A partial clone is outside this local-only boundary.
+    PartialClone,
+    /// The index or worktree had staged, unstaged, untracked or conflicted entries.
+    Dirty,
+    /// The pure checks on plan actions, messages or upstream evidence failed.
+    Preparation(RebasePreparationError),
+}
+
+#[derive(PartialEq, Eq)]
+struct ReviewDirectories {
+    worktree: PathBuf,
+    git_dir: PathBuf,
+    worktree_handle: same_file::Handle,
+    git_dir_handle: same_file::Handle,
+}
+
 impl Repo {
+    /// Rechecks the pinned preview and a clean checkout using local reads only.
+    /// The caller owns trust checks; the result reserves neither paths nor refs.
+    pub fn review_rebase_readiness(
+        &self,
+        request: RebaseReadinessRequest<'_>,
+    ) -> Result<RebaseReadiness, RebaseReadinessError> {
+        let dirs = self.review_directories()?;
+        let range = self.read_pinned_rebase_range(&request)?;
+        let prepared = prepare_rebase_plan(&range, request.plan, request.drafts)
+            .map_err(RebaseReadinessError::Preparation)?;
+        let status = self.status(MissingObjects::Fail);
+        // Reopen from the original path to catch a changed .git pointer as well as moved refs.
+        let reopened = Self::open(&dirs.worktree).map_err(|_error| RebaseReadinessError::Stale)?;
+        if reopened.review_directories()? != dirs
+            || reopened.read_pinned_rebase_range(&request)? != range
+        {
+            return Err(RebaseReadinessError::Stale);
+        }
+        if !status
+            .map_err(|_error| RebaseReadinessError::Unavailable)?
+            .is_clean()
+        {
+            return Err(RebaseReadinessError::Dirty);
+        }
+        Ok(RebaseReadiness {
+            worktree: dirs.worktree,
+            git_dir: dirs.git_dir,
+            base: request.base,
+            head: request.expected.clone(),
+            prepared,
+        })
+    }
+
+    fn review_directories(&self) -> Result<ReviewDirectories, RebaseReadinessError> {
+        let unavailable = |_error| RebaseReadinessError::Unavailable;
+        let worktree = self.workdir().canonicalize().map_err(unavailable)?;
+        let git_dir = self.git().path().canonicalize().map_err(unavailable)?;
+        let worktree_handle = same_file::Handle::from_path(&worktree).map_err(unavailable)?;
+        let git_dir_handle = same_file::Handle::from_path(&git_dir).map_err(unavailable)?;
+        Ok(ReviewDirectories {
+            worktree,
+            git_dir,
+            worktree_handle,
+            git_dir_handle,
+        })
+    }
+
+    fn read_pinned_rebase_range(
+        &self,
+        request: &RebaseReadinessRequest<'_>,
+    ) -> Result<CommitRange, RebaseReadinessError> {
+        if self.is_partial_clone() {
+            return Err(RebaseReadinessError::PartialClone);
+        }
+        let range = self.review_commit_range(request.base, request.expected);
+        match &range {
+            CommitRange::Ready(rows, upstream)
+                if *upstream == request.pinned_upstream
+                    && rows
+                        .iter()
+                        .map(|row| row.oid)
+                        .eq(request.pinned_order.iter().copied()) =>
+            {
+                Ok(range)
+            }
+            CommitRange::Ready(..) | CommitRange::Stale | CommitRange::NotReady => {
+                Err(RebaseReadinessError::Stale)
+            }
+            _ => Err(RebaseReadinessError::Unavailable),
+        }
+    }
+
     /// Reads the original message of one commit in the pinned, complete linear range.
     /// Reads only local commit objects; neither trees, blobs, nor a Git process are needed.
     #[must_use]
@@ -439,6 +570,98 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = Repo::init(dir.path(), "main", false).expect("fixture repository");
         (dir, repo)
+    }
+
+    #[test]
+    fn rebase_readiness_pins_the_clean_checkout_and_refuses_local_changes() {
+        isolate_git!(rebase_readiness_pins_the_clean_checkout_and_refuses_local_changes);
+        let (_dir, repo) = fixture();
+        let base = commit(&repo, &[], "base", 100);
+        let first = commit(&repo, &[base], "first", 200);
+        let tip = commit(&repo, &[first], "tip", 300);
+        let head = checkout(&repo, "main", tip);
+        let plan = [
+            PlanRow {
+                oid: first,
+                action: crate::PlanAction::Pick,
+            },
+            PlanRow {
+                oid: tip,
+                action: crate::PlanAction::Drop,
+            },
+        ];
+        let check = || {
+            repo.review_rebase_readiness(RebaseReadinessRequest {
+                base,
+                expected: &head,
+                pinned_order: &[first, tip],
+                pinned_upstream: ReviewUpstream::NotConfigured,
+                plan: &plan,
+                drafts: &[],
+            })
+        };
+        let ready = check().expect("clean, pinned worktree");
+        assert_eq!(ready.worktree, repo.workdir().canonicalize().unwrap());
+        assert_eq!(ready.git_dir, repo.git().path().canonicalize().unwrap());
+        assert_eq!(ready.head, head);
+        assert_eq!(ready.base, base);
+        assert_eq!(ready.prepared.summary().drops, 1);
+        assert_eq!(repo.head().unwrap(), head);
+        std::fs::write(repo.workdir().join("untracked.txt"), "local fixture").unwrap();
+        assert_eq!(check(), Err(RebaseReadinessError::Dirty));
+    }
+
+    #[test]
+    fn rebase_readiness_refuses_upstream_or_checkout_changes() {
+        isolate_git!(rebase_readiness_refuses_upstream_or_checkout_changes);
+        let (_dir, repo) = fixture();
+        let base = commit(&repo, &[], "base", 100);
+        let first = commit(&repo, &[base], "first", 200);
+        let tip = commit(&repo, &[first], "tip", 300);
+        let head = checkout(&repo, "main", tip);
+        for (key, value) in [
+            ("branch.main.remote", "."),
+            ("branch.main.merge", "refs/heads/shared"),
+        ] {
+            cli::run(repo.workdir(), &["config", key, value]).expect("upstream config");
+        }
+        let upstream = |oid: Oid| {
+            cli::run(
+                repo.workdir(),
+                &["update-ref", "refs/heads/shared", &oid.to_string()],
+            )
+            .expect("fixture upstream");
+        };
+        upstream(first);
+        let CommitRange::Ready(_, pinned_upstream) = repo.review_commit_range(base, &head) else {
+            panic!("expected complete range");
+        };
+        let plan = [
+            PlanRow {
+                oid: first,
+                action: crate::PlanAction::Drop,
+            },
+            PlanRow {
+                oid: tip,
+                action: crate::PlanAction::Pick,
+            },
+        ];
+        let check = || {
+            repo.review_rebase_readiness(RebaseReadinessRequest {
+                base,
+                expected: &head,
+                pinned_order: &[first, tip],
+                pinned_upstream,
+                plan: &plan,
+                drafts: &[],
+            })
+        };
+        let _ = check().expect("pinned upstream and checkout");
+        upstream(tip);
+        assert_eq!(check(), Err(RebaseReadinessError::Stale));
+        upstream(first);
+        let _ = checkout(&repo, "another", tip);
+        assert_eq!(check(), Err(RebaseReadinessError::Stale));
     }
 
     #[test]

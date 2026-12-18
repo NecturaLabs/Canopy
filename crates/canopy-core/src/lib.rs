@@ -40,6 +40,7 @@ pub mod programs;
 mod pull;
 mod pull_preview;
 mod rebase_plan;
+mod rebase_preflight;
 pub mod repo;
 mod search_changes;
 pub mod signature;
@@ -58,8 +59,9 @@ pub use bisect::{
 };
 pub use blame::{Blame, BlameCommit, BlameLine};
 pub use commit_range::{
-    COMMIT_REVIEW_LIMIT, CommitRange, MAX_REVIEW_MESSAGE_BYTES, ReviewCommit, ReviewMessage,
-    ReviewUpstream, supports_review_message_text,
+    COMMIT_REVIEW_LIMIT, CommitRange, MAX_REVIEW_MESSAGE_BYTES, RebaseReadiness,
+    RebaseReadinessError, RebaseReadinessRequest, ReviewCommit, ReviewMessage, ReviewUpstream,
+    supports_review_message_text,
 };
 pub use conflict::{
     Choice, ConflictFile, ConflictKind, ConflictRegion, Segment, Side, has_conflict_markers,
@@ -96,6 +98,10 @@ pub use pull_preview::PullPreview;
 pub use rebase_plan::{
     PlanAction, PlanError, PlanRow, PlanSummary, SquashMessageError, SquashMessageGroup,
     combine_squash_messages, squash_message_group, validate_rebase_plan,
+};
+pub use rebase_preflight::{
+    PreparedRebasePlan, RebaseMessageDraft, RebaseMessageTarget, RebasePreparationError,
+    prepare_rebase_plan,
 };
 pub use repo::Repo;
 pub use signature::{SignatureStatus, Signer};
