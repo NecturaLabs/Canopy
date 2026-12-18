@@ -1,0 +1,75 @@
+name: Linux ARM64 validation
+
+# Run the first native validation on its draft branch. After this file is on the
+# default branch, maintainers can request another run without pushing that branch.
+# This is separate from CI's required Tests job and does not promote a release target.
+on:
+  push:
+    branches: [dot/canopy-96-linux-arm64]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  native:
+    name: Test and launch on Linux ARM64
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Check the runner architecture
+        shell: bash
+        run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -m)" = aarch64
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-arm64-native
+      - name: Check the Rust host
+        shell: bash
+        run: |
+          test "$(rustc -Vv | sed -n 's/^host: //p')" = aarch64-unknown-linux-gnu
+      - name: Configure Git for tests
+        shell: bash
+        run: |
+          export GIT_CONFIG_GLOBAL="$RUNNER_TEMP/canopy-test-gitconfig"
+          export GIT_CONFIG_NOSYSTEM=1
+          printf 'GIT_CONFIG_GLOBAL=%s\nGIT_CONFIG_NOSYSTEM=1\n' "$GIT_CONFIG_GLOBAL" >> "$GITHUB_ENV"
+          git config --global user.name "Canopy CI"
+          git config --global user.email "ci@canopy.invalid"
+          git config --global init.defaultBranch main
+      - name: Run the workspace tests
+        run: cargo test --workspace --locked --no-fail-fast
+      - name: Install the tools for the hidden-window check
+        run: >
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          pkg-config libwayland-dev wayland-protocols libwayland-bin
+          libxkbcommon0 libegl1 libegl-mesa0 libgl1-mesa-dri
+      - name: Launch Canopy on the local test compositor
+        run: python3 tools/stall-check.py --require
+      - name: Test the installer in its disposable fixture
+        run: sh packaging/test-install.sh
+      # Exercise the archived release only on this evidence branch. A removed historical
+      # archive must not break later opt-in validation of source builds.
+      - name: Install tools for the published build's private X11 session
+        if: github.ref == 'refs/heads/dot/canopy-96-linux-arm64'
+        run: sudo apt-get install -y --no-install-recommends xvfb xauth xdotool xclip libxkbcommon-x11-0
+      - name: Install, launch, exercise keyboard workflows and reinstall the published ARM64 build
+        if: github.ref == 'refs/heads/dot/canopy-96-linux-arm64'
+        # Two installs (250s each), four Xvfb journeys (155s each), plus download and Wayland checks.
+        timeout-minutes: 23
+        run: tools/test-published-linux-arm64.sh
