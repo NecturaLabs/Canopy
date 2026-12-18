@@ -5,7 +5,7 @@ set -euo pipefail
 
 if [[ ${1:-} != --inside-xvfb ]]; then
   [[ $# == 1 || $# == 2 ]] ||
-    { echo "Usage: $0 PATH-TO-INSTALLED-CANOPY [stage-commit|fetch-pull|push]" >&2; exit 2; }
+    { echo "Usage: $0 PATH-TO-INSTALLED-CANOPY [stage-commit|fetch-pull|push|history-branch]" >&2; exit 2; }
   mode=${2:-stage-commit}
   binary=$(realpath -- "$1")
   script=$(realpath -- "$0")
@@ -29,7 +29,7 @@ fi
 die() { echo "Published GUI smoke: $*" >&2; exit 1; }
 [[ $# == 3 || $# == 4 ]] || die "internal mode requires the binary and private work directory"
 readonly mode=${4:-stage-commit}
-case "$mode" in stage-commit|fetch-pull|push) ;; *) die "unknown fixture mode: $mode" ;; esac
+case "$mode" in stage-commit|fetch-pull|push|history-branch) ;; *) die "unknown fixture mode: $mode" ;; esac
 readonly binary=$2 work=$3 repo="$3/repo"
 [[ -d $work && -O $work && ! -L $work && $(realpath -- "$work") == "$work" &&
   $(stat -c %a -- "$work") == 700 ]] || die "work directory must be owned, canonical and mode 700"
@@ -114,6 +114,7 @@ test "$(refs)" = "refs/heads/main $base"
 test -z "$(git_fixture remote)"
 test -z "$(git_fixture status --porcelain)"
 before_index=$(git_fixture ls-files --stage)
+view=changes
 
 if [[ $mode == stage-commit ]]; then
   # Produce expected index/tree entries from known fixture bytes, not Canopy's output.
@@ -129,6 +130,16 @@ if [[ $mode == stage-commit ]]; then
   test "$(git_fixture ls-files --stage)" = "$before_index"
   test -z "$(git_fixture diff --cached --name-only)"
   subject="Published GUI smoke ${work##*.}"
+elif [[ $mode == history-branch ]]; then
+  view=history
+  printf 'tip of the History fixture\n' > "$work/want-tracked"
+  cp "$work/want-tracked" "$repo/tracked.txt"
+  git_fixture add -- tracked.txt
+  git_fixture commit --quiet -m 'Fixture History tip'
+  tip=$(git_fixture rev-parse HEAD)
+  test "$(git_fixture rev-list --parents -n 1 "$tip")" = "$tip $base"
+  before_index=$(git_fixture ls-files --stage)
+  branch=fixture-history-branch
 else
   export GIT_ALLOW_PROTOCOL=file
   bare="$work/origin.git"
@@ -184,14 +195,14 @@ Path(sys.argv[1]).write_text(json.dumps({"schema": 1, "settings": {
 }}), encoding="utf-8")
 PY
 
-"$binary" --view changes --size 1280x800 "$repo" > "$work/app.log" 2>&1 &
+"$binary" --view "$view" --size 1280x800 "$repo" > "$work/app.log" 2>&1 &
 app=$!
 window=
 find_window() {
   window=$(timeout 3 xdotool search --onlyvisible --limit 1 --all --pid "$app" --name Canopy 2>/dev/null) &&
     [[ $window =~ ^[0-9]+$ ]]
 }
-wait_for "the installed executable's Changes window" find_window
+wait_for "the installed executable's window" find_window
 # Xvfb deliberately has no window manager. Use real keyboard events on the focused window.
 timeout 5 xdotool windowfocus "$window"
 test "$(timeout 5 xdotool getwindowfocus)" = "$window"
@@ -278,6 +289,30 @@ assert_pushed() {
   git --git-dir="$bare" cat-file blob "$tip:new.txt" | cmp "$work/want-new" -
 }
 
+clipboard_is() {
+  timeout 2 xclip -selection clipboard -out 2>/dev/null | cmp -s <(printf '%s' "$1") -
+}
+select_history_end() {
+  local movement=$1 expected=$2
+  # Home and End are idempotent until the History snapshot is ready.
+  for _ in {1..40}; do
+    kill -0 "$app" 2>/dev/null || die "app exited before History selection"
+    test "$(timeout 5 xdotool getwindowfocus)" = "$window"
+    key "$movement" y
+    if clipboard_is "$expected"; then return; fi
+    sleep 0.2
+  done
+  die "$movement and Y did not copy the expected History commit $expected"
+}
+assert_history_checkout() {
+  test "$(git_fixture symbolic-ref HEAD)" = "$1" || die "the active branch is not $1"
+  test "$(refs)" = "$2" || die "unexpected refs in the History fixture"
+  test -z "$(git_fixture remote)" || die "the History fixture must not have remotes"
+  test "$(git_fixture ls-files --stage)" = "$before_index" || die "the History index changed"
+  cmp "$work/want-tracked" "$repo/tracked.txt"
+  clean_tree
+}
+
 if [[ $mode == fetch-pull ]]; then
   assert_unchanged_origin "$tip"
   assert_local "$base" "$base"
@@ -312,6 +347,28 @@ elif [[ $mode == push ]]; then
   wait_for "Pushing after Ctrl+Shift+P" logged "operation succeeded" Pushing
   assert_pushed
   echo "Push: Ctrl+Shift+P advanced bare main and origin/main to the exact local commit, without changing the checkout."
+elif [[ $mode == history-branch ]]; then
+  assert_history_checkout refs/heads/main "refs/heads/main $tip"
+  select_history_end End "$base"
+  select_history_end Home "$tip"
+  select_history_end End "$base"
+  assert_history_checkout refs/heads/main "refs/heads/main $tip"
+  echo "History: End/Y, Home/Y and End/Y copied the exact base, tip and base SHAs."
+
+  # Ctrl+B starts at HEAD, not the selected History row. Verify the form
+  # took the typed name through the private clipboard before submitting it.
+  key ctrl+b
+  sleep 0.3
+  timeout 5 xdotool type --clearmodifiers --delay 25 "$branch"
+  key ctrl+a ctrl+c
+  wait_for "the copied name in the New branch form" clipboard_is "$branch"
+  assert_history_checkout refs/heads/main "refs/heads/main $tip"
+  operation="Creating branch $branch"
+  key Return
+  wait_for "the checked-out branch after submitting New branch" logged "operation succeeded" "$operation"
+  branch_refs=$(printf 'refs/heads/%s %s\nrefs/heads/main %s' "$branch" "$tip" "$tip")
+  assert_history_checkout "refs/heads/$branch" "$branch_refs"
+  echo "New branch: Ctrl+B created and checked out $branch at HEAD, not the selected base."
 else
   index_matches() { git_fixture ls-files --stage | cmp -s "$work/want-index" -; }
   # A mapped window may precede the repository snapshot. Staging the same fixture again
@@ -366,6 +423,10 @@ elif [[ $mode == push ]]; then
   assert_pushed
   logged "operation started" Pushing 1 || die "expected exactly one Push start"
   logged "operation succeeded" Pushing 1 || die "expected exactly one Push success"
+elif [[ $mode == history-branch ]]; then
+  assert_history_checkout "refs/heads/$branch" "$branch_refs"
+  logged "operation started" "$operation" 1 || die "expected exactly one branch creation start"
+  logged "operation succeeded" "$operation" 1 || die "expected exactly one branch creation success"
 else
   test "$(refs)" = "refs/heads/main $head"
   test -z "$(git_fixture status --porcelain=v1 --untracked-files=all)"

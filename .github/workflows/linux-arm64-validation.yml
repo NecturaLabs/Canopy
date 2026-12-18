@@ -67,9 +67,9 @@ jobs:
       # archive must not break later opt-in validation of source builds.
       - name: Install tools for the published build's private X11 session
         if: github.ref == 'refs/heads/dot/canopy-96-linux-arm64'
-        run: sudo apt-get install -y --no-install-recommends xvfb xauth xdotool libxkbcommon-x11-0
+        run: sudo apt-get install -y --no-install-recommends xvfb xauth xdotool xclip libxkbcommon-x11-0
       - name: Install, launch, exercise keyboard workflows and reinstall the published ARM64 build
         if: github.ref == 'refs/heads/dot/canopy-96-linux-arm64'
-        # Two installs (250s each), three Xvfb journeys (155s each), plus download and Wayland checks.
-        timeout-minutes: 20
+        # Two installs (250s each), four Xvfb journeys (155s each), plus download and Wayland checks.
+        timeout-minutes: 23
         run: tools/test-published-linux-arm64.sh

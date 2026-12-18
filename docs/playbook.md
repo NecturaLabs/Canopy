@@ -200,7 +200,8 @@ or how flows feel end to end.
   in Changes on a private Xvfb display. In a second disposable fixture, Fetch updates the
   local tracking ref from a local bare remote, and Pull fast-forwards the checked-out branch.
   In a third fixture, Push advances a local bare remote to the checked-out commit.
-  All three journeys verify the resulting Git state and quit normally.
+  A fourth fixture copies two distinct commit IDs from History, then creates and checks out
+  a branch at HEAD. Each journey verifies the resulting Git state and quits normally.
   It reinstalls the same build and checks that local state survives. This is a native ARM64
   runner check, not physical desktop coverage, a cross-build upgrade, or a release gate.
   Linux ARM64 and Intel macOS remain experimental release targets.
