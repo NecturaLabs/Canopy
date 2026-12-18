@@ -41,7 +41,7 @@ use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::paint;
 use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::range::Slider;
-use crate::ui::kit::row::{ListRow, Roving, RowKind};
+use crate::ui::kit::row::{Disclosure, ListRow, Roving, RowKind};
 use crate::ui::kit::select::{self, Select};
 use crate::ui::kit::surface::{Callout, Card, EmptyAction, EmptyState, column_label};
 use crate::ui::kit::toggle::Switch;
@@ -179,6 +179,8 @@ pub struct SettingsScreen {
     search: Search,
     facts: FactsCache,
     git_config_pending: bool,
+    /// Only a repository recommendation notice opens this read-only disclosure.
+    git_review: Option<GitReviewView>,
     /// The repository page's identity fields: the repository's own values only.
     local_identity_for: Option<PathBuf>,
     local_loaded: Option<Identity>,
@@ -234,6 +236,12 @@ impl From<crate::avatars::Explanation> for PictureNote {
             open_accounts: why.fix == Some(crate::avatars::Fix::Accounts),
         }
     }
+}
+
+/// Session-only disclosure for the repository selected by a Git review notice.
+struct GitReviewView {
+    repo: PathBuf,
+    expanded: bool,
 }
 
 /// What the user's version-control configuration says, read off the UI thread for the notes
@@ -375,6 +383,22 @@ impl SettingsScreen {
     /// What Privacy says about the active repository's profile pictures, set each frame.
     pub fn set_picture_note(&mut self, note: Option<PictureNote>) {
         self.picture_note = note;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_section(&self) -> Section {
+        self.section
+    }
+
+    /// Opens repository Configuration with the notice's collapsed, read-only review.
+    pub(crate) fn for_git_review(repo: PathBuf) -> Self {
+        Self {
+            git_review: Some(GitReviewView {
+                repo,
+                expanded: false,
+            }),
+            ..Self::at(Section::Repository(RepositorySection::Configuration))
+        }
     }
 
     /// The screen opened at `section`.
@@ -4219,16 +4243,63 @@ fn repository(
             heading(ui, "Diffs");
             repo_diff_rows(ui, s, path, actions);
         }
-        RepositorySection::Configuration => git_config_editor(
-            ui,
-            screen,
-            Some(path),
-            Scope::Local,
-            facts.as_deref(),
-            s.edit_git_config,
-            actions,
-        ),
+        RepositorySection::Configuration => {
+            if let Some(review) = &mut screen.git_review
+                && review.repo == path
+                && !Filter::searching(ui.ctx())
+            {
+                git_differences(ui, review, facts.as_deref(), s);
+            }
+            git_config_editor(
+                ui,
+                screen,
+                Some(path),
+                Scope::Local,
+                facts.as_deref(),
+                s.edit_git_config,
+                actions,
+            );
+        }
     }
+}
+
+/// The same findings as the notice, without its summary limit. Reuse the page's
+/// facts so opening or expanding the review starts no additional configuration read.
+fn git_differences(
+    ui: &mut Ui,
+    review: &mut GitReviewView,
+    facts: Option<&GitFacts>,
+    s: &Settings,
+) {
+    Disclosure::new(
+        "git-recommendation-differences",
+        "Show all differences",
+        &mut review.expanded,
+    )
+    .show(ui, |ui| {
+        let Some(facts) = facts else {
+            help_label(ui, "Reading Git configuration…");
+            return;
+        };
+        if !s.follow_git_config {
+            help_label(ui, "Canopy is not following your Git configuration.");
+            return;
+        }
+        let lines = against_recommendation(facts, s, &review.repo);
+        if facts.error.is_some() {
+            help_label(
+                ui,
+                "Some Git settings couldn't be read. This list may be incomplete.",
+            );
+        } else if lines.is_empty() {
+            help_label(ui, "No differences from Canopy's recommendations.");
+        }
+        ui.spacing_mut().item_spacing.y = theme::SM;
+        for line in lines {
+            ui.add(egui::Label::new(line).wrap());
+        }
+    });
+    ui.add_space(theme::MD);
 }
 
 fn repo_git_behavior(
@@ -6625,6 +6696,42 @@ fn reset_all_shortcuts(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Setting
     );
 }
 
+/// Includes can depend on the repository even when Git reports their scope as
+/// global. Only combine notices from the known main config files.
+pub(crate) fn recommendations_are_global(facts: &GitFacts) -> bool {
+    let home = crate::settings::home_dir();
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    let global = std::env::var_os("GIT_CONFIG_GLOBAL").map_or_else(
+        || vec![home.join(".gitconfig"), xdg.join("git/config")],
+        |path| vec![path.into()],
+    );
+    let system = std::env::var_os("GIT_CONFIG_SYSTEM")
+        .map_or_else(|| PathBuf::from("/etc/gitconfig"), PathBuf::from);
+    recommendations_are_global_in(facts, &global, &system)
+}
+
+fn recommendations_are_global_in(facts: &GitFacts, global: &[PathBuf], system: &Path) -> bool {
+    let shared = |v: &ConfigValue| {
+        !v.key.starts_with("branch.")
+            && !v.key.starts_with("remote.")
+            && v.file.as_ref().is_some_and(|file| {
+                file.is_absolute()
+                    && match v.scope.as_str() {
+                        "global" => global.contains(file),
+                        "system" => file == system,
+                        _ => false,
+                    }
+            })
+    };
+    facts.values.iter().all(&shared)
+        && facts.remote_prune.is_empty()
+        && facts.prune_tags.iter().all(&shared)
+        && facts.pull.iter().flat_map(pull_values).all(|v| shared(&v))
+}
+
 /// What the repository's git configuration decides against Canopy's recommendation, one line per
 /// choice, for the notification center. Empty unless Canopy follows the configuration (when it
 /// does not, Canopy's own choice applies and nothing is overruled) and it sets such a value.
@@ -6780,6 +6887,38 @@ mod tests {
     use super::*;
     use crate::repo_config::Signing;
     use canopy_core::{cli, config};
+
+    #[test]
+    fn global_notice_grouping_requires_direct_shared_values_without_remote_context() {
+        let directory = tempfile::tempdir().unwrap();
+        let global = [directory.path().join(".gitconfig")];
+        let system = directory.path().join("gitconfig");
+        let shared = |facts: &GitFacts| recommendations_are_global_in(facts, &global, &system);
+        let mut facts = GitFacts {
+            values: vec![ConfigValue {
+                key: "commit.cleanup".into(),
+                value: "verbatim".into(),
+                scope: "global".into(),
+                origin: "file:.gitconfig".into(),
+                file: Some(global[0].clone()),
+            }],
+            ..GitFacts::default()
+        };
+        assert!(shared(&facts));
+        for scope in ["local", "worktree", "command", ""] {
+            facts.values[0].scope = scope.into();
+            assert!(!shared(&facts), "scope: {scope}");
+        }
+        facts.values[0].scope = "global".into();
+        facts.values[0].file = Some(directory.path().join("team.inc"));
+        assert!(!shared(&facts), "a global include can be conditional");
+        facts.values[0].file = Some(global[0].clone());
+        facts.prune_tags = vec![ConfigValue {
+            key: "remote.origin.pruneTags".into(),
+            ..facts.values[0].clone()
+        }];
+        assert!(!shared(&facts));
+    }
 
     /// Each state of a host's card has a line of its own, in a tone that says how it stands.
     #[test]
@@ -8234,6 +8373,155 @@ mod tests {
                 .iter()
                 .all(|s| !matches!(s, Section::Repository(_)))
         );
+    }
+
+    #[test]
+    fn git_review_disclosure_marks_partial_reads_without_hiding_findings() {
+        use crate::ui::kit::testkit::spoken_with;
+
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, ThemeId::Midnight, theme::Appearance::STILL);
+        let settings = Settings::default();
+        let mut review = GitReviewView {
+            repo: PathBuf::from("/work/origin"),
+            expanded: true,
+        };
+        for push_default in [Some(fact("push.default", "upstream")), None] {
+            let has_difference = push_default.is_some();
+            let facts = GitFacts {
+                push_default,
+                error: Some("fixture parse failed at /do-not-leak".into()),
+                ..GitFacts::default()
+            };
+            let expected = against_recommendation(&facts, &settings, &review.repo);
+            assert_eq!(expected.len(), usize::from(has_difference));
+            let mut draw = || {
+                spoken_with(&ctx, Vec::new(), |ui| {
+                    git_differences(ui, &mut review, Some(&facts), &settings);
+                })
+            };
+            draw();
+            let nodes = draw();
+            let texts: Vec<_> = nodes
+                .iter()
+                .flat_map(|node| [node.label.as_deref(), node.value.as_deref()])
+                .flatten()
+                .collect();
+            assert!(
+                texts.contains(&"Some Git settings couldn't be read. This list may be incomplete.")
+            );
+            assert!(expected.iter().all(|line| texts.contains(&line.as_str())));
+            assert!(!texts.iter().any(|line| {
+                line.contains("/do-not-leak") || line.starts_with("No differences")
+            }));
+        }
+    }
+
+    #[test]
+    fn git_review_disclosure_reads_every_finding_only_for_its_repository() {
+        use crate::ui::kit::testkit::{press, release, spoken_with};
+
+        let origin = Path::new("/work/origin");
+        let other = Path::new("/work/other");
+        let facts = GitFacts {
+            git: Some((2, 56)),
+            push_default: Some(fact("push.default", "upstream")),
+            conflict_style: Some(fact("merge.conflictStyle", "merge")),
+            cleanup: Some(fact("commit.cleanup", "verbatim")),
+            initial_branch: Some(fact("init.defaultBranch", "other-default")),
+            gpg_sign: Some(fact("commit.gpgsign", "true")),
+            gpg_format: Some(fact("gpg.format", "openpgp")),
+            ..GitFacts::default()
+        };
+        let expected = against_recommendation(&facts, &Settings::default(), origin);
+        assert!(expected.len() > 4);
+        for (mut screen, repo, scoped) in [
+            (
+                SettingsScreen::at(Section::Repository(RepositorySection::Configuration)),
+                origin,
+                false,
+            ),
+            (
+                SettingsScreen::for_git_review(origin.to_path_buf()),
+                other,
+                false,
+            ),
+            (
+                SettingsScreen::for_git_review(origin.to_path_buf()),
+                origin,
+                true,
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            crate::ui::fonts::install(&ctx);
+            theme::apply(&ctx, ThemeId::Midnight, theme::Appearance::STILL);
+            screen.facts.repo = FactsSlot {
+                asked: true,
+                path: Some(repo.to_path_buf()),
+                facts: Some(Arc::new(facts.clone())),
+                read_at: Some(Instant::now()),
+                ..FactsSlot::default()
+            };
+            let mut settings = Settings::default();
+            let mut actions = Vec::new();
+            let mut draw = |events| {
+                spoken_with(&ctx, events, |ui| {
+                    show(
+                        ui.ctx(),
+                        &mut screen,
+                        &mut settings,
+                        &SettingsData {
+                            tabs: &[],
+                            update: &UpdateState::Idle,
+                            identity: IdentityView {
+                                repo: Some(repo),
+                                identity: None,
+                                error: None,
+                            },
+                        },
+                        &mut actions,
+                    );
+                })
+            };
+            draw(Vec::new());
+            let collapsed = draw(Vec::new());
+            let contains = |nodes: &[crate::ui::kit::testkit::Spoken], text: &str| {
+                nodes.iter().any(|node| {
+                    node.label.as_deref() == Some(text) || node.value.as_deref() == Some(text)
+                })
+            };
+            let disclosure = collapsed.iter().find(|node| {
+                node.label
+                    .as_deref()
+                    .is_some_and(|label| label.starts_with("Show all differences"))
+            });
+            assert_eq!(disclosure.is_some(), scoped);
+            if let Some(disclosure) = disclosure {
+                assert_eq!(disclosure.expanded, Some(false));
+                assert!(expected.iter().all(|text| !contains(&collapsed, text)));
+                let point = disclosure.bounds.unwrap().center();
+                draw(press(point));
+                let expanded = draw(release(point));
+                assert!(expanded.iter().any(|node| {
+                    node.expanded == Some(true)
+                        && node
+                            .label
+                            .as_deref()
+                            .is_some_and(|label| label.starts_with("Show all differences"))
+                }));
+                for finding in &expected {
+                    assert!(
+                        contains(&expanded, finding),
+                        "missing accessible finding: {finding}"
+                    );
+                }
+            }
+            assert!(
+                actions.is_empty(),
+                "reading Git differences must not write settings"
+            );
+        }
     }
 
     #[test]
