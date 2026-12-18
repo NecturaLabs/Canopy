@@ -134,16 +134,21 @@ commit header uses it for long author names and provides their full text in a to
 
 `Palette::fields` gives each field of a pull or merge request its own colour, so the eye finds the
 number, the author or the age by colour as well as by place: `number` (orange), `author` (teal),
-`time` (olive), `label` (pink; the ink of a label and the base of its 24% tint) and `comments`
-(violet; the details header only, since the list response carries no count). The title is `text` and the state is its tone's colour (`state_style`). The hues avoid
+`time` (olive) and `comments` (violet). The title is `text` and the state is its tone's colour
+(`state_style`). The field hues avoid
 the indigo accent, the green, amber and red of status, and each other: every token is 4.5:1 on the
 plain grounds, hover states and selected rows, and at least 7 OKLab points (x100) from the other
 fields and 6 from `text`, `text_dim`, `text_faint` and `accent` (`every_theme_keeps_the_request_fields_apart`;
 3 and 2.5 at high contrast, where every colour is pulled toward the ends of the lightness scale).
 Colour never carries a field alone: each keeps its place on the row, the number its `#` or `!`,
 the comment count its icon and tooltip. The tokens are lifted for high contrast and kept by the
-Custom theme like the syntax colours. `Badge::hue(color)` draws a label as a tint of `label` with
-`Palette::ink` text. The semantic pill roles and the Backlog view reuse these tokens.
+Custom theme like the syntax colours.
+
+Canopy assigns each request label a theme colour based on its exact name. By default, the list and
+details use the same 24% tint and fit the ink with `Palette::ink`. If combined row states reduce
+contrast, list chips adjust their ink or backing for that row. Different names can share a colour; the text
+identifies the label. An overflow count is neutral even when its text matches an actual
+label name. The fallback does not use the forge's label colour yet.
 
 Every pairing (text on every surface and state, labels on every fill end, focus, outlines, lanes,
 syntax, request fields, coloured components, glass over any backdrop) is a test in `theme.rs`, run for every theme
@@ -403,8 +408,8 @@ in the density's metrics:
 - A request row has no fixed height. Comfortable (the default): the state glyph and `#number title`
   (medium weight, the number in `fields.number`, the title in `text`, up to two lines, an ellipsis
   only after the second), the checks and review glyphs at the right of the first line, the author
-  (`fields.author`) and age (`fields.time`) in `small_size` with the label chips (a tint of
-  `fields.label`) right-aligned on that line, and the description in `small_size` `text_dim` (up to
+  (`fields.author`) and age (`fields.time`) in `small_size` with the label chips right-aligned on
+  that line, and the description in `small_size` `text_dim` (up to
   two lines). A row is at least `request_row_height` and otherwise as tall as its text plus `SM`
   above and below; the list virtualises by the measured heights. Dense: one line, the state glyph,
   `#number title` cut with an ellipsis, the label chips (at most 40% of the line, with "+N" or "N
@@ -416,8 +421,7 @@ in the density's metrics:
   whole-app density (Settings, Appearance, Density) sets metrics, radii and type size for every
   view and is stored on its own (`Settings::request_density`, `Settings, Appearance, Request list`;
   default Comfortable), so Dense text in a Comfortable app and the other way round are both valid.
-  The request details header colours its number, author, update time, labels and comment count
-  from the same field tokens.
+  The request details header uses the same field colours and label tints as the list.
 - The list's header holds the filter field (`SearchField`, the Filter command's chord as its
   keycap) with a funnel `IconButton` (active while a filter other than the text is set, named
   "Filters: N on") and a sort `IconButton` (a menu with the current choice checked). The funnel's
