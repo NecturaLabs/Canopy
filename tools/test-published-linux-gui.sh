@@ -137,6 +137,9 @@ else
   git init --quiet --bare --initial-branch=main --object-format=sha1 --template="$work/empty-template" "$bare"
   git_fixture remote add origin "$remote_url"
   git_fixture push --quiet --set-upstream origin main
+  # Newer Git can discover origin/HEAD on fetch. Begin with the usual clone
+  # symref already set so the ref assertions are independent of that default.
+  git_fixture symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
   git clone --quiet --template="$work/empty-template" -- "$remote_url" "$upstream"
   cp "$repo/tracked.txt" "$work/want-base"
   printf 'updated on the fixture remote\n' > "$work/want-tracked"
@@ -199,8 +202,10 @@ assert_remote() {
 }
 assert_local() {
   test "$(git_fixture symbolic-ref HEAD)" = refs/heads/main || die "the checked-out branch changed"
-  test "$(refs)" = "$(printf 'refs/heads/main %s\nrefs/remotes/origin/main %s' "$1" "$2")" ||
-    die "expected local main at $1 and origin/main at $2; found $(refs)"
+  test "$(git_fixture symbolic-ref -q refs/remotes/origin/HEAD)" = refs/remotes/origin/main ||
+    die "the origin HEAD no longer points to origin/main"
+  test "$(refs)" = "$(printf 'refs/heads/main %s\nrefs/remotes/origin/HEAD %s\nrefs/remotes/origin/main %s' "$1" "$2" "$2")" ||
+    die "expected local main at $1 and origin HEAD/main at $2; found $(refs)"
   clean_tree
 }
 # Standard structured logs tie a completed shortcut to this worker/repository.
@@ -250,7 +255,7 @@ if [[ $mode == fetch-pull ]]; then
   test "$(git_fixture ls-files --stage)" = "$before_index"
   cmp "$work/want-base" "$repo/tracked.txt"
   test ! -e "$repo/new.txt"
-  echo "Fetch: Ctrl+Shift+F advanced only origin/main; local HEAD, index and files stayed at the base."
+  echo "Fetch: Ctrl+Shift+F advanced origin/main; origin/HEAD still points to it and local HEAD, index and files stayed at the base."
 
   run_remote_shortcut ctrl+shift+l Pulling
   assert_remote
