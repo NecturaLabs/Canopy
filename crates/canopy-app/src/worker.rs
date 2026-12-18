@@ -569,6 +569,14 @@ pub enum Job {
         head: canopy_core::HeadInfo,
         reply: Sender<canopy_core::CommitRange>,
     },
+    /// Read one original message from the local reviewed range without fetching or writing.
+    ReviewCommitMessage {
+        base: Oid,
+        expected: canopy_core::HeadInfo,
+        oid: Oid,
+        wanted: std::sync::Weak<()>,
+        reply: Sender<canopy_core::ReviewMessage>,
+    },
     /// Whether one commit's signature verifies (runs gpg or ssh-keygen: trusted folders only).
     Signature(Oid),
     /// Diff of one file.
@@ -1338,6 +1346,7 @@ impl Job {
             Self::WatchFailed(_) => "watch-failed",
             Self::Details(_) => "details",
             Self::ReviewCommitRange { .. } => "review-commit-range",
+            Self::ReviewCommitMessage { .. } => "review-commit-message",
             Self::Signature(_) => "signature",
             Self::Diff(_) => "diff",
             Self::Blame { .. } => "blame",
@@ -1607,6 +1616,24 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                     };
                     let _ = reply.try_send(result);
                     ctx.request_repaint();
+                }
+                Job::ReviewCommitMessage {
+                    base,
+                    expected,
+                    oid,
+                    wanted,
+                    reply,
+                } => {
+                    if wanted.strong_count() != 0 {
+                        let result = if review_worktree_matches(&path, repo.workdir()) {
+                            repo.read_review_message(base, &expected, oid)
+                        } else {
+                            canopy_core::ReviewMessage::Stale
+                        };
+                        if reply.try_send(result).is_ok() {
+                            ctx.request_repaint();
+                        }
+                    }
                 }
                 Job::Details(oid) => {
                     // The file list needs no file contents, so it is shown first, offline. A
@@ -3016,6 +3043,73 @@ mod tests {
             &["commit", "-q", "--allow-empty", "-m", "first"],
         );
         dir
+    }
+
+    #[test]
+    fn a_review_message_is_exact_and_returned_only_for_the_requested_checkout() {
+        if !in_isolated_git_env(
+            "worker::tests::a_review_message_is_exact_and_returned_only_for_the_requested_checkout",
+        ) {
+            return;
+        }
+        let fixture = committed_repo();
+        let path = fixture.path().canonicalize().expect("canonical repository");
+        let repo = canopy_core::Repo::open(&path).expect("repository");
+        let base = repo.head().expect("base head").oid.expect("base ID");
+        let payload = tempfile::NamedTempFile::new().expect("message file");
+        let message = "Second subject\n\n  indented body\n\ttabbed body\n\n";
+        std::fs::write(payload.path(), message).expect("fixture message");
+        git(
+            &path,
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "--cleanup=verbatim",
+                "-F",
+                payload.path().to_str().expect("message path"),
+            ],
+        );
+        let head = repo.head().expect("checkout");
+        let tip = head.oid.expect("tip ID");
+        let worker = super::Worker::spawn(path, &egui::Context::default());
+        let read = |expected| {
+            let wanted = Arc::new(());
+            let (reply, answer) = crossbeam_channel::bounded(1);
+            worker.send(Job::ReviewCommitMessage {
+                base,
+                expected,
+                oid: tip,
+                wanted: Arc::downgrade(&wanted),
+                reply,
+            });
+            answer
+                .recv_timeout(Duration::from_secs(10))
+                .expect("local answer")
+        };
+        assert_eq!(
+            read(head.clone()),
+            canopy_core::ReviewMessage::Ready(message.to_owned())
+        );
+        let stale = canopy_core::HeadInfo {
+            oid: Some(base),
+            ..head.clone()
+        };
+        assert_eq!(read(stale), canopy_core::ReviewMessage::Stale);
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        worker.send(Job::ReviewCommitMessage {
+            base,
+            expected: head.clone(),
+            oid: tip,
+            wanted: std::sync::Weak::new(),
+            reply,
+        });
+        assert_eq!(
+            answer.recv_timeout(Duration::from_secs(10)),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected),
+            "a closed editor does not need another local read"
+        );
+        assert_eq!(repo.head().expect("unchanged checkout"), head);
     }
 
     /// Whether a read (a snapshot or a status) arrives within `within`.

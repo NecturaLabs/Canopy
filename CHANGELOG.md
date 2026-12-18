@@ -22,6 +22,7 @@ only the current build keeps a release, and the notes of every build stay in
   git configuration beside Canopy's recommendations.
 - In-app updates, opt-in crash reports, and no telemetry.
 - In History, preview a new commit order and mark actions without running or saving them. The
-  preview checks the last recorded upstream without contacting the server.
+  preview checks the last recorded upstream without contacting the server. With Reword, draft a
+  replacement commit message without saving the plan or changing the commit.
 
 [Unreleased]: https://github.com/NecturaLabs/Canopy/commits/main

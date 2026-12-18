@@ -2,12 +2,48 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use git2::{ErrorCode, Oid, RepositoryState};
+use git2::{ErrorCode, ObjectType, Oid, RepositoryState};
 
 use crate::{HeadInfo, Repo};
 
 /// Maximum complete range presented by the History preview.
 pub const COMMIT_REVIEW_LIMIT: usize = 200;
+
+/// Maximum number of UTF-8 bytes in an exact message returned to the editor.
+pub const MAX_REVIEW_MESSAGE_BYTES: usize = 32 * 1024;
+
+// Keep the local object read bounded even if most of the object is headers or a signature.
+const MAX_REVIEW_COMMIT_OBJECT_BYTES: usize = 256 * 1024;
+
+/// Result of reading one original message without fetching or running Git.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ReviewMessage {
+    /// The exact UTF-8 message, including any terminal newlines.
+    Ready(String),
+    /// The requested branch or tip no longer matches, or a Git operation started.
+    Stale,
+    /// Local objects or an incomplete or unsupported range prevent reading the message.
+    Unavailable,
+    /// The message encoding or contents cannot be preserved in the editor.
+    Unsupported,
+    /// The selected commit object or its message exceeds the editor's byte budget.
+    TooLarge,
+    /// The selected ID is not one of the commits after the base.
+    NotInRange,
+}
+
+impl std::fmt::Debug for ReviewMessage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Ready(_) => "Ready(<message>)",
+            Self::Stale => "Stale",
+            Self::Unavailable => "Unavailable",
+            Self::Unsupported => "Unsupported",
+            Self::TooLarge => "TooLarge",
+            Self::NotInRange => "NotInRange",
+        })
+    }
+}
 
 /// Maximum number of local upstream commits examined for one preview.
 const UPSTREAM_REVIEW_LIMIT: usize = 20_000;
@@ -63,6 +99,75 @@ pub enum CommitRange {
 }
 
 impl Repo {
+    /// Reads the original message of one commit in the pinned, complete linear range.
+    /// Reads only local commit objects; neither trees, blobs, nor a Git process are needed.
+    #[must_use]
+    pub fn read_review_message(&self, base: Oid, expected: &HeadInfo, oid: Oid) -> ReviewMessage {
+        let Ok(tip) = self.check_review_head(expected) else {
+            return ReviewMessage::Stale;
+        };
+        let result = self.read_message_in_range(base, tip, oid);
+        if self.check_review_head(expected) != Ok(tip) {
+            return ReviewMessage::Stale;
+        }
+        result
+    }
+
+    fn read_message_in_range(&self, base: Oid, mut tip: Oid, oid: Oid) -> ReviewMessage {
+        let git = self.git();
+        if base != tip && git.is_shallow() {
+            return ReviewMessage::Unavailable;
+        }
+        let Ok(odb) = git.odb() else {
+            return ReviewMessage::Unavailable;
+        };
+        if !matches!(odb.read_header(base), Ok((_, ObjectType::Commit))) {
+            return ReviewMessage::Unavailable;
+        }
+        let mut selected_size = None;
+        for visited in 0..=COMMIT_REVIEW_LIMIT {
+            if tip == base {
+                let Some(size) = selected_size else {
+                    return ReviewMessage::NotInRange;
+                };
+                let Ok(object) = odb.read(oid) else {
+                    return ReviewMessage::Unavailable;
+                };
+                if object.kind() != ObjectType::Commit || object.data().len() != size {
+                    return ReviewMessage::Unavailable;
+                }
+                return exact_commit_message(object.data());
+            }
+            if visited == COMMIT_REVIEW_LIMIT {
+                break;
+            }
+            let Ok((size, ObjectType::Commit)) = odb.read_header(tip) else {
+                return ReviewMessage::Unavailable;
+            };
+            if size > MAX_REVIEW_COMMIT_OBJECT_BYTES {
+                return if tip == oid {
+                    ReviewMessage::TooLarge
+                } else {
+                    ReviewMessage::Unavailable
+                };
+            }
+            let Ok(commit) = git.find_commit(tip) else {
+                return ReviewMessage::Unavailable;
+            };
+            if commit.parent_count() != 1 {
+                return ReviewMessage::Unavailable;
+            }
+            if tip == oid {
+                selected_size = Some(size);
+            }
+            let Ok(parent) = commit.parent_id(0) else {
+                return ReviewMessage::Unavailable;
+            };
+            tip = parent;
+        }
+        ReviewMessage::Unavailable
+    }
+
     /// Review the local linear range after `base`, pinned to the caller's checked-out branch.
     /// Does not use an object download path or start a Git process.
     pub fn review_commit_range(&self, base: Oid, expected: &HeadInfo) -> CommitRange {
@@ -181,6 +286,47 @@ impl Repo {
     }
 }
 
+fn exact_commit_message(object: &[u8]) -> ReviewMessage {
+    const MESSAGE_SEPARATOR: &[u8] = b"\n\n";
+    let Some(separator) = object
+        .windows(MESSAGE_SEPARATOR.len())
+        .position(|bytes| bytes == MESSAGE_SEPARATOR)
+    else {
+        return ReviewMessage::Unsupported;
+    };
+    let (headers, rest) = object.split_at(separator);
+    let message = rest.strip_prefix(MESSAGE_SEPARATOR).unwrap_or_default();
+    if message.len() > MAX_REVIEW_MESSAGE_BYTES {
+        return ReviewMessage::TooLarge;
+    }
+    let mut encodings = headers
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"encoding "));
+    if encodings
+        .next()
+        .is_some_and(|name| !name.eq_ignore_ascii_case(b"UTF-8") || encodings.next().is_some())
+    {
+        return ReviewMessage::Unsupported;
+    }
+    let Ok(text) = std::str::from_utf8(message) else {
+        return ReviewMessage::Unsupported;
+    };
+    if !supports_review_message_text(text) {
+        return ReviewMessage::Unsupported;
+    }
+    ReviewMessage::Ready(text.to_owned())
+}
+
+/// Whether the offline message editor can represent the text without changing its characters.
+/// Newlines and tabs are allowed. Other control characters and explicit bidi controls are not.
+#[must_use]
+pub fn supports_review_message_text(text: &str) -> bool {
+    !text.chars().any(|ch| {
+        (ch.is_control() && !matches!(ch, '\n' | '\t'))
+            || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    })
+}
+
 /// Walk all upstream parents. A row proves every earlier row in this linear preview,
 /// so stop walking a path when it reaches either a row or the excluded base.
 fn walk_review_upstream(
@@ -293,6 +439,66 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = Repo::init(dir.path(), "main", false).expect("fixture repository");
         (dir, repo)
+    }
+
+    #[test]
+    fn review_message_keeps_exact_text_and_rejects_unsupported_bytes() {
+        isolate_git!(review_message_keeps_exact_text_and_rejects_unsupported_bytes);
+        assert_eq!(
+            exact_commit_message(
+                "tree fixture\nencoding utf-8\n\nSubject\n\n\tBody 日本語\n\n".as_bytes()
+            ),
+            ReviewMessage::Ready("Subject\n\n\tBody 日本語\n\n".to_owned())
+        );
+        for object in [
+            &b"tree fixture\nno separator"[..],
+            &b"encoding ISO-8859-1\n\ntext"[..],
+            &b"encoding UTF-8\nencoding UTF-8\n\ntext"[..],
+            &b"tree fixture\n\n\xff"[..],
+            &b"tree fixture\n\ntext\r\n"[..],
+            &b"tree fixture\n\ntext\0"[..],
+            "tree fixture\n\ntext\u{202e}".as_bytes(),
+        ] {
+            assert_eq!(exact_commit_message(object), ReviewMessage::Unsupported);
+        }
+        let mut object = b"tree fixture\n\n".to_vec();
+        object.extend(std::iter::repeat_n(b'x', MAX_REVIEW_MESSAGE_BYTES));
+        assert!(matches!(
+            exact_commit_message(&object),
+            ReviewMessage::Ready(_)
+        ));
+        object.push(b'x');
+        assert_eq!(exact_commit_message(&object), ReviewMessage::TooLarge);
+    }
+
+    #[test]
+    fn a_review_message_belongs_to_its_complete_range_and_pinned_head() {
+        isolate_git!(a_review_message_belongs_to_its_complete_range_and_pinned_head);
+        let (_dir, repo) = fixture();
+        let base = commit(&repo, &[], "base", 100);
+        let selected = commit(&repo, &[base], "subject\n\nbody", 200);
+        let tip = commit(&repo, &[selected], "tip", 300);
+        let other = commit(&repo, &[base], "other", 400);
+        let head = checkout(&repo, "main", tip);
+        assert_eq!(
+            repo.read_review_message(base, &head, selected),
+            ReviewMessage::Ready("subject\n\nbody\n".to_owned())
+        );
+        for oid in [base, other] {
+            assert_eq!(
+                repo.read_review_message(base, &head, oid),
+                ReviewMessage::NotInRange
+            );
+        }
+        assert_eq!(
+            repo.read_review_message(other, &head, selected),
+            ReviewMessage::Unavailable
+        );
+        let _ = checkout(&repo, "another", tip);
+        assert_eq!(
+            repo.read_review_message(base, &head, selected),
+            ReviewMessage::Stale
+        );
     }
 
     #[test]

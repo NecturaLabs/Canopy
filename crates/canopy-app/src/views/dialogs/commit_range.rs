@@ -1,14 +1,18 @@
 //! Review and plan changes to a local linear range without running Git.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::{Arc, Weak};
 
 use canopy_core::{
-    COMMIT_REVIEW_LIMIT, CommitRange, HeadInfo, Oid, PlanAction, PlanError, PlanRow, RepoState,
-    ReviewCommit, ReviewUpstream, short_id, validate_rebase_plan,
+    COMMIT_REVIEW_LIMIT, CommitRange, HeadInfo, MAX_REVIEW_MESSAGE_BYTES, Oid, PlanAction,
+    PlanError, PlanRow, RepoState, ReviewCommit, ReviewMessage, ReviewUpstream, short_id,
+    supports_review_message_text, validate_rebase_plan,
 };
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
-use egui::Ui;
+use egui::text::CharIndex;
+use egui::{TextBuffer, Ui};
 
 use super::{DialogWidth, InitialFocus, KitDialog, Outcome, answer, note, working};
 use crate::tab::RepoTab;
@@ -25,12 +29,13 @@ use egui_phosphor::regular as icon;
 #[derive(Debug, Clone)]
 pub struct ReviewRangeForm {
     pub repo: PathBuf,
-    worker: std::sync::Weak<crate::read_limit::Lane>,
+    worker: Weak<crate::read_limit::Lane>,
     head: HeadInfo,
     base: Oid,
     reply: Receiver<CommitRange>,
     result: Option<CommitRange>,
     plan: Option<Vec<PlanRow>>,
+    messages: MessageEditor,
 }
 
 impl ReviewRangeForm {
@@ -74,6 +79,7 @@ impl ReviewRangeForm {
             reply,
             result: None,
             plan: None,
+            messages: MessageEditor::default(),
         })
     }
 
@@ -88,9 +94,10 @@ impl ReviewRangeForm {
                     .as_ref()
                     .is_some_and(|s| s.head == self.head && s.state == RepoState::Clean)
         });
-        if !current {
+        if !current || self.messages.poll() {
             self.result = Some(CommitRange::Stale);
             self.plan = None;
+            self.messages = MessageEditor::default();
             while self.reply.try_recv().is_ok() {}
         } else if self.result.is_none() {
             self.result = match self.reply.try_recv() {
@@ -98,6 +105,24 @@ impl ReviewRangeForm {
                 Err(TryRecvError::Disconnected) => Some(CommitRange::Unavailable),
                 Err(TryRecvError::Empty) => None,
             };
+        }
+    }
+
+    fn open_message(&mut self, tab: &RepoTab, oid: Oid) {
+        if !self.plan.as_deref().is_some_and(|plan| {
+            plan.iter()
+                .any(|row| row.oid == oid && row.action == PlanAction::Reword)
+        }) {
+            return;
+        }
+        if let Some((reply, wanted)) = self.messages.open(oid) {
+            tab.worker.send(Job::ReviewCommitMessage {
+                base: self.base,
+                expected: self.head.clone(),
+                oid,
+                reply,
+                wanted,
+            });
         }
     }
 }
@@ -110,25 +135,37 @@ pub(super) fn show(
 ) -> Outcome {
     form.update(tab);
     let branch = form.head.branch.as_deref().unwrap_or_default();
+    let mut requested = None;
     let result = KitDialog::new(salt)
         .title("Review commits after this")
         .description(format!("On {branch}, after {}", short_id(form.base)))
         .width(DialogWidth::Wide)
         .initial_focus(InitialFocus::Cancel)
-        .body(|ui| body(ui, form.result.as_ref(), &mut form.plan))
+        .body(|ui| {
+            requested = body(ui, form.result.as_ref(), &mut form.plan, &mut form.messages);
+        })
         .footer(|f| {
             f.cancel().cancel_label("Close");
         })
         .show(ctx);
+    if let (Some(oid), Some(tab)) = (requested, tab) {
+        form.open_message(tab, oid);
+        ctx.request_repaint();
+    }
     answer(result, || Outcome::Close)
 }
 
-fn body(ui: &mut Ui, range: Option<&CommitRange>, plan: &mut Option<Vec<PlanRow>>) {
+fn body(
+    ui: &mut Ui,
+    range: Option<&CommitRange>,
+    plan: &mut Option<Vec<PlanRow>>,
+    messages: &mut MessageEditor,
+) -> Option<Oid> {
     let p = palette(ui.ctx());
     let problem = match range {
         None => {
             working(ui, "Reading local commits…");
-            return;
+            return None;
         }
         Some(CommitRange::Ready(rows, _)) if rows.is_empty() => {
             note(
@@ -136,7 +173,7 @@ fn body(ui: &mut Ui, range: Option<&CommitRange>, plan: &mut Option<Vec<PlanRow>
                 "No commits after this one on the checked-out branch.",
                 p.text_dim,
             );
-            return;
+            return None;
         }
         Some(CommitRange::Ready(rows, upstream)) => {
             let count = match rows.len() {
@@ -196,6 +233,7 @@ fn body(ui: &mut Ui, range: Option<&CommitRange>, plan: &mut Option<Vec<PlanRow>
             {
                 if plan.is_some() {
                     *plan = None;
+                    *messages = MessageEditor::default();
                 } else if let Some(range) = range {
                     *plan = start_plan(range);
                 }
@@ -203,21 +241,21 @@ fn body(ui: &mut Ui, range: Option<&CommitRange>, plan: &mut Option<Vec<PlanRow>
                 ui.ctx().request_repaint();
             }
             if let (Some(plan), Some(range)) = (plan.as_mut(), range) {
-                plan_body(ui, range, rows, on_upstream, plan);
-            } else {
-                egui::ScrollArea::vertical()
-                    .id_salt("commit-range-review")
-                    .max_height(RowKind::List.height() * LIST_ROWS)
-                    .show(ui, |ui| {
-                        for (i, commit) in rows.iter().enumerate() {
-                            commit_row(ui, commit, i < on_upstream);
-                        }
-                    });
+                return plan_body(ui, range, rows, on_upstream, plan, messages);
             }
-            return;
+            egui::ScrollArea::vertical()
+                .id_salt("commit-range-review")
+                .max_height(RowKind::List.height() * LIST_ROWS)
+                .show(ui, |ui| {
+                    for (i, commit) in rows.iter().enumerate() {
+                        commit_row(ui, commit, i < on_upstream);
+                    }
+                });
+            return None;
         }
         Some(CommitRange::Stale | CommitRange::NotReady) => {
-            "The checkout changed since this review opened. Close it and open it again.".to_owned()
+            "This review is out of date. Any plan and message drafts were discarded. Close and reopen the review."
+                .to_owned()
         }
         Some(CommitRange::ContainsMerge) => {
             "The range includes a merge. This preview shows only linear history.".to_owned()
@@ -234,6 +272,7 @@ fn body(ui: &mut Ui, range: Option<&CommitRange>, plan: &mut Option<Vec<PlanRow>
         }
     };
     Callout::new(Tone::Warning, problem).show(ui);
+    None
 }
 
 fn start_plan(range: &CommitRange) -> Option<Vec<PlanRow>> {
@@ -289,11 +328,12 @@ fn plan_body(
     original: &[ReviewCommit],
     on_upstream: usize,
     plan: &mut [PlanRow],
-) {
+    messages: &mut MessageEditor,
+) -> Option<Oid> {
     let p = palette(ui.ctx());
     note(
         ui,
-        "Canopy won’t run Git or save this plan. Reword and Edit only mark commits; they don’t open an editor.",
+        "Canopy won’t run Git or save this plan. Choose Reword, then Edit message to draft a new message. Squash and Edit only mark commits.",
         p.text_dim,
     );
     let original_by_id: HashMap<_, _> = original
@@ -303,6 +343,7 @@ fn plan_body(
         .collect();
     let len = plan.len();
     let mut swap = None;
+    let mut requested = None;
     egui::ScrollArea::vertical()
         .id_salt("commit-range-plan")
         .max_height(RowKind::List.height() * LIST_ROWS)
@@ -337,6 +378,19 @@ fn plan_body(
                                 swap = Some((i, target));
                             }
                         }
+                        if row.action == PlanAction::Reword {
+                            let edit = Button::new("Edit message")
+                                .secondary()
+                                .size(Size::Sm)
+                                .id_salt("message")
+                                .show(ui);
+                            ui.ctx().accesskit_node_builder(edit.id, |node| {
+                                node.set_label(format!("Edit message for {id}"));
+                            });
+                            if edit.clicked() {
+                                requested = Some(row.oid);
+                            }
+                        }
                     });
                 });
             }
@@ -345,6 +399,8 @@ fn plan_body(
         plan.swap(i, target);
         ui.ctx().request_repaint();
     }
+    messages.keep_reword_rows(plan);
+    messages.show(ui);
     let summary = validate_rebase_plan(range, plan);
     if let Err(problem) = &summary {
         let message = match problem {
@@ -365,7 +421,7 @@ fn plan_body(
     if let Ok(summary) = summary {
         if !summary.changed() {
             note(ui, "No changes planned.", p.text_dim);
-            return;
+            return requested;
         }
         let affected_count = len - summary.review_from;
         let noun = if affected_count == 1 {
@@ -412,6 +468,261 @@ fn plan_body(
             );
         }
     }
+    requested
+}
+
+const MESSAGE_DRAFTS: usize = 4;
+
+#[derive(Clone)]
+struct MessageDraft {
+    original: String,
+    text: String,
+    rejected: Option<&'static str>,
+}
+
+impl std::fmt::Debug for MessageDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MessageDraft").finish_non_exhaustive()
+    }
+}
+
+fn message_problem(text: &str, remaining: usize) -> Option<&'static str> {
+    if text.len() > remaining {
+        Some("That change would exceed 32 KiB. The draft was kept as it was.")
+    } else if !supports_review_message_text(text) {
+        Some("That change contains unsupported control characters. The draft was kept as it was.")
+    } else {
+        None
+    }
+}
+
+/// A transaction for one edit frame. Paste first deletes selected text; if insertion is invalid,
+/// restore the whole original frame before egui lays out the resulting text.
+struct MessageBuffer<'a> {
+    accepted: &'a str,
+    text: String,
+    rejected: Option<&'static str>,
+}
+
+impl<'a> MessageBuffer<'a> {
+    fn new(accepted: &'a str) -> Self {
+        Self {
+            accepted,
+            text: accepted.to_owned(),
+            rejected: None,
+        }
+    }
+}
+
+impl TextBuffer for MessageBuffer<'_> {
+    fn is_mutable(&self) -> bool {
+        true
+    }
+
+    fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    fn insert_text(&mut self, text: &str, char_index: CharIndex) -> usize {
+        if self.rejected.is_some() {
+            return 0;
+        }
+        if let Some(problem) = message_problem(text, MAX_REVIEW_MESSAGE_BYTES - self.text.len()) {
+            self.rejected = Some(problem);
+            self.text.clear();
+            self.text.push_str(self.accepted);
+            return 0;
+        }
+        self.text.insert_text(text, char_index)
+    }
+
+    fn delete_char_range(&mut self, char_range: Range<CharIndex>) {
+        if self.rejected.is_none() {
+            self.text.delete_char_range(char_range);
+        }
+    }
+
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<MessageBuffer<'static>>()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct MessageEditor {
+    drafts: HashMap<Oid, MessageDraft>,
+    active: Option<Oid>,
+    reply: Option<Receiver<ReviewMessage>>,
+    wanted: Option<Arc<()>>,
+    focus_once: bool,
+    problem: Option<&'static str>,
+}
+
+impl MessageEditor {
+    fn open(&mut self, oid: Oid) -> Option<(crossbeam_channel::Sender<ReviewMessage>, Weak<()>)> {
+        if self.active == Some(oid) && (self.reply.is_some() || self.drafts.contains_key(&oid)) {
+            return None;
+        }
+        self.close();
+        self.active = Some(oid);
+        if self.drafts.contains_key(&oid) {
+            self.focus_once = true;
+            return None;
+        }
+        if self.drafts.len() >= MESSAGE_DRAFTS {
+            self.problem = Some(
+                "This plan can hold four drafts. Choose Reword on a commit with a draft, then open and discard it.",
+            );
+            return None;
+        }
+        let (send, reply) = bounded(1);
+        let wanted = Arc::new(());
+        let gate = Arc::downgrade(&wanted);
+        self.wanted = Some(wanted);
+        self.reply = Some(reply);
+        Some((send, gate))
+    }
+
+    fn close(&mut self) {
+        self.active = None;
+        self.reply = None;
+        self.wanted = None;
+        self.focus_once = false;
+        self.problem = None;
+    }
+
+    fn keep_reword_rows(&mut self, rows: &[PlanRow]) {
+        let wanted = |oid| {
+            rows.iter()
+                .any(|row| row.oid == oid && row.action == PlanAction::Reword)
+        };
+        if self.active.is_some_and(|oid| !wanted(oid)) {
+            self.close();
+        }
+    }
+
+    /// Returns true if the worker found the checkout became stale.
+    fn poll(&mut self) -> bool {
+        let (Some(oid), Some(reply)) = (self.active, &self.reply) else {
+            return false;
+        };
+        let outcome = match reply.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => ReviewMessage::Unavailable,
+        };
+        self.reply = None;
+        self.wanted = None;
+        self.problem = match outcome {
+            ReviewMessage::Ready(original) => {
+                if let Some(problem) = message_problem(&original, MAX_REVIEW_MESSAGE_BYTES) {
+                    Some(problem)
+                } else {
+                    self.focus_once = true;
+                    self.drafts.insert(
+                        oid,
+                        MessageDraft {
+                            text: original.clone(),
+                            original,
+                            rejected: None,
+                        },
+                    );
+                    None
+                }
+            }
+            ReviewMessage::Stale => return true,
+            ReviewMessage::Unavailable => Some(
+                "Canopy couldn’t read this message from local Git history. No fetch was attempted.",
+            ),
+            ReviewMessage::Unsupported => {
+                Some("Canopy can’t edit this message without changing its encoding or characters.")
+            }
+            ReviewMessage::TooLarge => {
+                Some("This commit’s data or message exceeds the editor’s size limit.")
+            }
+            ReviewMessage::NotInRange => Some("This commit is no longer in the reviewed range."),
+        };
+        false
+    }
+
+    fn show(&mut self, ui: &mut Ui) {
+        let Some(oid) = self.active else { return };
+        let p = palette(ui.ctx());
+        if let Some(draft) = self.drafts.get_mut(&oid) {
+            let mut edit = MessageBuffer::new(&draft.text);
+            let label = ui.label(format!("Commit message for {}", short_id(oid)));
+            let id = ui.id().with(("reword-message", oid));
+            let m = crate::ui::theme::metrics();
+            let s = p.s();
+            if std::mem::take(&mut self.focus_once) {
+                ui.memory_mut(|memory| memory.request_focus(id));
+                label.scroll_to_me(Some(egui::Align::Center));
+            }
+            let line = ui.text_style_height(&egui::TextStyle::Body);
+            egui::ScrollArea::vertical()
+                .id_salt(("reword-message-scroll", oid))
+                .max_height(6.0 * line + crate::ui::theme::SM)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut edit)
+                            .id(id)
+                            .desired_rows(3)
+                            .desired_width(ui.available_width())
+                            .font(egui::FontId::proportional(m.body_size))
+                            .text_color(p.text)
+                            .background_color(s.field),
+                    )
+                    .labelled_by(label.id);
+                });
+            // Keep the draft, not a second collection of snapshots in egui's undo stack.
+            if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id) {
+                state.clear_undoer();
+                state.store(ui.ctx(), id);
+            }
+            if let Some(problem) = edit.rejected {
+                draft.rejected = Some(problem);
+            } else if edit.text != draft.text {
+                draft.text = edit.text.into_boxed_str().into_string();
+                draft.rejected = None;
+            }
+            if let Some(problem) = draft.rejected {
+                note(ui, problem, p.warning);
+            }
+            if Button::new("Restore original")
+                .secondary()
+                .size(Size::Sm)
+                .enabled(draft.text != draft.original || draft.rejected.is_some())
+                .show(ui)
+                .clicked()
+            {
+                draft.text.clone_from(&draft.original);
+                draft.rejected = None;
+            }
+        } else if let Some(problem) = self.problem {
+            note(ui, problem, p.warning);
+        } else if self.reply.is_some() {
+            working(ui, "Reading the original local message…");
+        }
+        ui.horizontal_wrapped(|ui| {
+            if Button::new("Close editor (keep draft)")
+                .secondary()
+                .size(Size::Sm)
+                .show(ui)
+                .clicked()
+            {
+                self.close();
+            }
+            if self.drafts.contains_key(&oid)
+                && Button::new("Discard message draft")
+                    .secondary()
+                    .size(Size::Sm)
+                    .show(ui)
+                    .clicked()
+            {
+                self.drafts.remove(&oid);
+                self.close();
+            }
+        });
+    }
 }
 
 /// How many commits the list shows before it scrolls.
@@ -423,6 +734,132 @@ mod tests {
 
     use super::*;
     use crate::worker::Worker;
+
+    #[test]
+    fn reword_asks_for_only_the_selected_local_message_and_ignores_old_replies() {
+        let base = Oid::from_bytes(&[0x12; 20]).expect("base");
+        let first = Oid::from_bytes(&[0x13; 20]).expect("first");
+        let tip = Oid::from_bytes(&[0x14; 20]).expect("tip");
+        let head = HeadInfo {
+            branch: Some("main".into()),
+            oid: Some(tip),
+            detached: false,
+        };
+        let mut tab = crate::app::test_tab(RepoSnapshot {
+            head: head.clone(),
+            ..RepoSnapshot::default()
+        });
+        let (worker, _events, jobs) = Worker::detached();
+        tab.worker = worker;
+        let mut form = ReviewRangeForm::open(&tab, head.clone(), base).expect("ready checkout");
+        let Job::ReviewCommitRange { reply, .. } = jobs.try_recv().expect("one range read") else {
+            panic!("expected range preview");
+        };
+        reply
+            .try_send(CommitRange::Ready(
+                [first, tip]
+                    .into_iter()
+                    .map(|oid| ReviewCommit {
+                        oid,
+                        subject: "Commit".into(),
+                        author: "Fixture".into(),
+                        time: 1,
+                    })
+                    .collect(),
+                ReviewUpstream::NotConfigured,
+            ))
+            .expect("range reply");
+        form.update(Some(&tab));
+        form.plan = start_plan(form.result.as_ref().expect("local range"));
+        form.open_message(&tab, first);
+        assert!(jobs.is_empty(), "Pick never requests a message");
+        for row in form.plan.as_mut().expect("plan") {
+            row.action = PlanAction::Reword;
+        }
+        form.open_message(&tab, first);
+        let Job::ReviewCommitMessage {
+            base: sent_base,
+            expected,
+            oid,
+            reply: old,
+            wanted: old_wanted,
+        } = jobs.try_recv().expect("one message read")
+        else {
+            panic!("expected a local message read");
+        };
+        assert_eq!((sent_base, expected, oid), (base, head, first));
+        form.open_message(&tab, tip);
+        assert!(old_wanted.upgrade().is_none());
+        let Job::ReviewCommitMessage { oid, reply, .. } =
+            jobs.try_recv().expect("the new message read")
+        else {
+            panic!("expected a local message read");
+        };
+        assert_eq!(oid, tip);
+        assert!(
+            old.try_send(ReviewMessage::Ready("Old message".into()))
+                .is_err()
+        );
+        let original = "Subject\n\n\tBody\n\n";
+        reply
+            .try_send(ReviewMessage::Ready(original.into()))
+            .expect("current reply");
+        form.update(Some(&tab));
+        assert!(!form.messages.drafts.contains_key(&first));
+        let draft = form
+            .messages
+            .drafts
+            .get(&tip)
+            .expect("only the chosen message");
+        assert_eq!(draft.original, original);
+        assert_eq!(draft.text, original);
+        form.open_message(&tab, tip);
+        assert!(jobs.is_empty(), "reopening an existing draft sends no job");
+
+        Arc::make_mut(tab.snap.as_mut().expect("snapshot")).head.oid = Some(first);
+        form.update(Some(&tab));
+        assert!(form.plan.is_none());
+        assert!(form.messages.drafts.is_empty());
+        assert!(form.messages.active.is_none());
+    }
+
+    #[test]
+    fn a_reword_rejects_invalid_paste_before_the_galley_and_restores_selected_text() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let original = "Subject\n\n\tBody\n";
+        let id = egui::Id::new("bounded-paste-fixture");
+        for paste in [
+            "é".repeat(MAX_REVIEW_MESSAGE_BYTES / 2 + 1),
+            "text\r\n".into(),
+        ] {
+            let mut state = egui::text_edit::TextEditState::default();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(7),
+                )));
+            state.store(&ctx, id);
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            let mut edit = MessageBuffer::new(original);
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Paste(paste)],
+                    ..Default::default()
+                },
+                |ui| {
+                    let output = egui::TextEdit::multiline(&mut edit).id(id).show(ui);
+                    assert_eq!(output.galley.text(), original);
+                },
+            );
+            frame.textures_delta.clear();
+            assert!(
+                edit.rejected.is_some(),
+                "the actual paste must reach the buffer"
+            );
+            assert_eq!(edit.text, original);
+        }
+    }
 
     #[test]
     fn only_proven_rows_are_named_as_on_the_local_upstream() {
@@ -449,7 +886,7 @@ mod tests {
             },
         );
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            body(ui, Some(&range), &mut None);
+            body(ui, Some(&range), &mut None, &mut MessageEditor::default());
         });
         out.textures_delta.clear();
         let nodes = out.platform_output.accesskit_update.expect("a tree").nodes;
@@ -514,7 +951,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    body(ui, form.result.as_ref(), &mut form.plan);
+                    body(ui, form.result.as_ref(), &mut form.plan, &mut form.messages);
                 },
             );
             output.textures_delta.clear();
@@ -557,9 +994,7 @@ mod tests {
             )
         );
         assert!(jobs.is_empty(), "planning sends no worker jobs");
-        std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"))
-            .head
-            .oid = Some(base);
+        Arc::make_mut(tab.snap.as_mut().expect("snapshot")).head.oid = Some(base);
         form.update(Some(&tab));
         assert!(form.plan.is_none());
         assert_eq!(form.result, Some(CommitRange::Stale));
@@ -590,7 +1025,7 @@ mod tests {
         plan.swap(0, 1);
         let mut plan = Some(plan);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            body(ui, Some(&range), &mut plan);
+            body(ui, Some(&range), &mut plan, &mut MessageEditor::default());
         });
         output.textures_delta.clear();
         let tree = output
@@ -643,7 +1078,9 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| body(ui, Some(&range), plan),
+                |ui| {
+                    body(ui, Some(&range), plan, &mut MessageEditor::default());
+                },
             );
             output.textures_delta.clear();
             output.platform_output.accesskit_update.expect("tree")
@@ -702,7 +1139,7 @@ mod tests {
             ReviewRangeForm::unavailable(&tab),
             Some("Reset bisect to review commits.")
         );
-        std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot")).state = RepoState::Merge;
+        Arc::make_mut(tab.snap.as_mut().expect("snapshot")).state = RepoState::Merge;
         assert_eq!(
             ReviewRangeForm::unavailable(&tab),
             Some("Wait for the repository operation to finish.")
@@ -771,9 +1208,7 @@ mod tests {
 
         let mut moved_tip = form.clone();
         let original_snap = tab.snap.clone();
-        std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"))
-            .head
-            .oid = Some(base);
+        Arc::make_mut(tab.snap.as_mut().expect("snapshot")).head.oid = Some(base);
         moved_tip.update(Some(&tab));
         assert_eq!(moved_tip.result, Some(CommitRange::Stale));
         tab.snap = original_snap;
