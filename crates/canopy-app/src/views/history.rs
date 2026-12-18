@@ -2419,6 +2419,166 @@ mod tests {
     }
 
     #[test]
+    fn load_more_snapshot_keeps_the_visible_anchor_and_offscreen_commit() {
+        use crate::worker::{Event, Worker};
+        use std::sync::Arc;
+
+        const FIRST_PAGE: usize = 80;
+        let ctx = crate::ui::kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let (worker, events, _jobs) = Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "history-load-more-fixture".into(),
+            FIRST_PAGE,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let titles: Vec<_> = (0..120)
+            .map(|i| format!("History page fixture {i}"))
+            .collect();
+        let borrowed: Vec<_> = titles.iter().map(String::as_str).collect();
+        let mut extended = history_of(&borrowed);
+        for (i, commit) in extended.commits.iter_mut().enumerate() {
+            let mut bytes = [0; 20];
+            bytes[..4].copy_from_slice(&u32::try_from(i + 1).expect("fixture index").to_be_bytes());
+            commit.oid = Oid::from_bytes(&bytes).expect("unique fixture oid");
+        }
+        let mut first = extended.clone();
+        first.commits.truncate(FIRST_PAGE);
+        first.truncated = true;
+        events
+            .send(Event::Snapshot(Arc::new(first)))
+            .expect("first page");
+        tab.poll(&[]);
+
+        let target = &extended.commits[2];
+        tab.select_commit(target.oid);
+        let details = Arc::new(canopy_core::CommitDetails {
+            oid: target.oid,
+            message: target.summary.clone(),
+            author: target.author.clone(),
+            committer: target.author.clone(),
+            parents: target.parents.clone(),
+            files: Vec::new(),
+            stats_known: true,
+        });
+        events
+            .send(Event::Details(Arc::clone(&details)))
+            .expect("selected details");
+        tab.poll(&[]);
+
+        let frame = |tab: &mut RepoTab, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        Button::new("Before History").show(ui);
+                        table(ui, tab, &Settings::default(), &mut Vec::new());
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let focused_name = |out: &egui::FullOutput| {
+            let tree = out.platform_output.accesskit_update.as_ref()?;
+            tree.nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)?
+                .1
+                .label()
+                .map(str::to_owned)
+        };
+        let painted_y = |out: &egui::FullOutput, label: &str| {
+            out.shapes.iter().find_map(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.text() == label
+                    && shape.clip_rect.contains_rect(text.visual_bounding_rect())
+                {
+                    Some(text.pos.y)
+                } else {
+                    None
+                }
+            })
+        };
+
+        frame(&mut tab, Vec::new());
+        for _ in 0..2 {
+            frame(&mut tab, crate::ui::kit::testkit::key(egui::Key::Tab));
+        }
+        let initial = frame(&mut tab, Vec::new());
+        assert!(focused_name(&initial).is_some_and(|n| n.contains(&target.summary)));
+        let id = scroll_id(&tab.path);
+        let read_scroll = || egui::scroll_area::State::load(&ctx, id).expect("History scrolling");
+        let mut scroll = read_scroll();
+        scroll.offset.y = f32::MAX;
+        scroll.store(&ctx, id);
+        frame(&mut tab, Vec::new());
+        let before = frame(&mut tab, Vec::new());
+        let proxy = egui::Id::new(("history-focus", &tab.path)).with("offscreen");
+        assert!(
+            ctx.memory(|m| m.has_focus(proxy)),
+            "selected commit is offscreen"
+        );
+        assert!(painted_y(&before, &target.summary).is_none());
+        assert!(
+            painted_y(&before, "Load more commits").is_some(),
+            "first page is truncated"
+        );
+        let offset = read_scroll().offset.y;
+        let anchor = &extended.commits[FIRST_PAGE - 2].summary;
+        let anchor_y = painted_y(&before, anchor).expect("unrelated anchor visible");
+        let generation = tab.generation;
+        let selected = target.oid;
+        let anchor = anchor.clone();
+        let next_title = extended.commits[FIRST_PAGE].summary.clone();
+        let count = extended.commits.len();
+        events
+            .send(Event::Snapshot(Arc::new(extended)))
+            .expect("older page appended");
+        tab.poll(&[]);
+        assert_eq!(tab.generation, generation + 1);
+        assert!(
+            tab.snap
+                .as_ref()
+                .is_some_and(|s| !s.truncated && s.commits.len() == count)
+        );
+
+        for _ in 0..2 {
+            let after = frame(&mut tab, Vec::new());
+            assert_eq!(tab.selected_commit, Some(selected));
+            assert!(
+                tab.details
+                    .as_ref()
+                    .is_some_and(|d| Arc::ptr_eq(d, &details))
+            );
+            assert!(ctx.memory(|m| m.has_focus(proxy)));
+            assert!(focused_name(&after).is_some_and(|n| n.contains(&details.message)));
+            assert!(
+                (read_scroll().offset.y - offset).abs() < 0.1,
+                "the viewport must not jump"
+            );
+            assert_eq!(
+                painted_y(&after, &anchor),
+                Some(anchor_y),
+                "the visible row stays put"
+            );
+            assert!(
+                painted_y(&after, &next_title).is_some(),
+                "an older commit replaces the former placeholder"
+            );
+            assert!(
+                painted_y(&after, "Load more commits").is_none(),
+                "the final page has no load control"
+            );
+        }
+    }
+
+    #[test]
     fn growing_the_window_restores_readable_author_files_and_diff() {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
