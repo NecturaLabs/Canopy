@@ -21,6 +21,7 @@ only the current build keeps a release, and the notes of every build stay in
 - Themes with high-contrast variants, interface zoom, reduced motion, and settings that show your
   git configuration beside Canopy's recommendations.
 - In-app updates, opt-in crash reports, and no telemetry.
-- History’s commit-range preview marks commits already on the locally recorded upstream without fetching.
+- In History, preview a new commit order and mark actions without running or saving them. The
+  preview checks the last recorded upstream without contacting the server.
 
 [Unreleased]: https://github.com/NecturaLabs/Canopy/commits/main
