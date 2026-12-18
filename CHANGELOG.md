@@ -22,4 +22,8 @@ only the current build keeps a release, and the notes of every build stay in
   git configuration beside Canopy's recommendations.
 - In-app updates, opt-in crash reports, and no telemetry.
 
+### Fixed
+
+- The Git LFS dialog keeps missing files visible and disables lock refresh when Git LFS is not installed.
+
 [Unreleased]: https://github.com/NecturaLabs/Canopy/commits/main
