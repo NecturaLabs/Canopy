@@ -5,7 +5,7 @@ set -euo pipefail
 
 if [[ ${1:-} != --inside-xvfb ]]; then
   [[ $# == 1 || $# == 2 ]] ||
-    { echo "Usage: $0 PATH-TO-INSTALLED-CANOPY [stage-commit|fetch-pull]" >&2; exit 2; }
+    { echo "Usage: $0 PATH-TO-INSTALLED-CANOPY [stage-commit|fetch-pull|push]" >&2; exit 2; }
   mode=${2:-stage-commit}
   binary=$(realpath -- "$1")
   script=$(realpath -- "$0")
@@ -29,7 +29,7 @@ fi
 die() { echo "Published GUI smoke: $*" >&2; exit 1; }
 [[ $# == 3 || $# == 4 ]] || die "internal mode requires the binary and private work directory"
 readonly mode=${4:-stage-commit}
-case "$mode" in stage-commit|fetch-pull) ;; *) die "unknown fixture mode: $mode" ;; esac
+case "$mode" in stage-commit|fetch-pull|push) ;; *) die "unknown fixture mode: $mode" ;; esac
 readonly binary=$2 work=$3 repo="$3/repo"
 [[ -d $work && -O $work && ! -L $work && $(realpath -- "$work") == "$work" &&
   $(stat -c %a -- "$work") == 700 ]] || die "work directory must be owned, canonical and mode 700"
@@ -140,20 +140,32 @@ else
   # Newer Git can discover origin/HEAD on fetch. Begin with the usual clone
   # symref already set so the ref assertions are independent of that default.
   git_fixture symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
-  git clone --quiet --template="$work/empty-template" -- "$remote_url" "$upstream"
-  cp "$repo/tracked.txt" "$work/want-base"
-  printf 'updated on the fixture remote\n' > "$work/want-tracked"
-  printf 'added on the fixture remote\n' > "$work/want-new"
-  cp "$work/want-tracked" "$upstream/tracked.txt"
-  cp "$work/want-new" "$upstream/new.txt"
-  git -C "$upstream" add -- tracked.txt new.txt
-  git -C "$upstream" -c user.name='Canopy GUI Fixture' -c user.email=gui-fixture@canopy.invalid \
-    -c commit.gpgSign=false commit --quiet -m 'Fixture upstream advances'
-  tip=$(git -C "$upstream" rev-parse HEAD)
-  test "$(git -C "$upstream" rev-list --parents -n 1 "$tip")" = "$tip $base"
-  git -C "$upstream" push --quiet origin main
+  if [[ $mode == fetch-pull ]]; then
+    git clone --quiet --template="$work/empty-template" -- "$remote_url" "$upstream"
+    cp "$repo/tracked.txt" "$work/want-base"
+    printf 'updated on the fixture remote\n' > "$work/want-tracked"
+    printf 'added on the fixture remote\n' > "$work/want-new"
+    cp "$work/want-tracked" "$upstream/tracked.txt"
+    cp "$work/want-new" "$upstream/new.txt"
+    git -C "$upstream" add -- tracked.txt new.txt
+    git -C "$upstream" -c user.name='Canopy GUI Fixture' -c user.email=gui-fixture@canopy.invalid \
+      -c commit.gpgSign=false commit --quiet -m 'Fixture upstream advances'
+    tip=$(git -C "$upstream" rev-parse HEAD)
+    test "$(git -C "$upstream" rev-list --parents -n 1 "$tip")" = "$tip $base"
+    git -C "$upstream" push --quiet origin main
+    test ! -e "$repo/.git/FETCH_HEAD"
+  else
+    # The setup Push seeded only A. Create B locally; only the GUI may send B.
+    printf 'updated in the fixture checkout\n' > "$work/want-tracked"
+    printf 'added in the fixture checkout\n' > "$work/want-new"
+    cp "$work/want-tracked" "$repo/tracked.txt"
+    cp "$work/want-new" "$repo/new.txt"
+    git_fixture add -- tracked.txt new.txt
+    git_fixture commit --quiet -m 'Fixture checkout advances'
+    tip=$(git_fixture rev-parse HEAD)
+    before_index=$(git_fixture ls-files --stage)
+  fi
   bare_snapshot > "$work/bare-before"
-  test ! -e "$repo/.git/FETCH_HEAD"
 fi
 
 mkdir -p "$XDG_CONFIG_HOME/canopy"
@@ -193,11 +205,15 @@ clean_tree() {
 assert_remote() {
   test "$(git_fixture remote)" = origin || die "the configured remotes changed"
   test "$(git_fixture remote get-url origin)" = "$remote_url" || die "the origin URL changed"
+  test "$(git_fixture remote get-url --push origin)" = "$remote_url" || die "the origin push URL changed"
   test "$(git_fixture rev-parse --symbolic-full-name '@{upstream}')" = refs/remotes/origin/main ||
     die "the upstream changed"
   test "$(git --git-dir="$bare" symbolic-ref HEAD)" = refs/heads/main || die "the bare HEAD changed"
-  test "$(git --git-dir="$bare" for-each-ref --format='%(refname) %(objectname)')" = "refs/heads/main $tip" ||
-    die "the bare refs do not match the seed"
+  test "$(git --git-dir="$bare" for-each-ref --format='%(refname) %(objectname)')" = "refs/heads/main $1" ||
+    die "the bare repository does not have exactly main at $1"
+}
+assert_unchanged_origin() {
+  assert_remote "$1"
   bare_snapshot | cmp -s "$work/bare-before" - || die "the bare repository contents changed"
 }
 assert_local() {
@@ -211,11 +227,12 @@ assert_local() {
 # Standard structured logs tie a completed shortcut to this worker/repository.
 # Ref and byte comparisons below remain the independent result checks.
 logged() {
-  python3 - "$XDG_STATE_HOME/canopy/logs" "$repo" "$1" "$2" <<'PYLOG'
+  python3 - "$XDG_STATE_HOME/canopy/logs" "$repo" "$1" "$2" "${3:-}" <<'PYLOG'
 import json
 from pathlib import Path
 import sys
 
+count = 0
 for log in Path(sys.argv[1]).glob("canopy-*.jsonl"):
     for line in log.read_text(encoding="utf-8").splitlines():
         try:
@@ -225,8 +242,10 @@ for log in Path(sys.argv[1]).glob("canopy-*.jsonl"):
         if (event.get("target") == "canopy::worker" and event.get("message") == sys.argv[3]
                 and event.get("operation") == sys.argv[4]
                 and event.get("span", {}).get("path") == sys.argv[2]):
-            sys.exit(0)
-sys.exit(1)
+            count += 1
+            if not sys.argv[5]:
+                sys.exit(0)
+sys.exit(0 if sys.argv[5] and count == int(sys.argv[5]) else 1)
 PYLOG
 }
 run_remote_shortcut() {
@@ -243,14 +262,30 @@ run_remote_shortcut() {
   wait_for "$operation after $chord" logged "operation succeeded" "$operation"
 }
 
+assert_push_checkout() {
+  assert_local "$tip" "$1"
+  test "$(git_fixture ls-files --stage)" = "$before_index" || die "the checkout's index changed"
+  cmp "$work/want-tracked" "$repo/tracked.txt"
+  cmp "$work/want-new" "$repo/new.txt"
+}
+assert_pushed() {
+  assert_remote "$tip"
+  assert_push_checkout "$tip"
+  test "$(git --git-dir="$bare" rev-list --parents -n 1 "$tip")" = "$tip $base" ||
+    die "the remote tip did not fast-forward directly from the seed"
+  git --git-dir="$bare" ls-tree -r --name-only "$tip" | cmp <(printf 'new.txt\ntracked.txt\n') -
+  git --git-dir="$bare" cat-file blob "$tip:tracked.txt" | cmp "$work/want-tracked" -
+  git --git-dir="$bare" cat-file blob "$tip:new.txt" | cmp "$work/want-new" -
+}
+
 if [[ $mode == fetch-pull ]]; then
-  assert_remote
+  assert_unchanged_origin "$tip"
   assert_local "$base" "$base"
   cmp "$work/want-base" "$repo/tracked.txt"
   ! git_fixture cat-file -e "$tip^{commit}" 2>/dev/null || die "the tip was fetched before the shortcut"
   ! logged "operation started" Fetching || die "automatic Fetch started before the shortcut"
   run_remote_shortcut ctrl+shift+f Fetching
-  assert_remote
+  assert_unchanged_origin "$tip"
   assert_local "$base" "$tip"
   test "$(git_fixture ls-files --stage)" = "$before_index"
   cmp "$work/want-base" "$repo/tracked.txt"
@@ -258,11 +293,25 @@ if [[ $mode == fetch-pull ]]; then
   echo "Fetch: Ctrl+Shift+F advanced origin/main; origin/HEAD still points to it and local HEAD, index and files stayed at the base."
 
   run_remote_shortcut ctrl+shift+l Pulling
-  assert_remote
+  assert_unchanged_origin "$tip"
   assert_local "$tip" "$tip"
   cmp "$work/want-tracked" "$repo/tracked.txt"
   cmp "$work/want-new" "$repo/new.txt"
   echo "Pull: Ctrl+Shift+L fast-forwarded to the exact upstream commit, with clean files and no remote changes."
+elif [[ $mode == push ]]; then
+  # A successful Fetch confirms the tab and worker respond without writing to the remote.
+  # Unlike Fetch, Push mutates the origin; send its shortcut only once.
+  ! logged "operation started" Fetching || die "automatic Fetch started before the shortcut"
+  run_remote_shortcut ctrl+shift+f Fetching
+  assert_unchanged_origin "$base"
+  assert_push_checkout "$base"
+  ! git --git-dir="$bare" cat-file -e "$tip^{commit}" 2>/dev/null || die "the bare repository already has the unpushed commit"
+  ! logged "operation started" Pushing || die "Push started before the shortcut"
+  test "$(timeout 5 xdotool getwindowfocus)" = "$window"
+  key ctrl+shift+p
+  wait_for "Pushing after Ctrl+Shift+P" logged "operation succeeded" Pushing
+  assert_pushed
+  echo "Push: Ctrl+Shift+P advanced bare main and origin/main to the exact local commit, without changing the checkout."
 else
   index_matches() { git_fixture ls-files --stage | cmp -s "$work/want-index" -; }
   # A mapped window may precede the repository snapshot. Staging the same fixture again
@@ -311,8 +360,12 @@ done
 wait "$app"
 app=
 if [[ $mode == fetch-pull ]]; then
-  assert_remote
+  assert_unchanged_origin "$tip"
   assert_local "$tip" "$tip"
+elif [[ $mode == push ]]; then
+  assert_pushed
+  logged "operation started" Pushing 1 || die "expected exactly one Push start"
+  logged "operation succeeded" Pushing 1 || die "expected exactly one Push success"
 else
   test "$(refs)" = "refs/heads/main $head"
   test -z "$(git_fixture status --porcelain=v1 --untracked-files=all)"

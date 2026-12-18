@@ -199,7 +199,8 @@ or how flows feel end to end.
   in a disposable home, then uses that installed executable to stage and commit known files
   in Changes on a private Xvfb display. In a second disposable fixture, Fetch updates the
   local tracking ref from a local bare remote, and Pull fast-forwards the checked-out branch.
-  Both journeys verify the resulting repository and quit normally.
+  In a third fixture, Push advances a local bare remote to the checked-out commit.
+  All three journeys verify the resulting Git state and quit normally.
   It reinstalls the same build and checks that local state survives. This is a native ARM64
   runner check, not physical desktop coverage, a cross-build upgrade, or a release gate.
   Linux ARM64 and Intel macOS remain experimental release targets.
