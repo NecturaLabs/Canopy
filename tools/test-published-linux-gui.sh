@@ -4,7 +4,9 @@
 set -euo pipefail
 
 if [[ ${1:-} != --inside-xvfb ]]; then
-  [[ $# == 1 ]] || { echo "Usage: $0 PATH-TO-INSTALLED-CANOPY" >&2; exit 2; }
+  [[ $# == 1 || $# == 2 ]] ||
+    { echo "Usage: $0 PATH-TO-INSTALLED-CANOPY [stage-commit|fetch-pull]" >&2; exit 2; }
+  mode=${2:-stage-commit}
   binary=$(realpath -- "$1")
   script=$(realpath -- "$0")
   test -x "$binary"
@@ -19,13 +21,15 @@ if [[ ${1:-} != --inside-xvfb ]]; then
     XDG_CACHE_HOME="$work/cache" XDG_RUNTIME_DIR="$work/runtime" TMPDIR="$work/tmp" \
     LIBGL_ALWAYS_SOFTWARE=1 MESA_SHADER_CACHE_DISABLE=true \
     xvfb-run -a -e "$work/xvfb.log" -s '-screen 0 1280x800x24 -nolisten tcp' \
-    bash "$script" --inside-xvfb "$binary" "$work" ||
+    bash "$script" --inside-xvfb "$binary" "$work" "$mode" ||
     { rc=$?; cat "$work/xvfb.log" >&2; exit "$rc"; }
   exit
 fi
 
 die() { echo "Published GUI smoke: $*" >&2; exit 1; }
-[[ $# == 3 ]] || die "internal mode requires the binary and private work directory"
+[[ $# == 3 || $# == 4 ]] || die "internal mode requires the binary and private work directory"
+readonly mode=${4:-stage-commit}
+case "$mode" in stage-commit|fetch-pull) ;; *) die "unknown fixture mode: $mode" ;; esac
 readonly binary=$2 work=$3 repo="$3/repo"
 [[ -d $work && -O $work && ! -L $work && $(realpath -- "$work") == "$work" &&
   $(stat -c %a -- "$work") == 700 ]] || die "work directory must be owned, canonical and mode 700"
@@ -33,7 +37,8 @@ readonly binary=$2 work=$3 repo="$3/repo"
   ${XDG_DATA_HOME:-} == "$work/data" && ${XDG_STATE_HOME:-} == "$work/state" &&
   ${XDG_CACHE_HOME:-} == "$work/cache" && ${XDG_RUNTIME_DIR:-} == "$work/runtime" &&
   ${TMPDIR:-} == "$work/tmp" ]] || die "use the private HOME, XDG and temporary directories"
-for dir in "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"     "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" "$TMPDIR"; do
+for dir in "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" \
+  "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" "$TMPDIR"; do
   [[ -d $dir && -O $dir && $(realpath -- "$dir") == "$dir" ]] ||
     die "profile directories must exist inside the private work directory"
 done
@@ -41,8 +46,17 @@ test -n "${DISPLAY:?private Xvfb display required}"
 authority=${XAUTHORITY:?private Xvfb authorization required}
 [[ -f $authority && -O $authority && ! -L $authority && -s $authority &&
   $(realpath -- "$authority") == "$work/"* ]] || die "use an owned Xauthority file inside the private work directory"
-[[ ! -e $repo && ! -L $repo && ! -e "$XDG_CONFIG_HOME/canopy" && ! -L "$XDG_CONFIG_HOME/canopy" ]] ||
-  die "the repository and Canopy profile must be new"
+# Direct preflight callers may supply an existing directory. Refuse occupied
+# output paths (including dangling symlinks) before writing any fixture files.
+for path in repo origin.git upstream empty-template app.log bare-before \
+  want-base want-tracked want-new want-index want-tree; do
+  [[ ! -e "$work/$path" && ! -L "$work/$path" ]] || die "fixture path already exists: $path"
+done
+for dir in "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" \
+  "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR"; do
+  [[ -z $(find "$dir" -mindepth 1 -maxdepth 1 -print -quit) ]] || die "profile directories must be empty"
+done
+# TMPDIR may already hold the private Xauthority created by xvfb-run.
 # Require an isolated launch in direct preflight mode, too. Git selectors could
 # redirect fixture writes; desktop-bus endpoints would leave the test session.
 [[ -z ${!GIT_*} && ! -v DBUS_SESSION_BUS_ADDRESS && ! -v DBUS_SYSTEM_BUS_ADDRESS ]] ||
@@ -72,6 +86,9 @@ trap 'exit 143' TERM
 
 git_fixture() { git -C "$repo" "$@"; }
 refs() { git_fixture for-each-ref --format='%(refname) %(objectname)'; }
+bare_snapshot() {
+  (cd "$bare" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+}
 wait_for() {
   local description=$1
   shift
@@ -98,19 +115,43 @@ test -z "$(git_fixture remote)"
 test -z "$(git_fixture status --porcelain)"
 before_index=$(git_fixture ls-files --stage)
 
-# Produce expected index/tree entries from known fixture bytes, not Canopy's output.
-# No Git command after the base commit stages a file or writes a ref.
-printf 'edited in the signed build fixture\n' > "$work/want-tracked"
-printf 'new file in the signed build fixture\n' > "$work/want-new"
-cat "$work/want-tracked" > "$repo/tracked.txt"
-cat "$work/want-new" > "$repo/new.txt"
-tracked_blob=$(git_fixture hash-object --no-filters "$work/want-tracked")
-new_blob=$(git_fixture hash-object --no-filters "$work/want-new")
-printf '100644 %s 0\tnew.txt\n100644 %s 0\ttracked.txt\n' "$new_blob" "$tracked_blob" > "$work/want-index"
-printf '100644 blob %s\tnew.txt\n100644 blob %s\ttracked.txt\n' "$new_blob" "$tracked_blob" > "$work/want-tree"
-test "$(git_fixture ls-files --stage)" = "$before_index"
-test -z "$(git_fixture diff --cached --name-only)"
-subject="Published GUI smoke ${work##*.}"
+if [[ $mode == stage-commit ]]; then
+  # Produce expected index/tree entries from known fixture bytes, not Canopy's output.
+  # No Git command after the base commit stages a file or writes a ref.
+  printf 'edited in the signed build fixture\n' > "$work/want-tracked"
+  printf 'new file in the signed build fixture\n' > "$work/want-new"
+  cat "$work/want-tracked" > "$repo/tracked.txt"
+  cat "$work/want-new" > "$repo/new.txt"
+  tracked_blob=$(git_fixture hash-object --no-filters "$work/want-tracked")
+  new_blob=$(git_fixture hash-object --no-filters "$work/want-new")
+  printf '100644 %s 0\tnew.txt\n100644 %s 0\ttracked.txt\n' "$new_blob" "$tracked_blob" > "$work/want-index"
+  printf '100644 blob %s\tnew.txt\n100644 blob %s\ttracked.txt\n' "$new_blob" "$tracked_blob" > "$work/want-tree"
+  test "$(git_fixture ls-files --stage)" = "$before_index"
+  test -z "$(git_fixture diff --cached --name-only)"
+  subject="Published GUI smoke ${work##*.}"
+else
+  export GIT_ALLOW_PROTOCOL=file
+  bare="$work/origin.git"
+  upstream="$work/upstream"
+  remote_url=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).as_uri())' "$bare")
+  git init --quiet --bare --initial-branch=main --object-format=sha1 --template="$work/empty-template" "$bare"
+  git_fixture remote add origin "$remote_url"
+  git_fixture push --quiet --set-upstream origin main
+  git clone --quiet --template="$work/empty-template" -- "$remote_url" "$upstream"
+  cp "$repo/tracked.txt" "$work/want-base"
+  printf 'updated on the fixture remote\n' > "$work/want-tracked"
+  printf 'added on the fixture remote\n' > "$work/want-new"
+  cp "$work/want-tracked" "$upstream/tracked.txt"
+  cp "$work/want-new" "$upstream/new.txt"
+  git -C "$upstream" add -- tracked.txt new.txt
+  git -C "$upstream" -c user.name='Canopy GUI Fixture' -c user.email=gui-fixture@canopy.invalid \
+    -c commit.gpgSign=false commit --quiet -m 'Fixture upstream advances'
+  tip=$(git -C "$upstream" rev-parse HEAD)
+  test "$(git -C "$upstream" rev-list --parents -n 1 "$tip")" = "$tip $base"
+  git -C "$upstream" push --quiet origin main
+  bare_snapshot > "$work/bare-before"
+  test ! -e "$repo/.git/FETCH_HEAD"
+fi
 
 mkdir -p "$XDG_CONFIG_HOME/canopy"
 python3 - "$XDG_CONFIG_HOME/canopy/settings.json" "$repo" <<'PY'
@@ -141,42 +182,120 @@ timeout 5 xdotool windowfocus "$window"
 test "$(timeout 5 xdotool getwindowfocus)" = "$window"
 key() { timeout 5 xdotool key --clearmodifiers "$@"; }
 
-index_matches() { git_fixture ls-files --stage | cmp -s "$work/want-index" -; }
-# A mapped window may precede the repository snapshot. Staging the same fixture again
-# is harmless; stop sending input as soon as its exact index is observed.
-for _ in {1..40}; do
-  index_matches && break
-  kill -0 "$app" 2>/dev/null || die "app exited before staging"
-  key ctrl+shift+s
-  sleep 0.5
-done
-index_matches || die "Ctrl+Shift+S did not stage the exact expected files"
-git_fixture cat-file blob :tracked.txt | cmp "$work/want-tracked" -
-git_fixture cat-file blob :new.txt | cmp "$work/want-new" -
-test "$(git_fixture rev-parse HEAD)" = "$base"
-test "$(refs)" = "refs/heads/main $base"
-echo "Changes: Ctrl+Shift+S staged both exact blobs and kept the base ref unchanged."
+clean_tree() {
+  local status
+  status=$(git_fixture --no-optional-locks status --porcelain=v1 --untracked-files=all)
+  [[ -z $status ]] || die "the fixture index or worktree is not clean: $status"
+}
+assert_remote() {
+  test "$(git_fixture remote)" = origin || die "the configured remotes changed"
+  test "$(git_fixture remote get-url origin)" = "$remote_url" || die "the origin URL changed"
+  test "$(git_fixture rev-parse --symbolic-full-name '@{upstream}')" = refs/remotes/origin/main ||
+    die "the upstream changed"
+  test "$(git --git-dir="$bare" symbolic-ref HEAD)" = refs/heads/main || die "the bare HEAD changed"
+  test "$(git --git-dir="$bare" for-each-ref --format='%(refname) %(objectname)')" = "refs/heads/main $tip" ||
+    die "the bare refs do not match the seed"
+  bare_snapshot | cmp -s "$work/bare-before" - || die "the bare repository contents changed"
+}
+assert_local() {
+  test "$(git_fixture symbolic-ref HEAD)" = refs/heads/main || die "the checked-out branch changed"
+  test "$(refs)" = "$(printf 'refs/heads/main %s\nrefs/remotes/origin/main %s' "$1" "$2")" ||
+    die "expected local main at $1 and origin/main at $2; found $(refs)"
+  clean_tree
+}
+# Standard structured logs tie a completed shortcut to this worker/repository.
+# Ref and byte comparisons below remain the independent result checks.
+logged() {
+  python3 - "$XDG_STATE_HOME/canopy/logs" "$repo" "$1" "$2" <<'PYLOG'
+import json
+from pathlib import Path
+import sys
 
-key c
-sleep 0.3
-timeout 10 xdotool type --clearmodifiers --delay 25 "$subject"
-test "$(git_fixture rev-parse HEAD)" = "$base"
-test "$(refs)" = "refs/heads/main $base"
-key ctrl+Return
-committed() { [[ $(git_fixture rev-parse HEAD) != "$base" ]]; }
-wait_for "a new commit after focusing the composer with C, typing the subject and pressing Ctrl+Enter" committed
-head=$(git_fixture rev-parse HEAD)
-test "$(git_fixture rev-list --parents -n 1 "$head")" = "$head $base"
-test "$(git_fixture log -1 --format=%s "$head")" = "$subject"
-git_fixture ls-tree -r "$head" | cmp "$work/want-tree" -
-git_fixture cat-file blob "$head:tracked.txt" | cmp "$work/want-tracked" -
-git_fixture cat-file blob "$head:new.txt" | cmp "$work/want-new" -
-index_matches
-test -z "$(git_fixture status --porcelain=v1 --untracked-files=all)"
-test "$(git_fixture symbolic-ref HEAD)" = refs/heads/main
-test "$(refs)" = "refs/heads/main $head"
-test -z "$(git_fixture remote)"
-echo "Ctrl+Enter: exactly one commit with the typed subject, expected parent/tree, and clean index."
+for log in Path(sys.argv[1]).glob("canopy-*.jsonl"):
+    for line in log.read_text(encoding="utf-8").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:  # The worker may still be writing the last record.
+            continue
+        if (event.get("target") == "canopy::worker" and event.get("message") == sys.argv[3]
+                and event.get("operation") == sys.argv[4]
+                and event.get("span", {}).get("path") == sys.argv[2]):
+            sys.exit(0)
+sys.exit(1)
+PYLOG
+}
+run_remote_shortcut() {
+  local chord=$1 operation=$2
+  # Until the snapshot is ready, a mapped Changes window may ignore the shortcut.
+  # Stop sending it once the worker starts, even if the command itself runs slowly.
+  for _ in {1..40}; do
+    kill -0 "$app" 2>/dev/null || die "app exited before $operation"
+    if logged "operation started" "$operation"; then break; fi
+    test "$(timeout 5 xdotool getwindowfocus)" = "$window"
+    key "$chord"
+    sleep 0.5
+  done
+  wait_for "$operation after $chord" logged "operation succeeded" "$operation"
+}
+
+if [[ $mode == fetch-pull ]]; then
+  assert_remote
+  assert_local "$base" "$base"
+  cmp "$work/want-base" "$repo/tracked.txt"
+  ! git_fixture cat-file -e "$tip^{commit}" 2>/dev/null || die "the tip was fetched before the shortcut"
+  ! logged "operation started" Fetching || die "automatic Fetch started before the shortcut"
+  run_remote_shortcut ctrl+shift+f Fetching
+  assert_remote
+  assert_local "$base" "$tip"
+  test "$(git_fixture ls-files --stage)" = "$before_index"
+  cmp "$work/want-base" "$repo/tracked.txt"
+  test ! -e "$repo/new.txt"
+  echo "Fetch: Ctrl+Shift+F advanced only origin/main; local HEAD, index and files stayed at the base."
+
+  run_remote_shortcut ctrl+shift+l Pulling
+  assert_remote
+  assert_local "$tip" "$tip"
+  cmp "$work/want-tracked" "$repo/tracked.txt"
+  cmp "$work/want-new" "$repo/new.txt"
+  echo "Pull: Ctrl+Shift+L fast-forwarded to the exact upstream commit, with clean files and no remote changes."
+else
+  index_matches() { git_fixture ls-files --stage | cmp -s "$work/want-index" -; }
+  # A mapped window may precede the repository snapshot. Staging the same fixture again
+  # is harmless; stop sending input as soon as its exact index is observed.
+  for _ in {1..40}; do
+    index_matches && break
+    kill -0 "$app" 2>/dev/null || die "app exited before staging"
+    key ctrl+shift+s
+    sleep 0.5
+  done
+  index_matches || die "Ctrl+Shift+S did not stage the exact expected files"
+  git_fixture cat-file blob :tracked.txt | cmp "$work/want-tracked" -
+  git_fixture cat-file blob :new.txt | cmp "$work/want-new" -
+  test "$(git_fixture rev-parse HEAD)" = "$base"
+  test "$(refs)" = "refs/heads/main $base"
+  echo "Changes: Ctrl+Shift+S staged both exact blobs and kept the base ref unchanged."
+
+  key c
+  sleep 0.3
+  timeout 10 xdotool type --clearmodifiers --delay 25 "$subject"
+  test "$(git_fixture rev-parse HEAD)" = "$base"
+  test "$(refs)" = "refs/heads/main $base"
+  key ctrl+Return
+  committed() { [[ $(git_fixture rev-parse HEAD) != "$base" ]]; }
+  wait_for "a new commit after focusing the composer with C, typing the subject and pressing Ctrl+Enter" committed
+  head=$(git_fixture rev-parse HEAD)
+  test "$(git_fixture rev-list --parents -n 1 "$head")" = "$head $base"
+  test "$(git_fixture log -1 --format=%s "$head")" = "$subject"
+  git_fixture ls-tree -r "$head" | cmp "$work/want-tree" -
+  git_fixture cat-file blob "$head:tracked.txt" | cmp "$work/want-tracked" -
+  git_fixture cat-file blob "$head:new.txt" | cmp "$work/want-new" -
+  index_matches
+  test -z "$(git_fixture status --porcelain=v1 --untracked-files=all)"
+  test "$(git_fixture symbolic-ref HEAD)" = refs/heads/main
+  test "$(refs)" = "refs/heads/main $head"
+  test -z "$(git_fixture remote)"
+  echo "Ctrl+Enter: exactly one commit with the typed subject, expected parent/tree, and clean index."
+fi
 
 key ctrl+q
 for _ in {1..50}; do
@@ -186,6 +305,11 @@ done
 ! kill -0 "$app" 2>/dev/null || die "Ctrl+Q did not close Canopy"
 wait "$app"
 app=
-test "$(refs)" = "refs/heads/main $head"
-test -z "$(git_fixture status --porcelain=v1 --untracked-files=all)"
+if [[ $mode == fetch-pull ]]; then
+  assert_remote
+  assert_local "$tip" "$tip"
+else
+  test "$(refs)" = "refs/heads/main $head"
+  test -z "$(git_fixture status --porcelain=v1 --untracked-files=all)"
+fi
 echo "Quit: the installed GUI exited normally without changing the result."

@@ -197,7 +197,9 @@ or how flows feel end to end.
   the workspace tests, launches Canopy on the test compositor, and runs the disposable
   installer fixture. On its validation branch it also installs published ARM64 build 1996
   in a disposable home, then uses that installed executable to stage and commit known files
-  in Changes on a private Xvfb display, verifies the resulting repository, and quits normally.
+  in Changes on a private Xvfb display. In a second disposable fixture, Fetch updates the
+  local tracking ref from a local bare remote, and Pull fast-forwards the checked-out branch.
+  Both journeys verify the resulting repository and quit normally.
   It reinstalls the same build and checks that local state survives. This is a native ARM64
   runner check, not physical desktop coverage, a cross-build upgrade, or a release gate.
   Linux ARM64 and Intel macOS remain experimental release targets.

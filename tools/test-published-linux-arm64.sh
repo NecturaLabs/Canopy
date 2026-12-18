@@ -34,8 +34,9 @@ binary="$root/bin/canopy"
 test -x "$binary"
 # Verify native application startup and repeated Wayland compositor ping handling.
 python3 tools/stall-check.py --require "$binary"
-# Use the same verified executable for the real Changes keyboard workflow.
+# Use the same verified executable for both real keyboard workflows.
 tools/test-published-linux-gui.sh "$binary"
+tools/test-published-linux-gui.sh "$binary" fetch-pull
 printf 'Keep this across the verified reinstall.\n' > "$work/state/reinstall-sentinel"
 before=$(sha256sum "$binary")
 install_published | tee "$work/reinstall.log"
