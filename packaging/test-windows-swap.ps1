@@ -98,6 +98,63 @@ try {
     Assert-Text (Join-Path $success 'canopy.exe') 'new application'
     Assert-Text (Join-Path $success 'sidecar.txt') 'unrelated'
     Assert-Text (Join-Path $older 'retained.txt') 'older recovery file'
+    if ($env:OS -eq 'Windows_NT') {
+        # Windows refuses a rename when an open reader did not share deletion.
+        # Exercise the real sharing violation after one staged file has moved.
+        $lockedApp = Join-Path $fixture 'locked-app'
+        $lockedIncoming = Join-Path $fixture 'locked-incoming'
+        $lockedBackup = Join-Path $lockedApp '.previous.this-swap'
+        $retainedBackup = Join-Path $lockedApp '.previous.older'
+        New-Item -ItemType Directory -Path $lockedApp, $lockedIncoming, $lockedBackup, $retainedBackup | Out-Null
+        Put $lockedApp 'canopy.exe' 'old locked-test application'
+        Put $lockedApp VERSION '1995'
+        Put $lockedApp '.canopy-install' "root=$lockedApp`r`nversion=1995"
+        Put $lockedApp 'sidecar.txt' 'unrelated locked-test file'
+        Put $retainedBackup 'retained.txt' 'older locked-test recovery'
+        Put $lockedIncoming 'canopy.exe' 'new locked-test application'
+        Put $lockedIncoming VERSION '1996'
+
+        $receipt = Join-Path $lockedApp '.canopy-install'
+        $receiptHash = (Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash
+        $oldAppHash = (Get-FileHash -LiteralPath (Join-Path $lockedApp 'canopy.exe') -Algorithm SHA256).Hash
+        $oldVersionHash = (Get-FileHash -LiteralPath (Join-Path $lockedApp VERSION) -Algorithm SHA256).Hash
+        $incomingVersion = Join-Path $lockedIncoming VERSION
+        Move-Entries $lockedApp $lockedBackup $owned
+        $moved = [Collections.Generic.List[string]]::new()
+        $lock = [IO.File]::Open($incomingVersion, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        $sharingDenied = $false
+        try {
+            Move-Entries $lockedIncoming $lockedApp @('canopy.exe', 'VERSION') $moved
+        } catch {
+            $cause = $_.Exception
+            while ($cause.InnerException) { $cause = $cause.InnerException }
+            # ERROR_SHARING_VIOLATION, not an unrelated filesystem error.
+            if ($cause -isnot [IO.IOException] -or ($cause.HResult -band 0xffff) -ne 32) { throw }
+            $sharingDenied = $true
+        } finally {
+            $lock.Dispose()
+        }
+        if (-not $sharingDenied -or $moved.Count -ne 1 -or $moved[0] -ne 'canopy.exe') {
+            throw 'The lock must stop the second staged move, after recording the first.'
+        }
+        Assert-Text (Join-Path $lockedApp 'canopy.exe') 'new locked-test application'
+        Assert-Text $incomingVersion '1996'
+        if (-not (Undo-Swap $lockedApp $lockedBackup 'in' ($moved.ToArray()))) {
+            throw 'A staged-file sharing violation should allow a complete rollback.'
+        }
+        if ((Get-FileHash -LiteralPath (Join-Path $lockedApp 'canopy.exe') -Algorithm SHA256).Hash -ne $oldAppHash -or
+            (Get-FileHash -LiteralPath (Join-Path $lockedApp VERSION) -Algorithm SHA256).Hash -ne $oldVersionHash) {
+            throw 'Rollback did not restore exact original owned file bytes.'
+        }
+        if ((Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash -ne $receiptHash) {
+            throw 'Rollback changed the previous installer receipt.'
+        }
+        if (Test-Path -LiteralPath $lockedBackup) { throw 'A successful rollback retained its own backup.' }
+        Assert-Text (Join-Path $lockedApp 'sidecar.txt') 'unrelated locked-test file'
+        Assert-Text (Join-Path $retainedBackup 'retained.txt') 'older locked-test recovery'
+        Assert-Text $incomingVersion '1996'
+        Write-Output 'After a Windows sharing violation, rollback restored the original file bytes and preserved the receipt.'
+    }
     Write-Output 'Installer-owned swap and collision-safe rollback checks passed.'
 } finally {
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
