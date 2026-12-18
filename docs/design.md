@@ -144,11 +144,11 @@ Colour never carries a field alone: each keeps its place on the row, the number 
 the comment count its icon and tooltip. The tokens are lifted for high contrast and kept by the
 Custom theme like the syntax colours.
 
-Canopy assigns each request label a theme colour based on its exact name. By default, the list and
-details use the same 24% tint and fit the ink with `Palette::ink`. If combined row states reduce
-contrast, list chips adjust their ink or backing for that row. Different names can share a colour; the text
-identifies the label. An overflow count is neutral even when its text matches an actual
-label name. The fallback does not use the forge's label colour yet.
+Canopy uses the provider's RGB colour when it is valid. The list and details use the same
+opaque tint with ink chosen to meet 4.5:1 contrast; provider colours stay out of the theme's ink
+cache. When there is no valid colour, Canopy picks a theme colour from the exact label name.
+Different labels can share a colour: the text identifies each label. The overflow count stays
+neutral even when its text matches a label name.
 
 Every pairing (text on every surface and state, labels on every fill end, focus, outlines, lanes,
 syntax, request fields, coloured components, glass over any backdrop) is a test in `theme.rs`, run for every theme

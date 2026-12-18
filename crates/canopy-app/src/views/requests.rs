@@ -7,15 +7,15 @@ use std::sync::Arc;
 use egui::text::LayoutJob;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Galley, Id, Layout, Margin, Painter, Rect,
-    Response, RichText, Ui, pos2, vec2,
+    Response, RichText, Sense, Ui, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 
 use canopy_core::RefKind;
 use canopy_core::forge::ForgeKind;
 use canopy_hosting::{
-    CheckState, MergeMethod, RequestDetails, RequestState, RequestSummary, ReviewDecision, Rollup,
-    StateFilter, visible_name,
+    CheckState, MergeMethod, RequestDetails, RequestLabel, RequestState, RequestSummary,
+    ReviewDecision, Rollup, StateFilter, visible_name,
 };
 
 use crate::action::Action;
@@ -30,7 +30,7 @@ use crate::tab::{RepoTab, host_unreachable};
 use crate::ui::art;
 use crate::ui::kit::avatar::{Avatar, AvatarSize, Person};
 use crate::ui::kit::button::{LinkButton, icon_button_side};
-use crate::ui::kit::chip::Badge;
+use crate::ui::kit::chip::{self, Badge};
 use crate::ui::kit::choice::Segmented;
 use crate::ui::kit::field::{SearchField, TextArea};
 use crate::ui::kit::git::{RefPill, diff_counts_galley, show_diff_counts};
@@ -1301,7 +1301,14 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
         info = format!("{info}, {label}");
     }
     if !r.labels.is_empty() {
-        tooltip = format!("{tooltip}\nLabels: {}", r.labels.join(", "));
+        tooltip = format!(
+            "{tooltip}\nLabels: {}",
+            r.labels
+                .iter()
+                .map(|label| label.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     if !r.description.is_empty() {
         let spoken: String = r.description.chars().take(DESCRIPTION_SPOKEN).collect();
@@ -1380,11 +1387,18 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
 /// text matches a real label's name.
 #[derive(Clone, Copy)]
 enum LabelTint {
+    Provider([u8; 3]),
     Name(u32),
     Count,
 }
 
 impl LabelTint {
+    fn from_label(label: &RequestLabel) -> Self {
+        label
+            .colour
+            .map_or_else(|| Self::name(&label.name), Self::Provider)
+    }
+
     fn name(name: &str) -> Self {
         // FNV-1a over the exact name keeps the palette lane stable across runs and platforms.
         // Different names may share a lane; colour supplements the text, never replaces it.
@@ -1395,8 +1409,22 @@ impl LabelTint {
         }))
     }
 
+    fn colours(self, p: &Palette, ground: Color32) -> (Color32, Color32) {
+        let hue = self.hue(p);
+        match self {
+            // A provider can send any RGB. Do not send it into Palette's permanent ink cache.
+            Self::Provider(_) => provider_label_colours(p, hue),
+            Self::Name(_) | Self::Count => label_chip_colours(p, hue, ground),
+        }
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the host's validated RGB is request data, not a theme colour"
+    )]
     fn hue(self, p: &Palette) -> Color32 {
         match self {
+            Self::Provider([r, g, b]) => Color32::from_rgb(r, g, b),
             Self::Name(hash) => p.lanes[(hash as usize) % p.lanes.len()],
             Self::Count => Tone::Neutral.color(p),
         }
@@ -1413,7 +1441,7 @@ struct LabelChips {
 }
 
 impl LabelChips {
-    fn fit(painter: &Painter, labels: &[String], font: &FontId, room: f32) -> Self {
+    fn fit(painter: &Painter, labels: &[RequestLabel], font: &FontId, room: f32) -> Self {
         let pad = theme::XS + 2.0;
         let chip = |text: String| {
             let galley = painter.layout_no_wrap(text, font.clone(), Color32::PLACEHOLDER);
@@ -1423,13 +1451,13 @@ impl LabelChips {
         let mut fits = Vec::new();
         let mut used = 0.0;
         for label in labels {
-            let (galley, width) = chip(label.clone());
+            let (galley, width) = chip(label.name.clone());
             let gap = if fits.is_empty() { 0.0 } else { theme::XS };
             if used + gap + width > room {
                 break;
             }
             used += gap + width;
-            fits.push((galley, width, LabelTint::name(label)));
+            fits.push((galley, width, LabelTint::from_label(label)));
         }
         let hidden = labels.len() - fits.len();
         if hidden > 0 {
@@ -1456,7 +1484,7 @@ impl LabelChips {
         let pad = theme::XS + 2.0;
         let mut x = right - self.used;
         for (galley, width, tint) in &self.chips {
-            let (fill, ink) = label_chip_colours(p, tint.hue(p), ground);
+            let (fill, ink) = tint.colours(p, ground);
             let height = galley.size().y + 2.0;
             let rect = Rect::from_min_size(pos2(x, y - height / 2.0), vec2(*width, height));
             painter.rect_filled(rect, CornerRadius::same(theme::metrics().radius_sm), fill);
@@ -1468,6 +1496,43 @@ impl LabelChips {
             x += width + theme::XS;
         }
     }
+}
+
+/// Keep the same opaque provider tint in the list and on the details pane. The row's
+/// selection and hover overlays remain visible around the chip, not behind its text.
+fn provider_label_colours(p: &Palette, hue: Color32) -> (Color32, Color32) {
+    const MIN_CONTRAST: f64 = 4.5;
+    let fill = theme::over(Palette::badge_fill(hue), p.s().pane);
+    if theme::contrast(p.text, fill) >= MIN_CONTRAST {
+        return (fill, p.text);
+    }
+    let ink = if theme::contrast(Color32::WHITE, fill) >= theme::contrast(Color32::BLACK, fill) {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    (fill, ink)
+}
+
+/// Replicate the kit badge's sizing and accessible label without adding external hues to its cache.
+fn request_label_badge(ui: &mut Ui, label: &RequestLabel, p: &Palette) {
+    let badge = Badge::new(label.name.clone());
+    let tint = LabelTint::from_label(label);
+    if !matches!(tint, LabelTint::Provider(_)) {
+        badge.hue(tint.hue(p)).show(ui);
+        return;
+    }
+    let size = badge.measure(ui);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let (fill, ink) = tint.colours(p, p.s().pane);
+        let font = FontId::new(theme::metrics().micro_size, theme::semibold());
+        let galley = chip::layout(ui, label.name.clone(), font);
+        let painter = ui.painter();
+        painter.rect_filled(rect, chip::radius_for(theme::FULL, rect.height()), fill);
+        painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
+    }
+    chip::label_response(response, &label.name, None);
 }
 
 /// The usual badge colours, adjusted only if their ink cannot read on the actual row.
@@ -1644,9 +1709,7 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                         ui.add_space(theme::XS);
                         ui.horizontal_wrapped(|ui| {
                             for l in &summary.labels {
-                                Badge::new(l.clone())
-                                    .hue(LabelTint::name(l).hue(p))
-                                    .show(ui);
+                                request_label_badge(ui, l, p);
                             }
                         });
                     }
@@ -4859,7 +4922,7 @@ mod tests {
                 .to_owned(),
             "word ".repeat(80),
         ];
-        let many = || -> Vec<String> {
+        let many = || -> Vec<RequestLabel> {
             [
                 "bug",
                 "accessibility",
@@ -4867,11 +4930,11 @@ mod tests {
                 "good first issue",
                 "backend",
             ]
-            .map(String::from)
+            .map(RequestLabel::from)
             .to_vec()
         };
         for title in &titles {
-            for labels in [Vec::new(), vec!["bug".to_owned()], many()] {
+            for labels in [Vec::new(), vec!["bug".into()], many()] {
                 for width in [160.0, 240.0, 320.0, 480.0, 800.0] {
                     let r = RequestSummary {
                         labels: labels.clone(),
@@ -4991,7 +5054,13 @@ mod tests {
             let mut tab = loaded_tab(RequestState::Open);
             let mut open = details(RequestState::Open);
             // A name that looks exactly like an overflow chip still has its own tint.
-            open.summary.labels = vec!["bug".into(), "+1".into()];
+            open.summary.labels = vec![
+                RequestLabel {
+                    name: "bug".into(),
+                    colour: Some([0xff, 0xfa, 0xda]),
+                },
+                "+1".into(),
+            ];
             tab.requests.list = Some(Ok(Arc::from([open.summary.clone()])));
             tab.requests.details = Some(Ok(Arc::new(open)));
             tab.requests.selected = None;
@@ -5030,12 +5099,12 @@ mod tests {
                 let long_name = "long-label-".repeat(10);
                 LabelChips::fit(
                     ui.painter(),
-                    &["bug".into(), long_name.clone()],
+                    &["bug".into(), long_name.clone().into()],
                     &font,
                     140.0,
                 )
                 .paint(ui.painter(), 200.0, 40.0, p.s().panel);
-                LabelChips::fit(ui.painter(), &[long_name], &font, 140.0).paint(
+                LabelChips::fit(ui.painter(), &[long_name.into()], &font, 140.0).paint(
                     ui.painter(),
                     200.0,
                     80.0,
@@ -5072,15 +5141,26 @@ mod tests {
                     } else {
                         s.panel
                     };
-                    let hues = p.lanes.into_iter().chain([LabelTint::Count.hue(p)]);
-                    for hue in hues {
+                    let remote = [
+                        [0; 3],
+                        [255; 3],
+                        [11, 27, 60],
+                        [255, 250, 218],
+                        [229, 0, 255],
+                    ];
+                    let tints = (0..p.lanes.len())
+                        .map(|lane| LabelTint::Name(u32::try_from(lane).unwrap()))
+                        .chain([LabelTint::Count])
+                        .chain(remote.into_iter().map(LabelTint::Provider));
+                    for tint in tints {
+                        let hue = tint.hue(p);
                         for selected in [false, true] {
                             for hover in [0.0, 0.5, 1.0] {
                                 for pressed in [false, true] {
                                     let ground = row::ground(
                                         p, base, false, selected, hover, pressed, false,
                                     );
-                                    let (fill, ink) = label_chip_colours(p, hue, ground);
+                                    let (fill, ink) = tint.colours(p, ground);
                                     let ratio = theme::contrast(ink, theme::over(fill, ground));
                                     assert!(
                                         ratio >= 4.5,

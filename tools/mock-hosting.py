@@ -23,6 +23,9 @@ def ago(**kw):
     return (NOW - timedelta(**kw)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+LABEL_COLOURS = {"ui": "FFF3AF", "enhancement": "203579", "security": "not-a-colour"}
+
+
 def pull(number, title, user, head, base="main", draft=False, state="open", merged=None, labels=(), hours=1):
     repo = {"full_name": "NecturaLabs/demo"}
     return {
@@ -32,7 +35,7 @@ def pull(number, title, user, head, base="main", draft=False, state="open", merg
         "base": {"ref": base, "sha": "0" * 40, "repo": repo},
         "created_at": ago(hours=hours + 30), "updated_at": ago(hours=hours),
         "html_url": f"https://github.com/NecturaLabs/demo/pull/{number}",
-        "labels": [{"name": l} for l in labels],
+        "labels": [{"name": label, "color": LABEL_COLOURS.get(label)} for label in labels],
         "body": None, "mergeable": True, "commits": 3, "changed_files": 7,
         "additions": 214, "deletions": 38,
     }

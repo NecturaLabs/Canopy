@@ -144,6 +144,41 @@ impl RequestQuery {
     }
 }
 
+/// Red, green and blue channels in an opaque colour.
+const RGB_CHANNELS: usize = 3;
+
+/// A visible request label and its optional provider colour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestLabel {
+    /// Plain visible label text.
+    pub name: String,
+    /// RGB channels decoded from the provider's hexadecimal colour.
+    pub colour: Option<[u8; RGB_CHANNELS]>,
+}
+
+impl From<String> for RequestLabel {
+    fn from(name: String) -> Self {
+        Self { name, colour: None }
+    }
+}
+
+impl From<&str> for RequestLabel {
+    fn from(name: &str) -> Self {
+        Self::from(name.to_owned())
+    }
+}
+
+/// Validate an RGB body without accepting alpha, a sign, or a shorthand value.
+pub(crate) fn label_rgb(hex: &str) -> Option<[u8; RGB_CHANNELS]> {
+    const RGB_HEX_DIGITS: usize = 6;
+    const HEX_RADIX: u32 = 16;
+    if hex.len() != RGB_HEX_DIGITS || !hex.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let [_, red, green, blue] = u32::from_str_radix(hex, HEX_RADIX).ok()?.to_be_bytes();
+    Some([red, green, blue])
+}
+
 /// One row of a request list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestSummary {
@@ -170,8 +205,8 @@ pub struct RequestSummary {
     pub updated_at: i64,
     /// The request's page in the browser.
     pub web_url: String,
-    /// Label names.
-    pub labels: Vec<String>,
+    /// Labels in the response's order.
+    pub labels: Vec<RequestLabel>,
     /// The start of the description as plain text on one line (see
     /// [`description_preview`](crate::description_preview)); empty when it has none. The list
     /// response carries the description, so a row needs no request of its own.

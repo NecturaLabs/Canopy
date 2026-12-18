@@ -774,7 +774,21 @@ fn summary(kind: ForgeKind, row: &Row, now: i64) -> RequestSummary {
         created_at: row.created.at(now),
         updated_at: row.updated.at(now),
         web_url: path,
-        labels: row.labels.iter().map(|l| (*l).to_owned()).collect(),
+        labels: row
+            .labels
+            .iter()
+            .map(|&name| {
+                let colour = match name {
+                    "performance" => Some([0x20, 0x35, 0x79]),
+                    "diff" => Some([0xff, 0xf3, 0xaf]),
+                    _ => None,
+                };
+                canopy_hosting::RequestLabel {
+                    name: name.into(),
+                    colour,
+                }
+            })
+            .collect(),
         description: canopy_hosting::description_preview(row.body),
         comment_count: u64::try_from(row.comments.len()).ok(),
         rollup: Some(rollup(kind, row)),
@@ -907,7 +921,7 @@ fn overflow(kind: ForgeKind, now: i64) -> Arc<[RequestSummary]> {
                 },
                 labels: LABELS[at(LABELS.len())]
                     .iter()
-                    .map(|l| (*l).to_owned())
+                    .map(|&label| label.into())
                     .collect(),
                 description: if at(3) == 0 {
                     String::new()
