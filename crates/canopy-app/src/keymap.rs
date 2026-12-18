@@ -689,6 +689,11 @@ fn key_name(key: Key) -> &'static str {
     }
 }
 
+/// A Chord can represent either macOS command modifier, not both together.
+const fn mixed_mac_modifiers(modifiers: Modifiers, macos: bool) -> bool {
+    macos && modifiers.ctrl && modifiers.mac_cmd
+}
+
 impl Chord {
     /// Human-readable form, e.g. `Ctrl+Shift+F` or `G` for Shift+G.
     pub fn label(self) -> String {
@@ -720,7 +725,7 @@ impl Chord {
     }
 
     fn matches_for(self, key: Key, m: Modifiers, macos: bool) -> bool {
-        if key != self.key {
+        if key != self.key || mixed_mac_modifiers(m, macos) {
             return false;
         }
         if macos && key == Key::Tab {
@@ -1206,6 +1211,7 @@ enum Capture {
         seen: u64,
     },
     Cancelled,
+    Refused(&'static str),
     Got(Chord),
 }
 
@@ -1244,6 +1250,8 @@ pub fn cancel_capture() {
 pub enum Captured {
     /// Esc.
     Cancelled,
+    /// The requested combination isn't representable by a Canopy shortcut.
+    Refused(&'static str),
     /// The key that was pressed.
     Key(Chord),
 }
@@ -1253,6 +1261,7 @@ pub enum Captured {
 pub fn take_capture() -> Option<Captured> {
     CAPTURE.with_borrow_mut(|c| match std::mem::take(c) {
         Capture::Cancelled => Some(Captured::Cancelled),
+        Capture::Refused(reason) => Some(Captured::Refused(reason)),
         Capture::Got(chord) => Some(Captured::Key(chord)),
         waiting => {
             *c = waiting;
@@ -1282,6 +1291,10 @@ const fn is_modifier_key(key: Key) -> bool {
 /// modifies, which carries the modifiers), and Alt chords and keys pressed while Super is held
 /// are refused (the window manager's).
 pub fn capture_key(ctx: &egui::Context) {
+    capture_key_for(ctx, cfg!(target_os = "macos"));
+}
+
+fn capture_key_for(ctx: &egui::Context, macos: bool) {
     let waiting = CAPTURE.with_borrow_mut(|c| {
         match c {
             // The page was not drawn last frame: it is gone.
@@ -1312,7 +1325,14 @@ pub fn capture_key(ctx: &egui::Context) {
             else {
                 return !matches!(e, egui::Event::Text(_));
             };
-            if cfg!(target_os = "macos") && *key == Key::Tab && modifiers.mac_cmd {
+            if macos && *key == Key::Tab && modifiers.mac_cmd {
+                return true;
+            }
+            if mixed_mac_modifiers(*modifiers, macos) && !is_modifier_key(*key) {
+                result = Some(Capture::Refused(
+                    "Use Command or Control, not both together.",
+                ));
+                // The system may keep this chord. Do not recode or consume it.
                 return true;
             }
             if is_modifier_key(*key) {
@@ -1320,7 +1340,7 @@ pub fn capture_key(ctx: &egui::Context) {
                 // modifies comes next, and a modifier alone is never a binding.
             } else if *key == Key::Escape {
                 result = Some(Capture::Cancelled);
-            } else if !cfg!(target_os = "macos") && super_down {
+            } else if !macos && super_down {
                 // Outside macOS egui's modifiers do not carry Super: the key would arrive as
                 // if pressed alone. Hand over the Super key, which Settings refuses by name.
                 result = Some(Capture::Got(bare(Key::SuperLeft)));
@@ -1627,6 +1647,217 @@ mod tests {
         command: true,
         ..Modifiers::NONE
     };
+
+    /// A finite default corpus, not a claim about arbitrary desktop or input-method settings.
+    /// Inject events only; the OS normally intercepts many of these before Canopy receives them.
+    #[test]
+    fn no_default_binds_a_chord_the_system_keeps() {
+        apply_saved(&BTreeMap::new());
+
+        let event = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let dispatch = |key, modifiers, macos, super_key: Option<Key>| {
+            let press = event(key, modifiers);
+            let events = super_key
+                .map(|key| event(key, Modifiers::NONE))
+                .into_iter()
+                .chain([press.clone()])
+                .collect();
+            let ctx = egui::Context::default();
+            let mut receipt = (Vec::new(), false);
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    // Include bare sections as well as global defaults, including macOS aliases.
+                    receipt.0 = dispatch_for(ui.ctx(), |_, _| true, macos);
+                    receipt.1 = ui.input(|input| input.events.contains(&press));
+                },
+            )
+            .drop_without_applying_deltas();
+            receipt
+        };
+        let alt = Modifiers::ALT;
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let shift = Modifiers::SHIFT;
+        // The absence of a modified Space default is Canopy's policy across profiles.
+        let desktop = [
+            (Key::Tab, alt),
+            (Key::Tab, alt | shift),
+            (Key::F4, alt),
+            (Key::Tab, ctrl | alt),
+            (Key::Tab, ctrl | alt | shift),
+            (Key::Delete, ctrl | alt),
+            (Key::ArrowLeft, ctrl | alt),
+            (Key::ArrowRight, ctrl | alt),
+            (Key::ArrowUp, ctrl | alt),
+            (Key::ArrowDown, ctrl | alt),
+            (Key::Space, ctrl),
+        ];
+        // The Ctrl+Alt arrows above are protected by Canopy's policy even where a
+        // current desktop doesn't ship them. None of these cases models an AltGr symbol.
+        let gnome: &[(Key, Modifiers)] = &[(Key::F2, alt)];
+        let kde: &[(Key, Modifiers)] = &[(Key::F2, alt), (Key::Space, alt), (Key::Escape, ctrl)];
+        let omarchy: &[(Key, Modifiers)] = &[
+            (Key::Space, alt),
+            (Key::F9, Modifiers::NONE), // Legacy optional Omarchy dictation binding.
+        ];
+        let windows: &[(Key, Modifiers)] = &[
+            (Key::Space, alt),
+            (Key::Escape, ctrl),
+            (Key::Escape, ctrl | shift),
+        ];
+        let mac_ctrl = Modifiers::CTRL;
+        let mac_system = [
+            (Key::Tab, MAC_CMD),
+            (Key::Tab, MAC_CMD | shift),
+            (Key::Tab, MAC_CMD | mac_ctrl),
+            (Key::Tab, MAC_CMD | mac_ctrl | shift),
+            (Key::Space, MAC_CMD),
+            (Key::Space, mac_ctrl),
+            (Key::Space, mac_ctrl | alt),
+            (Key::Space, MAC_CMD | mac_ctrl),
+            (Key::H, MAC_CMD),
+            (Key::M, MAC_CMD),
+            (Key::Q, MAC_CMD | mac_ctrl), // Lock Screen, unlike plain Cmd+Q.
+            (Key::Q, MAC_CMD | shift),
+            (Key::Num3, MAC_CMD | shift),
+            (Key::Num4, MAC_CMD | shift),
+            (Key::Num5, MAC_CMD | shift),
+            (Key::Escape, MAC_CMD | alt),
+            (Key::F11, Modifiers::NONE), // Keep Show Desktop free if forwarded as F11.
+        ];
+
+        let mut conflicts = Vec::new();
+        let mut leaves_alone = |profile, key, modifiers, macos, super_key| {
+            let (fired, retained) = dispatch(key, modifiers, macos, super_key);
+            if !fired.is_empty() || !retained {
+                conflicts.push(format!("{profile}: {super_key:?} {modifiers:?}+{key:?} -> {fired:?}; event retained: {retained}"));
+            }
+        };
+        for (profile, cases) in [
+            ("GNOME", gnome),
+            ("KDE", kde),
+            ("Hyprland/Omarchy", omarchy),
+            ("Windows", windows),
+        ] {
+            for &(key, modifiers) in desktop.iter().chain(cases) {
+                leaves_alone(profile, key, modifiers, false, None);
+            }
+            // egui reports the Super key itself, not a Super bit in Modifiers.
+            for side in [Key::SuperLeft, Key::SuperRight] {
+                for key in [Key::J, Key::Space, Key::Tab] {
+                    leaves_alone(profile, key, Modifiers::NONE, false, Some(side));
+                }
+            }
+        }
+        for (key, modifiers) in mac_system {
+            leaves_alone("macOS", key, modifiers, true, None);
+        }
+
+        let allows = |key, modifiers, macos, command| {
+            let (fired, retained) = dispatch(key, modifiers, macos, None);
+            assert!(!retained, "{key:?} should be consumed");
+            assert!(
+                fired.len() == 1 && fired[0].command == command,
+                "{modifiers:?}+{key:?} should fire {command:?}: {fired:?}"
+            );
+        };
+        // Explicit same-action exceptions: Apple's Quit and Close Window or Tab.
+        allows(Key::Q, MAC_CMD, true, C::Quit);
+        allows(Key::W, MAC_CMD, true, C::CloseTab);
+        for (macos, physical_ctrl, palette_modifier) in
+            [(false, ctrl, ctrl), (true, mac_ctrl, MAC_CMD)]
+        {
+            allows(Key::Tab, physical_ctrl, macos, C::NextTab);
+            allows(Key::Tab, physical_ctrl | shift, macos, C::PrevTab);
+            for key in [Key::K, Key::P] {
+                allows(key, palette_modifier, macos, C::Palette);
+            }
+        }
+        for (bracket, brace, command) in [
+            (Key::OpenBracket, Key::OpenCurlyBracket, C::PrevTab),
+            (Key::CloseBracket, Key::CloseCurlyBracket, C::NextTab),
+        ] {
+            for key in [bracket, brace] {
+                allows(key, MAC_CMD | shift, true, command);
+            }
+        }
+        assert!(
+            conflicts.is_empty(),
+            "reserved chords reached Canopy: {conflicts:#?}"
+        );
+    }
+
+    #[test]
+    fn mac_capture_does_not_turn_control_command_into_command() {
+        let ctx = egui::Context::default();
+        let expected = ctrl(Key::Q);
+        for (modifiers, captured, retained) in [
+            (
+                MAC_CMD | Modifiers::CTRL,
+                Captured::Refused("Use Command or Control, not both together."),
+                true,
+            ),
+            (MAC_CMD, Captured::Key(expected), false),
+            (Modifiers::CTRL, Captured::Key(expected), false),
+        ] {
+            start_capture(&ctx);
+            let press = egui::Event::Key {
+                key: Key::Q,
+                physical_key: Some(Key::Q),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![press.clone()],
+                    ..Default::default()
+                },
+                |ui| {
+                    capture_key_for(ui.ctx(), true);
+                    assert_eq!(ui.input(|i| i.events.contains(&press)), retained);
+                },
+            )
+            .drop_without_applying_deltas();
+            assert_eq!(take_capture(), Some(captured));
+        }
+    }
+
+    #[test]
+    fn mac_capture_leaves_the_app_switcher_event_and_keeps_waiting() {
+        let ctx = egui::Context::default();
+        for physical in [MAC_CMD, MAC_CMD | Modifiers::CTRL] {
+            for modifiers in [physical, physical | Modifiers::SHIFT] {
+                start_capture(&ctx);
+                let press = egui::Event::Key {
+                    key: Key::Tab,
+                    physical_key: Some(Key::Tab),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                };
+                // Test the forwarded event after egui's own focus-navigation handling.
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.input_mut(|i| i.events.push(press.clone()));
+                    capture_key_for(ui.ctx(), true);
+                    assert!(ui.input(|i| i.events.contains(&press)));
+                })
+                .drop_without_applying_deltas();
+                assert!(is_capturing(), "{modifiers:?}+Tab ended capture");
+                assert_eq!(take_capture(), None);
+                cancel_capture();
+            }
+        }
+    }
 
     #[test]
     fn mac_tab_switching_uses_physical_control_and_leaves_the_app_switcher_alone() {

@@ -6469,21 +6469,26 @@ fn backup(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings, actions: &
 /// listens for its new key, and Reset where the user changed it.
 fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
     use crate::keymap::{self, Binding};
-    // The key a waiting row was given, or that Esc cancelled.
+    // The result of listening for a new key for this row.
     keymap::keep_capturing(ui.ctx());
     if let Some(taken) = keymap::take_capture()
         && let Some(id) = screen.rebinding.take()
-        && let keymap::Captured::Key(chord) = taken
         && let Some(binding) = keymap::binding_by_id(&id)
     {
-        if let Some(why) = keymap::rebind_problem(binding, chord) {
-            screen.key_note = Some((id, why));
-        } else {
-            screen.key_note = None;
-            if binding.chords == [chord] {
-                s.keybindings.remove(&id);
-            } else {
-                s.keybindings.insert(id, chord.to_text());
+        match taken {
+            keymap::Captured::Cancelled => {}
+            keymap::Captured::Refused(reason) => screen.key_note = Some((id, reason.to_owned())),
+            keymap::Captured::Key(chord) => {
+                if let Some(why) = keymap::rebind_problem(binding, chord) {
+                    screen.key_note = Some((id, why));
+                } else {
+                    screen.key_note = None;
+                    if binding.chords == [chord] {
+                        s.keybindings.remove(&id);
+                    } else {
+                        s.keybindings.insert(id, chord.to_text());
+                    }
+                }
             }
         }
     }
