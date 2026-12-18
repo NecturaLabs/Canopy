@@ -1041,6 +1041,7 @@ fn synonyms(title: &str) -> &'static str {
         "Motion" => "animation animations reduce reduced motion",
         "Zoom" => "scale size bigger smaller font text",
         "Number format" => "digits thousands separator grouping comma dot counts",
+        "History minimap" => "commit graph overview navigation",
         "Author avatars" | "Download profile pictures" => {
             "avatar picture photo gravatar image profile"
         }
@@ -2771,6 +2772,20 @@ fn appearance(ui: &mut Ui, s: &mut Settings, preview: &mut Option<f32>) {
             Segmented::new(&mut s.number_format, &options)
                 .label("Number format")
                 .show(ui);
+        },
+    );
+    row(
+        ui,
+        "History minimap",
+        "Show a scrollable overview beside long commit lists.",
+        |ui| {
+            revert(
+                ui,
+                &mut s.history_minimap,
+                &DEFAULTS.history_minimap,
+                "History minimap",
+            );
+            switch(ui, &mut s.history_minimap, "History minimap");
         },
     );
     row(
@@ -9043,6 +9058,16 @@ mod tests {
             &mut Settings::default(),
         );
         assert_eq!(found.search.count(Section::Appearance), 1);
+    }
+
+    #[test]
+    fn history_minimap_is_searchable_in_appearance() {
+        let mut settings = Settings::default();
+        for query in ["history minimap", "commit graph overview"] {
+            let found = draw_screen(SettingsScreen::searching(query), &mut settings).search;
+            assert_eq!(found.count(Section::Appearance), 1, "{query}: {found:?}");
+            assert_eq!(found.total(), 1, "{query}: {found:?}");
+        }
     }
 
     /// #229: the Diagnostics rows are found by the words their new copy and synonyms use.
