@@ -68,24 +68,29 @@ impl FolderPicker {
     }
 
     /// Shows Browse and returns a selection only to the field that requested it.
-    pub fn show(&mut self, ui: &mut Ui, salt: &str, start: &Path) -> Option<PathBuf> {
-        self.show_labelled(ui, salt, start, "Browse…")
+    pub fn show(&mut self, ui: &mut Ui, field_key: &str, start: &Path) -> Option<PathBuf> {
+        self.show_labelled(ui, field_key, start, "Browse…")
     }
 
     /// Browse without the error line under it: for a field beside the button that shows
     /// [`FolderPicker::error`] itself.
-    pub fn show_button(&mut self, ui: &mut Ui, salt: &str, start: &Path) -> Option<PathBuf> {
-        self.button(ui, salt, start, "Browse…", Pick::Folder)
+    pub fn show_button(&mut self, ui: &mut Ui, field_key: &str, start: &Path) -> Option<PathBuf> {
+        self.button(ui, field_key, start, "Browse…", Pick::Folder)
     }
 
     /// [`Self::show_button`] choosing one file.
-    pub fn show_file_button(&mut self, ui: &mut Ui, salt: &str, start: &Path) -> Option<PathBuf> {
-        self.button(ui, salt, start, "Browse…", Pick::File)
+    pub fn show_file_button(
+        &mut self,
+        ui: &mut Ui,
+        field_key: &str,
+        start: &Path,
+    ) -> Option<PathBuf> {
+        self.button(ui, field_key, start, "Browse…", Pick::File)
     }
 
-    /// Why the chooser for `salt` failed, if it did.
-    pub fn error(&self, salt: &str) -> Option<&str> {
-        let id = Id::new(("folder-picker", salt));
+    /// Why the chooser for `field_key` failed, if it did.
+    pub fn error(&self, field_key: &str) -> Option<&str> {
+        let id = Id::new(("folder-picker", field_key));
         self.error
             .as_ref()
             .filter(|(target, _)| *target == id)
@@ -96,12 +101,12 @@ impl FolderPicker {
     pub fn show_labelled(
         &mut self,
         ui: &mut Ui,
-        salt: &str,
+        field_key: &str,
         start: &Path,
         idle_label: &str,
     ) -> Option<PathBuf> {
-        let selected = self.button(ui, salt, start, idle_label, Pick::Folder);
-        if let Some(error) = self.error(salt) {
+        let selected = self.button(ui, field_key, start, idle_label, Pick::Folder);
+        if let Some(error) = self.error(field_key) {
             let p = palette(ui.ctx());
             let m = theme::metrics();
             ui.label(
@@ -116,12 +121,12 @@ impl FolderPicker {
     fn button(
         &mut self,
         ui: &mut Ui,
-        salt: &str,
+        field_key: &str,
         start: &Path,
         idle_label: &str,
         pick: Pick,
     ) -> Option<PathBuf> {
-        let id = Id::new(("folder-picker", salt));
+        let id = Id::new(("folder-picker", field_key));
         let active = self
             .pending
             .as_ref()
@@ -154,6 +159,7 @@ impl FolderPicker {
                 icon::FOLDER
             })
             .enabled(self.pending.is_none())
+            .disabled_reason("Close the open chooser before opening another.")
             .id_salt(id)
             .show(ui)
             .clicked()
@@ -174,6 +180,35 @@ impl FolderPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pending_chooser_explains_why_both_buttons_are_unavailable() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        let ctx = ctx();
+        let (_tx, rx) = bounded(1);
+        let mut picker = FolderPicker {
+            pending: Some((Id::new(("folder-picker", "open")), rx)),
+            ..Default::default()
+        };
+        let nodes = spoken(&ctx, |ui| {
+            picker.show_button(ui, "open", Path::new("."));
+            picker.show_button(ui, "clone", Path::new("."));
+        });
+        for label in ["Choosing…", "Browse…"] {
+            assert!(
+                nodes.iter().any(|node| {
+                    node.disabled
+                        && node.label.as_deref().is_some_and(|name| {
+                            name == label || name.strip_suffix(", unavailable") == Some(label)
+                        })
+                        && node.description.as_deref()
+                            == Some("Close the open chooser before opening another.")
+                }),
+                "{label}: {nodes:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_selection_reaches_only_the_requesting_field() {

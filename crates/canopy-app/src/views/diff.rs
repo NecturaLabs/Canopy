@@ -18,9 +18,8 @@ use crate::action::Action;
 use crate::highlight::{Highlights, Span, Token};
 use crate::settings::WhitespaceMode;
 use crate::tab::{LineSelection, RepoTab};
-use crate::ui::kit::chip::DiffStat;
 use crate::ui::kit::choice::Segmented;
-use crate::ui::kit::git::ChangeBadge;
+use crate::ui::kit::git::{ChangeBadge, diff_counts_galley, show_diff_counts};
 use crate::ui::kit::overlay::Popover;
 use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::progress::Spinner;
@@ -339,20 +338,34 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     header(ui, tab, &sel, actions);
 
     if let Some(e) = tab.diff_error.clone() {
-        ui.add_space(20.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new(e).color(p.danger));
+        let refused = e.contains(crate::worker::NOT_TRUSTED);
+        let message = if refused {
+            e.replace(crate::worker::TRUST_IN_STATUS_BAR, "")
+        } else {
+            e
+        };
+        super::read_failed(ui, "Could not show the diff", &message, |ui| {
+            if refused {
+                if Button::new("Trust…")
+                    .icon(icon::SHIELD_CHECK)
+                    .id_salt("diff-trust")
+                    .show(ui)
+                    .clicked()
+                {
+                    actions.push(Action::OpenDialog(crate::views::dialogs::Dialog::Trust {
+                        repo: tab.trust_folders.first().unwrap_or(&tab.path).clone(),
+                        folders: tab.trust_folders.clone(),
+                    }));
+                }
             // A partial clone that could not download the file: asked again only on request.
-            if tab.failed_diff.is_some() {
-                ui.add_space(theme::SM);
-                if Button::new("Retry")
+            } else if tab.failed_diff.is_some()
+                && Button::new("Retry")
                     .secondary()
                     .icon(icon::ARROWS_CLOCKWISE)
                     .show(ui)
                     .clicked()
-                {
-                    tab.retry_diff();
-                }
+            {
+                tab.retry_diff();
             }
         });
         return;
@@ -590,6 +603,8 @@ fn header(
     let parts_id = ui.id().with((
         "diff-header-parts",
         &sel.entry.path,
+        &sel.entry.old_path,
+        crate::number_format::in_view(ui) as u8,
         sel.source,
         sel.conflicted,
         tab.diff.as_deref().map(|d| (d.additions, d.deletions)),
@@ -617,42 +632,69 @@ fn header(
                 .diff
                 .as_deref()
                 .filter(|d| !gitlink && !d.too_large)
-                .map(|d| (d.additions, d.deletions));
+                .map(|d| {
+                    (
+                        d.additions,
+                        d.deletions,
+                        diff_counts_galley(ui, d.additions, d.deletions),
+                    )
+                });
             let identity = |ui: &mut Ui| {
                 ChangeBadge::new(sel.entry.kind).show(ui);
-                let (name, dir) = widgets::split_path(&sel.entry.path);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(name)
-                            .font(FontId::new(m.lead_size, theme::semibold()))
-                            .color(p.text),
-                    )
-                    .truncate(),
-                )
-                .kit_tooltip(&sel.entry.path)
-                .show();
-                if !dir.is_empty() {
-                    ui.add(
-                        egui::Label::new(RichText::new(dir).size(m.meta_size).color(p.text_faint))
-                            .truncate(),
-                    )
-                    .kit_tooltip(dir)
-                    .show();
-                }
-                if let Some(old) = &sel.entry.old_path {
+                let path_labels = |ui: &mut Ui| {
+                    let (name, dir) = widgets::split_path(&sel.entry.path);
                     ui.add(
                         egui::Label::new(
-                            RichText::new(format!("← {old}"))
-                                .size(m.meta_size)
-                                .color(p.text_faint),
+                            RichText::new(name)
+                                .font(FontId::new(m.lead_size, theme::semibold()))
+                                .color(p.text),
                         )
                         .truncate(),
                     )
-                    .kit_tooltip(old)
+                    .kit_tooltip(&sel.entry.path)
                     .show();
+                    if !dir.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(dir).size(m.meta_size).color(p.text_faint),
+                            )
+                            .truncate(),
+                        )
+                        .kit_tooltip(dir)
+                        .show();
+                    }
+                    if let Some(old) = &sel.entry.old_path {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("← {old}"))
+                                    .size(m.meta_size)
+                                    .color(p.text_faint),
+                            )
+                            .truncate(),
+                        )
+                        .kit_tooltip(old)
+                        .show();
+                    }
+                };
+                if let (true, Some((_, _, counts))) = (single_row, &stat) {
+                    // Leave a complete count pair even if the path and rename need ellipsis.
+                    let mut text = ui.available_rect_before_wrap();
+                    text.max.x = (text.right() - counts.size().x - ui.spacing().item_spacing.x)
+                        .max(text.left());
+                    if text.width() > 0.0 {
+                        let mut path = ui
+                            .new_child(UiBuilder::new().id_salt("diff-path-labels").max_rect(text));
+                        path.set_clip_rect(text.intersect(ui.clip_rect()));
+                        path_labels(&mut path);
+                        // The child may report a minimum wider than its clip for several path
+                        // labels. Only advance across the space reserved for it.
+                        ui.advance_cursor_after_rect(path.min_rect().intersect(text));
+                    }
+                } else {
+                    path_labels(ui);
                 }
-                if let Some((added, removed)) = stat {
-                    DiffStat::new(added, removed).show(ui);
+                if let Some((added, removed, counts)) = &stat {
+                    show_diff_counts(ui, *added, *removed, Arc::clone(counts));
                 }
             };
             let mut controls = |ui: &mut Ui| {
@@ -1324,11 +1366,7 @@ fn diff_options(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             ui.add_space(2.0);
             changed |= Segmented::new(
                 &mut prefs.whitespace,
-                &[
-                    (WhitespaceMode::Show, "Show"),
-                    (WhitespaceMode::IgnoreEol, "Ignore trailing"),
-                    (WhitespaceMode::IgnoreAll, "Ignore all"),
-                ],
+                &WhitespaceMode::ALL.map(|mode| (mode, mode.label())),
             )
             .label("Whitespace")
             .id_salt("diff-whitespace")
@@ -1404,17 +1442,23 @@ fn mode_note(old: u32, new: u32) -> &'static str {
     }
 }
 
-/// A submodule's diff: the commit it moved between and what lies in between.
+/// A submodule's diff: its recorded commits and what changed between them.
 fn submodule_card(ui: &mut Ui, change: &canopy_core::SubmoduleChange) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     let id = |oid: Option<canopy_core::Oid>| {
         oid.map_or_else(|| "none".to_owned(), canopy_core::short_id)
     };
-    let title = match (change.old, change.new) {
-        (None, _) => "Submodule added",
-        (_, None) => "Submodule removed",
-        _ => "Submodule moved",
+    let unchanged = change.old.is_some() && change.old == change.new;
+    let (title, commits) = if unchanged {
+        ("Submodule commit unchanged", id(change.old))
+    } else {
+        let title = match (change.old, change.new) {
+            (None, _) => "Submodule added",
+            (_, None) => "Submodule removed",
+            _ => "Submodule moved",
+        };
+        (title, format!("{} → {}", id(change.old), id(change.new)))
     };
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -1435,11 +1479,14 @@ fn submodule_card(ui: &mut Ui, change: &canopy_core::SubmoduleChange) {
                         .color(p.text),
                 );
                 ui.label(
-                    RichText::new(format!("{} → {}", id(change.old), id(change.new)))
+                    RichText::new(commits)
                         .font(FontId::monospace(m.mono_size))
                         .color(p.text_dim),
                 );
             });
+            if unchanged {
+                return;
+            }
             let note = |ui: &mut Ui, text: &str| {
                 ui.horizontal(|ui| {
                     ui.add_space(theme::MD);
@@ -1740,6 +1787,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn diff_options_use_the_settings_whitespace_labels() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        let ctx = ctx();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            std::path::PathBuf::from("fixture"),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+
+        let mut nodes = Vec::new();
+        for _ in 0..3 {
+            egui::Popup::open_id(&ctx, options_open_id());
+            nodes = spoken(&ctx, |ui| diff_options(ui, &mut tab, &mut Vec::new()));
+        }
+        let labels: Vec<_> = nodes
+            .iter()
+            .filter_map(|node| node.label.as_deref())
+            .collect();
+        for expected in WhitespaceMode::ALL.map(WhitespaceMode::label) {
+            let appearances = labels.iter().filter(|&&label| label == expected).count();
+            assert_eq!(appearances, 1, "{expected}: {labels:?}");
+        }
+        assert!(!labels.contains(&"Ignore trailing"), "{labels:?}");
+    }
+
+    #[test]
+    fn an_unchanged_submodule_commit_is_not_shown_as_moved() {
+        let oid = canopy_core::Oid::from_bytes(&[2; 20]).expect("oid");
+        let change = canopy_core::SubmoduleChange {
+            old: Some(oid),
+            new: Some(oid),
+            old_present: true,
+            new_present: true,
+            log: canopy_core::SubmoduleLog::default(),
+        };
+        let words = card_texts(&change);
+        assert!(
+            words.iter().any(|t| t == "Submodule commit unchanged"),
+            "{words:?}"
+        );
+        assert!(
+            !words
+                .iter()
+                .any(|t| t.contains("→") || t.contains("No commits between")),
+            "{words:?}"
+        );
+    }
+
     /// J2: an unstaged file's header has Stage file where a staged one's has Unstage file; a
     /// commit's file has neither.
     #[test]
@@ -1841,6 +1940,70 @@ mod tests {
             blame > name + 8.0,
             "two rows when the name does not fit: {name} {blame}"
         );
+    }
+
+    #[test]
+    fn long_rename_header_keeps_the_grouped_totals_inside_its_clip() {
+        use crate::number_format::{self, NumberFormat};
+
+        let ctx = crate::ui::kit::testkit::ctx();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            std::path::PathBuf::from("fixture"),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let sel = crate::tab::FileSelection {
+            source: DiffSource::Unstaged,
+            entry: canopy_core::FileEntry {
+                path: format!("{}/{}.rs", "directory".repeat(12), "new_file".repeat(30)),
+                old_path: Some(format!("{}.rs", "old_file".repeat(28))),
+                kind: ChangeKind::Renamed,
+                additions: 12_345,
+                deletions: 6_789,
+                lfs: false,
+                old_mode: Some(0o100_644),
+                new_mode: Some(0o100_644),
+            },
+            conflicted: false,
+        };
+        tab.diff = Some(Arc::new(FileDiff {
+            additions: sel.entry.additions,
+            deletions: sel.entry.deletions,
+            ..FileDiff::default()
+        }));
+        for width in [720.0, 430.0] {
+            for (format, pair) in [
+                (NumberFormat::Plain, "+12345−6789"),
+                (NumberFormat::Dot, "+12.345−6.789"),
+            ] {
+                number_format::set_for_frame(&ctx, format);
+                for _ in 0..4 {
+                    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        ui.set_width(width);
+                        header(ui, &mut tab, &sel, &mut Vec::new());
+                    });
+                    out.textures_delta.clear();
+                    let (painted, clip) = out
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Text(text) if text.galley.text() == pair => {
+                                Some((text.visual_bounding_rect(), shape.clip_rect))
+                            }
+                            _ => None,
+                        })
+                        .expect("both totals painted");
+                    assert!(
+                        clip.left() <= painted.left()
+                            && clip.right() >= painted.right()
+                            && painted.right() <= width,
+                        "{format:?}/{width}: {painted:?} outside {clip:?}",
+                    );
+                }
+            }
+        }
     }
 
     /// The header settles at every width: once laid out it asks for no more frames, also where
