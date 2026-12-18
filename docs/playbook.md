@@ -195,9 +195,9 @@ or how flows feel end to end.
   is a draft until every file is attached, and nothing can be added after it is published.
 - The **Linux ARM64 validation** workflow checks the runner and Rust host architecture, runs
   the workspace tests, launches Canopy on the test compositor, and runs the disposable
-  installer fixture. It is not a release gate. A passing run does not verify the published
-  cross-compiled archive, installation of a published build on an ARM64 desktop, interactive
-  Git workflows or in-app updates.
+  installer fixture. On its validation branch it additionally installs, starts and reinstalls
+  published ARM64 build 1996 in a disposable home. This is not a release gate or a real
+  version upgrade, and does not replace manual desktop and interactive Git verification.
   Linux ARM64 and Intel macOS remain experimental release targets.
 - `NecturaLabs/app-updates` (public) holds `canopy/latest.json`, `beta.json`, `install.sh`,
   `install.ps1` and the releases `canopy-build-<n>`. The build each channel serves is the `version`

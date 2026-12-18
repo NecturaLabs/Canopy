@@ -63,3 +63,9 @@ jobs:
         run: python3 tools/stall-check.py --require
       - name: Test the installer in its disposable fixture
         run: sh packaging/test-install.sh
+      # Exercise the archived release only on this evidence branch. A removed historical
+      # archive must not break later opt-in validation of source builds.
+      - name: Install, launch and reinstall the published ARM64 build
+        if: github.ref == 'refs/heads/dot/canopy-96-linux-arm64'
+        timeout-minutes: 10
+        run: tools/test-published-linux-arm64.sh
