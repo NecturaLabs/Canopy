@@ -2437,6 +2437,10 @@ impl RepoTab {
         }
     }
 
+    pub(crate) fn diff_is_pending(&self) -> bool {
+        self.awaiting_diff
+    }
+
     fn diff_key(&self, sel: &FileSelection) -> DiffKey {
         DiffKey {
             source: sel.source,

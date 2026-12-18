@@ -216,6 +216,11 @@ impl CanopyApp {
                         tab.show_file_version(&entry);
                     }
                 }
+                Action::FocusChangedLine(target) => {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        target.request(ctx, tab);
+                    }
+                }
                 Action::BlameFile => {
                     if let Some(tab) = self.tab() {
                         tab.blame_file();

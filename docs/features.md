@@ -164,6 +164,9 @@ change when current settings change; Canopy never rewrites existing commits to f
 | Commit signing (GPG/SSH) | Planned | Yes | Yes | Yes |
 | Commit message checks: a subject or body line longer than 72 characters is reported under the fields (Settings → Git → Commits → Check commit messages, on by default); long URLs, indented and quoted lines are left alone, and a hint never blocks the commit or changes the draft | Done | ? | Yes | ? |
 
+In Changes, use **Focus first changed line** in the command palette to scroll to the first
+selectable line without changing the selection. Press Enter when the line has focus to select it.
+
 Unstaged diffs refuse actual symbolic links when `core.symlinks=false`, because libgit2 would
 otherwise read their targets as regular files. Git's ordinary-file link emulation still works.
 Link diffs label their target paths; a file turned into a link (or back) shows the old side removed

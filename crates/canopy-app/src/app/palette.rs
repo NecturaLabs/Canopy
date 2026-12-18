@@ -97,6 +97,10 @@ impl CanopyApp {
         for t in &self.tabs {
             (&t.name, t.generation).hash(&mut h);
         }
+        self.tabs
+            .get(self.active)
+            .and_then(crate::views::diff::FocusChangedLine::input)
+            .hash(&mut h);
         self.settings.recent.hash(&mut h);
         h.finish()
     }
@@ -348,6 +352,12 @@ impl CanopyApp {
                         ),
                         Action::Command(C::FocusCommit),
                     ));
+                    if let Some(target) = crate::views::diff::FocusChangedLine::for_tab(tab) {
+                        v.push((
+                            e(icon::CROSSHAIR, "Focus first changed line", "Changes", None),
+                            Action::FocusChangedLine(target),
+                        ));
+                    }
                     if let Some(selected) = tab.file.as_ref().filter(|file| !file.conflicted) {
                         let stage = match selected.source {
                             canopy_core::DiffSource::Unstaged => Some((

@@ -2,7 +2,7 @@
 //! highlighting, unified or side-by-side layout, and stage / unstage / discard per hunk or per
 //! selected lines. Rows are virtualised so huge diffs stay fast.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
@@ -134,6 +134,7 @@ pub struct DiffLayout {
     line_h: f32,
     hunk_h: f32,
     rows: Vec<Row>,
+    first_change: Option<(usize, usize, usize)>,
     /// Top of each row, plus the total height as the last entry.
     tops: Vec<f32>,
     /// The widest line in monospace columns, tabs counted as four.
@@ -148,7 +149,18 @@ impl DiffLayout {
         let (line_h, hunk_h) = row_heights();
         let mut tops = Vec::with_capacity(rows.len() + 1);
         let mut y = 0.0;
-        for r in &rows {
+        let mut first_change = None;
+        for (row, r) in rows.iter().enumerate() {
+            if first_change.is_none() {
+                let changed = |h: usize, l: usize| diff.hunks[h].lines[l].kind != LineKind::Context;
+                let line = match *r {
+                    Row::Line(h, l) if changed(h, l) => Some((h, l)),
+                    Row::Pair(h, Some(l), _) if changed(h, l) => Some((h, line_id(l, 0))),
+                    Row::Pair(h, _, Some(l)) if changed(h, l) => Some((h, line_id(l, 1))),
+                    _ => None,
+                };
+                first_change = line.map(|(h, l)| (row, h, l));
+            }
             tops.push(y);
             y += if matches!(r, Row::Hunk(_)) {
                 hunk_h
@@ -177,6 +189,7 @@ impl DiffLayout {
             line_h,
             hunk_h,
             rows,
+            first_change,
             tops,
             columns,
         }
@@ -191,6 +204,21 @@ impl DiffLayout {
 
     fn total_height(&self) -> f32 {
         self.tops.last().copied().unwrap_or(0.0)
+    }
+
+    fn reveal_offset(&self, row: usize, viewport_height: f32) -> f32 {
+        let top = self.tops[row];
+        let bottom = self.tops[row + 1];
+        if let Some(header) = self.rows[..row]
+            .iter()
+            .rposition(|r| matches!(r, Row::Hunk(_)))
+            && bottom - self.tops[header] <= viewport_height
+        {
+            return self.tops[header];
+        }
+        // If the hunk header is too far away, keep just one line of context when it fits.
+        let margin = (viewport_height - (bottom - top)).clamp(0.0, self.line_h);
+        (top - margin).max(0.0)
     }
 
     /// Indices of the rows that intersect `min_y..max_y` (content coordinates).
@@ -258,6 +286,8 @@ struct Ctx<'a> {
     one_sided: bool,
     /// Hunk and line actions are possible (working copy, whitespace shown).
     editable: bool,
+    focus_line: Option<((usize, usize), &'a FocusChangedLine)>,
+    revealed_line: Option<egui::Id>,
     /// The file changed type: only the whole file can be staged or discarded, so the hunks
     /// offer no actions.
     whole_file: bool,
@@ -317,8 +347,122 @@ fn click_line(
     }
 }
 
+/// The selected writable text diff this palette entry was built for. Weak identities avoid
+/// retaining an old diff or a closed repository while the palette is open.
+#[derive(Debug, Clone)]
+pub struct FocusChangedLine {
+    worker: Weak<crate::read_limit::Lane>,
+    path: String,
+    source: DiffSource,
+    diff: Weak<FileDiff>,
+}
+
+fn editable(sel: &crate::tab::FileSelection, diff: &FileDiff, whitespace: WhitespaceMode) -> bool {
+    // A whitespace-insensitive diff cannot be applied as a patch. A hunk of the working file
+    // is not a change to the pointer Git stores.
+    !sel.conflicted
+        && !matches!(sel.source, DiffSource::Commit(_))
+        && diff.kind != Some(ChangeKind::Typechange)
+        && diff.lfs.is_none()
+        && whitespace == WhitespaceMode::Show
+}
+
+fn focusable_diff(tab: &RepoTab) -> Option<(&crate::tab::FileSelection, &Arc<FileDiff>)> {
+    let sel = tab.file.as_ref()?;
+    let diff = tab.diff.as_ref()?;
+    let layout = tab.diff_layout.as_ref()?;
+    (tab.view == crate::tab::View::Changes
+        && !tab.diff_is_pending()
+        && tab.diff_error.is_none()
+        && tab.snap.as_ref().is_some_and(|s| !s.status.is_clean())
+        && super::blame::shown(tab, sel).is_none()
+        && editable(sel, diff, tab.diff_prefs.whitespace)
+        && diff.path == sel.entry.path
+        && diff.submodule.is_none()
+        && !diff.too_large
+        && !diff.binary
+        && Arc::ptr_eq(&layout.diff, diff)
+        && layout.first_change.is_some())
+    .then_some((sel, diff))
+}
+
+impl FocusChangedLine {
+    pub(crate) fn for_tab(tab: &RepoTab) -> Option<Self> {
+        let (sel, diff) = focusable_diff(tab)?;
+        Some(Self {
+            worker: tab.worker.identity(),
+            path: sel.entry.path.clone(),
+            source: sel.source,
+            diff: Arc::downgrade(diff),
+        })
+    }
+
+    /// State used by the palette's live entry cache, including diffs that arrive during it.
+    pub(crate) fn input(tab: &RepoTab) -> Option<(DiffSource, &str, *const FileDiff)> {
+        let (sel, diff) = focusable_diff(tab)?;
+        Some((sel.source, &sel.entry.path, Arc::as_ptr(diff)))
+    }
+
+    fn matches(&self, tab: &RepoTab) -> bool {
+        focusable_diff(tab).is_some_and(|(sel, diff)| {
+            self.worker.ptr_eq(&tab.worker.identity())
+                && self.path == sel.entry.path
+                && self.source == sel.source
+                && std::ptr::eq(self.diff.as_ptr(), Arc::as_ptr(diff))
+        })
+    }
+
+    pub(crate) fn request(self, ctx: &egui::Context, tab: &RepoTab) {
+        if self.matches(tab) {
+            let frame = ctx.cumulative_frame_nr();
+            ctx.data_mut(|d| d.insert_temp(focus_request_id(), Some((frame, self))));
+            ctx.request_repaint();
+        }
+    }
+
+    fn take(ctx: &egui::Context, tab: &RepoTab) -> Option<Self> {
+        let pending = ctx
+            .data_mut(|d| d.remove_temp::<Option<(u64, Self)>>(focus_request_id()))
+            .flatten();
+        pending
+            .filter(|(frame, target)| {
+                ctx.cumulative_frame_nr().saturating_sub(*frame) <= 1 && target.matches(tab)
+            })
+            .map(|(_, target)| target)
+    }
+}
+
+/// Clicking the palette command shows the focus ring even in pointer mode.
+/// Keep its outline local to the
+/// actual cell response and discard it once focus or the displayed diff changes.
+fn revealed_line(ctx: &egui::Context, tab: &RepoTab) -> Option<egui::Id> {
+    let key = reveal_id();
+    let (line, target) = ctx.data(|d| d.get_temp::<(egui::Id, FocusChangedLine)>(key))?;
+    if ctx.memory(egui::Memory::focused) == Some(line) && target.matches(tab) {
+        Some(line)
+    } else {
+        ctx.data_mut(|d| d.remove::<(egui::Id, FocusChangedLine)>(key));
+        None
+    }
+}
+
+fn reveal_id() -> egui::Id {
+    egui::Id::new("revealed-changed-line")
+}
+
+fn focus_request_id() -> egui::Id {
+    egui::Id::new("focus-first-changed-line")
+}
+
+/// Keep the IDs of the two split cells distinct, even when they display the same context line.
+fn line_id(line: usize, side: usize) -> usize {
+    line + side * 1_000_000
+}
+
 /// Draws the diff of the selected file.
 pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
+    let jump = FocusChangedLine::take(ui.ctx(), tab);
+    let revealed_line = revealed_line(ui.ctx(), tab);
     let p = palette(ui.ctx());
     let s = p.s();
     let m = theme::metrics();
@@ -461,13 +605,12 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         path: &sel.entry.path,
         conflicted: sel.conflicted,
         one_sided: !(show_old && show_new),
-        // A whitespace-insensitive diff cannot be applied as a patch.
-        editable: !sel.conflicted
-            && !matches!(sel.source, DiffSource::Commit(_))
-            && d.kind != Some(ChangeKind::Typechange)
-            // A hunk of the working file is not a change to the pointer Git stores.
-            && d.lfs.is_none()
-            && tab.diff_prefs.whitespace == WhitespaceMode::Show,
+        editable: editable(&sel, &d, tab.diff_prefs.whitespace),
+        focus_line: jump
+            .as_ref()
+            .zip(layout.first_change)
+            .map(|(target, (_, h, l))| ((h, l), target)),
+        revealed_line,
         whole_file: d.kind == Some(ChangeKind::Typechange) || d.lfs.is_some(),
         context: tab.diff_prefs.context,
         highlights: highlights.as_deref(),
@@ -478,6 +621,17 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         egui::ScrollArea::vertical()
     } else {
         egui::ScrollArea::both()
+    };
+    let scroll = if let Some((row, _, _)) = layout.first_change.filter(|_| jump.is_some()) {
+        let visible = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+        let bar_space = if split {
+            0.0
+        } else {
+            ui.spacing().scroll.allocated_width()
+        };
+        scroll.vertical_scroll_offset(layout.reveal_offset(row, visible.height() - bar_space))
+    } else {
+        scroll
     };
     scroll
         .min_scrolled_height(0.0)
@@ -548,7 +702,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                                         num_w,
                                         nums,
                                         picked,
-                                        (h, l + side * 1_000_000),
+                                        (h, line_id(l, side)),
                                     ) {
                                         click_line(line_sel, hunk, h, l, m);
                                     }
@@ -1011,15 +1165,28 @@ fn line_cell(
         fade_edge(painter, rect.y_range(), edge, under);
     }
     let resp = resp?;
+    let reveal = cx
+        .focus_line
+        .filter(|(line, _)| *line == id && resp.interact_rect.is_positive());
+    if let Some((_, target)) = reveal {
+        resp.request_focus();
+        resp.ctx
+            .data_mut(|d| d.insert_temp(reveal_id(), (resp.id, target.clone())));
+    }
     // A picked line and the line under the keyboard are separate states. Use the visible
     // part of the cell so a wide diff can keep its ring while scrolled sideways.
-    if resp.has_focus() && crate::ui::kit::focus_visible(ui.ctx()) {
+    if resp.has_focus()
+        && (reveal.is_some()
+            || cx.revealed_line == Some(resp.id)
+            || crate::ui::kit::focus_visible(ui.ctx()))
+    {
         let visible = rect.intersect(painter.clip_rect());
         if visible.is_positive() {
             paint::inset_ring(painter, visible, CornerRadius::ZERO, p.focus);
         }
     }
-    if resp.clicked() {
+    // A key already used to choose the palette command must not pick the line.
+    if reveal.is_none() && resp.clicked() {
         return Some(ui.input(|i| i.modifiers));
     }
     None
@@ -2343,6 +2510,8 @@ mod tests {
                     conflicted: false,
                     one_sided: false,
                     editable: true,
+                    focus_line: None,
+                    revealed_line: None,
                     whole_file: false,
                     context: 3,
                     highlights: None,
@@ -2514,6 +2683,8 @@ mod tests {
                 conflicted: false,
                 one_sided: false,
                 editable: false,
+                focus_line: None,
+                revealed_line: None,
                 whole_file: true,
                 context: 3,
                 highlights: None,
@@ -2572,6 +2743,8 @@ mod tests {
                     conflicted: false,
                     one_sided: false,
                     editable: true,
+                    focus_line: None,
+                    revealed_line: None,
                     whole_file: false,
                     context: 3,
                     highlights: None,
@@ -2771,6 +2944,267 @@ mod tests {
         }
     }
 
+    fn focus_fixture(split: bool, prefix: usize) -> RepoTab {
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        tab.view = crate::tab::View::Changes;
+        tab.split_diff = split;
+        let entry = canopy_core::FileEntry {
+            path: "offscreen.txt".into(),
+            old_path: None,
+            kind: ChangeKind::Modified,
+            additions: 1,
+            deletions: 1,
+            lfs: false,
+            old_mode: None,
+            new_mode: None,
+        };
+        tab.snap = Some(Arc::new(canopy_core::RepoSnapshot {
+            status: canopy_core::WorkingStatus {
+                unstaged: vec![entry.clone()],
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        tab.file = Some(crate::tab::FileSelection {
+            source: DiffSource::Unstaged,
+            entry,
+            conflicted: false,
+        });
+        let changed_line = u32::try_from(prefix + 1).expect("fixture line number");
+        let mut edit = hunk(&format!("{}-+", " ".repeat(prefix)));
+        edit.lines[prefix].old_no = Some(changed_line);
+        edit.lines[prefix].text = "first changed line".into();
+        edit.lines[prefix + 1].new_no = Some(changed_line);
+        edit.lines[prefix + 1].text = "paired change".into();
+        tab.diff = Some(Arc::new(FileDiff {
+            path: "offscreen.txt".into(),
+            kind: Some(ChangeKind::Modified),
+            hunks: vec![edit],
+            ..Default::default()
+        }));
+        tab
+    }
+
+    #[test]
+    fn palette_focuses_an_offscreen_diff_line_without_picking_it() {
+        use crate::ui::palette::{CommandPalette, Entry};
+        for (split, pointer, header_fits, height) in [
+            (false, false, true, 460.0),
+            (true, false, false, 280.0),
+            (true, true, false, 460.0),
+        ] {
+            let ctx = themed();
+            ctx.enable_accesskit();
+            let prefix = if header_fits { 2 } else { 64 };
+            let mut tab = focus_fixture(split, prefix);
+            let mut palette = CommandPalette::<FocusChangedLine>::default();
+            let mut diff_actions = Vec::new();
+            let mut frame =
+                |tab: &mut RepoTab, palette: &mut CommandPalette<FocusChangedLine>, events| {
+                    let mut out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                vec2(960.0, height),
+                            )),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let _ = ui.button("Another control");
+                            show(ui, tab, &mut diff_actions);
+                            if let Some(target) = palette.show(ui.ctx()) {
+                                target.request(ui.ctx(), tab);
+                            }
+                        },
+                    );
+                    out.textures_delta.clear();
+                    (
+                        out.platform_output
+                            .accesskit_update
+                            .expect("accessibility tree"),
+                        out.shapes,
+                    )
+                };
+            let (first, _) = frame(&mut tab, &mut palette, Vec::new());
+            let line_name = format!("Removed line {}: first changed line", prefix + 1);
+            let label = Some(line_name.as_str());
+            assert_eq!(
+                first.nodes.iter().any(|(_, node)| node.label() == label),
+                header_fits,
+                "a long preceding context must start outside the virtualized viewport"
+            );
+            palette.open();
+            palette.set_entries(
+                0,
+                vec![(
+                    Entry {
+                        icon: icon::CROSSHAIR,
+                        label: "Focus first changed line".into(),
+                        detail: "Changes".into(),
+                        shortcut: String::new(),
+                    },
+                    FocusChangedLine::for_tab(&tab).expect("a selectable working diff"),
+                )],
+            );
+            // egui's new Area measures on its first pass before it can receive pointer input.
+            for _ in 0..2 {
+                frame(&mut tab, &mut palette, Vec::new());
+            }
+            let (opened, _) = frame(&mut tab, &mut palette, Vec::new());
+            let enter = || crate::ui::kit::testkit::key(egui::Key::Enter);
+            if pointer {
+                let click = |tree: &egui::accesskit::TreeUpdate, label| {
+                    let bounds = tree
+                        .nodes
+                        .iter()
+                        .find_map(|(_, node)| {
+                            (node.label() == Some(label))
+                                .then(|| node.bounds())
+                                .flatten()
+                        })
+                        .expect("click target bounds");
+                    let at = pos2(
+                        crate::ui::to_f32(f64::midpoint(bounds.x0, bounds.x1)),
+                        crate::ui::to_f32(f64::midpoint(bounds.y0, bounds.y1)),
+                    );
+                    [
+                        vec![
+                            egui::Event::PointerMoved(at),
+                            egui::Event::PointerButton {
+                                pos: at,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        vec![egui::Event::PointerButton {
+                            pos: at,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    ]
+                };
+                for events in click(&opened, "Focus first changed line") {
+                    frame(&mut tab, &mut palette, events);
+                }
+                assert!(!palette.open);
+                for _ in 0..2 {
+                    let (tree, shapes) = frame(&mut tab, &mut palette, Vec::new());
+                    let bounds = tree
+                        .nodes
+                        .iter()
+                        .find_map(|(id, node)| {
+                            (*id == tree.focus && node.label() == label)
+                                .then(|| node.bounds())
+                                .flatten()
+                        })
+                        .expect("the exact line owns pointer-invoked focus");
+                    let y = crate::ui::to_f32(f64::midpoint(bounds.y0, bounds.y1));
+                    assert!(
+                        shapes.iter().any(|shape| matches!(
+                            &shape.shape, egui::Shape::Rect(r)
+                                if r.stroke.color == super::palette(&ctx).focus
+                                    && r.stroke.width > 0.0
+                                    && (r.rect.center().y - y).abs() < 1.0
+                        )),
+                        "the outline persists in pointer mode"
+                    );
+                    assert!(!crate::ui::kit::focus_visible(&ctx));
+                }
+                assert!(tab.line_sel.is_none());
+                let (tree, _) = frame(&mut tab, &mut palette, Vec::new());
+                for events in click(&tree, "Another control") {
+                    frame(&mut tab, &mut palette, events);
+                }
+                frame(&mut tab, &mut palette, Vec::new());
+                assert!(
+                    revealed_line(&ctx, &tab).is_none(),
+                    "moving focus clears the reveal"
+                );
+                assert!(
+                    tab.line_sel.is_none(),
+                    "pointer palette activation does not pick anything"
+                );
+                continue;
+            }
+            frame(&mut tab, &mut palette, enter());
+            assert!(!palette.open);
+            let (focused, _) = frame(&mut tab, &mut palette, Vec::new());
+            assert!(
+                focused
+                    .nodes
+                    .iter()
+                    .any(|(id, node)| *id == focused.focus && node.label() == label),
+                "the actual changed-line widget owns focus after the palette closes, split={split}"
+            );
+            assert!(tab.line_sel.is_none(), "the palette must not pick anything");
+            let whole = |tree: &egui::accesskit::TreeUpdate, label| {
+                tree.nodes.iter().any(|(_, node)| {
+                    node.label() == Some(label)
+                        && node
+                            .bounds()
+                            .is_some_and(|r| r.y0 >= 0.0 && r.y1 <= f64::from(height))
+                })
+            };
+            assert!(
+                whole(&focused, line_name.as_str()),
+                "the target must fit in the viewport"
+            );
+            if header_fits {
+                assert!(
+                    whole(&focused, "Stage hunk"),
+                    "revealing the line keeps its hunk header in the viewport"
+                );
+            }
+            frame(&mut tab, &mut palette, enter());
+            if header_fits {
+                let (picked, _) = frame(&mut tab, &mut palette, Vec::new());
+                assert!(
+                    whole(&picked, "Stage 1 line"),
+                    "the hunk's line action stays onscreen after picking"
+                );
+            }
+            assert_eq!(
+                tab.line_sel
+                    .as_ref()
+                    .expect("the follow-up Enter picks")
+                    .lines
+                    .iter()
+                    .copied()
+                    .collect::<Vec<_>>(),
+                [prefix]
+            );
+            assert!(diff_actions.is_empty(), "neither Enter stages anything");
+        }
+    }
+
+    #[test]
+    fn palette_focus_request_does_not_follow_a_replaced_diff_or_source() {
+        let ctx = themed();
+        let mut tab = focus_fixture(false, 64);
+        let first = Arc::clone(tab.diff.as_ref().expect("loaded diff"));
+        tab.diff_layout = Some(DiffLayout::new(Arc::clone(&first), false));
+        let target = FocusChangedLine::for_tab(&tab).expect("initial request");
+        target.clone().request(&ctx, &tab);
+        tab.file.as_mut().expect("selected file").source = DiffSource::Staged;
+        assert!(FocusChangedLine::take(&ctx, &tab).is_none());
+        tab.file.as_mut().expect("selected file").source = DiffSource::Unstaged;
+        target.request(&ctx, &tab);
+        let replacement = Arc::new((*first).clone());
+        tab.diff = Some(Arc::clone(&replacement));
+        tab.diff_layout = Some(DiffLayout::new(replacement, false));
+        assert!(FocusChangedLine::take(&ctx, &tab).is_none());
+        assert!(tab.line_sel.is_none());
+    }
+
     #[test]
     fn hunk_actions_keep_their_names_when_icon_only() {
         for width in [800.0, 400.0] {
@@ -2877,6 +3311,8 @@ mod tests {
                 conflicted: false,
                 one_sided: false,
                 editable: false,
+                focus_line: None,
+                revealed_line: None,
                 whole_file: false,
                 context: 3,
                 highlights: None,
