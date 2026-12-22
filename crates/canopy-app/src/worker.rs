@@ -2514,7 +2514,7 @@ fn read_only_message(programs: &[String]) -> String {
             .join(", ");
         let more = named.len().saturating_sub(NAMED_PROGRAMS);
         let more = if more > 0 {
-            format!(" and {more} more")
+            format!(" and {} more", crate::number_format::count_in_message(more))
         } else {
             String::new()
         };
@@ -3035,13 +3035,16 @@ fn exported_message(files: &[PathBuf], dir: &Path, merges: usize) -> String {
     let skipped = match merges {
         0 => String::new(),
         1 => " Skipped 1 merge commit: git writes no patch for a merge.".into(),
-        n => format!(" Skipped {n} merge commits: git writes no patch for a merge."),
+        n => format!(
+            " Skipped {} merge commits: git writes no patch for a merge.",
+            crate::number_format::count_in_message(n)
+        ),
     };
     match names.as_slice() {
         [only] => format!("Wrote {only} to {}.{skipped}", dir.display()),
         [first, .., last] => format!(
             "Wrote {} patches ({first} to {last}) to {}.{skipped}",
-            names.len(),
+            crate::number_format::count_in_message(names.len()),
             dir.display()
         ),
         [] => format!("Wrote no patches to {}.{skipped}", dir.display()),
@@ -3101,7 +3104,11 @@ fn left_out_message(folders: &[String]) -> String {
     let shown: Vec<&str> = folders.iter().take(3).map(String::as_str).collect();
     let more = folders.len() - shown.len();
     let names = if more > 0 {
-        format!("{} and {more} more", shown.join(", "))
+        format!(
+            "{} and {} more",
+            shown.join(", "),
+            crate::number_format::count_in_message(more)
+        )
     } else {
         shown.join(", ")
     };

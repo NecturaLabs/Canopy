@@ -245,19 +245,30 @@ fn checks_summary(failed: usize, pending: usize, total: usize) -> (&'static str,
         (
             icon::X_CIRCLE,
             Tone::Danger,
-            format!("{failed} of {total} checks failed"),
+            format!(
+                "{} of {} checks failed",
+                number_format::count_in_message(failed),
+                number_format::count_in_message(total)
+            ),
         )
     } else if pending > 0 {
         (
             icon::CIRCLE_DASHED,
             Tone::Warning,
-            format!("{pending} of {total} checks running"),
+            format!(
+                "{} of {} checks running",
+                number_format::count_in_message(pending),
+                number_format::count_in_message(total)
+            ),
         )
     } else {
         (
             icon::CHECK_CIRCLE,
             Tone::Success,
-            format!("All {total} checks passed"),
+            format!(
+                "All {} checks passed",
+                number_format::count_in_message(total)
+            ),
         )
     }
 }
@@ -435,17 +446,28 @@ impl Signals {
             Some(Ci::Passing { total }) => out.push((
                 icon::CHECK_CIRCLE,
                 Tone::Success,
-                format!("All {total} checks passed"),
+                format!(
+                    "All {} checks passed",
+                    number_format::count_in_message(total)
+                ),
             )),
             Some(Ci::Failing { failed, total }) => out.push((
                 icon::X_CIRCLE,
                 Tone::Danger,
-                format!("{failed} of {total} checks failed"),
+                format!(
+                    "{} of {} checks failed",
+                    number_format::count_in_message(failed),
+                    number_format::count_in_message(total)
+                ),
             )),
             Some(Ci::Running { pending, total }) => out.push((
                 icon::CIRCLE_DASHED,
                 Tone::Warning,
-                format!("{pending} of {total} checks running"),
+                format!(
+                    "{} of {} checks running",
+                    number_format::count_in_message(pending),
+                    number_format::count_in_message(total)
+                ),
             )),
             Some(Ci::Overall(CheckState::Success)) => {
                 out.push((
@@ -1172,6 +1194,8 @@ impl RowLayout {
             .min(after_checks);
         let comments = positive_comment_count(r)
             .map(|count| {
+                let count = usize::try_from(count).unwrap_or(usize::MAX);
+                let count = number_format::count_in(painter.ctx(), count);
                 painter.layout_no_wrap(
                     format!("{} {count}", icon::CHATS),
                     small.clone(),
@@ -1345,7 +1369,8 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
         info = format!("{info}, {said}");
     }
     if let Some(count) = positive_comment_count(r) {
-        let label = format!("{count} comment{}", if count == 1 { "" } else { "s" });
+        let shown = number_format::count_in(ui.ctx(), usize::try_from(count).unwrap_or(usize::MAX));
+        let label = format!("{shown} comment{}", if count == 1 { "" } else { "s" });
         tooltip = format!("{tooltip}\n{label}");
         info = format!("{info}, {label}");
     }
@@ -1767,13 +1792,16 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                                 .color(p.fields.number),
                         );
                         if let Some(d) = &details {
-                            let n = d.comments.len();
+                            let n = number_format::count(ui, d.comments.len());
                             ui.label(
                                 RichText::new(format!("{} {n}", icon::CHATS))
                                     .size(m.body_size)
                                     .color(p.fields.comments),
                             )
-                            .kit_tooltip(format!("{n} comment{}", if n == 1 { "" } else { "s" }))
+                            .kit_tooltip(format!(
+                                "{n} comment{}",
+                                if d.comments.len() == 1 { "" } else { "s" }
+                            ))
                             .show();
                         }
                     });
@@ -2515,7 +2543,10 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
             (
                 icon::WARNING_CIRCLE,
                 Tone::Warning,
-                format!("{} checks loaded", d.checks.len()),
+                format!(
+                    "{} checks loaded",
+                    number_format::count_in_message(d.checks.len())
+                ),
             )
         } else {
             checks_summary(failed, pending, d.checks.len())
