@@ -171,6 +171,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: .\packaging\test-windows-swap.ps1
+      - name: Windows installer purge confirmation
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\packaging\test-purge-confirmation.ps1
       # Every test binary runs even after one fails, so a run reports every failure at once.
       - run: cargo test --workspace --locked --no-fail-fast
       - name: Report worktree trust filesystem case behavior
