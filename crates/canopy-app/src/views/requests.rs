@@ -4591,6 +4591,73 @@ mod tests {
     }
 
     #[test]
+    fn dragging_the_request_scrollbar_does_not_grab_the_resize_handle() {
+        let ctx = kit::testkit::ctx();
+        let mut tab = overflowing(70);
+        tab.forges = vec![(
+            "origin".to_owned(),
+            canopy_core::forge::Forge::parse("https://github.com/acme/widgets.git", &[])
+                .expect("a GitHub remote"),
+        )];
+        tab.requests.selected = Some(1);
+        let size = vec2(1200.0, 700.0);
+        let mut time = 0.0;
+        let mut frame = |events, tab: &mut RepoTab| {
+            time += 0.05;
+            let mut panel = Rect::NOTHING;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    panel = show(ui, tab, true, &mut Vec::new())
+                        .expect("request list")
+                        .0;
+                },
+            );
+            output.textures_delta.clear();
+            (panel, output.shapes)
+        };
+        frame(Vec::new(), &mut tab);
+        let (panel, shapes) = frame(Vec::new(), &mut tab);
+        let solid = request_list_scroll();
+        let lane = panel.right() - solid.floating_allocated_width;
+        let (fills, _) = kit::testkit::painted_colors(&shapes);
+        let thumb = fills
+            .iter()
+            .map(|(r, _)| *r)
+            .find(|r| {
+                r.left() >= lane
+                    && r.right() <= panel.right()
+                    && r.width() <= solid.bar_width + 0.5
+                    && r.height() >= theme::SCROLL_HANDLE_MIN
+                    && r.bottom() < panel.bottom()
+            })
+            .expect("the visible scrollbar thumb");
+        let start = thumb.center();
+        let end = pos2(start.x, panel.bottom() - 30.0);
+        frame(kit::testkit::press(start), &mut tab);
+        frame(vec![egui::Event::PointerMoved(end)], &mut tab);
+        frame(kit::testkit::release(end), &mut tab);
+        let (after, shapes) = frame(Vec::new(), &mut tab);
+        let mut labels = Vec::new();
+        for shape in &shapes {
+            walk(&shape.shape, &mut labels);
+        }
+        assert!(
+            labels
+                .iter()
+                .any(|(line, _)| line.starts_with("#70 A title")),
+            "drag the thumb to show the end of the list",
+        );
+        assert!((after.width() - panel.width()).abs() < 0.5);
+        assert_eq!(tab.requests.selected, Some(1));
+    }
+
+    #[test]
     fn the_last_row_scrolls_clear_of_the_bottom_edge() {
         let size = vec2(420.0, 600.0);
         let mut tab = overflowing(40);
