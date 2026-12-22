@@ -121,6 +121,7 @@ mod tests {
             screenshot: None,
             initial_view: None,
             clone: None,
+            account_repositories: account_repositories::Browser::default(),
             opener: None,
             pending_opens: 0,
             config_reads: Vec::new(),
@@ -132,16 +133,20 @@ mod tests {
             identity_worker: None,
             global_identity: None,
             global_identity_error: None,
+            identity_recovery_reads: 0,
             gitlab_hosts: Vec::new(),
             update_check_due: false,
             askpass: None,
             trust_seen: 0,
             applied: None,
+            system_high_contrast: None,
+            contrast_query: None,
             gallery: None,
             glass_soak: None,
             frame_stats: crate::frame_stats::FrameStats::default(),
             fetch_waiting: 0,
             settings_writer: None,
+            settings_save_blocked: false,
         }
     }
 

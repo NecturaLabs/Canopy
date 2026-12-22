@@ -60,15 +60,7 @@ pub(super) fn start(ctx: &egui::Context) -> Option<(Sender<OpenRequest>, Receive
                     &request.path,
                     request.create.as_ref(),
                     request.convert_legacy,
-                )
-                .map_err(|e| dialogs::OpenFailure {
-                    not_a_repository: matches!(e, canopy_core::Error::NotARepository(_)),
-                    legacy_partial_clone: match &e {
-                        canopy_core::Error::LegacyPartialClone { remote } => Some(remote.clone()),
-                        _ => None,
-                    },
-                    message: e.to_string(),
-                });
+                );
                 if done_tx.send(Opened { request, result }).is_err() {
                     break;
                 }
@@ -84,11 +76,25 @@ pub(super) fn start(ctx: &egui::Context) -> Option<(Sender<OpenRequest>, Receive
     }
 }
 
+impl From<canopy_core::Error> for dialogs::OpenFailure {
+    fn from(error: canopy_core::Error) -> Self {
+        Self {
+            not_a_repository: matches!(error, canopy_core::Error::NotARepository(_)),
+            legacy_partial_clone: match &error {
+                canopy_core::Error::LegacyPartialClone { remote } => Some(remote.clone()),
+                _ => None,
+            },
+            message: error.to_string(),
+            initialized_reftable: false,
+        }
+    }
+}
+
 fn open(
     path: &std::path::Path,
     create: Option<&NewRepo>,
     convert_legacy: bool,
-) -> canopy_core::Result<PathBuf> {
+) -> Result<PathBuf, dialogs::OpenFailure> {
     let path = match path.to_str() {
         Some(typed) if typed.trim_start().starts_with('~') => settings::expand_home(typed),
         _ => path.to_path_buf(),
@@ -97,7 +103,24 @@ fn open(
         canopy_core::convert_legacy_partial_clone(&path)?;
     }
     if let Some(new) = create {
-        Repo::init(&path, &new.branch, new.follow_config)?;
+        if let Err(error) = Repo::init(&path, &new.branch, new.follow_config) {
+            // Init reports Reftable only from its final open, after Git initialized the folder.
+            if matches!(error, canopy_core::Error::Reftable) {
+                let mut message =
+                    "Git initialized the repository, but Canopy cannot open its reftable format."
+                        .to_owned();
+                if new.ignore_template != canopy_core::IgnoreTemplate::None {
+                    message.push_str(" The selected .gitignore template was not added.");
+                }
+                return Err(dialogs::OpenFailure {
+                    message,
+                    not_a_repository: false,
+                    legacy_partial_clone: None,
+                    initialized_reftable: true,
+                });
+            }
+            return Err(error.into());
+        }
         Repo::open(&path)?.add_ignore_template(new.ignore_template)?;
     }
     let root = Repo::open(&path)?.workdir().to_path_buf();
@@ -250,6 +273,7 @@ impl CanopyApp {
             not_a_repository: false,
             message: "Canopy could not start the thread that opens repositories.".to_owned(),
             legacy_partial_clone: None,
+            initialized_reftable: false,
         };
         if !self.dialogs.finish_open(&path, create, Err(&failure)) {
             self.toasts.push(
@@ -322,6 +346,13 @@ impl CanopyApp {
                     });
                 }
                 Err(_) if asked => {}
+                Err(e) if e.initialized_reftable => self.toasts.push(
+                    ctx,
+                    ToastKind::Info,
+                    Topic::Attention,
+                    "Repository initialized",
+                    e.message,
+                ),
                 Err(e) => self.toasts.push(
                     ctx,
                     ToastKind::Error,
@@ -422,7 +453,11 @@ impl CanopyApp {
                             Topic::Attention,
                             "Git settings differ from the recommendation",
                             settings_screen::notice_body(&lines),
-                            Offer::GitSettings,
+                            Offer::GitReview(crate::ui::toast::GitReview::new(
+                                &path,
+                                settings_screen::recommendations_are_global(&facts),
+                                &lines,
+                            )),
                             &path,
                         );
                     }
@@ -523,6 +558,127 @@ impl CanopyApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creating_reftable_reports_initialized_and_skips_only_selected_template() {
+        if !crate::repo_config::in_isolated_git_env_with_config(
+            "app::open::tests::creating_reftable_reports_initialized_and_skips_only_selected_template",
+            "[init]\n defaultRefFormat = reftable\n",
+        ) {
+            return;
+        }
+        let fixture = tempfile::tempdir().expect("fixture");
+        let git = &canopy_core::cli::run;
+        git(fixture.path(), &["init", "-q", "capability"]).expect("Git can initialize");
+        let supported = git(
+            &fixture.path().join("capability"),
+            &["rev-parse", "--show-ref-format"],
+        );
+        if !supported.is_ok_and(|format| format.trim() == "reftable") {
+            // An older Git cannot create a reftable using this setting.
+            return;
+        }
+        for (name, template) in [
+            ("with-template", canopy_core::IgnoreTemplate::Rust),
+            ("without-template", canopy_core::IgnoreTemplate::None),
+        ] {
+            let path = fixture.path().join(name);
+            let new = NewRepo {
+                ignore_template: template,
+                branch: "main".into(),
+                follow_config: true,
+            };
+            let failure = open(&path, Some(&new), false).expect_err("cannot open reftable");
+            assert!(failure.initialized_reftable);
+            let message = failure.message;
+            assert!(
+                message.starts_with("Git initialized the repository"),
+                "{message}"
+            );
+            assert_eq!(
+                message.contains("The selected .gitignore template was not added."),
+                template != canopy_core::IgnoreTemplate::None
+            );
+            assert_eq!(
+                git(&path, &["rev-parse", "--show-ref-format"])
+                    .unwrap()
+                    .trim(),
+                "reftable"
+            );
+            assert!(!path.join(".gitignore").exists());
+            let ordinary = open(&path, None, false).expect_err("ordinary Open still refuses");
+            assert!(!ordinary.initialized_reftable);
+            assert_eq!(ordinary.message, canopy_core::Error::Reftable.to_string());
+        }
+    }
+
+    #[test]
+    fn creating_files_still_opens_with_the_selected_template() {
+        if !crate::repo_config::in_isolated_git_env_with_config(
+            "app::open::tests::creating_files_still_opens_with_the_selected_template",
+            "[init]\n defaultRefFormat = files\n",
+        ) {
+            return;
+        }
+        let fixture = tempfile::tempdir().expect("fixture");
+        let path = fixture.path().join("project");
+        let new = NewRepo {
+            ignore_template: canopy_core::IgnoreTemplate::Rust,
+            branch: "main".into(),
+            follow_config: true,
+        };
+        assert_eq!(
+            open(&path, Some(&new), false).unwrap(),
+            path.canonicalize().unwrap()
+        );
+        let bytes = std::fs::read(path.join(".gitignore")).unwrap();
+        assert_eq!(bytes, b"/target/\n**/*.rs.bk\n");
+        let blocked = fixture.path().join("file-not-folder");
+        std::fs::write(&blocked, b"keep").unwrap();
+        let failure = open(&blocked, Some(&new), false).expect_err("cannot initialize a file");
+        assert!(!failure.initialized_reftable);
+        assert!(!failure.message.starts_with("Git initialized"));
+        assert_eq!(std::fs::read(blocked).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn initialized_reftable_without_a_waiting_form_has_an_accurate_toast() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let (requests, _waiting) = unbounded();
+        let (done, opened) = unbounded();
+        app.opener = Some((requests, opened));
+        app.pending_opens = 1;
+        done.send(Opened {
+            request: OpenRequest {
+                path: PathBuf::from("/fixture/reftable"),
+                create: Some(NewRepo {
+                    ignore_template: canopy_core::IgnoreTemplate::None,
+                    branch: "main".into(),
+                    follow_config: true,
+                }),
+                focus: true,
+                replace: None,
+                convert_legacy: false,
+            },
+            result: Err(dialogs::OpenFailure {
+                message:
+                    "Git initialized the repository, but Canopy cannot open its reftable format."
+                        .into(),
+                not_a_repository: false,
+                legacy_partial_clone: None,
+                initialized_reftable: true,
+            }),
+        })
+        .unwrap();
+        app.poll_opened(&ctx);
+        assert!(app.tabs.is_empty());
+        assert_eq!(app.pending_opens, 0);
+        let toasts = format!("{:?}", app.toasts);
+        assert!(toasts.contains("Repository initialized"));
+        assert!(toasts.contains("cannot open its reftable format"));
+        assert!(!toasts.contains("Could not create repository"));
+    }
 
     /// #62: the shown tab's worker skips the limit on background reads, and the tab that was
     /// shown before goes back behind it, whichever way the active tab changes.
@@ -934,12 +1090,21 @@ mod tests {
             common_dir: PathBuf::from(format!("/fixture/{name}/.git")),
             ..Default::default()
         };
+        let forge = canopy_core::forge::Forge::parse("https://github.com/example/main.git", &[])
+            .expect("eligible");
+        let make_tab = |snap: canopy_core::RepoSnapshot| {
+            let path = snap.workdir.clone();
+            let mut tab = test_tab(snap);
+            tab.path = path;
+            tab.forges = vec![("origin".into(), forge.clone())];
+            tab
+        };
         let mut app = test_app();
-        app.tabs.push(test_tab(snap("main")));
+        app.tabs.push(make_tab(snap("main")));
         let mut linked = snap("main");
         linked.workdir = PathBuf::from("/fixture/linked");
-        app.tabs.push(test_tab(linked.clone()));
-        app.tabs.push(test_tab(snap("other")));
+        app.tabs.push(make_tab(linked.clone()));
+        app.tabs.push(make_tab(snap("other")));
         app.poll(&ctx);
         let wanted = RequestView {
             text: "graph".into(),
@@ -952,7 +1117,9 @@ mod tests {
         app.apply(
             &ctx,
             vec![Action::RememberRequestView {
-                repo: main.clone(),
+                path: "/fixture/main".into(),
+                forge: Some(forge.clone()),
+                pinned: false,
                 view: wanted.clone(),
             }],
         );
@@ -967,8 +1134,8 @@ mod tests {
         let saved = serde_json::to_string(&app.settings).expect("settings serialize");
         let mut reopened = test_app();
         reopened.settings = serde_json::from_str(&saved).expect("settings deserialize");
-        reopened.tabs.push(test_tab(linked));
-        reopened.tabs.push(test_tab(snap("other")));
+        reopened.tabs.push(make_tab(linked));
+        reopened.tabs.push(make_tab(snap("other")));
         reopened.poll(&ctx);
         assert_eq!(reopened.tabs[0].request_view, wanted);
         assert!(reopened.tabs[1].request_view.is_default());
@@ -977,12 +1144,127 @@ mod tests {
         reopened.apply(
             &ctx,
             vec![Action::RememberRequestView {
-                repo: main.clone(),
+                path: "/fixture/linked".into(),
+                forge: Some(forge),
+                pinned: false,
                 view: RequestView::default(),
             }],
         );
         assert!(!reopened.settings.repo_requests.contains_key(&main));
         assert!(reopened.tabs[0].request_view.is_default());
+    }
+
+    #[test]
+    fn linked_worktree_searches_do_not_cross_hosting_projects_or_restart_into_pins() {
+        use crate::request_view::{ChecksChoice, RequestView};
+        use crate::settings::HostingRemote;
+        use canopy_core::forge::Forge;
+
+        let ctx = egui::Context::default();
+        let shared = PathBuf::from("/fixture/shared/.git");
+        let github = Forge::parse("https://github.com/example/main.git", &[]).expect("eligible");
+        let gitlab = Forge::parse("https://gitlab.com/example/sibling.git", &[]).expect("eligible");
+        let make_tab = |path: &str| {
+            let mut tab = test_tab(canopy_core::RepoSnapshot {
+                workdir: path.into(),
+                common_dir: shared.clone(),
+                ..canopy_core::RepoSnapshot::default()
+            });
+            tab.path = path.into();
+            tab.forges = vec![
+                ("origin".into(), github.clone()),
+                ("review".into(), gitlab.clone()),
+            ];
+            tab
+        };
+        let view = |text: &str| RequestView {
+            text: text.into(),
+            author: Some("private-author".into()),
+            checks: Some(ChecksChoice::Failed),
+            ..RequestView::default()
+        };
+        let action = |tab: &RepoTab, text| Action::RememberRequestView {
+            path: tab.path.clone(),
+            forge: tab.forge().map(|(_, forge)| forge.clone()),
+            pinned: tab.hosting_remote_is_pinned(),
+            view: view(text),
+        };
+
+        let mut app = test_app();
+        app.settings
+            .repo_requests
+            .insert(shared.clone(), view("legacy search"));
+        for (path, name, forge) in [
+            ("/fixture/a", "origin", &github),
+            ("/fixture/b", "review", &gitlab),
+        ] {
+            app.tabs.push(make_tab(path));
+            app.settings
+                .repo_mut(std::path::Path::new(path))
+                .hosting_remote = Some(HostingRemote::new(name, forge));
+        }
+        app.tabs.push(make_tab("/fixture/auto"));
+        app.poll(&ctx);
+        assert!(app.tabs[..2].iter().all(|t| t.request_view.is_default()));
+        assert!(
+            app.tabs[2].request_view.text.is_empty() && app.tabs[2].request_view.author.is_none()
+        );
+
+        let old_a = action(&app.tabs[0], "private-to-a");
+        app.apply(&ctx, vec![old_a.clone()]);
+        assert_eq!(app.tabs[0].request_view, view("private-to-a"));
+        assert!(app.tabs[1].request_view.is_default());
+        let normal = action(&app.tabs[2], "automatic search");
+        app.apply(&ctx, vec![normal]);
+        assert_eq!(
+            app.tabs[0].request_view,
+            view("private-to-a"),
+            "Automatic cannot write into pinned tabs"
+        );
+        assert!(app.tabs[1].request_view.is_default());
+        assert_eq!(
+            app.settings.repo_requests[&shared],
+            view("automatic search")
+        );
+
+        let saved = serde_json::to_string(&app.settings).expect("settings serialize");
+        assert!(!saved.contains("private-to-a"));
+        let mut reopened = test_app();
+        reopened.settings = serde_json::from_str(&saved).expect("settings deserialize");
+        reopened.tabs.push(make_tab("/fixture/a"));
+        reopened.tabs.push(make_tab("/fixture/b"));
+        let mut changed = make_tab("/fixture/auto");
+        changed.forges = vec![("review".into(), gitlab)];
+        reopened.tabs.push(changed);
+        reopened.poll(&ctx);
+        assert!(
+            reopened.tabs[..2]
+                .iter()
+                .all(|t| t.request_view.is_default())
+        );
+        assert!(
+            reopened.tabs[2].request_view.text.is_empty()
+                && reopened.tabs[2].request_view.author.is_none()
+        );
+        assert_eq!(
+            reopened.tabs[2].request_view.checks,
+            Some(ChecksChoice::Failed)
+        );
+
+        reopened
+            .settings
+            .repo_mut(std::path::Path::new("/fixture/a"))
+            .hosting_remote = None;
+        reopened.sync_hosting_remotes();
+        reopened.apply(&ctx, vec![old_a]);
+        assert!(
+            reopened.tabs[0].request_view.is_default(),
+            "an old pin-mode action is not applied"
+        );
+        assert_eq!(
+            reopened.settings.repo_requests[&shared],
+            view("automatic search")
+        );
     }
 
     #[test]

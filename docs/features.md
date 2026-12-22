@@ -20,7 +20,7 @@ Update this table in the same change that adds or alters a feature.
 | Releases named by build number (`build 412 (a1b2c3d)`), shown in About, `--version`, logs and the update check; no version bumps | Done | ? | ? | ? |
 | Builds for Linux arm64 and Intel macOS | Experimental | No | Yes | Yes |
 | Network operations through the system `git` (credential helpers, SSH config, hooks) | Done | Yes | ? | Partial |
-| Git is checked off the UI thread at startup; if missing, a dialog gives install steps. When a repository opens, its worker checks for `git-lfs` (its attributes use LFS), `ssh` (an SSH remote) and the signing program (`gpg`, `gpgsm` or `ssh-keygen`, or the one `gpg.*program` names); one toast each per run. Notices for Git LFS, OpenSSH and GnuPG give install steps for the system and open a guide in your browser only when you click Open install guide. A configured signing program gets a notice to check its configuration, without an install link. | Done | ? | ? | ? |
+| Git is checked off the UI thread at startup; if missing, a dialog gives install steps. When a repository opens, its worker checks for `git-lfs` (its attributes use LFS), `ssh` (an SSH remote) and the signing program (`gpg`, `gpgsm` or `ssh-keygen`, or the one `gpg.*program` names). A missing program is reported once per run and is not reported again after restarting while its notice remains in Notification Center. Notices for Git LFS, OpenSSH and GnuPG give install steps for the system and open a guide in your browser only when you click Open install guide. A configured signing program gets a notice to check its configuration, without an install link. | Done | ? | ? | ? |
 
 ## Repositories
 
@@ -34,6 +34,7 @@ Update this table in the same change that adds or alters a feature.
 | A tab opened without being shown (a restored session, extra command-line repositories) loads when it is first shown: until then it is a name in the strip, with no repository thread, file watcher, fetch or counts (its tooltip says it is not loaded), and the notices a repository raises when it opens (Git settings that differ from the recommendation, leftover files) wait until it is first shown; the shown tab loads at once, whichever way it becomes the shown one (#62) | Done | ? | ? | ? |
 | Background work is bounded however many tabs are open: at most four automatic fetches run at once (a tab that falls due meanwhile waits for a free slot, longest waiting first; a fetch you start is never held back), and the refreshes file changes cause in tabs that are not shown share two to four runs at a time by the number of cores, while the shown tab always refreshes at once (#62) | Done | ? | ? | ? |
 | Welcome screen with recent repositories | Done | Yes | Yes | Yes |
+| Browse a signed-in account’s owned repositories on GitHub.com from Welcome, off by default. Filter loaded repositories, load another page or open the Clone confirmation. Requires a GitHub CLI with active-account-only status. Organizations, stars and GitLab are not covered yet | In progress (#80) | ? | ? | ? |
 | Auto refresh (file watcher, window focus) | Done | Yes | Yes | Yes |
 | Submodules: a sidebar section with state, open in a tab, initialize/update, sync, add and confirmed remove; Discard on a submodule's row in Changes goes back to the recorded commit and throws away changes to its tracked files, keeps its untracked files unless Settings → Git → Discard in a submodule says to delete them (a settings file cannot), and refuses to leave a commit on no branch; a submodule's diff lists the commits between its two pointers; pull, checkout and clone bring submodules along (Settings → Git → Update submodules) | In progress (#60) | Yes | Yes | Yes |
 | Worktrees: a sidebar section lists the working folders with their branches (the open one marked) and switches to one in the current tab; the toolbar's Worktree button (and the palette's New worktree…) opens a dialog that adds one on a new or an existing branch in a chosen folder (`git worktree add`; the toolbar's Branch and Worktree tooltips say when to use each), and git's refusal (branch already checked out, folder not empty) shows in the dialog, which keeps the branch and folder entered (a toast only once the dialog is closed), while Create worktree says what is missing; stale linked worktrees can be removed through cleanup | Done (#138) | Yes | Yes | ? |
@@ -72,6 +73,9 @@ follows the repository's own configuration, which can run programs and contact s
 Canopy shows what is on disk, says why a read needs a download, and the status bar offers
 "Downloads off · Trust…", which opens the same Trust prompt. The chip disappears when its refused
 details are no longer visible (ADR 0009).
+
+If Git initializes a repository with reftable, Canopy leaves it on disk and reports that it
+cannot open it. A selected starter `.gitignore` template is not added (#186).
 
 ### Trust
 
@@ -157,9 +161,9 @@ change when current settings change; Canopy never rewrites existing commits to f
 | Hunk staging, unstaging and discard | Done | Yes | Yes | Yes |
 | Line-level staging | Done | Yes | Yes | Yes |
 | Diff with old and new line numbers | Done | Yes | Yes | Yes |
-| Side-by-side diff (a new or deleted file stays one column) | Done | Yes | Yes | No |
+| Side-by-side diff: scroll both panes together to read long lines; line numbers and change markers stay in place. New or deleted files stay in one column. | Done | Yes | Yes | No |
 | Syntax highlighting in diffs and blame | Done | Yes | Yes | ? |
-| Image diff | Planned | Yes | Yes | ? |
+| Image diff | Local PNG and JPEG, side by side | Yes | Yes | ? |
 | Ignore whitespace, context lines setting | Done | Yes | Yes | Yes |
 | Commit composer with Subject and Body fields and a subject counter (Enter in the subject moves to the body; Ctrl+Enter commits and leaves the boxes); pinned to the bottom of the file column, says why Commit is disabled in its tooltip | Done | Yes | Yes | Partial |
 | Unsent commit message kept when its tab closes, until the repository opens again (same session) | Done | ? | ? | ? |
@@ -168,6 +172,9 @@ change when current settings change; Canopy never rewrites existing commits to f
 | The commit template (`commit.template`) fills an empty message field once per tab in trusted folders, including after trusting an open tab; a draft or an amend keeps its text | Done | Yes | ? | Yes |
 | Commit signing (GPG/SSH) | Planned | Yes | Yes | Yes |
 | Commit message checks: a subject or body line longer than 72 characters is reported under the fields (Settings → Git → Commits → Check commit messages, on by default); long URLs, indented and quoted lines are left alone, and a hint never blocks the commit or changes the draft | Done | ? | Yes | ? |
+
+In Changes, use **Focus first changed line** in the command palette to scroll to the first
+selectable line without changing the selection. Press Enter when the line has focus to select it.
 
 Unstaged diffs refuse actual symbolic links when `core.symlinks=false`, because libgit2 would
 otherwise read their targets as regular files. Git's ordinary-file link emulation still works.
@@ -202,6 +209,7 @@ was local; SSH, a release build from main and native Windows/macOS were not chec
 | Create (from any commit), checkout, rename, delete | Done | Yes | Yes | Yes |
 | Delete with `git branch -d`, forcing only after Git refuses and you confirm | Done | ? | ? | ? |
 | Checkout remote branch as tracking branch | Done | Yes | Yes | Yes |
+| The local branch menu opens its configured upstream branch on GitHub or GitLab, even if the remote name contains a slash or Git stores the tracking ref under another name. If the upstream remote is not selected for Hosting, creating a pull or merge request opens the form in your browser. A form opened in Canopy refuses to submit if the hosting destination changes. | Unreleased (#416) | ? | ? | ? |
 | Ahead/behind badges | Done | Yes | Yes | Yes |
 | Sidebar marks the branch, remote branch, tag, stash or worktree you clicked while History shows its commit (the checked-out branch on opening), apart from the checked-out branch (accent check) | Done | Yes | Yes | Yes |
 | Sidebar rows sit indented under their section header; a new tab opens only Branches (Worktrees, Remotes, Tags, Stashes and Submodules start closed) and keeps the sections you open or close, saved per repository (its worktrees share them) and restored when reopened; Add remote… is in the palette and the local-only card | Done | Yes | ? | ? |
@@ -214,13 +222,19 @@ was local; SSH, a release build from main and native Windows/macOS were not chec
 | Merge modes: fast-forward when possible, no fast-forward, fast-forward only, squash | Done | ? | ? | ? |
 | Built-in 3-way conflict resolver | Done | Yes | Yes | No |
 | Choices and unfinished edits stay with their conflicted file while another one is open in Changes, and come back when it is picked again | Done | Yes | Yes | No |
-| Drag a branch onto another to merge or rebase | Planned | Yes | Yes | ? |
+| Drag a branch onto another to open a merge or rebase confirmation | Done | Yes | Yes | ? |
 | git-flow: set up, start and finish feature, bugfix, release and hotfix branches, optionally pushing the result | Done | Yes | Yes | Yes |
 | Branches group into collapsible folders by their `/` prefixes (open by default, remembered per repository, arrow keys like Remotes) | Done | Yes | Yes | Yes |
 | Branches show merged, upstream gone and possibly squash-merged markers, with the deciding check in the tooltip | Done | ? | ? | ? |
 | Clean up merged branches: `git branch -d` for proven ones, `-D` only after a confirmation, never the checked-out branch, the base or `main`/`master`/`develop` | Done | ? | ? | ? |
 | Update from base: fast-forward, or Rebase (recommended) or Merge when diverged | Done | ? | ? | ? |
 | Bisect: start with a known good commit from History or with only the current bad commit from the palette. The banner shows the checked-out commit. If the next candidate is loaded in the unfiltered History list, Canopy selects it and scrolls to it. Mark good, mark bad or skip a confirmed checkout candidate from the banner, History or palette. While a bisect is active, History shows the marks Git recorded, even after reopening. The banner shows remaining revisions and Git’s rough step count when Git can reproduce the estimate for the current checkout. When Git identifies a first bad commit, Canopy shows it and can open its details in History. Reset from the banner or palette to return to the starting checkout. Git refuses if that would overwrite local edits. After starting with only a bad commit, open the menu for a known good commit in History and choose **Use as known good for bisect**. Assign bisect shortcuts in Settings → Keyboard; none are set by default. | In progress (#100) | ? | ? | ? |
+
+Drag a sidebar branch onto the checked-out branch to start a merge, or drag the
+checked-out branch onto another branch to start a rebase. Dropping opens a confirmation;
+it never runs Git by itself. The worker checks the original worktree and both branch tips
+again when you confirm. A moved branch requires a new confirmation. The branch menu and
+Merge dialog still work without dragging.
 
 git-flow works without the `git flow` program, on the AVH configuration keys (`gitflow.*`). Set
 up from the palette ("Flow: Set up git-flow…") or the Branches menu; Start and Finish are in the
@@ -259,6 +273,7 @@ remote its upstream is on. It compares with the base as last fetched, so fetch f
 | Git configuration: read only until Settings → Git → Edit my git config is on (off by default; a settings file cannot turn it on), then editable supported values in Settings → Git (global) and This repository → Git configuration (local), with values, scopes, files and recommendations; Use recommended writes the non-sensitive recommendations globally after confirmation; a repository's reset button removes only its own override (a global value is changed, never cleared), preserving included configuration and repository choices; the first branch is global only, since Git reads `init.defaultBranch` only to create a repository; canonical Git booleans and configuration errors are displayed accurately: a value Git refuses is shown as written, with the problem, on its own row; where a value is set reads by scope ("your global git config", "this repository"), with a path only for an included file, never Git's raw `file:` origin; a search shows rows only, never the editor's captions; Push destination lists `simple`, `upstream` and `current`, the values Canopy's own push understands, and a `matching` or `nothing` your configuration already holds stays the row's value, with where it is set and why Canopy does not offer it, and is never rewritten unless you pick another value. Every setting has a recommendation, and the closed select says "(Recommended)" after the selected value while it is the recommended one, whether set or unset (an unset row shows the recommendation); line endings and signing, which Canopy leaves to Git, show the value Git uses while unset. Line endings follow GitHub's guidance (LF on commit; on Windows also CRLF on checkout), signing stays off and signs with SSH once on; Use recommended leaves line endings and signing alone. The pull recommendation is fast-forward only (`pull.ff = only`, with `pull.rebase = false` beside it), and the diverged-pull dialog's "Rebase (recommended)" is the recommended way to combine when branches did diverge. Every recommendation has its reason, Git's own default and its source in [ADR 0024's audit](adr/0024-follow-git-configuration-and-guard-pulls.md#audit-of-the-recommendations-2026-10-14), checked against Git's documentation on 2026-10-14; commit cleanup is git's own `default`, which keeps a `#` line typed in Canopy and strips git's template from a message written in an editor, and a merge stashes uncommitted changes as Autostash says (a squash merge never does, since git would leave them hidden until the next commit); while following git config, Settings keeps the Autostash switch visible when only merge or rebase autostash is set and names the operation Canopy still controls | Done | ? | ? | ? |
 | Repository and Git settings selects show each value once, mark recommended options in their lists (no "Recommended:" sentence in the help text), and distinguish a pinned value from an inherited one with Overridden and a named reset; Settings → Integrations lists the system's own editor, terminal or file manager once, as "<name> (Default)" (plain "Default" when none is detected; never "Recommended", and no environment variable named), picked only among programs installed on this computer, then the well-known programs that are not installed (Linux and macOS), dimmed and tagged Not installed and never picked, then Custom command…, pinned below a separator so it stays in view however long the list is; a saved program that has gone opens the system's and says so (a saved command with a path counts as that program only when its file is gone: a list entry saves the entry's own path, such as `/usr/share/code/code`; a path to a file that is there runs as typed; the Not installed select also says so to a screen reader); every program once, merged by what it runs, never by its name, with a program's server, daemon and client entries (`foot --server`, `footclient`) left out; context lines and whitespace pin and reset together; no select trims a label that fits in three rows and 4096 characters: a control widens to the value it shows and then wraps it, and its list is as wide as its longest entry or wraps it, lined up with the control and inside the window; a label past either shows its first three rows ending in an ellipsis, in the control and in each list row, and its tooltip gives its first 600 characters, then how many there are | Done | ? | ? | ? |
 | Settings → This repository → Git behavior → Commit signing states what git will do (signs or not) with the format (OpenPGP, SSH, X.509), the key's id or file name (an inline SSH key is never shown), the program and where `commit.gpgsign` is set, and warns with its fix when signing would fail: the program is not installed, an SSH key is not set or its file is missing, or `gpg.format` is unknown; read from the configuration and `PATH` only, never by running the program; a button opens the file that sets it, preserving non-UTF-8 file names; identity, pull and repository settings share absolute, unquoted configuration origins | Done | ? | ? | ? |
+| Settings → Integrations → Programs shows missing Git and tools the active repository needs. Use the official install links for Git, Git LFS, OpenSSH or GnuPG, or read the setup help for a configured signing program. Without Git, Canopy offers the download page before asking for a Git identity. Check again after installation; restart Canopy after a PATH change. The checks run in the background; no browser opens until you click a link | Done | ? | ? | ? |
 | Settings → This repository → Remotes and hosting states the outcome first for the tab's GitHub or GitLab remote: requests off (opens Integrations), the CLI's sign-in refused, rate limited, loading with the GitHub or GitLab CLI's sign-in and its account, no credential (the CLI is not installed, signed out, short of a scope or failing; public repositories still load) or not requested yet; it names the remote and host it is about and lists the other GitHub or GitLab remotes, which are not loaded | Done | Yes | ? | ? |
 | Settings → Accounts is the only place hosting access is set up, and it holds no token: Canopy uses the sign-in of the GitHub CLI (`gh`) and GitLab CLI (`glab`), read into memory and sent only to its own host. A card for github.com, gitlab.com, each GitLab host listed in Integrations and up to four hosts of open repositories (any others counted in one line) checks when the page opens, at most four checks at a time (and on Check again, also after installing or signing in) and says: the CLI is not installed (Install GitHub CLI or GitLab CLI opens the official install page); signed out, or short of a scope (the exact command, `gh auth login --hostname <host>` or `gh auth refresh --hostname <host> --scopes repo`, with a button that copies it; Canopy never runs the interactive login or opens a terminal prompt); signed in (the account and the scopes the CLI lists); or the CLI failed (its words). Nothing runs while Pull and merge requests are off or before the start-up questions are answered. A check for a listed host whose sign-in changed restarts that host's open tabs; hosts past the four repository cards are not checked, so reopen such a repository's tab after signing in. A `tokens.json` saved by an earlier build is deleted at start, and `GH_TOKEN`, `GITLAB_TOKEN` and git's credential helper are no longer used (ADR 0017) | Done | ? | ? | ? |
 | A pull fetches once: after its check it brings in what it fetched, so a credential prompt comes once | Done | ? | ? | ? |
@@ -295,6 +310,19 @@ with the same state and busy guards as the buttons.
 Without a GitHub or GitLab remote, the requests view offers Publish… for a repository with no
 remote and Add remote… for one whose remotes are elsewhere.
 
+Request actions stay tied to the repository, hosting project and sign-in session they were offered
+in. If that target is no longer active when you submit or confirm, Canopy cancels the action.
+Open the request there again to retry.
+
+Settings → This repository → Remotes and hosting can pin requests, author pictures and hosting
+links to a GitHub or GitLab remote. Automatic follows the current branch’s upstream, then origin, then the
+first eligible remote. If the chosen remote disappears or points to a different project, hosting
+pauses. Restore the original remote, choose another, or select Automatic to resume; Canopy
+does not load a fallback on its own. Changing projects clears the old request view and search.
+Pinned worktrees keep their request filters in the current tab only. Automatic worktrees restore
+free-text and author filters only for the same hosting project. The remote choice and saved
+request filters are local and are not exported.
+
 Request list icons show lifecycle and draft state. A row leads with the request's number and title
 (`#154 Title`, `!154` for a merge request), which wraps to a second line before it is cut, then the
 author and when it was last updated with the labels at the right, then the first lines of its
@@ -307,8 +335,9 @@ request's header and the row's tooltip.
 A button in the list's toolbar (or Settings, Appearance, Request list) switches the items to dense:
 one line per request with the number, title, labels, checks and comments, and no author line or preview. The
 choice is remembered across restarts, defaults to Comfortable and is separate from the whole-app
-density. The number, author, age and labels each have a colour of their own in the list and in the
-request's header. A chat badge in either density shows positive comment counts when there is
+density. The number, author and age each have a distinct colour. A label's name sets its fallback
+colour in both the list and the request header; the count of hidden labels stays neutral.
+A chat badge in either density shows positive comment counts when there is
 room; the tooltip and screen reader still give the count in narrow rows. Zero and unavailable
 counts are hidden. GitLab supplies its user-note count in the list; GitHub supplies conversation
 comments (not inline review comments) in the existing signed-in queries. No extra request is sent
@@ -406,18 +435,18 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Keyboard shortcuts for common operations | Done | Yes | Yes | Yes |
 | Keyboard cheatsheet and vim-style single-key actions | Done | ? | ? | ? |
 | Settings screen (appearance, Git, integrations, accounts, updates, privacy, keyboard; relative/calendar History dates with English or ISO calendar format) | Done | ? | ? | ? |
-| Compact layouts and 80–160% interface zoom (Ctrl+=, Ctrl+- and Ctrl+0 work in dialogs, Settings and the palette too) | Done | ? | ? | ? |
-| In a narrow window the toolbar's tools that do not fit move, in order, into a More menu at its right end, with their icons, shortcuts and disabled reasons; the view switcher and Fetch, Pull and Push stay on the bar | Done | ? | ? | ? |
+| Compact layouts and 80–200% interface zoom (Ctrl+=, Ctrl+- and Ctrl+0 work in dialogs, Settings and the palette too) | Done | ? | ? | ? |
+| Toolbar tools that do not fit move into More with their icons, shortcuts and disabled reasons. The view switcher stays visible; Fetch, Pull and Push or Publish can also move into More. | Done | ? | ? | ? |
 | Shared raised controls, larger input targets and visible keyboard focus | Done | ? | ? | ? |
 | Keyboard-only use: one Tab stop per list with the arrows inside, Shift+F10 context menus, modal palette, cheatsheet and dialogs that give focus back | Done | ? | ? | ? |
 | A right-click on a commit or file row selects it before its menu opens (several marked files stay marked) | Done | Yes | ? | ? |
 | Native folder chooser without blocking the app | Done | ? | ? | ? |
-| Configurable keybindings: Settings → Keyboard changes any row's key (a key another row uses is refused, naming it, and the reason shows under the row), resets one or all (Reset all shortcuts is the page's first row), and keeps them in settings export and import; Change takes the shortcut as pressed (Ctrl+Shift+G), never a modifier alone; keys of a loaded or imported file that Canopy cannot use (no such row, or against a rule) are dropped, and an import says how many | Done | ? | ? | ? |
+| Configurable keybindings: Settings → Keyboard can change or clear a shortcut (a key another row uses is refused, naming it, and the reason shows under the row), resets one or all (Reset all shortcuts is the page's first row), and keeps them in settings export and import; Change takes the shortcut as pressed (Ctrl+Shift+G), never a modifier alone; keys of a loaded or imported file that Canopy cannot use (no such row, or against a rule) are dropped, and an import says how many | Done | ? | ? | ? |
 | Dark and light themes (Midnight and Daylight) | Done | Yes | Yes | ? |
 | Observatory theme (the previous Midnight) | Done | ? | ? | ? |
-| High contrast switch for every theme (keeps the theme's backgrounds and colours, raises text, outlines and focus) | Done | ? | ? | ? |
+| High contrast for every theme: match the system, turn it on, or turn it off. Match system checks the desktop preference at launch and when the window regains focus | Done | ? | ? | ? |
 | History graph options: commit marks (dots, rings, squares, diamonds) and lines (curves, metro, circuit) | Done | ? | ? | ? |
-| Number format (Appearance): grouping applies to Status and Changes counts, Pull and Push badges, repository Insights totals and branch comparisons, commit and file diff totals, and request diff and filter totals. Counts can read as `1000`, `1,000` (default), or `1.000`. Other badges and identifiers are unchanged. | Partly implemented (#177); see the issue for remaining views and checks. | ? | ? | ? |
+| Number format (Appearance): grouping applies to Status and Changes counts, Pull and Push badges, repository Insights totals and branch comparisons, commit and file diff totals, request diff and filter totals, and notification repeat counts. Counts can read as `1000`, `1,000` (default), or `1.000`. Other badges and identifiers are unchanged. | Partly implemented (#177); see the issue for remaining views and checks. | ? | ? | ? |
 | Appearance options: Style (Standard, Deeper), Density (Comfortable, Dense), Motion (match system, reduced, full); Translucent surfaces (off by default; menus, select lists, popovers, dialogs, toasts, the command palette and the cheatsheet) | Done | ? | ? | ? |
 | Command palette entries for Style, Density, Translucent surfaces, High contrast and Motion; High contrast also in the toolbar's theme menu | Done | ? | ? | ? |
 | Custom theme: Midnight or Daylight recoloured from an accent (swatches, hue, intensity) and a tint (swatches, hue, strength); text and lines keep their contrast; works with High contrast | Done | No | Yes | No |
@@ -427,7 +456,7 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Notification settings (Settings → Notifications): cards on or off, and per type — errors, needs your attention, updates, finished operations, confirmations; by default only the first three show as cards | Done | ? | ? | ? |
 | Tooltip settings (Appearance → Tooltips): Helpful (default; only what the screen does not show), All, or Off (only why a control is unavailable), and a Quick, Normal or Slow delay | Done | ? | ? | ? |
 | Links: a web link shows its address and offers Copy link; links in text are underlined; a cut-off field value shows whole in a tooltip | Done | ? | ? | ? |
-| A settings file cannot turn on tag pruning, automatic fetching, beta builds or editing your git config, fetch more often, stop following your git configuration or choose where a push goes | Done | ? | ? | ? |
+| A settings file cannot turn on tag pruning, automatic fetching, pre-release builds or editing your git config, fetch more often, stop following your git configuration or choose where a push goes | Done | ? | ? | ? |
 | Notification center: the status bar's bell lists the last 100 notifications, whatever shows as a card, with an unread count for those that need you; copy for failures, clear all, and the decisions a notification asks for (pull, accounts, git settings, review or restart into an update); entries, dismissals and unread counts kept across restarts, each row names its repository and dismisses on its own; the same notice again straight after itself from one repository (a fetch that found nothing, ten times) is one row with a count and the latest time, and a notice that repeats raises one card while that card is on screen, not one per attempt (four Fetch clicks, one card that stays up for the latest), and the row counts the rest (once the card is dismissed or has expired, a retry raises a new one); a stop that waits on you (a pull, rebase, merge, cherry-pick or revert that stopped on conflicts to resolve, which names a cherry-picked or reverted commit by its subject and says when git holds your uncommitted changes aside until it is finished or aborted; a stash applied or popped onto conflicts, which says the stash stays in the list; a program to install) is a Needs your attention notice with a warning sign instead of an error sign, and its card keeps clear of the resolver's Save buttons; an automatic fetch that fails reaches the center and the bell but never a card; a repository whose git configuration decides against the recommendation is listed once, one paragraph per setting naming where it is set and that same row's recommendation as its list names it (On, Off, Default, Don't rebase), the first three and a count past four; line ending and signing differences are informational, and Use recommended leaves them unchanged | Done | ? | Yes | ? |
 | Localisation | Planned | ? | ? | Yes |
 | Update check, which can be turned off (nothing is sent before you accept the Terms) | Done | ? | ? | ? |
@@ -435,6 +464,13 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Files in per-OS folders (config, data, state, cache; owner-only on Linux and macOS, each marked `.canopy-data` for `--purge` unless it holds someone else's files), moved once from the earlier two folders; settings in `settings.json`, written to a temporary file and renamed on a thread of their own, so an interrupted write keeps the previous file; an unreadable settings file is kept as `settings.json.bad`, defaults load and the notification center says so once (ADR 0018) | Done | ? | ? | ? |
 | Screen reader basics (AccessKit): window named for the repository, diff lines and conflict code read, unavailable buttons say why, no icon glyphs read, Settings scrolls to the focused control | Done | ? | ? | ? |
 | Full screen reader support (AccessKit) | Planned | ? | ? | ? |
+
+**Open Git settings** on a repository-specific notice selects that repository's open tab
+and shows its Git configuration. If the tab is closed, Canopy asks you to reopen it
+without opening it for you. Identical findings from the main global or system Git
+configuration files are grouped and open global Git settings. On the repository page,
+**Show all differences** lists the current findings and where Git read each setting,
+including findings cut from the notice. Opening this list does not edit Git configuration.
 
 Author pictures are fetched after consent when enabled in Privacy, through the repository hosting worker. GitLab-provided Gravatar and Libravatar image URLs need no API keys. Pictures, and authors without one, are cached locally for 12 hours across restarts; failed refreshes retain the previous picture. A private repository without a token, an unpushed commit or a lost connection no longer hides pictures, and GitLab authors without a picture keep their initials instead of a generated pattern. Lookups take at most half of GitHub's anonymous request limit. Fresh cached pictures can still load while provider lookups are paused by a rate limit. On the first avatar lookup after Canopy opens, it deletes cache files that have not been refreshed for more than 30 days.
 
