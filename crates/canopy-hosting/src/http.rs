@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -107,6 +107,10 @@ pub(crate) const DETAIL_PAGE_LIMIT: u32 = 5;
 /// The initial probe and the last page are already counted in the review window.
 const REVIEW_WINDOW_OVERHEAD: u32 = 2;
 
+// Match the request UI’s fallback pause when the host gives no future reset.
+const GRAPHQL_RETRY_DEFAULT: i64 = 15 * 60;
+const GRAPHQL_RETRY_MAX: i64 = 3_600;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DetailPageOrder {
     Forward,
@@ -118,6 +122,8 @@ pub(crate) enum DetailPageOrder {
 pub(crate) struct DetailPages<T> {
     pub items: Vec<T>,
     pub incomplete: bool,
+    /// A valid list exceeded the page budget, not an early failure or malformed link.
+    pub capped: bool,
 }
 
 impl<T> Default for DetailPages<T> {
@@ -125,6 +131,7 @@ impl<T> Default for DetailPages<T> {
         Self {
             items: Vec::new(),
             incomplete: false,
+            capped: false,
         }
     }
 }
@@ -235,6 +242,7 @@ pub(crate) struct Http {
     token: Option<String>,
     /// While this holds `false`, nothing is sent ([`Self::set_switch`]).
     switch: Option<Arc<AtomicBool>>,
+    graphql_retry_at: AtomicI64,
 }
 
 /// Never prints the token, nor credentials embedded in the API root (see [`redact_userinfo`]).
@@ -292,6 +300,7 @@ impl Http {
             base,
             token,
             switch: None,
+            graphql_retry_at: AtomicI64::new(0),
         }
     }
 
@@ -429,6 +438,62 @@ impl Http {
         self.parse(&bytes, path)
     }
 
+    /// Account-list GET: no redirects, no anonymous fallback, and no body or error detail in
+    /// the log (the sanitized provider error can still be shown to the user).
+    pub(crate) fn get_single_origin_page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<(HeaderMap, T)> {
+        const MAX_ACCOUNT_PAGE_BODY: u64 = 1024 * 1024;
+        let request = self
+            .headers(self.agent.get(format!("{}{}", self.base, path)))
+            .config()
+            .max_redirects(0)
+            .build();
+        if self.stopped() {
+            return Err(Error::Stopped);
+        }
+        if !self.has_token() {
+            return Err(Error::Unauthorized("No account sign-in".into()));
+        }
+        let started = std::time::Instant::now();
+        let mut response = request
+            .call()
+            .map_err(|e| Error::Network(shorten(&self.hide_token(&e.to_string()))))?;
+        let status = response.status().as_u16();
+        let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tracing::debug!(
+            method = "GET",
+            path,
+            status,
+            ms,
+            "hosting account repository request"
+        );
+        let headers = response.headers().clone();
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_ACCOUNT_PAGE_BODY)
+            .read_to_vec()
+            .map_err(|e| Error::Network(shorten(&self.hide_token(&e.to_string()))))?;
+        if !status::SUCCESS.contains(&status) {
+            return Err(map_status_with_token(
+                status,
+                &headers,
+                &bytes,
+                self.kind,
+                self.token.as_deref(),
+                &str::to_owned,
+            ));
+        }
+        Ok((headers, self.parse(&bytes, path)?))
+    }
+
+    /// Whether a response identifier is safe as-is: no credentials or invisible characters.
+    pub(crate) fn safe_identifier(&self, value: &str) -> bool {
+        self.hide_token(value) == value
+    }
+
     /// Fetch bounded detail-list pages through the existing response and rate-limit handling.
     pub(crate) fn detail_pages<ResponsePage: DeserializeOwned, Item>(
         &self,
@@ -479,12 +544,14 @@ impl Http {
             aggregate.items.extend(items(data));
             match next {
                 NextPage::End if advertised_last.is_none_or(|last| page >= last) => {
+                    aggregate.capped = final_review_page.is_some() && request == DETAIL_PAGE_LIMIT;
                     return Ok(aggregate);
                 }
                 NextPage::Number(next)
                     if page.checked_add(1) == Some(next)
                         && final_review_page.is_none_or(|last| next <= last) =>
                 {
+                    aggregate.capped = request == DETAIL_PAGE_LIMIT;
                     page = next;
                 }
                 _ => break,
@@ -632,6 +699,24 @@ impl Http {
     /// fail the call only when no `data` came back (GitHub answers a missing pull request with
     /// an error beside the rest of the data). Sends nothing while the switch is off.
     pub(crate) fn graphql<T: DeserializeOwned>(&self, query: &str, variables: &Value) -> Result<T> {
+        let result = self.send_graphql(query, variables);
+        if let Err(Error::RateLimited { reset }) = &result {
+            let now = jiff::Timestamp::now().as_second();
+            let retry = reset
+                .filter(|at| *at > now)
+                .map_or(now + GRAPHQL_RETRY_DEFAULT, |at| {
+                    at.min(now + GRAPHQL_RETRY_MAX)
+                });
+            self.graphql_retry_at.fetch_max(retry, Ordering::Relaxed);
+        }
+        result
+    }
+
+    pub(crate) fn graphql_paused(&self) -> bool {
+        jiff::Timestamp::now().as_second() < self.graphql_retry_at.load(Ordering::Relaxed)
+    }
+
+    fn send_graphql<T: DeserializeOwned>(&self, query: &str, variables: &Value) -> Result<T> {
         let (url, path) = self.graphql_endpoint();
         let payload = serde_json::to_vec(&serde_json::json!({
             "query": query,

@@ -7,6 +7,9 @@ draws the cheatsheet (`?`, or Ctrl+/) and Settings → Keyboard, so those two al
 code. This page is a reference copy of that table: change the table first, then this page (the
 `add-keybinding` skill is the recipe).
 
+In **Settings → Keyboard**, use **Clear** to remove a shortcut without removing the action. **Reset** restores that row's default unless another row now uses it. Tab jump
+digits are fixed.
+
 ## Why the keys are what they are
 
 Omarchy's own bindings (`/usr/share/omarchy/default/hypr/bindings/`, its tmux and terminal
@@ -15,8 +18,7 @@ configs) follow a few rules, and Canopy's follow the same ones:
 - **Each layer owns its modifiers and a lower layer never uses a higher one's.** Super is the
   window manager's: every window, workspace, launcher and menu action. Alt and Ctrl+Alt belong to
   cycling windows and monitors (Alt+Tab, Ctrl+Alt+Tab, Ctrl+Alt+Delete) and to tmux's no-prefix
-  chords; tmux can use Ctrl+Space and Ctrl+B inside the terminal. Print, F9 (push-to-talk
-  dictation), the media keys and the
+  chords; tmux can use Ctrl+Space and Ctrl+B inside the terminal. Print, the media keys, the legacy Omarchy F9 dictation binding, and the
   Caps Lock compose key belong to the system. Whatever runs inside gets Ctrl and bare keys.
 - **The key names the thing, the modifier names the variant.** Shift reverses or moves
   (Tab/Shift+Tab, focus/swap, move to workspace); Alt is the fine or quiet form; Ctrl is the
@@ -56,10 +58,20 @@ Rules, each guarded by a test in `keymap.rs`:
   Fork's pair keeps push, the one that leaves the machine, apart from pull.
 - **Ctrl+Space is not a default**, nor is Cmd+Space on macOS. Canopy leaves them available for
   input methods or the system launcher; a custom shortcut can still use that chord.
+- **System shortcuts stay with the system.** A finite injected-event corpus covers
+  [GNOME](https://help.gnome.org/gnome-help/keyboard-shortcuts-set.html),
+  [KDE Plasma](https://docs.kde.org/stable_kf6/en/khelpcenter/fundamentals/kbd.html),
+  [Omarchy](https://omarchy.org/manual/hotkeys/) (including the [older optional F9 dictation binding](https://learn.omacom.io/2/the-omarchy-manual)),
+  [macOS](https://support.apple.com/en-ie/102650), and
+  [Windows](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows).
+  The macOS same-action exceptions are Cmd+Q (Quit) and Cmd+W (Close the current tab).
+  The test checks Canopy's defaults, not what a real window manager forwards, user remaps,
+  every input method, or hardware keys that egui cannot represent.
 - **One owner per chord.** A test fails if two bindings in overlapping scopes share one.
 - Ctrl is Cmd on macOS (the Control key is accepted there too), except for Ctrl+Tab and
   Ctrl+Shift+Tab. Those use the physical Control key on every platform. On macOS, Cmd+Tab
-  and Cmd+Shift+Tab belong to the system app switcher. A bare character shortcut
+  and Cmd+Shift+Tab belong to the system app switcher. Canopy doesn't bind Control
+  and Command together, so Control+Cmd+Q stays Lock Screen, not Quit. A bare character shortcut
   (`?`, `/`, `[`, `]`, `=`) matches whatever keys the layout needs to type it.
 
 Chords marked "also" are alternatives for the same command.
@@ -92,7 +104,7 @@ Works also while typing.
 | Ctrl+/ | Show keyboard shortcuts |
 | Ctrl+O, also Ctrl+T | Open a repository in a new tab |
 | Ctrl+Shift+N | Clone a repository |
-| Ctrl+Shift+I | Initialize a new repository |
+| Ctrl+Shift+I | Create a new repository |
 | Ctrl+W | Close the tab (not while typing) |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab. On macOS, also Cmd+Shift+] / Cmd+Shift+[ (unless a custom shortcut uses it). |
 | Ctrl+1 … Ctrl+9 | Go to tab 1–9 |
@@ -145,6 +157,7 @@ Only when no text field has focus.
 | Keys | Action |
 |---|---|
 | C | Write the commit message |
+| Not set | Focus the first changed line in Changes without selecting or staging it |
 | Space | Stage or unstage the selected file |
 | A | Stage all changes |
 | U | Unstage all changes |

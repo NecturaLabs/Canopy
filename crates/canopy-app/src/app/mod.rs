@@ -28,6 +28,7 @@ use crate::views::settings_screen::{self, SettingsScreen};
 use crate::views::{changes, history, requests, sidebar, statusbar, toolbar, welcome};
 use crate::worker::{Job, Op};
 
+mod account_repositories;
 mod background;
 mod clone;
 pub mod demo_requests;
@@ -71,6 +72,8 @@ pub const OVERLAYS: &[&str] = &[
     "settings-integrations",
     "settings-integrations-custom",
     "settings-accounts",
+    "github-owned-repositories",
+    "github-owned-signed-out",
     "settings-updates",
     "settings-notifications",
     "settings-keyboard",
@@ -83,6 +86,7 @@ pub const OVERLAYS: &[&str] = &[
     "settings-repository-pull",
     "settings-repository-diffs",
     "settings-repository-config",
+    "settings-repository-hosting",
     "settings-search",
     "settings-search-none",
     "about",
@@ -256,6 +260,7 @@ pub struct CanopyApp {
     screenshot: Option<Screenshot>,
     initial_view: Option<View>,
     clone: Option<(String, Receiver<CloneMsg>, String)>,
+    account_repositories: account_repositories::Browser,
     /// The thread that opens and creates repositories (`None` when it could not start).
     opener: Option<(
         crossbeam_channel::Sender<open::OpenRequest>,
@@ -277,6 +282,8 @@ pub struct CanopyApp {
     identity_worker: Option<IdentityWorker>,
     global_identity: Option<Identity>,
     global_identity_error: Option<String>,
+    // The identity worker is FIFO; ignore results queued before its latest recovery read.
+    identity_recovery_reads: usize,
     gitlab_hosts: Vec<String>,
     /// The start-up update check waits until the user has accepted the terms.
     update_check_due: bool,
@@ -286,6 +293,8 @@ pub struct CanopyApp {
     trust_seen: u64,
     /// The theme and appearance installed in egui, so they are re-applied only when they change.
     applied: Option<(ThemeId, bool, theme::CustomTheme, theme::Appearance)>,
+    system_high_contrast: Option<bool>,
+    contrast_query: Option<Receiver<Option<bool>>>,
     /// The gallery overlay (`--overlay gallery`) and the page it shows.
     gallery: Option<usize>,
     /// The translucent-surfaces soak run (`--glass-soak`), if one was asked for.
@@ -295,6 +304,8 @@ pub struct CanopyApp {
     /// Writes the settings file off the UI thread; `None` in a screenshot run and where the
     /// platform has no folder for it (eframe's storage keeps the settings then).
     settings_writer: Option<crate::settings_store::Writer>,
+    /// The unreadable settings file is still in place. Do not save over it or into legacy storage.
+    settings_save_blocked: bool,
     /// How many tabs the limit on background fetches held back at the last look, to log only when
     /// that changes.
     fetch_waiting: usize,
@@ -361,6 +372,9 @@ impl CanopyApp {
     pub fn new(cc: &eframe::CreationContext<'_>, launch: Launch) -> Self {
         let shooting = launch.screenshot.is_some();
         let (mut settings, unreadable_settings) = Self::load_settings(cc.storage, shooting);
+        let settings_save_blocked = unreadable_settings
+            .as_ref()
+            .is_some_and(|(_, kept)| kept.is_none());
         settings.migrate();
         if shooting {
             cc.egui_ctx
@@ -416,7 +430,11 @@ impl CanopyApp {
             settings.translucent = translucent;
         }
         if let Some(high_contrast) = launch.high_contrast {
-            settings.high_contrast = high_contrast;
+            settings.contrast = if high_contrast {
+                settings::ContrastPref::On
+            } else {
+                settings::ContrastPref::Off
+            };
         }
         if let Some(custom) = launch.custom_theme {
             settings.custom_theme = custom;
@@ -456,6 +474,7 @@ impl CanopyApp {
                 .map(|path| Screenshot::new(path, launch.overlay.as_deref())),
             initial_view: launch.view,
             clone: None,
+            account_repositories: account_repositories::Browser::default(),
             opener: open::start(&cc.egui_ctx),
             pending_opens: 0,
             config_reads: Vec::new(),
@@ -469,6 +488,7 @@ impl CanopyApp {
             identity_worker: IdentityWorker::start(&cc.egui_ctx),
             global_identity: None,
             global_identity_error: None,
+            identity_recovery_reads: 0,
             gitlab_hosts,
             update_check_due: false,
             askpass: if shooting {
@@ -477,16 +497,20 @@ impl CanopyApp {
                 start_askpass(&cc.egui_ctx)
             },
             applied: None,
+            system_high_contrast: None,
+            contrast_query: None,
             gallery: (launch.overlay.as_deref() == Some("gallery")).then_some(launch.gallery_page),
             glass_soak: launch
                 .glass_soak
                 .map(|n| crate::ui::kit::glass::Soak::new(n, crate::ui::kit::glass::Soak::CYCLE)),
             frame_stats: crate::frame_stats::FrameStats::default(),
             fetch_waiting: 0,
+            settings_save_blocked,
             settings_writer: crate::storage::layout()
-                .filter(|_| !shooting && launch.glass_soak.is_none())
+                .filter(|_| !shooting && launch.glass_soak.is_none() && !settings_save_blocked)
                 .map(|layout| crate::settings_store::Writer::spawn(layout.settings_file())),
         };
+        app.refresh_system_contrast(&cc.egui_ctx);
         app.apply_look(&cc.egui_ctx);
         if !shooting
             && let Some(kept) = cc
@@ -730,6 +754,9 @@ impl CanopyApp {
             Some("settings-keyboard-capture") => {
                 app.settings_screen = Some(SettingsScreen::capturing_a_key(&cc.egui_ctx));
             }
+            Some("settings-repository-hosting") => {
+                app.settings_screen = Some(SettingsScreen::awaiting_repository_hosting());
+            }
             Some(
                 name @ ("settings-repository"
                 | "settings-repository-remotes"
@@ -786,13 +813,6 @@ impl CanopyApp {
                     "The authenticity of host 'github.com (140.82.121.4)' can't be established.\nED25519 key fingerprint is SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ",
                 )));
             }
-            Some("merge") => {
-                app.dialogs.open(Dialog::Merge {
-                    target: "feature/search".into(),
-                    rebase: false,
-                    mode: canopy_core::MergeMode::Squash,
-                });
-            }
             Some("identity") => app.dialogs.open(Dialog::Identity {
                 name: String::new(),
                 email: String::new(),
@@ -839,6 +859,13 @@ impl CanopyApp {
                 repo: None,
                 scope: canopy_core::identity::Scope::Global,
             }),
+            Some(name @ ("github-owned-repositories" | "github-owned-signed-out"))
+                if shooting && app.tabs.is_empty() =>
+            {
+                app.account_repositories =
+                    account_repositories::Browser::preview(name == "github-owned-signed-out");
+                app.dialogs.open(Dialog::AccountRepositories);
+            }
             // A menu (screenshot::MenuShot) opens by a right click once the window has settled.
             Some(other) if !other.starts_with("menu-") => app.open_dialog_overlay(other),
             Some(_) | None => {}
@@ -893,6 +920,33 @@ impl CanopyApp {
         app
     }
 
+    /// A stored path only selects an already open tab. It never opens or trusts a folder.
+    fn open_git_review(&mut self, ctx: &egui::Context, target: &crate::ui::toast::GitReviewTarget) {
+        use crate::ui::toast::GitReviewTarget;
+        use settings_screen::Section;
+
+        if *target == GitReviewTarget::Global {
+            self.open_settings(SettingsScreen::at(Section::Git));
+            return;
+        }
+        let Some(tab) = self
+            .tabs
+            .iter()
+            .position(|tab| target.matches_repository(&tab.path))
+        else {
+            self.toasts.push(
+                ctx,
+                ToastKind::Info,
+                Topic::Attention,
+                "Repository is not open",
+                "Reopen the repository to review its Git configuration.",
+            );
+            return;
+        };
+        self.activate(ctx, tab);
+        self.open_settings(SettingsScreen::for_git_review(self.tabs[tab].path.clone()));
+    }
+
     /// What accepting a notification's Pull offer does: show the repository's tab, then pull it.
     fn pull_offered(&self, path: &std::path::Path, actions: &mut Vec<Action>) {
         self.offered(path, Action::Pull, actions);
@@ -945,15 +999,53 @@ impl CanopyApp {
         )
     }
 
-    /// Installs the theme and appearance when either changed (a setting, or the system's motion
-    /// answer arriving).
+    fn refresh_system_contrast(&mut self, ctx: &egui::Context) {
+        if self.settings.contrast != settings::ContrastPref::System
+            || self.screenshot.is_some()
+            || self.contrast_query.is_some()
+        {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        if std::thread::Builder::new()
+            .name("system-contrast".into())
+            .spawn(move || {
+                let _ = tx.send(crate::platform::prefers_high_contrast());
+                ctx.request_repaint();
+            })
+            .is_ok()
+        {
+            self.contrast_query = Some(rx);
+        }
+    }
+
+    fn poll_system_contrast(&mut self) {
+        if let Some(rx) = &self.contrast_query {
+            match rx.try_recv() {
+                Ok(answer) => {
+                    self.system_high_contrast = answer.or(self.system_high_contrast);
+                    self.contrast_query = None;
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => self.contrast_query = None,
+                Err(crossbeam_channel::TryRecvError::Empty) => {}
+            }
+        }
+    }
+
+    fn high_contrast(&self) -> bool {
+        self.settings.contrast.enabled(self.system_high_contrast)
+    }
+
+    /// Installs the theme and appearance when a setting or system preference changes.
     fn apply_look(&mut self, ctx: &egui::Context) {
-        theme::set_high_contrast(self.settings.high_contrast);
+        let high_contrast = self.high_contrast();
+        theme::set_high_contrast(high_contrast);
         theme::set_custom(self.settings.custom_theme);
         let look = self.look();
         let wanted = (
             self.settings.theme,
-            self.settings.high_contrast,
+            high_contrast,
             self.settings.custom_theme,
             look,
         );
@@ -989,11 +1081,7 @@ impl CanopyApp {
         let _ = writeln!(
             t,
             "High contrast: {}",
-            if self.settings.high_contrast {
-                "on"
-            } else {
-                "off"
-            }
+            if self.high_contrast() { "on" } else { "off" }
         );
         let _ = writeln!(
             t,
@@ -1032,6 +1120,18 @@ impl CanopyApp {
         self.offer_identity_step();
     }
 
+    /// Apply local remote pins before workers are started and before actions can be dispatched.
+    fn sync_hosting_remotes(&mut self) {
+        for tab in &mut self.tabs {
+            let pin = self
+                .settings
+                .repos
+                .get(&tab.path)
+                .and_then(|repo| repo.hosting_remote.as_ref());
+            tab.set_hosting_remote(pin);
+        }
+    }
+
     /// Applies settings that changed in the settings screen.
     fn settings_changed(&mut self, ctx: &egui::Context, before: Watched) {
         let s = &self.settings;
@@ -1039,6 +1139,9 @@ impl CanopyApp {
             && before.motion != crate::ui::motion::MotionPref::System
         {
             crate::ui::motion::query_system(ctx);
+        }
+        if s.contrast != before.contrast {
+            self.refresh_system_contrast(ctx);
         }
         self.apply_look(ctx);
         let s = &self.settings;
@@ -1070,8 +1173,10 @@ impl CanopyApp {
                 t.set_highlight(s.syntax_highlight);
             }
         }
-        if s.hosting_api != before.hosting_api {
-            let enabled = s.hosting_api;
+        let hosting_toggled = s.hosting_api != before.hosting_api;
+        let enabled = s.hosting_api && crate::ui::legal::pending(s).is_none();
+        self.sync_hosting_remotes();
+        if hosting_toggled {
             for t in &mut self.tabs {
                 t.restart_host(ctx, enabled);
             }
@@ -1091,6 +1196,7 @@ fn name_window(ctx: &egui::Context, repository: Option<&str>) {
 #[derive(Debug, Clone, Copy)]
 struct Watched {
     motion: crate::ui::motion::MotionPref,
+    contrast: settings::ContrastPref,
     diff: settings::DiffPrefs,
     split_diff: bool,
     request_density: crate::request_view::RequestDensity,
@@ -1104,6 +1210,7 @@ impl Watched {
     fn of(s: &Settings) -> Self {
         Self {
             motion: s.motion,
+            contrast: s.contrast,
             diff: s.diff,
             split_diff: s.split_diff,
             request_density: s.request_density,
@@ -1120,6 +1227,8 @@ impl Watched {
         h.finish()
     }
 }
+
+const GIT_NOT_FOUND: &str = "git not found";
 
 /// The "What's new" dialog for this build: the release notes the release workflow embedded, else
 /// the changelog's Unreleased section (development builds).
@@ -1188,6 +1297,7 @@ impl eframe::App for CanopyApp {
         let ctx = ui.ctx().clone();
         name_window(&ctx, self.tabs.get(self.active).map(|t| t.name.as_str()));
         update_window_minimum(&ctx);
+        self.poll_system_contrast();
         self.apply_look(&ctx);
         let p = palette(&ctx);
         let compact = ctx.content_rect().width() < theme::COMPACT_WIDTH;
@@ -1202,6 +1312,18 @@ impl eframe::App for CanopyApp {
         self.auto_refresh_requests(&ctx);
         let mut actions = Vec::new();
         self.keyboard(ui, &mut actions);
+        // egui otherwise clears the previous widget's focus on a minimap track click.
+        let _keep_history_focus = self
+            .tabs
+            .get(self.active)
+            .filter(|_| {
+                self.settings_screen.is_none()
+                    && self.dialogs.current().is_none()
+                    && !self.palette.open
+                    && !self.cheatsheet.open
+                    && !egui::Popup::is_any_open(&ctx)
+            })
+            .and_then(|tab| history::keep_minimap_focus(&ctx, tab, self.settings.history_minimap));
 
         // Refresh when the window regains focus: files may have changed in an editor.
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
@@ -1211,6 +1333,9 @@ impl eframe::App for CanopyApp {
                 focused,
             )
         });
+        if focused && !was {
+            self.refresh_system_contrast(&ctx);
+        }
         if focused
             && !was
             && let Some(t) = self.tabs.get(self.active)
@@ -1249,6 +1374,7 @@ impl eframe::App for CanopyApp {
                     &self.tabs,
                     self.active,
                     self.settings.theme,
+                    self.settings.contrast,
                     &mut actions,
                 );
             });
@@ -1370,6 +1496,10 @@ impl eframe::App for CanopyApp {
         if let Some(screen) = &mut self.settings_screen {
             let before = Watched::of(&self.settings);
             let active_tab = self.tabs.get(self.active);
+            screen.set_git_probe(
+                self.git_version == GIT_NOT_FOUND,
+                self.git_version_check.is_some(),
+            );
             screen.set_picture_note(active_tab.and_then(|tab| {
                 crate::avatars::explain_tab(&self.settings, tab)
                     .map(settings_screen::PictureNote::from)
@@ -1381,6 +1511,7 @@ impl eframe::App for CanopyApp {
                 &settings_screen::SettingsData {
                     tabs: &self.tabs,
                     update: &self.updater.state,
+                    install: &self.updater.install,
                     identity: settings_screen::IdentityView {
                         repo: active_tab.map(|t| t.path.as_path()),
                         identity: active_tab
@@ -1392,15 +1523,20 @@ impl eframe::App for CanopyApp {
                 },
                 &mut actions,
             );
+            // A change can leave the old worker alive; drop it before dispatching anything
+            // drawn on the previous target, including a pending hosting action.
+            let hosting_toggled = before.hosting_api != self.settings.hosting_api;
+            self.settings_changed(&ctx, before);
             // A CLI sign-in that changed since a tab asked for it: the tab asks again.
-            let enabled = self.settings.hosting_api;
+            let enabled =
+                self.settings.hosting_api && crate::ui::legal::pending(&self.settings).is_none();
             for t in &mut self.tabs {
                 let stale = t.host.as_ref().is_some_and(|h| {
                     result
                         .sign_in_changed
                         .contains(&h.forge.authority().to_lowercase())
                 });
-                if stale {
+                if stale && !hosting_toggled {
                     t.restart_host(&ctx, enabled);
                 }
             }
@@ -1408,14 +1544,23 @@ impl eframe::App for CanopyApp {
                 self.folder_picker.cancel();
                 self.settings_screen = None;
             }
-            self.settings_changed(&ctx, before);
+            if result
+                .sign_in_changed
+                .iter()
+                .any(|host| host.eq_ignore_ascii_case("github.com"))
+            {
+                self.close_account_repository_browser();
+            }
         }
         // Dialogs draw above the settings screen (the Privacy Policy opens from there).
+        self.update_account_repository_browser();
         if let Some(d) = self.dialogs.current_mut() {
             crate::ui::widgets::dismiss_underlying_tooltips(&ctx);
             let consent = is_consent(d);
             let dialog_tab = match d {
                 Dialog::Insights { repo }
+                | Dialog::Merge { repo, .. }
+                | Dialog::BranchDrop { repo, .. }
                 | Dialog::FileHistory { repo, .. }
                 | Dialog::SearchChanges { repo, .. } => self.tabs.iter().find(|t| t.path == *repo),
                 Dialog::Ignore(form) => self.tabs.iter().find(|t| t.path == form.repo),
@@ -1426,15 +1571,20 @@ impl eframe::App for CanopyApp {
                 Dialog::ForgetWorktrees(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 _ => self.tabs.get(self.active),
             };
-            match dialogs::show(
-                &ctx,
-                d,
-                dialog_tab,
-                &mut self.folder_picker,
-                self.clone.is_some(),
-                &self.updater,
-                &self.git_version,
-            ) {
+            let outcome = if matches!(d, Dialog::AccountRepositories) {
+                self.account_repositories.show(&ctx, dialogs::salt(d))
+            } else {
+                dialogs::show(
+                    &ctx,
+                    d,
+                    dialog_tab,
+                    &mut self.folder_picker,
+                    self.clone.is_some(),
+                    &self.updater,
+                    &self.git_version,
+                )
+            };
+            match outcome {
                 Outcome::Keep => {}
                 Outcome::Close => {
                     self.folder_picker.cancel();
@@ -1481,6 +1631,7 @@ impl eframe::App for CanopyApp {
                 Offer::GitSettings => {
                     self.open_settings(SettingsScreen::at(settings_screen::Section::Git));
                 }
+                Offer::GitReview(review) => self.open_git_review(&ctx, &review.target),
                 Offer::ReviewUpdate => {
                     if let UpdateState::Available(a) = &self.updater.state {
                         self.dialogs.open(Dialog::Update(a.clone()));
@@ -1488,20 +1639,13 @@ impl eframe::App for CanopyApp {
                 }
                 Offer::Restart(exe) => actions.push(Action::RestartInto(exe)),
                 Offer::InstallGitLfs => {
-                    actions.push(Action::OpenUrl("https://git-lfs.com".into()));
+                    actions.push(Action::install_tool(canopy_core::ToolGuide::GitLfs));
                 }
                 Offer::InstallOpenSsh => {
-                    let address = if cfg!(target_os = "macos") {
-                        "https://formulae.brew.sh/formula/openssh"
-                    } else if cfg!(windows) {
-                        "https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse"
-                    } else {
-                        "https://www.openssh.org/portable.html"
-                    };
-                    actions.push(Action::OpenUrl(address.into()));
+                    actions.push(Action::install_tool(canopy_core::ToolGuide::OpenSsh));
                 }
                 Offer::InstallGnuPg => {
-                    actions.push(Action::OpenUrl("https://www.gnupg.org/download/".into()));
+                    actions.push(Action::install_tool(canopy_core::ToolGuide::GnuPg));
                 }
             }
         }
@@ -1514,6 +1658,7 @@ impl eframe::App for CanopyApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.apply(&ctx, actions);
+        self.update_account_repository_browser();
         self.handle_screenshot(&ctx);
         crate::ui::kit::a11y::keep_focus_in_tree(&ctx);
         self.frame_stats.frame_finished();
@@ -1569,7 +1714,7 @@ impl eframe::App for CanopyApp {
                 // The file has them now; the copy in eframe's storage is from before the move.
                 storage.remove_string(settings::KEY);
             }
-        } else {
+        } else if !self.settings_save_blocked {
             eframe::set_value(storage, settings::KEY, &self.settings);
         }
         storage.set_string(
@@ -1948,6 +2093,7 @@ pub(super) fn test_app() -> CanopyApp {
         screenshot: None,
         initial_view: None,
         clone: None,
+        account_repositories: account_repositories::Browser::default(),
         opener: None,
         pending_opens: 0,
         config_reads: Vec::new(),
@@ -1959,16 +2105,20 @@ pub(super) fn test_app() -> CanopyApp {
         identity_worker: None,
         global_identity: None,
         global_identity_error: None,
+        identity_recovery_reads: 0,
         gitlab_hosts: Vec::new(),
         update_check_due: false,
         askpass: None,
         trust_seen: 0,
         applied: None,
+        system_high_contrast: None,
+        contrast_query: None,
         gallery: None,
         glass_soak: None,
         frame_stats: crate::frame_stats::FrameStats::default(),
         fetch_waiting: 0,
         settings_writer: None,
+        settings_save_blocked: false,
     }
 }
 
@@ -2002,7 +2152,7 @@ fn push_unreadable_settings_notice(
         ),
         None => format!(
             "Canopy started with its default settings because the file was unreadable: {reason}. \
-             The file could not be moved aside, and the next save replaces it."
+             The file could not be moved aside. Settings changes will not be saved during this session."
         ),
     };
     toasts.push(
@@ -2023,6 +2173,76 @@ fn saved_notifications(toasts: &Toasts) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_review_selects_the_exact_open_tab_even_with_a_shared_folder_name() {
+        use crate::ui::toast::GitReviewTarget;
+        use settings_screen::{RepositorySection, Section};
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let mut source = test_tab(canopy_core::RepoSnapshot::default());
+        source.path = PathBuf::from("left").join("canopy");
+        let mut active = test_tab(canopy_core::RepoSnapshot::default());
+        active.path = PathBuf::from("right").join("canopy");
+        let target = source.path.clone();
+        app.tabs = vec![source, active];
+        app.activate(&ctx, 1);
+
+        app.open_git_review(&ctx, &GitReviewTarget::Repository(target));
+
+        assert_eq!(app.active, 0);
+        assert_eq!(
+            app.settings_screen
+                .as_ref()
+                .map(SettingsScreen::selected_section),
+            Some(Section::Repository(RepositorySection::Configuration))
+        );
+    }
+
+    #[test]
+    fn git_review_of_a_closed_or_unavailable_tab_leaves_the_active_repo_alone() {
+        use crate::ui::toast::GitReviewTarget;
+
+        let ctx = egui::Context::default();
+        for origin in [
+            GitReviewTarget::Repository(PathBuf::from("closed").join("canopy")),
+            GitReviewTarget::Unavailable,
+        ] {
+            let mut app = test_app();
+            let mut other = test_tab(canopy_core::RepoSnapshot::default());
+            other.path = PathBuf::from("other").join("canopy");
+            app.tabs.push(other);
+            app.open_git_review(&ctx, &origin);
+            assert_eq!(app.active, 0);
+            assert_eq!(app.tabs.len(), 1);
+            assert!(app.settings_screen.is_none());
+            assert!(app.opener.is_none());
+            assert_eq!(app.pending_opens, 0);
+            assert!(app.toasts.to_json().contains("Repository is not open"));
+        }
+    }
+
+    #[test]
+    fn global_git_review_keeps_the_selected_tab_and_opens_global_settings() {
+        use crate::ui::toast::GitReviewTarget;
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.tabs = vec![
+            test_tab(canopy_core::RepoSnapshot::default()),
+            test_tab(canopy_core::RepoSnapshot::default()),
+        ];
+        app.activate(&ctx, 1);
+        app.open_git_review(&ctx, &GitReviewTarget::Global);
+        assert_eq!(app.active, 1);
+        assert_eq!(
+            app.settings_screen
+                .as_ref()
+                .map(SettingsScreen::selected_section),
+            Some(settings_screen::Section::Git)
+        );
+    }
 
     #[test]
     fn all_repository_views_have_named_accessible_splitters() {
@@ -2207,6 +2427,24 @@ mod tests {
     }
 
     #[test]
+    fn a_session_with_blocked_settings_saving_leaves_legacy_settings_alone() {
+        let mut storage = MemoryStorage::default();
+        let old = Settings {
+            seen_intro: true,
+            ..Settings::default()
+        };
+        eframe::set_value(&mut storage, settings::KEY, &old);
+        let original = storage.0.get(settings::KEY).cloned();
+
+        let mut app = test_app();
+        app.settings_save_blocked = true;
+        eframe::App::save(&mut app, &mut storage);
+
+        assert_eq!(storage.0.get(settings::KEY).cloned(), original);
+        assert!(!app.settings.seen_intro, "use current defaults in memory");
+    }
+
+    #[test]
     fn an_unreadable_settings_file_is_announced_once_with_where_it_is_kept() {
         let ctx = egui::Context::default();
         let mut toasts = Toasts::default();
@@ -2221,7 +2459,9 @@ mod tests {
         assert!(json.contains("settings.json.bad"), "{json}");
         let mut unmoved = Toasts::default();
         push_unreadable_settings_notice(&mut unmoved, &ctx, "bad", None);
-        assert!(unmoved.to_json().contains("could not be moved aside"));
+        let json = unmoved.to_json();
+        assert!(json.contains("could not be moved aside"));
+        assert!(json.contains("will not be saved during this session"));
     }
 
     /// What the center keeps on disk carries no password, and keeps the rest.
@@ -2269,6 +2509,24 @@ mod tests {
 
     /// review-views-9: Settings is compared by the few values whose change needs work, not by a
     /// copy of every setting each frame; a changed GitLab host list still reaches the tabs.
+    #[test]
+    fn a_system_contrast_answer_changes_the_look_without_overriding_a_choice() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        app.contrast_query = Some(rx);
+        tx.send(Some(true)).expect("system contrast answer");
+        app.poll_system_contrast();
+        app.apply_look(&ctx);
+        assert!(palette(&ctx).strict);
+        assert_eq!(app.settings.contrast, settings::ContrastPref::System);
+
+        app.settings.contrast = settings::ContrastPref::Off;
+        app.apply_look(&ctx);
+        assert!(!palette(&ctx).strict);
+        assert_eq!(app.system_high_contrast, Some(true));
+    }
+
     #[test]
     fn a_settings_change_is_seen_without_copying_the_settings() {
         let ctx = egui::Context::default();
@@ -2559,7 +2817,7 @@ mod tests {
     #[test]
     fn interface_zoom_keeps_the_native_window_minimum_constant() {
         let ctx = egui::Context::default();
-        for zoom in [0.8, 1.0, 1.6] {
+        for zoom in [0.8, 1.0, 1.6, 2.0] {
             apply_zoom(&ctx, zoom);
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 update_window_minimum(ui.ctx());

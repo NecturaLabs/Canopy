@@ -23,6 +23,8 @@ struct Upstream {
 pub struct PullPreview {
     /// The upstream, as `origin/main`.
     pub upstream: String,
+    /// Whether Git resolved the compared ref under refs/remotes/.
+    pub remote_tracking: bool,
     /// The upstream's commit this preview compared against. `None` only in a placeholder that
     /// did not come from a repository.
     pub tip: Option<Oid>,
@@ -111,6 +113,7 @@ impl Repo {
         let (ahead, behind) = git.graph_ahead_behind(ours, theirs)?;
         let mut preview = PullPreview {
             upstream: shown,
+            remote_tracking: reference.starts_with("refs/remotes/"),
             tip: Some(theirs),
             ahead,
             behind,

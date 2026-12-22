@@ -8,9 +8,9 @@ use git2::{BranchType, Oid, Repository, Revwalk, Sort};
 use crate::diff::{self, DiffSource, FileDiff, Whitespace};
 use crate::graph;
 use crate::model::{
-    BranchInfo, ChangeKind, CommitDetails, CommitSummary, FileEntry, HeadInfo, RefKind, RefLabel,
-    RemoteBranchInfo, RemoteInfo, RepoSnapshot, RepoState, Signature, StashInfo, StatusUnavailable,
-    TagInfo, UntrackedListing, WorkingStatus, WorktreeInfo, WorktreeState,
+    BranchInfo, BranchUpstream, ChangeKind, CommitDetails, CommitSummary, FileEntry, HeadInfo,
+    RefKind, RefLabel, RemoteBranchInfo, RemoteInfo, RepoSnapshot, RepoState, Signature, StashInfo,
+    StatusUnavailable, TagInfo, UntrackedListing, WorkingStatus, WorktreeInfo, WorktreeState,
 };
 use crate::options::GitOptions;
 use crate::partial::{self, MissingObjects};
@@ -286,6 +286,27 @@ impl Repo {
         }
         out.sort_by(|a, b| b.is_head.cmp(&a.is_head).then_with(|| a.name.cmp(&b.name)));
         Ok(out)
+    }
+
+    fn hosted_branch_upstream(&self, name: &str) -> Option<BranchUpstream> {
+        let local_ref = format!("refs/heads/{name}");
+        let remote = self.git.branch_upstream_remote(&local_ref).ok()?;
+        let remote = remote.as_str().ok()?;
+        if remote.is_empty() || remote == "." {
+            return None;
+        }
+        let merge = self.git.branch_upstream_merge(&local_ref).ok()?;
+        let merge = merge.as_str().ok()?;
+        if !git2::Reference::is_valid_name(merge) {
+            return None;
+        }
+        let branch = merge
+            .strip_prefix("refs/heads/")
+            .filter(|b| !b.is_empty())?;
+        Some(BranchUpstream {
+            remote: remote.to_owned(),
+            branch: branch.to_owned(),
+        })
     }
 
     /// The repository's working folders: the main one first, then those `git worktree add`
@@ -578,6 +599,16 @@ impl Repo {
     pub fn snapshot(&self, max_commits: usize) -> Result<RepoSnapshot> {
         let head = self.head()?;
         let branches = self.branches()?;
+        let branch_upstreams = branches
+            .iter()
+            .filter(|branch| branch.upstream.is_some())
+            .filter_map(|branch| {
+                Some((
+                    branch.name.clone(),
+                    self.hosted_branch_upstream(&branch.name)?,
+                ))
+            })
+            .collect();
         let remote_branches = self.remote_branches()?;
         let tags = self.tags()?;
         let stashes = self.stashes();
@@ -655,6 +686,7 @@ impl Repo {
             bisect_progress: None,
             head,
             branches,
+            branch_upstreams,
             remote_branches,
             remotes: self.remotes()?,
             tags,
