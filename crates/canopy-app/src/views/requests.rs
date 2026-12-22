@@ -7,15 +7,15 @@ use std::sync::Arc;
 use egui::text::LayoutJob;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Galley, Id, Layout, Margin, Painter, Rect,
-    Response, RichText, Ui, pos2, vec2,
+    Response, RichText, Sense, Ui, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 
 use canopy_core::RefKind;
 use canopy_core::forge::ForgeKind;
 use canopy_hosting::{
-    CheckState, MergeMethod, RequestDetails, RequestState, RequestSummary, ReviewDecision, Rollup,
-    StateFilter, visible_name,
+    CheckState, MergeMethod, RequestDetails, RequestLabel, RequestState, RequestSummary,
+    ReviewDecision, Rollup, StateFilter, visible_name,
 };
 
 use crate::action::Action;
@@ -30,7 +30,7 @@ use crate::tab::{RepoTab, host_unreachable};
 use crate::ui::art;
 use crate::ui::kit::avatar::{Avatar, AvatarSize, Person};
 use crate::ui::kit::button::{LinkButton, icon_button_side};
-use crate::ui::kit::chip::Badge;
+use crate::ui::kit::chip::{self, Badge};
 use crate::ui::kit::choice::Segmented;
 use crate::ui::kit::field::{SearchField, TextArea};
 use crate::ui::kit::git::{RefPill, diff_counts_galley, show_diff_counts};
@@ -856,6 +856,15 @@ fn filter_choices(ui: &mut Ui, view: &mut RequestView, authors: &[String]) {
     }
 }
 
+/// Keep the visible thumb out of the pane splitter's hit area without taking room from its lane.
+fn request_list_scroll() -> egui::style::ScrollStyle {
+    let mut scroll = theme::solid_scroll();
+    let gap = split::HIT / 2.0 + theme::XS;
+    scroll.bar_outer_margin += gap;
+    scroll.floating_allocated_width += gap;
+    scroll
+}
+
 /// The rows of the list: the requests that pass the view's filters, in its order, each as tall
 /// as its text needs.
 fn rows(
@@ -901,7 +910,7 @@ fn rows(
     // handle never covers a status glyph or a label chip, as in the notification center.
     let out = ui
         .scope(|ui| {
-            ui.spacing_mut().scroll = theme::solid_scroll();
+            ui.spacing_mut().scroll = request_list_scroll();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .id_salt("requests-rows")
@@ -1301,7 +1310,14 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
         info = format!("{info}, {label}");
     }
     if !r.labels.is_empty() {
-        tooltip = format!("{tooltip}\nLabels: {}", r.labels.join(", "));
+        tooltip = format!(
+            "{tooltip}\nLabels: {}",
+            r.labels
+                .iter()
+                .map(|label| label.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     if !r.description.is_empty() {
         let spoken: String = r.description.chars().take(DESCRIPTION_SPOKEN).collect();
@@ -1357,7 +1373,7 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
                 // The labels at the right of the title, before the glyphs.
                 layout
                     .labels
-                    .paint(painter, c.right() - layout.signals, title_y);
+                    .paint(painter, c.right() - layout.signals, title_y, rc.ground);
                 return;
             }
             y += title_height + theme::XS;
@@ -1365,7 +1381,7 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
                 painter.galley(pos2(x, y), Arc::clone(meta), p.text_faint);
                 layout
                     .labels
-                    .paint(painter, c.right(), y + meta.size().y / 2.0);
+                    .paint(painter, c.right(), y + meta.size().y / 2.0, rc.ground);
                 y += meta.size().y + theme::XS;
             }
             if let Some(description) = &layout.description {
@@ -1376,18 +1392,65 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
     response
 }
 
-/// The labels that fit in a room, as small chips tinted with the label field's colour; a last
-/// chip says how many more there are.
+/// The source of a request label's tint. A summary count is not a label, even if its
+/// text matches a real label's name.
+#[derive(Clone, Copy)]
+enum LabelTint {
+    Provider([u8; 3]),
+    Name(u32),
+    Count,
+}
+
+impl LabelTint {
+    fn from_label(label: &RequestLabel) -> Self {
+        label
+            .colour
+            .map_or_else(|| Self::name(&label.name), Self::Provider)
+    }
+
+    fn name(name: &str) -> Self {
+        // FNV-1a over the exact name keeps the palette lane stable across runs and platforms.
+        // Different names may share a lane; colour supplements the text, never replaces it.
+        const OFFSET: u32 = 0x811c_9dc5;
+        const PRIME: u32 = 0x0100_0193;
+        Self::Name(name.bytes().fold(OFFSET, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(PRIME)
+        }))
+    }
+
+    fn colours(self, p: &Palette, ground: Color32) -> (Color32, Color32) {
+        let hue = self.hue(p);
+        match self {
+            // A provider can send any RGB. Do not send it into Palette's permanent ink cache.
+            Self::Provider(_) => provider_label_colours(p, hue),
+            Self::Name(_) | Self::Count => label_chip_colours(p, hue, ground),
+        }
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the host's validated RGB is request data, not a theme colour"
+    )]
+    fn hue(self, p: &Palette) -> Color32 {
+        match self {
+            Self::Provider([r, g, b]) => Color32::from_rgb(r, g, b),
+            Self::Name(hash) => p.lanes[(hash as usize) % p.lanes.len()],
+            Self::Count => Tone::Neutral.color(p),
+        }
+    }
+}
+
+/// The labels that fit in a room, with a neutral chip for any remaining count.
 #[derive(Default)]
 struct LabelChips {
-    /// Each chip's text and width.
-    chips: Vec<(Arc<Galley>, f32)>,
+    /// Each chip's text, width, and tint.
+    chips: Vec<(Arc<Galley>, f32, LabelTint)>,
     /// Their width together, with the gaps.
     used: f32,
 }
 
 impl LabelChips {
-    fn fit(painter: &Painter, labels: &[String], font: &FontId, room: f32) -> Self {
+    fn fit(painter: &Painter, labels: &[RequestLabel], font: &FontId, room: f32) -> Self {
         let pad = theme::XS + 2.0;
         let chip = |text: String| {
             let galley = painter.layout_no_wrap(text, font.clone(), Color32::PLACEHOLDER);
@@ -1397,13 +1460,13 @@ impl LabelChips {
         let mut fits = Vec::new();
         let mut used = 0.0;
         for label in labels {
-            let (galley, width) = chip(label.clone());
+            let (galley, width) = chip(label.name.clone());
             let gap = if fits.is_empty() { 0.0 } else { theme::XS };
             if used + gap + width > room {
                 break;
             }
             used += gap + width;
-            fits.push((galley, width));
+            fits.push((galley, width, LabelTint::from_label(label)));
         }
         let hidden = labels.len() - fits.len();
         if hidden > 0 {
@@ -1415,7 +1478,7 @@ impl LabelChips {
             });
             let gap = if fits.is_empty() { 0.0 } else { theme::XS };
             if used + gap + width <= room {
-                fits.push((galley, width));
+                fits.push((galley, width, LabelTint::Count));
                 used += gap + width;
             } else if fits.is_empty() {
                 return Self::default();
@@ -1425,13 +1488,12 @@ impl LabelChips {
     }
 
     /// The chips with their right end at `right`, centred on `y`.
-    fn paint(&self, painter: &Painter, right: f32, y: f32) {
+    fn paint(&self, painter: &Painter, right: f32, y: f32, ground: Color32) {
         let p = palette(painter.ctx());
         let pad = theme::XS + 2.0;
-        let fill = Palette::badge_fill(p.fields.label);
-        let ink = p.ink(p.fields.label, fill);
         let mut x = right - self.used;
-        for (galley, width) in &self.chips {
+        for (galley, width, tint) in &self.chips {
+            let (fill, ink) = tint.colours(p, ground);
             let height = galley.size().y + 2.0;
             let rect = Rect::from_min_size(pos2(x, y - height / 2.0), vec2(*width, height));
             painter.rect_filled(rect, CornerRadius::same(theme::metrics().radius_sm), fill);
@@ -1442,6 +1504,60 @@ impl LabelChips {
             );
             x += width + theme::XS;
         }
+    }
+}
+
+/// Keep the same opaque provider tint in the list and on the details pane. The row's
+/// selection and hover overlays remain visible around the chip, not behind its text.
+fn provider_label_colours(p: &Palette, hue: Color32) -> (Color32, Color32) {
+    const MIN_CONTRAST: f64 = 4.5;
+    let fill = theme::over(Palette::badge_fill(hue), p.s().pane);
+    if theme::contrast(p.text, fill) >= MIN_CONTRAST {
+        return (fill, p.text);
+    }
+    let ink = if theme::contrast(Color32::WHITE, fill) >= theme::contrast(Color32::BLACK, fill) {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    (fill, ink)
+}
+
+/// Replicate the kit badge's sizing and accessible label without adding external hues to its cache.
+fn request_label_badge(ui: &mut Ui, label: &RequestLabel, p: &Palette) {
+    let badge = Badge::new(label.name.clone());
+    let tint = LabelTint::from_label(label);
+    if !matches!(tint, LabelTint::Provider(_)) {
+        badge.hue(tint.hue(p)).show(ui);
+        return;
+    }
+    let size = badge.measure(ui);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let (fill, ink) = tint.colours(p, p.s().pane);
+        let font = FontId::new(theme::metrics().micro_size, theme::semibold());
+        let galley = chip::layout(ui, label.name.clone(), font);
+        let painter = ui.painter();
+        painter.rect_filled(rect, chip::radius_for(theme::FULL, rect.height()), fill);
+        painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
+    }
+    chip::label_response(response, &label.name, None);
+}
+
+/// The usual badge colours, adjusted only if their ink cannot read on the actual row.
+fn label_chip_colours(p: &Palette, hue: Color32, ground: Color32) -> (Color32, Color32) {
+    const MIN_CONTRAST: f64 = 4.5;
+    let fill = Palette::badge_fill(hue);
+    let ink = p.ink(hue, fill);
+    let behind = theme::over(fill, ground);
+    if theme::contrast(ink, behind) >= MIN_CONTRAST {
+        (fill, ink)
+    } else if theme::contrast(p.text, behind) >= MIN_CONTRAST {
+        (fill, p.text)
+    } else {
+        // The badge ink already accounts for this surface. Make that tint opaque so
+        // simultaneous row overlays cannot make the chip's text unreadable.
+        (theme::over(fill, p.s().pane), ink)
     }
 }
 
@@ -1511,11 +1627,57 @@ fn unselected(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec
     }
 }
 
+const DETAIL_SCROLL: &str = "request-details";
+
+fn detail_scroll_scope(
+    repo: &std::path::Path,
+    kind: ForgeKind,
+    selected_remote: Option<&(String, canopy_core::forge::Forge)>,
+    number: u64,
+) -> Id {
+    let remote = selected_remote.map(|(name, forge)| {
+        (
+            name.as_str(),
+            forge.host.as_str(),
+            forge.port,
+            forge.path.as_str(),
+        )
+    });
+    Id::new((repo, kind, remote, number))
+}
+
+/// A different request starts at its header, not at the previous request's action buttons.
+/// Refreshing or loading details for the same selection does not reset the scroll.
+fn reset_detail_scroll(ui: &Ui, selection: Option<Id>) {
+    let changed = ui.data_mut(|data| {
+        let slot = ui.id().with("request-details-selection");
+        if data.get_temp::<Id>(slot) == selection {
+            return false;
+        }
+        if let Some(selection) = selection {
+            data.insert_temp(slot, selection);
+        } else {
+            data.remove::<Id>(slot);
+        }
+        true
+    });
+    if changed {
+        // Reset the whole state so a scrollbar drag or kinetic scroll cannot carry over either.
+        let scroll = ui.make_persistent_id(egui::IdSalt::new(DETAIL_SCROLL));
+        egui::scroll_area::State::default().store(ui.ctx(), scroll);
+    }
+}
+
 fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Action>) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     let ground = theme::surfaces(ui.ctx()).pane;
-    let Some(number) = tab.requests.selected else {
+    let selected = tab.requests.selected;
+    reset_detail_scroll(
+        ui,
+        selected.map(|number| detail_scroll_scope(&tab.path, kind, tab.forge(), number)),
+    );
+    let Some(number) = selected else {
         unselected(ui, tab, kind, actions);
         return;
     };
@@ -1538,6 +1700,7 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
     }
     let now = jiff::Timestamp::now().as_second();
     let out = egui::ScrollArea::vertical()
+        .id_salt(DETAIL_SCROLL)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             egui::Frame::new()
@@ -1602,7 +1765,7 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                         ui.add_space(theme::XS);
                         ui.horizontal_wrapped(|ui| {
                             for l in &summary.labels {
-                                Badge::new(l.clone()).hue(p.fields.label).show(ui);
+                                request_label_badge(ui, l, p);
                             }
                         });
                     }
@@ -1770,7 +1933,11 @@ fn merge_risks(d: &RequestDetails) -> Vec<(Tone, String)> {
         .filter(|r| !d.incomplete.reviews && r.state == CHANGES_REQUESTED)
         .map(|r| r.author.as_str())
         .collect();
-    if !askers.is_empty() {
+    if d.incomplete.reviews && d.current_review_decision == Some(ReviewDecision::ChangesRequested) {
+        risks.push((Tone::Danger, "Changes requested".into()));
+    } else if d.incomplete.reviews && d.current_review_decision == Some(ReviewDecision::Required) {
+        risks.push((Tone::Warning, "Review required".into()));
+    } else if !askers.is_empty() {
         risks.push((
             Tone::Danger,
             format!("Changes requested by {}", askers.join(", ")),
@@ -2323,6 +2490,18 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
         ui.add_space(theme::SM);
     }
 
+    // The separate provider verdict says nothing about which historical reviewers still agree.
+    if d.incomplete.reviews
+        && let Some(decision) = d.current_review_decision
+    {
+        let (label, color) = match decision {
+            ReviewDecision::Approved => ("Current review: Approved", p.success),
+            ReviewDecision::ChangesRequested => ("Current review: Changes requested", p.danger),
+            ReviewDecision::Required => ("Current review: Review required", p.warning),
+        };
+        ui.label(RichText::new(label).size(m.meta_size).color(color));
+        ui.add_space(theme::XS);
+    }
     // Reviews.
     if !d.reviews.is_empty() {
         ui.horizontal_wrapped(|ui| {
@@ -2467,6 +2646,7 @@ mod tests {
             deletions: None,
             checks: vec![],
             reviews: vec![],
+            current_review_decision: None,
             comments: vec![],
             incomplete: canopy_hosting::DetailsIncomplete::default(),
         }
@@ -2555,6 +2735,109 @@ mod tests {
         tab.requests.list = Some(Ok(Arc::from([summary(state)])));
         tab.requests.details = Some(Ok(Arc::new(details(state))));
         tab
+    }
+
+    #[test]
+    fn changing_requests_resets_detail_scroll_but_a_details_refresh_keeps_it() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut tab = loaded_tab(RequestState::Open);
+        let mut first = details(RequestState::Open);
+        first.body = "Fixture content.\n\n".repeat(12);
+        let mut second = first.clone();
+        second.summary.number = 8;
+        tab.requests.list = Some(Ok(Arc::from([
+            first.summary.clone(),
+            second.summary.clone(),
+        ])));
+        tab.requests.details = Some(Ok(Arc::new(first.clone())));
+        let draw = |tab: &mut RepoTab, set_offset| {
+            let mut scroll_id = None;
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(244.0, 224.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    detail(ui, tab, ForgeKind::GitHub, &mut Vec::new());
+                    scroll_id = Some(ui.make_persistent_id(egui::IdSalt::new(DETAIL_SCROLL)));
+                },
+            );
+            frame.textures_delta.clear();
+            let scroll = scroll_id.expect("detail frame");
+            let mut state = egui::scroll_area::State::load(&ctx, scroll).expect("scroll");
+            let offset = state.offset.y;
+            if let Some(y) = set_offset {
+                state.offset.y = y;
+                state.store(&ctx, scroll);
+            }
+            offset
+        };
+        assert_eq!(draw(&mut tab, Some(80.0)), 0.0);
+        first.head_sha = Some("9876543".into());
+        tab.requests.details = Some(Ok(Arc::new(first)));
+        assert_eq!(
+            draw(&mut tab, None),
+            80.0,
+            "refresh keeps the reading position"
+        );
+
+        tab.select_request(8);
+        assert_eq!(
+            draw(&mut tab, None),
+            0.0,
+            "a different request starts at its header"
+        );
+        tab.requests.details = Some(Ok(Arc::new(second)));
+        assert_eq!(
+            draw(&mut tab, None),
+            0.0,
+            "loaded details do not restore the old scroll"
+        );
+    }
+
+    #[test]
+    fn detail_scroll_scope_distinguishes_repos_and_hosted_projects() {
+        use canopy_core::forge::Forge;
+
+        let remote = (
+            "origin".to_owned(),
+            Forge {
+                kind: ForgeKind::GitLab,
+                host: "gitlab.example.invalid".into(),
+                port: Some(8443),
+                path: "team/project".into(),
+            },
+        );
+        let repo = std::path::Path::new("fixture");
+        let scope =
+            |remote: &(String, Forge)| detail_scroll_scope(repo, remote.1.kind, Some(remote), 7);
+        let original = scope(&remote);
+        let mut changed = remote.clone();
+        changed.0 = "upstream".into();
+        assert_ne!(original, scope(&changed));
+        changed = remote.clone();
+        changed.1.kind = ForgeKind::GitHub;
+        assert_ne!(original, scope(&changed));
+        changed = remote.clone();
+        changed.1.host = "forge.example.invalid".into();
+        assert_ne!(original, scope(&changed));
+        changed = remote.clone();
+        changed.1.port = None;
+        assert_ne!(original, scope(&changed));
+        changed = remote.clone();
+        changed.1.path = "team/other".into();
+        assert_ne!(original, scope(&changed));
+        assert_ne!(
+            original,
+            detail_scroll_scope(
+                std::path::Path::new("other"),
+                ForgeKind::GitLab,
+                Some(&remote),
+                7
+            )
+        );
     }
 
     /// #143: the summary line reads "8 commits · 8 files changed · +607 −98", with the lines in
@@ -3713,6 +3996,31 @@ mod tests {
     }
 
     #[test]
+    fn capped_reviews_show_the_provider_verdict_separately_from_history() {
+        let mut d = details(RequestState::Open);
+        d.reviews = vec![review("maya", "Approved")];
+        d.incomplete.reviews = true;
+        d.current_review_decision = Some(ReviewDecision::Required);
+        assert_eq!(Signals::of(&d).review, None, "do not cache it in the list");
+        assert!(
+            merge_risks(&d)
+                .iter()
+                .any(|(_, line)| line == "Review required")
+        );
+        let frame = render(theme::ThemeId::Midnight, SCREEN, |ui| {
+            body(ui, &d, 0, &mut Vec::new());
+        });
+        for words in [
+            "Incomplete lists: reviews",
+            "Current review: Review required",
+            "Reviews from loaded pages",
+            "maya: Approved",
+        ] {
+            assert!(frame.mentions(words), "{words}: {:?}", frame.texts);
+        }
+    }
+
+    #[test]
     fn incomplete_details_warn_without_treating_loaded_reviews_as_current() {
         let mut d = details(RequestState::Open);
         d.checks = vec![check(CheckState::Success), check(CheckState::Failure)];
@@ -4180,6 +4488,142 @@ mod tests {
         );
     }
 
+    /// #63: Requests exposes its controls and lets focus move from filtering to the detail pane.
+    #[test]
+    fn request_controls_are_named_and_request_rows_share_one_tab_stop() {
+        use egui::accesskit::Role;
+
+        let first = request(7, "Add keyboard help", "ann", "");
+        let second = request(8, "Tidy settings", "bob", "");
+        let mut loaded = details(RequestState::Open);
+        loaded.summary = first.clone();
+        let mut tab = tab_with(vec![first, second.clone()]);
+        tab.request_view.sort = RequestSort::Title;
+        tab.requests.selected = Some(7);
+        tab.requests.details = Some(Ok(Arc::new(loaded)));
+        tab.forges = vec![(
+            "origin".to_owned(),
+            canopy_core::forge::Forge::parse("https://github.com/acme/widgets.git", &[])
+                .expect("a GitHub remote"),
+        )];
+
+        let ctx = kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let draw = |tab: &mut RepoTab, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show(ui, tab, true, &mut Vec::new());
+                },
+            );
+            out.textures_delta.clear();
+            out.platform_output
+                .accesskit_update
+                .expect("accessibility tree")
+        };
+        draw(&mut tab, Vec::new());
+        let shown = draw(&mut tab, Vec::new());
+        let controls = [
+            Role::Button,
+            Role::CheckBox,
+            Role::Link,
+            Role::ListItem,
+            Role::MenuItem,
+            Role::RadioButton,
+            Role::Splitter,
+            Role::Switch,
+            Role::Tab,
+            Role::TextInput,
+            Role::MultilineTextInput,
+        ];
+        let unnamed: Vec<_> = shown
+            .nodes
+            .iter()
+            .filter(|(_, n)| controls.contains(&n.role()))
+            .filter(|(_, n)| n.label().is_none_or(|name| name.trim().is_empty()))
+            .map(|(_, n)| (n.role(), n.bounds()))
+            .collect();
+        assert!(unnamed.is_empty(), "unnamed request controls: {unnamed:?}");
+        for (role, name) in [
+            (Role::List, "Requests"),
+            (Role::TextInput, "Filter pull requests"),
+            (Role::Splitter, "Resize the request list"),
+            (Role::Button, "Check out"),
+            (Role::Button, "Copy link"),
+            (Role::MultilineTextInput, "Comment"),
+        ] {
+            assert!(
+                shown
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == role && n.label() == Some(name)),
+                "no {role:?} named {name:?}"
+            );
+        }
+        for (name, selected) in [("Add keyboard help", true), ("Tidy settings", false)] {
+            assert!(
+                shown.nodes.iter().any(|(_, n)| n.role() == Role::ListItem
+                    && n.is_selected() == Some(selected)
+                    && n.label().is_some_and(|label| label.contains(name))),
+                "no row named {name:?} with selected={selected}"
+            );
+        }
+
+        let focused = |update: egui::accesskit::TreeUpdate| {
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .map(|(_, n)| (n.role(), n.label().unwrap_or_default().to_owned()))
+        };
+        let mut saw_filter = false;
+        let mut selected = None;
+        for _ in 0..12 {
+            draw(&mut tab, kit::testkit::key(egui::Key::Tab));
+            if let Some((role, label)) = focused(draw(&mut tab, Vec::new())) {
+                saw_filter |= role == Role::TextInput && label == "Filter pull requests";
+                if role == Role::ListItem {
+                    selected = Some(label);
+                    break;
+                }
+            }
+        }
+        assert!(saw_filter, "Tab reaches the filter before the request rows");
+        assert!(selected.is_some_and(|label| label.contains("Add keyboard help")));
+
+        draw(&mut tab, kit::testkit::key(egui::Key::ArrowDown));
+        let moved = focused(draw(&mut tab, Vec::new()));
+        assert_eq!(
+            tab.requests.selected,
+            Some(8),
+            "Down selects the next request"
+        );
+        assert!(
+            moved.is_some_and(
+                |(role, label)| role == Role::ListItem && label.contains("Tidy settings")
+            ),
+            "focus follows the selected request"
+        );
+        // The detached worker does not deliver details. Supply the selected request's result
+        // before testing the transition from its row into the loaded detail pane.
+        let mut loaded = details(RequestState::Open);
+        loaded.summary = second;
+        tab.requests.details = Some(Ok(Arc::new(loaded)));
+        draw(&mut tab, Vec::new());
+        draw(&mut tab, kit::testkit::key(egui::Key::Tab));
+        let next = focused(draw(&mut tab, Vec::new()));
+        assert!(
+            next.as_ref().is_some_and(|(role, label)| {
+                *role == Role::Button && matches!(label.as_str(), "Check out" | "Open on GitHub")
+            }),
+            "the next Tab reaches the request detail actions: {next:?}"
+        );
+    }
+
     #[test]
     fn the_filter_controls_are_named_and_reachable() {
         let mut tab = tab_with(vec![request(7, "Add keyboard help", "ann", "")]);
@@ -4448,7 +4892,7 @@ mod tests {
     /// every part of a row ends at least a handle, its margin and a gutter short of it.
     #[test]
     fn the_scroll_bar_is_visible_and_keeps_its_lane_clear_of_every_row() {
-        let solid = theme::solid_scroll();
+        let solid = request_list_scroll();
         // The handle at its widest (hovered), its margin and a gutter: the least a row may leave.
         let clear = solid.bar_width + solid.bar_inner_margin + theme::XS;
         for (size, density) in [vec2(420.0, 600.0), vec2(320.0, 480.0), vec2(800.0, 900.0)]
@@ -4485,6 +4929,10 @@ mod tests {
                 handle.height() >= theme::SCROLL_HANDLE_MIN,
                 "{size:?}: a handle of {} is hard to grab",
                 handle.height()
+            );
+            assert!(
+                handle.right() <= right - split::HIT / 2.0,
+                "{size:?}, {density:?}: the visible scroll bar overlaps the split handle"
             );
             // What a row paints: its text, and its label chips (the row's own band, a hover or a
             // selection, is taller than a line and ends at the list's edge by design).
@@ -4575,6 +5023,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dragging_the_request_scrollbar_does_not_grab_the_resize_handle() {
+        let ctx = kit::testkit::ctx();
+        let mut tab = overflowing(70);
+        tab.forges = vec![(
+            "origin".to_owned(),
+            canopy_core::forge::Forge::parse("https://github.com/acme/widgets.git", &[])
+                .expect("a GitHub remote"),
+        )];
+        tab.requests.selected = Some(1);
+        let size = vec2(1200.0, 700.0);
+        let mut time = 0.0;
+        let mut frame = |events, tab: &mut RepoTab| {
+            time += 0.05;
+            let mut panel = Rect::NOTHING;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    panel = show(ui, tab, true, &mut Vec::new())
+                        .expect("request list")
+                        .0;
+                },
+            );
+            output.textures_delta.clear();
+            (panel, output.shapes)
+        };
+        frame(Vec::new(), &mut tab);
+        let (panel, shapes) = frame(Vec::new(), &mut tab);
+        let solid = request_list_scroll();
+        let lane = panel.right() - solid.floating_allocated_width;
+        let (fills, _) = kit::testkit::painted_colors(&shapes);
+        let thumb = fills
+            .iter()
+            .map(|(r, _)| *r)
+            .find(|r| {
+                r.left() >= lane
+                    && r.right() <= panel.right()
+                    && r.width() <= solid.bar_width + 0.5
+                    && r.height() >= theme::SCROLL_HANDLE_MIN
+                    && r.bottom() < panel.bottom()
+            })
+            .expect("the visible scrollbar thumb");
+        let start = thumb.center();
+        let end = pos2(start.x, panel.bottom() - 30.0);
+        frame(kit::testkit::press(start), &mut tab);
+        frame(vec![egui::Event::PointerMoved(end)], &mut tab);
+        frame(kit::testkit::release(end), &mut tab);
+        let (after, shapes) = frame(Vec::new(), &mut tab);
+        let mut labels = Vec::new();
+        for shape in &shapes {
+            walk(&shape.shape, &mut labels);
+        }
+        assert!(
+            labels
+                .iter()
+                .any(|(line, _)| line.starts_with("#70 A title")),
+            "drag the thumb to show the end of the list",
+        );
+        assert!((after.width() - panel.width()).abs() < 0.5);
+        assert_eq!(tab.requests.selected, Some(1));
     }
 
     #[test]
@@ -4815,7 +5330,7 @@ mod tests {
                 .to_owned(),
             "word ".repeat(80),
         ];
-        let many = || -> Vec<String> {
+        let many = || -> Vec<RequestLabel> {
             [
                 "bug",
                 "accessibility",
@@ -4823,11 +5338,11 @@ mod tests {
                 "good first issue",
                 "backend",
             ]
-            .map(String::from)
+            .map(RequestLabel::from)
             .to_vec()
         };
         for title in &titles {
-            for labels in [Vec::new(), vec!["bug".to_owned()], many()] {
+            for labels in [Vec::new(), vec!["bug".into()], many()] {
                 for width in [160.0, 240.0, 320.0, 480.0, 800.0] {
                     let r = RequestSummary {
                         labels: labels.clone(),
@@ -4898,6 +5413,176 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The last filled rectangle behind a chip's text, and the text's painted ink.
+    fn painted_chip(shapes: &[egui::epaint::ClippedShape], name: &str) -> (Color32, Color32) {
+        fn flatten<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+            if let egui::Shape::Vec(shapes) = shape {
+                for shape in shapes {
+                    flatten(shape, out);
+                }
+            } else {
+                out.push(shape);
+            }
+        }
+
+        let mut flat = Vec::new();
+        for shape in shapes {
+            flatten(&shape.shape, &mut flat);
+        }
+        let (index, center) = flat
+            .iter()
+            .enumerate()
+            .find_map(|(i, shape)| match shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    Some((i, t.visual_bounding_rect().center()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{name:?} not painted"));
+        let fill = flat[..index]
+            .iter()
+            .rev()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect)
+                    if rect.rect.contains(center) && rect.fill != Color32::TRANSPARENT =>
+                {
+                    Some(rect.fill)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no filled rectangle behind {name:?}"));
+        (fill, ink(shapes, name).0)
+    }
+
+    #[test]
+    fn request_label_tints_match_between_list_and_details_without_colouring_counts() {
+        for theme_id in theme::ThemeId::ALL {
+            let mut tab = loaded_tab(RequestState::Open);
+            let mut open = details(RequestState::Open);
+            // A name that looks exactly like an overflow chip still has its own tint.
+            open.summary.labels = vec![
+                RequestLabel {
+                    name: "bug".into(),
+                    colour: Some([0xff, 0xfa, 0xda]),
+                },
+                "+1".into(),
+            ];
+            tab.requests.list = Some(Ok(Arc::from([open.summary.clone()])));
+            tab.requests.details = Some(Ok(Arc::new(open)));
+            tab.requests.selected = None;
+            let list_shapes = painted(theme_id, SCREEN, |ui| {
+                list(
+                    ui,
+                    &mut tab,
+                    ForgeKind::GitHub,
+                    theme::surfaces(ui.ctx()).panel,
+                    &mut Vec::new(),
+                );
+            });
+            tab.requests.selected = Some(7);
+            let detail_shapes = painted(theme_id, SCREEN, |ui| {
+                detail(ui, &mut tab, ForgeKind::GitHub, &mut Vec::new());
+            });
+
+            let bug = painted_chip(&list_shapes, "bug");
+            let plus_one = painted_chip(&list_shapes, "+1");
+            assert_ne!(bug.0, plus_one.0, "{theme_id:?}: distinct label tints");
+            for (name, list_chip) in [("bug", bug), ("+1", plus_one)] {
+                assert_eq!(
+                    list_chip,
+                    painted_chip(&detail_shapes, name),
+                    "{theme_id:?}: list and detail share fill and ink for {name:?}"
+                );
+            }
+
+            let mut neutral = None;
+            let count_shapes = painted(theme_id, SCREEN, |ui| {
+                let p = palette(ui.ctx());
+                let hue = Tone::Neutral.color(p);
+                let fill = Palette::badge_fill(hue);
+                neutral = Some((fill, p.ink(hue, fill)));
+                let font = FontId::new(theme::metrics().micro_size, theme::semibold());
+                let long_name = "long-label-".repeat(10);
+                LabelChips::fit(
+                    ui.painter(),
+                    &["bug".into(), long_name.clone().into()],
+                    &font,
+                    140.0,
+                )
+                .paint(ui.painter(), 200.0, 40.0, p.s().panel);
+                LabelChips::fit(ui.painter(), &[long_name.into()], &font, 140.0).paint(
+                    ui.painter(),
+                    200.0,
+                    80.0,
+                    p.s().panel,
+                );
+            });
+            for count in ["+1", "1 label"] {
+                assert_eq!(
+                    Some(painted_chip(&count_shapes, count)),
+                    neutral,
+                    "{theme_id:?}: {count:?} is neutral"
+                );
+            }
+            assert_ne!(
+                Some(plus_one),
+                neutral,
+                "{theme_id:?}: literal +1 is a label"
+            );
+        }
+    }
+
+    #[test]
+    fn label_chips_remain_readable_over_combined_row_states() {
+        let restore_contrast = theme::high_contrast();
+        for high_contrast in [false, true] {
+            theme::set_high_contrast(high_contrast);
+            for theme_id in theme::ThemeId::ALL {
+                for style in Style::ALL {
+                    let ctx = kit::testkit::ctx_with(theme_id, style, theme::Density::Comfortable);
+                    let p = palette(&ctx);
+                    let s = p.s();
+                    let base = if style == Style::Deeper {
+                        s.pane
+                    } else {
+                        s.panel
+                    };
+                    let remote = [
+                        [0; 3],
+                        [255; 3],
+                        [11, 27, 60],
+                        [255, 250, 218],
+                        [229, 0, 255],
+                    ];
+                    let tints = (0..p.lanes.len())
+                        .map(|lane| LabelTint::Name(u32::try_from(lane).unwrap()))
+                        .chain([LabelTint::Count])
+                        .chain(remote.into_iter().map(LabelTint::Provider));
+                    for tint in tints {
+                        let hue = tint.hue(p);
+                        for selected in [false, true] {
+                            for hover in [0.0, 0.5, 1.0] {
+                                for pressed in [false, true] {
+                                    let ground = row::ground(
+                                        p, base, false, selected, hover, pressed, false,
+                                    );
+                                    let (fill, ink) = tint.colours(p, ground);
+                                    let ratio = theme::contrast(ink, theme::over(fill, ground));
+                                    assert!(
+                                        ratio >= 4.5,
+                                        "{theme_id:?}/{style:?} hc={high_contrast} hue={hue:?} \
+                                         selected={selected} hover={hover} pressed={pressed}: {ratio}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        theme::set_high_contrast(restore_contrast);
     }
 
     /// Every field of a row is painted in its own token: the number, the author and the age in the
@@ -4971,11 +5656,12 @@ mod tests {
                 p.fields.comments,
                 "{theme_id:?}"
             );
-            let fill = Palette::badge_fill(p.fields.label);
+            let hue = LabelTint::name("bug").hue(p);
+            let fill = Palette::badge_fill(hue);
             assert_eq!(
                 ink(&shapes, "bug").0,
-                p.ink(p.fields.label, fill),
-                "{theme_id:?}: the label's ink on the tint of the label colour"
+                p.ink(hue, fill),
+                "{theme_id:?}: the label's ink on the tint of its assigned lane"
             );
         }
     }

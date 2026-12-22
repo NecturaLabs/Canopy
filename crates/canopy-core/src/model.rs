@@ -97,6 +97,15 @@ pub struct BranchInfo {
     pub worktree: Option<PathBuf>,
 }
 
+/// The hosted source of a local branch's upstream, before Git maps it to a tracking ref.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchUpstream {
+    /// Configured remote name; may contain slashes.
+    pub remote: String,
+    /// Branch on the remote, without `refs/heads/`.
+    pub branch: String,
+}
+
 /// One of the repository's working folders (`git worktree list`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeInfo {
@@ -578,6 +587,8 @@ pub struct RepoSnapshot {
     pub bisect_progress: Option<crate::BisectProgress>,
     /// Local branches, current first, then by name.
     pub branches: Vec<BranchInfo>,
+    /// Resolved upstream destinations keyed by local branch name.
+    pub branch_upstreams: HashMap<String, BranchUpstream>,
     /// Remote-tracking branches by remote then name.
     pub remote_branches: Vec<RemoteBranchInfo>,
     /// Remotes.

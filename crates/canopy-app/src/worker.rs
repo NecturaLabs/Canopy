@@ -271,6 +271,11 @@ pub enum Op {
         name: String,
         url: String,
     },
+    PublishRepository {
+        branch: String,
+        name: String,
+        url: String,
+    },
     RemoveRemote(String),
     /// Point a remote at another URL (never one carrying credentials).
     SetRemoteUrl {
@@ -334,7 +339,7 @@ impl Op {
             }
             Self::CreateBranch { .. } => OpKind::Branch,
             Self::AddWorktree { .. } => OpKind::Worktree,
-            Self::AddRemote { .. } => OpKind::Publish,
+            Self::AddRemote { .. } | Self::PublishRepository { .. } => OpKind::Publish,
             Self::LfsPull
             | Self::LfsFetch
             | Self::LfsTrack { .. }
@@ -466,6 +471,7 @@ impl Op {
             Self::ForcePush(_) => "Force pushing".into(),
             Self::Push => "Pushing".into(),
             Self::AddRemote { name, .. } => format!("Adding remote {name}"),
+            Self::PublishRepository { branch, .. } => format!("Publishing {branch}"),
             Self::RemoveRemote(r) => format!("Removing remote {r}"),
             Self::SetRemoteUrl { name, .. } => format!("Changing the URL of {name}"),
             Self::DeleteRemoteBranch { remote, branch } => format!("Deleting {remote}/{branch}"),
@@ -761,6 +767,8 @@ pub enum Event {
     PullConfig(Result<canopy_core::PullConfig, String>),
     /// The answer to [`Job::Tools`].
     ToolsMissing(Vec<canopy_core::MissingTool>),
+    /// The repository could not be opened for a tool check.
+    ToolsUnavailable,
     /// The answer to [`Job::Lfs`].
     Lfs(Arc<LfsInfo>),
     /// The answer to [`Job::LfsLocks`]: git-lfs's own message when it cannot list them.
@@ -1223,6 +1231,11 @@ impl Worker {
         self.is_started() && self.jobs.send(Job::Op(op)).is_ok()
     }
 
+    /// Ask for a tool check without leaving Settings waiting on a closed job queue.
+    pub fn send_tool_check(&self) -> bool {
+        self.is_started() && self.jobs.send(Job::Tools).is_ok()
+    }
+
     /// Queues a job. A worker that has not started drops it, and says so (WARN): the shown tab is
     /// always loaded, and what runs for a background tab asks [`Worker::is_started`] first (its
     /// tab loads everything when it starts), so a job that gets here is a mistake in the caller.
@@ -1394,7 +1407,8 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
     // The last (trusted, version of the list) this thread told the tab.
     let mut told_trust: Option<(bool, u64)> = None;
     while let Ok(first) = jobs.recv() {
-        // Coalesce queued refreshes: only the latest matters.
+        // Coalesce queued refreshes without losing the latest explicitly requested history limit.
+        // A zero asks for a refresh without changing that limit.
         let mut batch = vec![first];
         batch.extend(jobs.try_iter());
         let mut want_full = None;
@@ -1402,10 +1416,14 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
         let mut rest = Vec::new();
         for job in batch {
             match job {
-                Job::Refresh(n) => want_full = Some(n),
+                Job::Refresh(n) => {
+                    if n > 0 || want_full.is_none() {
+                        want_full = Some(n);
+                    }
+                }
                 Job::RetryDownloads => {
                     status_failure = None;
-                    want_full = Some(0);
+                    want_full = want_full.or(Some(0));
                 }
                 Job::RefreshStatus => want_status = true,
                 Job::WatchFailed(error) => emit(Event::WatchFailed(error)),
@@ -1427,6 +1445,9 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                             announce: op.announce(),
                             result: Err(e.to_string()),
                         });
+                    }
+                    if matches!(job, Job::Tools) {
+                        emit(Event::ToolsUnavailable);
                     }
                 }
                 // The failure reaches the user once. An operation's answer is its own error (a
@@ -1798,7 +1819,11 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         result: result.map(Arc::new).map_err(|e| e.to_string()),
                     });
                 }
-                Job::Tools => emit(Event::ToolsMissing(repo.missing_tools())),
+                Job::Tools => {
+                    // Git LFS may have been installed since: the next LFS read looks again.
+                    lfs_missing = None;
+                    emit(Event::ToolsMissing(repo.missing_tools()));
+                }
                 Job::Lfs { known } => {
                     let in_use = known || repo.uses_lfs();
                     let mut info = LfsInfo {
@@ -2734,6 +2759,9 @@ fn perform_op(
         Op::Push => repo.push(progress),
         Op::ForcePush(asked) => repo.force_push(&asked, progress),
         Op::AddRemote { name, url } => done(repo.add_remote(&name, &url)),
+        Op::PublishRepository { branch, name, url } => {
+            repo.publish_repository(&branch, &name, &url, progress, allowed)
+        }
         Op::RemoveRemote(r) => done(repo.remove_remote(&r)),
         Op::SetRemoteUrl { name, url } => done(repo.set_remote_url(&name, &url)),
         Op::DeleteRemoteBranch { remote, branch } => {
@@ -3016,6 +3044,88 @@ mod tests {
             &["commit", "-q", "--allow-empty", "-m", "first"],
         );
         dir
+    }
+
+    #[test]
+    fn history_page_requests_survive_no_limit_refreshes_in_the_same_batch() {
+        if !in_isolated_git_env(
+            "worker::tests::history_page_requests_survive_no_limit_refreshes_in_the_same_batch",
+        ) {
+            return;
+        }
+        let repo = committed_repo();
+        for _ in 1..6 {
+            git(
+                repo.path(),
+                &["commit", "-q", "--allow-empty", "-m", "next"],
+            );
+        }
+        for (case, jobs, expected) in [
+            (
+                "watch after page",
+                vec![Job::Refresh(4), Job::Refresh(0)],
+                4,
+            ),
+            (
+                "watch before page",
+                vec![Job::Refresh(0), Job::Refresh(4)],
+                4,
+            ),
+            (
+                "retry after page",
+                vec![Job::Refresh(4), Job::RetryDownloads],
+                4,
+            ),
+            (
+                "retry before page",
+                vec![Job::RetryDownloads, Job::Refresh(4)],
+                4,
+            ),
+            (
+                "later explicit decrease",
+                vec![
+                    Job::Refresh(4),
+                    Job::Refresh(0),
+                    Job::Refresh(2),
+                    Job::RetryDownloads,
+                ],
+                2,
+            ),
+            (
+                "no explicit limit",
+                vec![Job::Refresh(0), Job::RetryDownloads],
+                6,
+            ),
+        ] {
+            // Queue the entire batch before the worker starts, independent of watcher timing.
+            let (send, job_rx) = crossbeam_channel::unbounded();
+            for job in jobs {
+                send.send(job).expect("queued work");
+            }
+            drop(send);
+            let (events, receive) = crossbeam_channel::unbounded();
+            let lane = crate::read_limit::Lane::new(Arc::new(crate::read_limit::Limiter::new(1)));
+            super::run(
+                repo.path().to_path_buf(),
+                job_rx,
+                events,
+                egui::Context::default(),
+                &lane,
+            );
+            let counts: Vec<_> = receive
+                .try_iter()
+                .filter_map(|event| match event {
+                    super::Event::Snapshot(snap) => Some(snap.commits.len()),
+                    super::Event::Failed(error) => panic!("{case}: {error}"),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                counts,
+                [expected],
+                "{case}: keep the requested cutoff in one snapshot"
+            );
+        }
     }
 
     /// Whether a read (a snapshot or a status) arrives within `within`.
