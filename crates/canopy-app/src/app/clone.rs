@@ -26,7 +26,7 @@ impl CanopyApp {
                     thread_ctx.request_repaint();
                 };
                 let result = clone_repository(&url, &dest, recurse, |l| {
-                    send(CloneMsg::Progress(canopy_core::cli::redact_url(l)));
+                    send(CloneMsg::Progress(canopy_core::cli::redact_diagnostic(l)));
                 });
                 send(match result {
                     Ok((path, None)) => CloneMsg::Done(Ok(path)),
@@ -88,7 +88,7 @@ fn clone_repository(
     match canopy_core::ops::clone(url, dest, recurse_submodules, progress) {
         Ok(()) => Ok((dest.to_path_buf(), None)),
         Err(e) => {
-            let message = canopy_core::cli::redact_url(&e.to_string());
+            let message = canopy_core::cli::redact_diagnostic(&e.to_string());
             // Git removes a clone that failed, but keeps one whose submodules could not be
             // downloaded. It is never deleted: the repository is usable and git's message says
             // what is missing.
@@ -121,26 +121,33 @@ mod tests {
             screenshot: None,
             initial_view: None,
             clone: None,
+            account_repositories: account_repositories::Browser::default(),
             opener: None,
             pending_opens: 0,
             config_reads: Vec::new(),
             leftover_reads: Vec::new(),
             swept: None,
             git_version: String::new(),
+            git_version_check: None,
             updater: Updater::default(),
             identity_worker: None,
             global_identity: None,
             global_identity_error: None,
+            identity_recovery_reads: 0,
             gitlab_hosts: Vec::new(),
             update_check_due: false,
             askpass: None,
             trust_seen: 0,
             applied: None,
+            system_high_contrast: None,
+            contrast_query: None,
             gallery: None,
             glass_soak: None,
+            input_fixes: input::InputFixes::default(),
             frame_stats: crate::frame_stats::FrameStats::default(),
             fetch_waiting: 0,
             settings_writer: None,
+            settings_save_blocked: false,
         }
     }
 
@@ -235,9 +242,8 @@ mod tests {
         );
     }
 
-    /// A source repository with a submodule whose own repository is gone, and the folder to clone
-    /// it into.
-    fn source_with_a_lost_submodule(dir: &std::path::Path) -> PathBuf {
+    /// A local superproject and its submodule's source repository.
+    fn source_with_submodule(dir: &std::path::Path) -> (PathBuf, PathBuf) {
         use canopy_core::cli::run;
         let identity = ["-c", "user.name=Ada", "-c", "user.email=ada@example.com"];
         let git = |cwd: &std::path::Path, args: &[&str]| {
@@ -265,8 +271,72 @@ mod tests {
             ],
         );
         git(&source, &["commit", "-q", "-m", "add the submodule"]);
-        std::fs::remove_dir_all(&sub).expect("lose the submodule's repository");
-        source
+        (source, sub)
+    }
+
+    #[test]
+    fn clone_initializes_submodules_only_when_enabled_in_settings() {
+        // Only this disposable Git configuration allows the local submodule transport.
+        if !crate::repo_config::in_isolated_git_env_with_config(
+            "app::clone::tests::clone_initializes_submodules_only_when_enabled_in_settings",
+            "[protocol \"file\"]\n\tallow = always\n",
+        ) {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let (source, sub) = source_with_submodule(dir.path());
+        let git = canopy_core::cli::run;
+        let recorded = git(&source, &["rev-parse", "HEAD:lib"]).expect("recorded submodule commit");
+        git(
+            &sub,
+            &[
+                "-c",
+                "user.name=Ada",
+                "-c",
+                "user.email=ada@example.com",
+                "commit",
+                "--allow-empty",
+                "-q",
+                "-m",
+                "newer than the recorded commit",
+            ],
+        )
+        .expect("advance the submodule's source");
+        let ctx = egui::Context::default();
+        let mut app = quiet_app();
+
+        for (recurse, name) in [(false, "plain"), (true, "recursive")] {
+            let dest = dir.path().join(name);
+            app.settings.recurse_submodules = recurse;
+            app.start_clone(&ctx, source.to_string_lossy().into_owned(), dest.clone());
+            let (_, rx, _) = app.clone.take().expect("clone started");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let result = loop {
+                match rx.recv_deadline(deadline).expect("clone result") {
+                    CloneMsg::Progress(_) => {}
+                    result => break result,
+                }
+            };
+            assert!(
+                matches!(result, CloneMsg::Done(Ok(ref path)) if *path == dest),
+                "{recurse}: {result:?}"
+            );
+            assert!(dest.join("f.txt").is_file());
+            assert_eq!(
+                git(&dest, &["rev-parse", "HEAD:lib"]).expect("gitlink"),
+                recorded
+            );
+            let child = dest.join("lib");
+            if recurse {
+                assert!(child.join(".git").is_file());
+                assert!(child.join("f.txt").is_file());
+                let checked_out = git(&child, &["rev-parse", "HEAD"]).expect("child HEAD");
+                assert_eq!(checked_out, recorded);
+            } else {
+                assert!(!child.join(".git").exists());
+                assert!(!child.join("f.txt").exists());
+            }
+        }
     }
 
     /// A clone whose submodules cannot be downloaded leaves a usable repository; it is kept and
@@ -279,7 +349,8 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().expect("temporary folder");
-        let source = source_with_a_lost_submodule(dir.path());
+        let (source, sub) = source_with_submodule(dir.path());
+        std::fs::remove_dir_all(&sub).expect("lose the submodule's repository");
         let dest = dir.path().join("copy");
         let (path, warning) = clone_repository(&source.to_string_lossy(), &dest, true, |_| {})
             .expect("the outer clone is kept");

@@ -274,6 +274,7 @@ fn gh_pull(number: u64, state: &str, merged: bool, updated: &str) -> Value {
     json!({
         "number": number,
         "title": format!("PR {number}"),
+        "node_id": format!("mock-pull-node-{number}"),
         "user": { "login": "ann" },
         "state": state,
         "draft": number == 2,
@@ -330,9 +331,10 @@ fn assert_no_token_leak(client: &Client) {
 #[test]
 fn github_list_maps_fields() {
     let server = Server::start();
-    let page: Vec<Value> = (1..=3)
+    let mut page: Vec<Value> = (1..=3)
         .map(|n| gh_pull(n, "open", false, "2024-01-05T00:00:00Z"))
         .collect();
+    page[0]["labels"] = json!([{"name": "bug", "color": "d4214a"}, {"name": "ui", "color": 17}]);
     server.route(
         "GET",
         "/repos/octo/hello/pulls?state=all&sort=updated&direction=desc&per_page=3&page=1",
@@ -351,6 +353,11 @@ fn github_list_maps_fields() {
     let first = &all[0];
     assert_eq!(first.title, "PR 1");
     assert_eq!(first.author, "ann");
+    assert_eq!(
+        first.listed_comment_count(),
+        None,
+        "REST rows do not supply a count"
+    );
     assert_eq!(first.state, RequestState::Open);
     assert!(!first.draft);
     assert!(all[1].draft);
@@ -361,9 +368,18 @@ fn github_list_maps_fields() {
     assert_eq!(first.created_at, 1_704_067_200);
     assert_eq!(first.updated_at, 1_704_412_800);
     assert_eq!(first.web_url, "https://github.com/octo/hello/pull/1");
-    assert_eq!(first.labels, ["bug", "ui"]);
     assert_eq!(
-        first.description, "Why · Fixes the bug.",
+        first.labels,
+        [
+            canopy_hosting::RequestLabel {
+                name: "bug".into(),
+                colour: Some([0xd4, 0x21, 0x4a])
+            },
+            canopy_hosting::RequestLabel::from("ui"),
+        ]
+    );
+    assert_eq!(
+        first.description, "Why: Fixes the bug.",
         "the list's own body is the preview"
     );
     assert_eq!(all[1].description, "", "a pull request without a body");
@@ -491,6 +507,9 @@ fn github_details_collects_parts_and_tolerates_failures() {
     );
 
     let d = github(&server, Some(TOKEN)).details(5).expect("details");
+    assert!(d.incomplete.checks, "the first check-runs request failed");
+    assert!(!d.incomplete.reviews);
+    assert!(!d.incomplete.comments);
     assert_eq!(d.summary.number, 5);
     assert_eq!(d.body, "Fixes the thing.");
     assert_eq!(d.head_sha.as_deref(), Some("abc123"));
@@ -537,10 +556,55 @@ fn github_details_collects_parts_and_tolerates_failures() {
     );
     let d = github(&server, Some(TOKEN)).details(5).expect("details");
     assert_eq!(d.checks.len(), 5);
+    assert!(!d.incomplete.checks);
     assert_eq!(d.checks[0].name, "build");
     assert_eq!(d.checks[0].state, CheckState::Success);
     assert_eq!(d.checks[1].state, CheckState::Pending);
     assert_eq!(d.checks[1].url.as_deref(), Some("https://ci.example/t"));
+}
+
+#[test]
+fn github_details_warns_if_an_advertised_comments_page_was_not_reached() {
+    for second in [false, true] {
+        let server = Server::start();
+        let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+        server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+        let route = "/repos/octo/hello/issues/5/comments";
+        let later = format!("{route}?per_page=100&page=2");
+        let last = format!("<{}{route}?per_page=100&page=3>; rel=\"last\"", server.base);
+        let links = if second {
+            server.route(
+                "GET",
+                &later,
+                200,
+                &json!([{ "user": { "login": "lee" }, "body": "Next comment" }]).to_string(),
+            );
+            format!("{last}, <{}{later}>; rel=\"next\"", server.base)
+        } else {
+            last
+        };
+        server.route_with_headers(
+            "GET",
+            route,
+            200,
+            &[("link", &links)],
+            &json!([{ "user": { "login": "sam" }, "body": "First comment" }]).to_string(),
+        );
+
+        let d = github(&server, Some(TOKEN)).details(5).expect("details");
+        assert_eq!(d.comments.len(), if second { 2 } else { 1 });
+        assert!(d.incomplete.comments);
+        assert!(
+            d.incomplete.reviews,
+            "the first reviews request was unavailable"
+        );
+        assert!(
+            !server
+                .requests()
+                .iter()
+                .any(|r| r.target.contains("&page=3"))
+        );
+    }
 }
 
 #[test]
@@ -790,13 +854,19 @@ fn github_viewer() {
 #[test]
 fn gitlab_list_maps_fields_and_merges_closed_states() {
     let server = Server::start();
+    let mut commented = gl_mr(1, "opened", "2024-02-03T00:00:00Z");
+    commented["user_notes_count"] = json!(11);
+    let mut no_comments = gl_mr(2, "locked", "2024-02-02T00:00:00Z");
+    no_comments["user_notes_count"] = json!(0);
+    commented["labels"] =
+        json!([{"name": "backend", "color": "#112a68", "description_html": "<b>ignored</b>"}]);
     server.route(
         "GET",
         &format!("{GL}/merge_requests"),
         200,
         &json!([
-            gl_mr(1, "opened", "2024-02-03T00:00:00Z"),
-            gl_mr(2, "locked", "2024-02-02T00:00:00Z"),
+            commented,
+            no_comments,
             gl_mr(3, "opened", "2024-02-01T00:00:00Z"),
         ])
         .to_string(),
@@ -808,7 +878,7 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
     assert_eq!(
         req.target,
         format!(
-            "{GL}/merge_requests?state=opened&order_by=updated_at&sort=desc&per_page=20&page=1"
+            "{GL}/merge_requests?state=opened&order_by=updated_at&sort=desc&per_page=20&page=1&with_labels_details=true"
         )
     );
     assert_eq!(
@@ -816,6 +886,12 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
         Some(&*format!("Bearer {TOKEN}"))
     );
     assert!(req.header("x-github-api-version").is_none());
+    let counts: Vec<_> = list
+        .iter()
+        .map(canopy_hosting::RequestSummary::listed_comment_count)
+        .collect();
+    assert_eq!(counts, [Some(11), Some(0), None]);
+
     let mr = &list[0];
     assert_eq!(mr.number, 1);
     assert_eq!(mr.title, "MR 1");
@@ -828,7 +904,13 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
     assert_eq!(mr.source_branch, "topic-1");
     assert_eq!(mr.target_branch, "main");
     assert_eq!(mr.created_at, 1_706_778_000);
-    assert_eq!(mr.labels, ["backend"]);
+    assert_eq!(
+        mr.labels,
+        [canopy_hosting::RequestLabel {
+            name: "backend".into(),
+            colour: Some([0x11, 0x2a, 0x68])
+        }]
+    );
     assert_eq!(mr.description, "Adds the backend hook.");
     assert_eq!(list[1].description, "");
 
@@ -837,7 +919,7 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
     server.route(
         "GET",
         &format!(
-            "{GL}/merge_requests?state=closed&order_by=updated_at&sort=desc&per_page=3&page=1"
+            "{GL}/merge_requests?state=closed&order_by=updated_at&sort=desc&per_page=3&page=1&with_labels_details=true"
         ),
         200,
         &json!([
@@ -849,7 +931,7 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
     server.route(
         "GET",
         &format!(
-            "{GL}/merge_requests?state=merged&order_by=updated_at&sort=desc&per_page=3&page=1"
+            "{GL}/merge_requests?state=merged&order_by=updated_at&sort=desc&per_page=3&page=1&with_labels_details=true"
         ),
         200,
         &json!([
@@ -873,6 +955,7 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
 fn gitlab_details_collects_parts_and_tolerates_failures() {
     let server = Server::start();
     let mut mr = gl_mr(4, "opened", "2024-02-03T00:00:00Z");
+    mr["labels"] = json!(["backend"]);
     mr["description"] = json!("Implements it.");
     mr["sha"] = json!("cafe01");
     mr["has_conflicts"] = json!(false);
@@ -912,6 +995,7 @@ fn gitlab_details_collects_parts_and_tolerates_failures() {
     );
     let d = gitlab(&server, Some(TOKEN)).details(4).expect("details");
     assert_eq!(d.summary.number, 4);
+    assert_eq!(d.summary.labels, ["backend".into()]);
     assert_eq!(d.body, "Implements it.");
     assert_eq!(d.head_sha.as_deref(), Some("cafe01"));
     assert_eq!(d.mergeable, Some(true));
@@ -1360,6 +1444,7 @@ fn github_rollup_maps_a_page_in_one_query() {
                 "p7": {
                     "number": 7,
                     "reviewDecision": "APPROVED",
+                    "comments": {"totalCount": 12},
                     "statusCheckRollup": { "state": "SUCCESS", "unknown": 1 },
                     "latestOpinionatedReviews": { "nodes": [{ "state": "APPROVED" }] },
                     "unknown_field": true,
@@ -1367,6 +1452,7 @@ fn github_rollup_maps_a_page_in_one_query() {
                 "p8": {
                     "number": 8,
                     "reviewDecision": null,
+                    "comments": {"totalCount": 0},
                     "statusCheckRollup": { "state": "FAILURE" },
                     "latestOpinionatedReviews": { "nodes": [
                         { "state": "APPROVED" }, { "state": "CHANGES_REQUESTED" }
@@ -1397,21 +1483,24 @@ fn github_rollup_maps_a_page_in_one_query() {
                 7,
                 Rollup {
                     checks: Some(CheckState::Success),
-                    review: Some(ReviewDecision::Approved)
+                    review: Some(ReviewDecision::Approved),
+                    comment_count: Some(12)
                 }
             ),
             (
                 8,
                 Rollup {
                     checks: Some(CheckState::Failure),
-                    review: Some(ReviewDecision::ChangesRequested)
+                    review: Some(ReviewDecision::ChangesRequested),
+                    comment_count: Some(0)
                 }
             ),
             (
                 9,
                 Rollup {
                     checks: None,
-                    review: Some(ReviewDecision::Required)
+                    review: Some(ReviewDecision::Required),
+                    comment_count: None
                 }
             ),
         ],
@@ -1439,6 +1528,7 @@ fn github_rollup_maps_a_page_in_one_query() {
         "reviewDecision",
         "statusCheckRollup",
         "latestOpinionatedReviews",
+        "comments(first: 1) { totalCount }",
     ] {
         assert!(query.contains(field), "{field} in {query}");
     }
@@ -1824,21 +1914,24 @@ fn gitlab_rollup_maps_a_page_in_one_query() {
                 1,
                 Rollup {
                     checks: None,
-                    review: Some(ReviewDecision::Approved)
+                    review: Some(ReviewDecision::Approved),
+                    comment_count: None
                 }
             ),
             (
                 2,
                 Rollup {
                     checks: Some(CheckState::Failure),
-                    review: None
+                    review: None,
+                    comment_count: None
                 }
             ),
             (
                 3,
                 Rollup {
                     checks: Some(CheckState::Pending),
-                    review: None
+                    review: None,
+                    comment_count: None
                 }
             ),
         ],
@@ -2468,7 +2561,7 @@ fn a_closed_gitlab_page_interleaves_closed_and_merged_by_update_time() {
     let server = Server::start();
     let page = |state: &str| {
         format!(
-            "{GL}/merge_requests?state={state}&order_by=updated_at&sort=desc&per_page=100&page=2"
+            "{GL}/merge_requests?state={state}&order_by=updated_at&sort=desc&per_page=100&page=2&with_labels_details=true"
         )
     };
     server.route(
@@ -2520,13 +2613,16 @@ fn search_variables(server: &Server, index: usize) -> Value {
 #[test]
 fn a_github_search_runs_on_the_host_and_pages_by_cursor() {
     let server = Server::start();
+    let mut commented = gh_search_node(7, "OPEN");
+    commented["comments"] = json!({"totalCount": 2});
+    commented["labels"] = json!({"nodes": [{"name": "bug", "color": "FEF4BD"}]});
     server.route(
         "POST",
         "/graphql",
         200,
         &json!({ "data": { "search": {
             "pageInfo": { "hasNextPage": true, "endCursor": "CUR1" },
-            "nodes": [gh_search_node(7, "OPEN"), {}, gh_search_node(3, "MERGED")],
+            "nodes": [commented, {}, gh_search_node(3, "MERGED")],
         } } })
         .to_string(),
     );
@@ -2546,6 +2642,22 @@ fn a_github_search_runs_on_the_host_and_pages_by_cursor() {
     assert!(first.rows[1].from_fork);
     assert_eq!(first.rows[0].source_branch, "feature-7");
     assert_eq!(first.rows[0].description, "A long description");
+    assert_eq!(first.rows[0].listed_comment_count(), Some(2));
+    assert_eq!(first.rows[1].listed_comment_count(), None);
+    assert_eq!(first.rows[0].labels[0].colour, Some([0xfe, 0xf4, 0xbd]));
+    let body = server.requests()[0].json();
+    assert!(
+        body["query"]
+            .as_str()
+            .expect("query")
+            .contains("nodes { name color }")
+    );
+    assert!(
+        body["query"]
+            .as_str()
+            .expect("query")
+            .contains("comments(first: 1) { totalCount }")
+    );
     assert_eq!((first.more, first.cursor.as_deref()), (true, Some("CUR1")));
     let variables = search_variables(&server, 0);
     assert_eq!(
@@ -2655,7 +2767,7 @@ fn a_gitlab_search_uses_the_list_parameters_and_interleaves_closed_and_merged() 
     );
     let target = |state: &str| {
         format!(
-            "{GL}/merge_requests?state={state}&order_by=created_at&sort=asc&per_page=100&page=1\
+            "{GL}/merge_requests?state={state}&order_by=created_at&sort=asc&per_page=100&page=1&with_labels_details=true\
              &search=two%20words&in=title,description&author_username=bob&wip=no"
         )
     };
@@ -2941,4 +3053,353 @@ fn a_stopped_gitlab_client_sends_no_search() {
         .expect_err("stopped");
     assert!(matches!(err, Error::Stopped), "{err:?}");
     assert!(server.requests().is_empty());
+}
+
+#[test]
+fn github_details_folds_reviews_from_the_next_page() {
+    let server = Server::start();
+    let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+    server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+    let reviews = "/repos/octo/hello/pulls/5/reviews";
+    server.route_with_headers(
+        "GET",
+        reviews,
+        200,
+        &[(
+            "Link",
+            "</repositories/42/pulls/5/reviews?page=2&per_page=100>; rel=\"next\"",
+        )],
+        r#"[{"user":{"login":"cy"},"state":"CHANGES_REQUESTED"}]"#,
+    );
+    server.route(
+        "GET",
+        &format!("{reviews}?per_page=100&page=2"),
+        200,
+        r#"[{"user":{"login":"cy"},"state":"APPROVED"}]"#,
+    );
+    let d = github(&server, Some(TOKEN)).details(5).expect("details");
+    assert_eq!(d.reviews[0].state, "Approved");
+}
+
+#[test]
+fn gitlab_details_fetches_another_page_of_notes_before_filtering_system_notes() {
+    let server = Server::start();
+    let mr = gl_mr(4, "opened", "2024-02-03T00:00:00Z");
+    server.route(
+        "GET",
+        &format!("{GL}/merge_requests/4"),
+        200,
+        &mr.to_string(),
+    );
+    let notes = format!("{GL}/merge_requests/4/notes");
+    server.route_with_headers(
+        "GET",
+        &notes,
+        200,
+        &[("X-Next-Page", "2")],
+        r#"[{"system":true,"body":"Automatically updated"}]"#,
+    );
+    server.route(
+        "GET",
+        &format!("{notes}?sort=asc&order_by=created_at&per_page=100&page=2"),
+        200,
+        r#"[{"body":"Human comment","author":{"username":"eve"}}]"#,
+    );
+    let d = gitlab(&server, Some(TOKEN)).details(4).expect("details");
+    assert_eq!(d.comments.len(), 1);
+    assert_eq!(d.comments[0].author, "eve");
+}
+
+fn capped_github_review_history(server: &Server) {
+    let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+    server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+    let reviews = "/repos/octo/hello/pulls/5/reviews";
+    let first = format!("<{reviews}?page=2>; rel=\"next\", <{reviews}?page=8>; rel=\"last\"");
+    server.route_with_headers(
+        "GET",
+        reviews,
+        200,
+        &[("Link", &first)],
+        r#"[{"user":{"login":"cy"},"state":"CHANGES_REQUESTED"}]"#,
+    );
+    for page in 5..8 {
+        let next = format!("<{reviews}?page={}>; rel=\"next\"", page + 1);
+        server.route_with_headers(
+            "GET",
+            &format!("{reviews}?per_page=100&page={page}"),
+            200,
+            &[("Link", &next)],
+            "[]",
+        );
+    }
+    server.route(
+        "GET",
+        &format!("{reviews}?per_page=100&page=8"),
+        200,
+        r#"[{"user":{"login":"cy"},"state":"APPROVED"}]"#,
+    );
+}
+
+fn review_decision_reply(number: u64, head: &str, decision: Option<&str>) -> String {
+    json!({ "data": { "repository": { "pullRequest": {
+        "id": "mock-pull-node-5", "number": number, "headRefOid": head, "reviewDecision": decision,
+    } } } })
+    .to_string()
+}
+
+#[test]
+fn github_capped_history_uses_current_review_decision_without_relabeling_history() {
+    let server = Server::start();
+    capped_github_review_history(&server);
+    let mut pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+    pull["base"]["repo"]["full_name"] = json!("Octo/Hello");
+    server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+    server.route(
+        "POST",
+        "/graphql",
+        200,
+        &review_decision_reply(5, "abc123", Some("REVIEW_REQUIRED")),
+    );
+    let d = github(&server, Some(TOKEN)).details(5).expect("details");
+    assert!(d.incomplete.reviews);
+    assert_eq!(d.reviews[0].state, "Approved");
+    assert_eq!(d.current_review_decision, Some(ReviewDecision::Required));
+    let requests = server.requests();
+    let verdict_calls: Vec<_> = requests.iter().filter(|r| r.target == "/graphql").collect();
+    assert_eq!(verdict_calls.len(), 1);
+    assert_eq!(
+        verdict_calls[0].header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+    let body = verdict_calls[0].json();
+    assert_eq!(
+        body["variables"],
+        json!({"owner":"octo","name":"hello","number":5})
+    );
+    let query = body["query"].as_str().expect("query");
+    assert!(query.contains("id number headRefOid reviewDecision"));
+    assert!(!query.contains("latestOpinionatedReviews"));
+    let reviews = "/repos/octo/hello/pulls/5/reviews";
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.target.starts_with(reviews))
+            .count(),
+        5
+    );
+}
+
+#[test]
+fn github_capped_history_cannot_supply_an_unverified_verdict() {
+    for reply in [
+        review_decision_reply(5, "stale", Some("APPROVED")),
+        review_decision_reply(5, "abc123", Some("APPROVED"))
+            .replace("mock-pull-node-5", "other-pull-node"),
+        review_decision_reply(6, "abc123", Some("APPROVED")),
+        review_decision_reply(5, "abc123", None),
+        review_decision_reply(5, "abc123", Some("UNKNOWN")),
+    ] {
+        let server = Server::start();
+        capped_github_review_history(&server);
+        server.route("POST", "/graphql", 200, &reply);
+        let d = github(&server, Some(TOKEN)).details(5).expect("details");
+        assert!(d.incomplete.reviews);
+        assert_eq!(d.current_review_decision, None);
+    }
+    let server = Server::start();
+    capped_github_review_history(&server);
+    let d = github(&server, None).details(5).expect("anonymous details");
+    assert!(d.incomplete.reviews);
+    assert_eq!(d.current_review_decision, None);
+    assert!(server.requests().iter().all(|r| r.target != "/graphql"));
+    let server = Server::start();
+    capped_github_review_history(&server);
+    server.route("POST", "/graphql", 404, "{}");
+    let d = github(&server, Some(TOKEN))
+        .details(5)
+        .expect("REST details");
+    assert!(d.incomplete.reviews);
+    assert_eq!(d.current_review_decision, None);
+}
+
+#[test]
+fn github_capped_history_does_not_query_the_old_name_of_a_renamed_repo() {
+    for (repository, node_id) in [
+        (
+            json!({"full_name": "octo/renamed"}),
+            json!("mock-pull-node-5"),
+        ),
+        (Value::Null, json!("mock-pull-node-5")),
+        (json!({"full_name": "octo/hello"}), Value::Null),
+    ] {
+        let server = Server::start();
+        capped_github_review_history(&server);
+        let mut pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+        pull["base"]["repo"] = repository;
+        pull["node_id"] = node_id;
+        server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+        let d = github(&server, Some(TOKEN))
+            .details(5)
+            .expect("REST details");
+        assert!(d.incomplete.reviews);
+        assert_eq!(d.current_review_decision, None);
+        assert!(server.requests().iter().all(|r| r.target != "/graphql"));
+    }
+}
+
+#[test]
+fn disabling_the_host_during_rest_details_cancels_the_verdict_request() {
+    let server = Server::start();
+    capped_github_review_history(&server);
+    let on = Arc::new(AtomicBool::new(true));
+    let switch = Arc::clone(&on);
+    server.on(
+        "GET",
+        "/repos/octo/hello/commits/abc123/status",
+        move || {
+            switch.store(false, Ordering::SeqCst);
+        },
+    );
+    let error = github(&server, Some(TOKEN))
+        .with_switch(on)
+        .details(5)
+        .expect_err("disabled");
+    assert!(matches!(error, Error::Stopped));
+    assert!(server.requests().iter().all(|r| r.target != "/graphql"));
+}
+
+#[test]
+fn github_a_limited_verdict_keeps_rest_details_and_waits_before_retrying() {
+    let server = Server::start();
+    capped_github_review_history(&server);
+    server.route_with_headers("POST", "/graphql", 429, &[("Retry-After", "60")], "{}");
+    let client = github(&server, Some(TOKEN));
+    for _ in 0..2 {
+        let d = client.details(5).expect("REST details");
+        assert!(d.incomplete.reviews);
+        assert_eq!(d.reviews[0].state, "Approved");
+        assert_eq!(d.current_review_decision, None);
+    }
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.target == "/graphql")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_rate_limited_rollup_holds_the_capped_review_verdict_on_the_same_client() {
+    let server = Server::start();
+    capped_github_review_history(&server);
+    server.route_with_headers("POST", "/graphql", 429, &[("Retry-After", "60")], "{}");
+    let client = github(&server, Some(TOKEN));
+    assert!(matches!(
+        client.rollup(&[5]),
+        Err(Error::RateLimited { .. })
+    ));
+    let d = client.details(5).expect("REST details remain usable");
+    assert!(d.incomplete.reviews);
+    assert_eq!(d.current_review_decision, None);
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.target == "/graphql")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn github_review_verdict_does_not_run_for_an_early_failure_or_five_complete_pages() {
+    for fail in [true, false] {
+        let server = Server::start();
+        let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+        server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+        let reviews = "/repos/octo/hello/pulls/5/reviews";
+        for page in 1..=5 {
+            let target = if page == 1 {
+                reviews.to_owned()
+            } else {
+                format!("{reviews}?per_page=100&page={page}")
+            };
+            if page == 2 && fail {
+                server.route("GET", &target, 404, "{}");
+                break;
+            }
+            if page < 5 {
+                let next = format!("<{reviews}?page={}>; rel=\"next\"", page + 1);
+                server.route_with_headers("GET", &target, 200, &[("Link", &next)], "[]");
+            } else {
+                server.route("GET", &target, 200, "[]");
+            }
+        }
+        let d = github(&server, Some(TOKEN)).details(5).expect("details");
+        assert_eq!(d.incomplete.reviews, fail);
+        assert_eq!(d.current_review_decision, None);
+        assert!(server.requests().iter().all(|r| r.target != "/graphql"));
+    }
+}
+
+#[test]
+fn a_rate_limit_on_a_later_detail_page_is_reported_without_requesting_other_lists() {
+    let server = Server::start();
+    let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+    server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+    let reviews = "/repos/octo/hello/pulls/5/reviews";
+    server.route_with_headers(
+        "GET",
+        reviews,
+        200,
+        &[(
+            "Link",
+            "</repos/octo/hello/pulls/5/reviews?page=2>; rel=\"next\"",
+        )],
+        "[]",
+    );
+    server.route_with_headers(
+        "GET",
+        &format!("{reviews}?per_page=100&page=2"),
+        429,
+        &[("Retry-After", "120")],
+        r#"{"message":"Rate limit exceeded"}"#,
+    );
+    let err = github(&server, Some(TOKEN))
+        .details(5)
+        .expect_err("page rate limit");
+    assert!(matches!(err, Error::RateLimited { reset: Some(_) }));
+    assert_eq!(server.requests().len(), 3);
+}
+
+#[test]
+fn a_noncontiguous_next_page_does_not_make_comments_look_complete() {
+    let server = Server::start();
+    let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+    server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+    let comments = "/repos/octo/hello/issues/5/comments";
+    server.route_with_headers(
+        "GET",
+        comments,
+        200,
+        &[(
+            "Link",
+            "</repos/octo/hello/issues/5/comments?page=3>; rel=\"next\"",
+        )],
+        r#"[{"body":"First comment","user":{"login":"cy"}}]"#,
+    );
+    let d = github(&server, Some(TOKEN)).details(5).expect("details");
+    assert!(d.incomplete.comments);
+    assert_eq!(d.comments.len(), 1);
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.target.starts_with(comments))
+            .count(),
+        1
+    );
 }

@@ -19,6 +19,9 @@ use crate::ui::motion::MotionPref;
 use crate::ui::theme::{Curve, CustomTheme, Density, NodeShape, Style, ThemeId};
 use crate::ui::toast::Topic;
 
+/// Supported interface zoom factors for saved preferences, shortcuts, the slider and CLI.
+pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.8..=2.0;
+
 /// Storage key.
 pub const KEY: &str = "canopy-settings-v1";
 
@@ -37,7 +40,7 @@ pub enum PullMode {
 }
 
 impl PullMode {
-    /// What the diverged-pull dialog recommends (ADR 0012); the recommended pull setting itself
+    /// What the diverged-pull dialog recommends (ADR 0024); the recommended pull setting itself
     /// is fast-forward only.
     pub const RECOMMENDED_WHEN_DIVERGED: Self = Self::Rebase;
 
@@ -85,26 +88,21 @@ impl PullChoice {
     }
 }
 
-/// The choices of Settings → Git, as one value: [`Settings::git_choices`] reads them and
-/// [`Settings::set_git_choices`] writes them, each naming every field (no `..`), so a choice
-/// added to the page cannot be left out of "Use recommended".
+/// Git configuration choices mirrored by Canopy, including whether to follow that
+/// configuration. "Use recommended" resets these, not app-only fetch or cleanup preferences.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitChoices {
     follow_git_config: bool,
     pull_mode: PullMode,
     prune_on_fetch: bool,
     prune_tags: bool,
-    remove_gone_branches: bool,
     autostash: bool,
     follow_tags: bool,
     recurse_submodules: bool,
-    discard_untracked_in_submodules: bool,
     push_default: PushMode,
     conflict_style: ConflictMode,
     cleanup: CleanupMode,
     initial_branch: String,
-    auto_fetch_minutes: u32,
-    stale_inactivity_days: u32,
 }
 
 impl Settings {
@@ -114,17 +112,13 @@ impl Settings {
             pull_mode: self.pull_mode,
             prune_on_fetch: self.prune_on_fetch,
             prune_tags: self.prune_tags,
-            remove_gone_branches: self.remove_gone_branches,
             autostash: self.autostash,
             follow_tags: self.follow_tags,
             recurse_submodules: self.recurse_submodules,
-            discard_untracked_in_submodules: self.discard_untracked_in_submodules,
             push_default: self.push_default,
             conflict_style: self.conflict_style,
             cleanup: self.cleanup,
             initial_branch: self.initial_branch.clone(),
-            auto_fetch_minutes: self.auto_fetch_minutes,
-            stale_inactivity_days: self.stale_inactivity_days,
         }
     }
 
@@ -134,43 +128,35 @@ impl Settings {
             pull_mode,
             prune_on_fetch,
             prune_tags,
-            remove_gone_branches,
             autostash,
             follow_tags,
             recurse_submodules,
-            discard_untracked_in_submodules,
             push_default,
             conflict_style,
             cleanup,
             initial_branch,
-            auto_fetch_minutes,
-            stale_inactivity_days,
         } = choices;
         self.follow_git_config = follow_git_config;
         self.pull_mode = pull_mode;
         self.prune_on_fetch = prune_on_fetch;
         self.prune_tags = prune_tags;
-        self.remove_gone_branches = remove_gone_branches;
         self.autostash = autostash;
         self.follow_tags = follow_tags;
         self.recurse_submodules = recurse_submodules;
-        self.discard_untracked_in_submodules = discard_untracked_in_submodules;
         self.push_default = push_default;
         self.conflict_style = conflict_style;
         self.cleanup = cleanup;
         self.initial_branch = initial_branch;
-        self.auto_fetch_minutes = auto_fetch_minutes;
-        self.stale_inactivity_days = stale_inactivity_days;
     }
 
-    /// Whether every choice of Settings → Git is Canopy's recommendation.
+    /// Whether the choices reset by Use recommended are at their defaults.
     #[cfg(test)]
     pub fn git_choices_are_recommended(&self) -> bool {
         self.git_choices() == Self::default().git_choices()
     }
 
-    /// Settings → Git back to Canopy's recommendations, all at once; what a repository chose
-    /// for itself stays.
+    /// Reset choices backed by Git configuration. Per-repository overrides and application-only
+    /// choices stay as the user set them.
     pub fn use_recommended_git_choices(&mut self) {
         self.set_git_choices(Self::default().git_choices());
     }
@@ -288,6 +274,34 @@ impl CloneProtocol {
 /// The longest name a repository's tab can be given, in characters.
 pub const MAX_TAB_NAME: usize = 60;
 
+/// A remote chosen for hosting, pinned to the parsed host, port and project at selection time.
+/// These fields are never treated as an address to contact; they only match a live parsed remote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostingRemote {
+    name: String,
+    host: String,
+    port: Option<u16>,
+    project: String,
+}
+
+impl HostingRemote {
+    pub fn new(name: &str, forge: &canopy_core::forge::Forge) -> Self {
+        Self {
+            name: name.to_owned(),
+            host: forge.host.clone(),
+            port: forge.port,
+            project: forge.path.clone(),
+        }
+    }
+
+    pub fn matches(&self, name: &str, forge: &canopy_core::forge::Forge) -> bool {
+        self.name == name
+            && self.host == forge.host
+            && self.port == forge.port
+            && self.project == forge.path
+    }
+}
+
 /// One repository's own choices. Each is `None` while the repository follows the default in
 /// [`Settings`] (the value every repository follows unless it overrides it).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -307,6 +321,8 @@ pub struct RepoSettings {
     pub display_name: Option<String>,
     /// The icon its tab shows: a key of `tab::TAB_ICONS`.
     pub icon: Option<String>,
+    /// Where the repository's requests, author pictures and hosting links come from. Not exported.
+    pub hosting_remote: Option<HostingRemote>,
 }
 
 impl RepoSettings {
@@ -435,6 +451,35 @@ impl NotificationPrefs {
     }
 }
 
+/// Whether stronger contrast is automatic or explicitly overridden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ContrastPref {
+    #[default]
+    System,
+    On,
+    Off,
+}
+
+impl ContrastPref {
+    pub const ALL: [Self; 3] = [Self::System, Self::On, Self::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "Match system",
+            Self::On => "On",
+            Self::Off => "Off",
+        }
+    }
+
+    pub fn enabled(self, system: Option<bool>) -> bool {
+        match self {
+            Self::System => system.unwrap_or(false),
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+}
+
 /// User preferences and session state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -442,12 +487,17 @@ pub struct Settings {
     // Appearance.
     #[serde(deserialize_with = "known")]
     pub theme: ThemeId,
-    /// Interface zoom (0.8–1.6).
+    /// Interface zoom (0.8–2.0).
     pub zoom: f32,
     /// "3 hours ago" rather than "Sep 21, 2026" in the history.
     pub relative_dates: bool,
     /// ISO calendar dates in History and the commit inspector.
     pub iso_dates: bool,
+    /// Digit grouping for counts shown in the interface.
+    #[serde(deserialize_with = "known")]
+    pub number_format: crate::number_format::NumberFormat,
+    /// Show the minimap in long, unfiltered History lists.
+    pub history_minimap: bool,
     /// Avatars next to authors.
     pub show_avatars: bool,
     /// Fetch account pictures after consent; initials remain when disabled.
@@ -468,7 +518,8 @@ pub struct Settings {
     #[serde(deserialize_with = "known")]
     pub tooltip_delay: TooltipDelay,
     /// The chosen theme at high contrast: stronger text, lines and focus, outlines for shadows.
-    pub high_contrast: bool,
+    #[serde(deserialize_with = "known")]
+    pub contrast: ContrastPref,
     /// The custom theme's colours (Settings, Appearance, with the Custom theme chosen).
     pub custom_theme: CustomTheme,
     /// Row heights, radii, toolbar layout and type size.
@@ -554,6 +605,9 @@ pub struct Settings {
     /// The request list's filters and sort, keyed like [`Settings::repo_sidebar`]. A repository
     /// left at the defaults has no entry.
     pub repo_requests: HashMap<PathBuf, crate::request_view::RequestView>,
+    /// A saved Automatic request view's destination, keyed like `repo_requests`. A view without
+    /// this match cannot restore its free text or author to a hosting project.
+    pub repo_request_targets: HashMap<PathBuf, HostingRemote>,
     /// Comfortable or dense items in the request list. Separate from [`Settings::density`].
     #[serde(deserialize_with = "known")]
     pub request_density: crate::request_view::RequestDensity,
@@ -582,6 +636,8 @@ pub struct Settings {
     pub file_manager: String,
     /// Load pull/merge requests from GitHub and GitLab.
     pub hosting_api: bool,
+    /// Offer on-demand browsing of GitHub repositories owned by the signed-in account.
+    pub browse_github_repositories: bool,
     /// Folders whose repositories Canopy trusts, and everything inside them: a repository outside
     /// them is read-only and downloads nothing on its own, because git runs the repository's own
     /// configuration and hooks (see `trust.rs`).
@@ -636,6 +692,8 @@ impl Default for Settings {
             zoom: 1.0,
             relative_dates: true,
             iso_dates: false,
+            number_format: crate::number_format::NumberFormat::default(),
+            history_minimap: true,
             show_avatars: true,
             download_avatars: true,
             style: Style::Standard,
@@ -644,7 +702,7 @@ impl Default for Settings {
             keybindings: BTreeMap::new(),
             tooltips: TooltipLevel::Helpful,
             tooltip_delay: TooltipDelay::Normal,
-            high_contrast: false,
+            contrast: ContrastPref::System,
             custom_theme: CustomTheme::default(),
             density: Density::Comfortable,
             graph_node: NodeShape::Dot,
@@ -676,6 +734,7 @@ impl Default for Settings {
             repo_diff: HashMap::new(),
             repo_sidebar: HashMap::new(),
             repo_requests: HashMap::new(),
+            repo_request_targets: HashMap::new(),
             request_density: crate::request_view::RequestDensity::Comfortable,
             repos: HashMap::new(),
             split_diff: false,
@@ -687,6 +746,7 @@ impl Default for Settings {
             editor: String::new(),
             file_manager: String::new(),
             hosting_api: true,
+            browse_github_repositories: false,
             trusted_folders: Vec::new(),
             trust_safety: true,
             check_updates: true,
@@ -709,8 +769,25 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn remember_request_view(
+        &mut self,
+        repo: &Path,
+        target: HostingRemote,
+        view: crate::request_view::RequestView,
+    ) {
+        if view.is_default() {
+            self.repo_requests.remove(repo);
+            self.repo_request_targets.remove(repo);
+        } else {
+            self.repo_requests.insert(repo.to_path_buf(), view);
+            self.repo_request_targets.insert(repo.to_path_buf(), target);
+        }
+    }
+
     /// Fixes up values from older versions and out-of-range edits.
     pub fn migrate(&mut self) {
+        self.repo_request_targets
+            .retain(|key, _| self.repo_requests.contains_key(key));
         if self.dark.take() == Some(false) && self.theme == ThemeId::Midnight {
             self.theme = ThemeId::Daylight;
         }
@@ -732,7 +809,8 @@ impl Settings {
         }
         // Keys the keyboard rules ignore are not kept, so they are not saved or exported again.
         crate::keymap::drop_ignored(&mut self.keybindings);
-        self.zoom = self.zoom.clamp(0.8, 1.6);
+        self.custom_theme = self.custom_theme.clamped();
+        self.zoom = self.zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
         self.commit_page = self.commit_page.clamp(200, 50_000);
         self.diff.context = self.diff.context.min(25);
         let mut kept = Vec::new();
@@ -943,6 +1021,16 @@ fn expand_home_in(typed: &str, home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn contrast_follows_the_system_unless_it_is_set() {
+        assert_eq!(Settings::default().contrast, ContrastPref::System);
+        for system in [None, Some(false), Some(true)] {
+            assert_eq!(ContrastPref::System.enabled(system), system == Some(true));
+            assert!(ContrastPref::On.enabled(system));
+            assert!(!ContrastPref::Off.enabled(system));
+        }
+    }
+
+    #[test]
     fn the_launcher_commands_are_the_editor_terminal_and_file_manager_settings() {
         let s = Settings {
             editor: "zed".to_owned(),
@@ -954,7 +1042,7 @@ mod tests {
     }
 
     #[test]
-    fn use_recommended_resets_every_git_choice_and_nothing_else() {
+    fn use_recommended_preserves_canopy_only_git_preferences() {
         let mut s = Settings {
             follow_git_config: false,
             pull_mode: PullMode::Rebase,
@@ -975,7 +1063,7 @@ mod tests {
             ..Settings::default()
         };
         let default = Settings::default();
-        // Each field is off its recommendation, so a field the reset forgot stays visible.
+        // Each mirrored Git choice starts off its recommendation.
         assert_ne!(s.git_choices(), default.git_choices());
         assert!(!s.git_choices_are_recommended());
         for (changed, name) in [
@@ -986,36 +1074,33 @@ mod tests {
             (s.pull_mode != default.pull_mode, "pull_mode"),
             (s.prune_on_fetch != default.prune_on_fetch, "prune_on_fetch"),
             (s.prune_tags != default.prune_tags, "prune_tags"),
-            (
-                s.remove_gone_branches != default.remove_gone_branches,
-                "remove_gone_branches",
-            ),
             (s.autostash != default.autostash, "autostash"),
             (s.follow_tags != default.follow_tags, "follow_tags"),
             (
                 s.recurse_submodules != default.recurse_submodules,
                 "recurse_submodules",
             ),
-            (
-                s.discard_untracked_in_submodules != default.discard_untracked_in_submodules,
-                "discard_untracked_in_submodules",
-            ),
             (s.push_default != default.push_default, "push_default"),
             (s.conflict_style != default.conflict_style, "conflict_style"),
             (s.cleanup != default.cleanup, "cleanup"),
             (s.initial_branch != default.initial_branch, "initial_branch"),
-            (
-                s.auto_fetch_minutes != default.auto_fetch_minutes,
-                "auto_fetch_minutes",
-            ),
-            (
-                s.stale_inactivity_days != default.stale_inactivity_days,
-                "stale_inactivity_days",
-            ),
         ] {
             assert!(changed, "{name} must start off its recommendation");
         }
         s.use_recommended_git_choices();
+        assert_eq!(
+            s.auto_fetch_minutes, 5,
+            "Canopy's automatic fetch cadence stays"
+        );
+        assert_eq!(s.stale_inactivity_days, 7, "Canopy's stale threshold stays");
+        assert!(
+            !s.remove_gone_branches,
+            "Canopy's automatic branch cleanup stays off"
+        );
+        assert!(
+            s.discard_untracked_in_submodules,
+            "Canopy's submodule discard choice stays"
+        );
         assert!(s.git_choices_are_recommended());
         assert_eq!(s.git_choices(), default.git_choices());
         assert!(s.iso_dates, "settings outside Git stay");
@@ -1053,6 +1138,80 @@ mod tests {
             CustomTheme::default().palette().accent
         );
         assert_ne!(chosen.palette().accent, neighbour.palette().accent);
+    }
+
+    #[test]
+    fn custom_themes_on_both_bases_export_import_and_reset() {
+        for light in [false, true] {
+            let chosen = CustomTheme {
+                light,
+                accent_hue: 133,
+                accent_intensity: 79,
+                tint_hue: 17,
+                tint: 40,
+            };
+            let settings = Settings {
+                theme: ThemeId::Custom,
+                custom_theme: chosen,
+                contrast: ContrastPref::On,
+                ..Settings::default()
+            };
+            let exported = crate::settings_file::export(&settings).expect("export");
+            let restored = crate::settings_file::import(&Settings::default(), &exported)
+                .expect("import")
+                .settings;
+            assert_eq!(restored.theme, ThemeId::Custom);
+            assert_eq!(restored.custom_theme, chosen);
+            assert_eq!(restored.contrast, ContrastPref::On);
+            let reset = crate::settings_file::reset(&restored).expect("reset");
+            assert_eq!(reset.theme, ThemeId::Midnight);
+            assert_eq!(reset.custom_theme, CustomTheme::default());
+        }
+    }
+
+    #[test]
+    fn imported_custom_theme_values_are_normalized_before_saving() {
+        for (light, intensity, expected_intensity) in [(false, 0, 20), (true, 250, 140)] {
+            let input = serde_json::json!({
+                "format": crate::settings_file::FORMAT,
+                "version": crate::settings_file::VERSION,
+                "settings": {
+                    "theme": "Custom",
+                    "custom_theme": {
+                        "light": light,
+                        "accent_hue": 721,
+                        "accent_intensity": intensity,
+                        "tint_hue": 542,
+                        "tint": 255,
+                    }
+                }
+            });
+            let expected = CustomTheme {
+                light,
+                accent_hue: 1,
+                accent_intensity: expected_intensity,
+                tint_hue: 182,
+                tint: 100,
+            };
+            let imported = crate::settings_file::import(&Settings::default(), &input.to_string())
+                .expect("import representable values")
+                .settings;
+            assert_eq!(imported.theme, ThemeId::Custom);
+            assert_eq!(imported.custom_theme, expected);
+            let palette = imported.custom_theme.palette();
+            assert!(crate::ui::theme::contrast(palette.text, palette.standard.bg) >= 4.5);
+
+            let exported = crate::settings_file::export(&imported).expect("export");
+            let file: serde_json::Value = serde_json::from_str(&exported).expect("read export");
+            assert_eq!(
+                file["settings"]["custom_theme"],
+                serde_json::to_value(expected).expect("serialize expected values")
+            );
+            let restored = crate::settings_file::import(&Settings::default(), &exported)
+                .expect("import normalized export")
+                .settings;
+            assert_eq!(restored.custom_theme, expected);
+        }
     }
 
     use eframe::Storage as _;
@@ -1264,6 +1423,25 @@ mod tests {
     }
 
     #[test]
+    fn history_minimap_defaults_on_and_round_trips_when_disabled() {
+        let old: Settings = serde_json::from_str(r#"{"iso_dates":true}"#).expect("legacy settings");
+        assert!(old.history_minimap);
+        assert!(old.iso_dates);
+        let off = Settings {
+            history_minimap: false,
+            ..old
+        };
+        let saved = serde_json::to_string(&off).expect("save settings");
+        let reopened: Settings = serde_json::from_str(&saved).expect("reopen settings");
+        assert!(!reopened.history_minimap);
+
+        let preferences = crate::settings_file::export(&off).expect("export settings");
+        let imported = crate::settings_file::import(&Settings::default(), &preferences)
+            .expect("import settings");
+        assert!(!imported.settings.history_minimap);
+    }
+
+    #[test]
     fn reduce_motion_is_never_written() {
         let s = Settings {
             reduce_motion: Some(true),
@@ -1366,7 +1544,7 @@ mod tests {
     }
 
     /// Canopy's own choices (Settings → Git with Follow my git config off) are the recommendations
-    /// of ADR 0012's audit: for every git key that has a Canopy choice, what `Settings::default`
+    /// of ADR 0024's audit: for every git key that has a Canopy choice, what `Settings::default`
     /// says is the value `Setting::recommendation_for` gives. Line endings and signing have no
     /// Canopy choice: Canopy leaves them to git. Update submodules is on while git's own
     /// `submodule.recurse` is recommended off.
@@ -1635,6 +1813,65 @@ mod tests {
         s.repo_diff
             .insert(PathBuf::from("/srv/git/diff"), DiffPrefs::default());
         assert_eq!(s.repos_with_overrides(), 2);
+    }
+
+    #[test]
+    fn a_saved_request_view_and_its_target_come_and_go_together() {
+        use crate::request_view::RequestView;
+        use canopy_core::forge::Forge;
+
+        let mut settings = Settings::default();
+        let forge = Forge::parse("https://github.com/example/project.git", &[]).expect("eligible");
+        let pin = HostingRemote::new("origin", &forge);
+        let view = RequestView {
+            text: "query".into(),
+            ..RequestView::default()
+        };
+        let [kept, reset] = ["/repos/kept/.git", "/repos/reset/.git"].map(PathBuf::from);
+        for key in [&kept, &reset] {
+            settings.remember_request_view(key, pin.clone(), view.clone());
+        }
+        settings.remember_request_view(&reset, pin.clone(), RequestView::default());
+        assert_eq!(settings.repo_requests.keys().collect::<Vec<_>>(), [&kept]);
+        assert_eq!(
+            settings.repo_request_targets.keys().collect::<Vec<_>>(),
+            [&kept]
+        );
+        settings
+            .repo_request_targets
+            .insert("/orphan/.git".into(), pin);
+        settings.migrate();
+        assert!(
+            !settings
+                .repo_request_targets
+                .contains_key(Path::new("/orphan/.git"))
+        );
+        assert!(
+            settings
+                .repo_request_targets
+                .keys()
+                .all(|key| settings.repo_requests.contains_key(key))
+        );
+    }
+
+    #[test]
+    fn a_hosting_remote_pin_round_trips_in_local_settings_and_includes_the_web_port() {
+        use canopy_core::forge::Forge;
+        let mut settings = Settings::default();
+        let path = Path::new("/example/checkout");
+        let hosts = ["code.example.com".to_owned()];
+        let forge = Forge::parse("https://code.example.com:8443/team/project.git", &hosts)
+            .expect("eligible");
+        settings.repo_mut(path).hosting_remote = Some(HostingRemote::new("review", &forge));
+        let bytes = serde_json::to_vec(&settings).expect("local settings");
+        let restored: Settings = serde_json::from_slice(&bytes).expect("local settings");
+        let pin = restored.repo(path).hosting_remote.expect("restored pin");
+        assert!(pin.matches("review", &forge));
+        assert!(!pin.matches("origin", &forge));
+        let different_port = Forge::parse("https://code.example.com:8444/team/project.git", &hosts)
+            .expect("eligible");
+        assert!(!pin.matches("review", &different_port));
+        assert!(Forge::parse("https://code.example.com:8443/team/project.git", &[]).is_none());
     }
 
     #[test]

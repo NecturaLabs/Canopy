@@ -57,6 +57,20 @@ impl CanopyApp {
                         self.dialogs.open(Dialog::CleanMerged(Box::new(form)));
                     }
                 }
+                Action::ReviewCommitRange {
+                    repo,
+                    worker,
+                    head,
+                    base,
+                } => {
+                    if let Some(tab) = self.tab()
+                        && tab.path == repo
+                        && worker.ptr_eq(&tab.worker.identity())
+                        && let Some(form) = dialogs::ReviewRangeForm::open(tab, head, base)
+                    {
+                        self.dialogs.open(Dialog::ReviewCommitRange(Box::new(form)));
+                    }
+                }
                 Action::UpdateFromBase => {
                     if let Some(tab) = self.tab() {
                         let base = tab.snap.as_ref().and_then(|s| s.workflow.head_base.clone());
@@ -79,13 +93,55 @@ impl CanopyApp {
                         ))));
                 }
                 Action::FlowFinish(branch) => {
-                    let snap = self.tab().and_then(|t| t.snap.clone());
-                    let form = dialogs::FlowFinishForm::new(branch, snap.as_deref());
+                    let tab = self.tabs.get(self.active);
+                    let form = dialogs::FlowFinishForm::for_tab(branch, tab);
                     self.dialogs.open(Dialog::FlowFinish(Box::new(form)));
+                }
+                Action::SubmitFlowFinish(op) => {
+                    let Some(request) = op.flow_finish_request() else {
+                        continue;
+                    };
+                    if !matches!(self.dialogs.current(), Some(Dialog::FlowFinish(form))
+                        if form.waiting_for(request) && form.belongs_to(self.tabs.get(self.active)))
+                    {
+                        continue;
+                    }
+                    if self
+                        .tab()
+                        .is_some_and(|tab| tab.tracks_flow_finish(request))
+                    {
+                        continue;
+                    }
+                    if !self.tab().is_some_and(|tab| tab.submit_flow_finish(op))
+                        && let Some(Dialog::FlowFinish(form)) = self.dialogs.current_mut()
+                    {
+                        form.reject_submission();
+                    }
                 }
                 Action::ReadIgnore { repo, query } => {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.path == repo) {
                         t.read_ignore(query);
+                    }
+                }
+                Action::BranchDrop {
+                    repo,
+                    request,
+                    head,
+                    other,
+                    rebase,
+                    rebase_only,
+                } => {
+                    if let Some(tab) = self.tab_at(&repo) {
+                        let serial = tab.prepare_integration(request);
+                        self.dialogs.open(Dialog::BranchDrop {
+                            repo,
+                            serial,
+                            head,
+                            other,
+                            rebase,
+                            rebase_only,
+                            mode: canopy_core::MergeMode::Default,
+                        });
                     }
                 }
                 Action::Op(op) => {
@@ -181,10 +237,21 @@ impl CanopyApp {
                         tab.show_file_version(&entry);
                     }
                 }
+                Action::FocusChangedLine(target) => {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        target.request(ctx, tab);
+                    }
+                }
                 Action::BlameFile => {
                     if let Some(tab) = self.tab() {
                         tab.blame_file();
                     }
+                }
+                Action::BrowseAccountRepositories => self.open_account_repository_browser(ctx),
+                Action::MoreAccountRepositories => self.more_account_repositories(ctx),
+                Action::RefreshAccountRepositories => self.refresh_account_repositories(ctx),
+                Action::ReviewAccountRepository { generation, row } => {
+                    self.review_account_repository(generation, row);
                 }
                 Action::OpenDialog(mut d) => {
                     self.folder_picker.cancel();
@@ -274,15 +341,11 @@ impl CanopyApp {
                     }
                 }
                 Action::Fetch => {
-                    let settings = &self.settings;
-                    if let Some(t) = self.tabs.get_mut(self.active) {
-                        let prune = settings.prune_for(&t.path);
-                        t.op(Op::Fetch {
-                            prune,
-                            quiet: false,
-                        });
+                    if let Some(repo) = self.tabs.get(self.active).map(|t| t.path.clone()) {
+                        self.fetch_in(&repo);
                     }
                 }
+                Action::FetchIn(repo) => self.fetch_in(&repo),
                 Action::Pull => {
                     let settings = &self.settings;
                     if let Some(t) = self.tabs.get_mut(self.active) {
@@ -462,7 +525,9 @@ impl CanopyApp {
                     if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
                         self.activate(ctx, i);
                         self.open_settings(SettingsScreen::at(
-                            settings_screen::Section::Repository,
+                            settings_screen::Section::Repository(
+                                settings_screen::RepositorySection::Overview,
+                            ),
                         ));
                     }
                 }
@@ -476,19 +541,43 @@ impl CanopyApp {
                         }
                     }
                 }
-                Action::RememberRequestView { repo, view } => {
+                Action::RememberRequestView {
+                    path,
+                    forge,
+                    pinned,
+                    view,
+                } => {
+                    let Some(source) = self.tabs.iter_mut().find(|tab| tab.path == path) else {
+                        continue;
+                    };
+                    if source.hosting_remote_is_pinned() != pinned
+                        || source.forge().map(|(_, forge)| forge) != forge.as_ref()
+                    {
+                        continue; // This was drawn before a project or pin-mode change.
+                    }
+                    source.request_view = view.clone();
+                    source.request_view_changed();
+                    if pinned {
+                        continue; // Pinned worktrees keep their filters only in this tab.
+                    }
+                    let Some((remote, selected_forge)) = source.forge() else {
+                        continue;
+                    };
+                    let target = settings::HostingRemote::new(remote, selected_forge);
+                    let Some(repo) = source.sidebar_key().map(std::path::Path::to_path_buf) else {
+                        continue;
+                    };
                     for tab in &mut self.tabs {
-                        if tab.sidebar_key() == Some(repo.as_path()) {
+                        if tab.path != path
+                            && !tab.hosting_remote_is_pinned()
+                            && tab.sidebar_key() == Some(repo.as_path())
+                            && tab.forge().map(|(_, forge)| forge) == forge.as_ref()
+                        {
                             tab.request_view = view.clone();
                             tab.request_view_changed();
                         }
                     }
-                    // The default needs no entry, so repositories left alone do not pile up.
-                    if view.is_default() {
-                        self.settings.repo_requests.remove(&repo);
-                    } else {
-                        self.settings.repo_requests.insert(repo.clone(), view);
-                    }
+                    self.settings.remember_request_view(&repo, target, view);
                 }
                 Action::SetRepoDiff { path, prefs } => {
                     match prefs {
@@ -505,6 +594,7 @@ impl CanopyApp {
                 }
                 Action::ResetRepoSettings => {
                     self.settings.repos.clear();
+                    self.sync_hosting_remotes();
                     self.settings.repo_diff.clear();
                     let prefs = self.settings.diff;
                     for t in &mut self.tabs {
@@ -515,6 +605,7 @@ impl CanopyApp {
                     }
                 }
                 Action::SettingsReplaced => {
+                    self.sync_hosting_remotes();
                     crate::trust::publish(&self.settings);
                     crate::logging::set_level(self.settings.log_level);
                     for t in &mut self.tabs {
@@ -592,6 +683,16 @@ impl CanopyApp {
                     self.toasts
                         .push(ctx, ToastKind::Info, Topic::Confirmation, "Copied", text);
                 }
+                Action::CheckPrograms(repo) => {
+                    if self.git_version_check.is_none() {
+                        self.git_version_check = Some(start_git_version_check(ctx));
+                    }
+                    if let Some(repo) = repo
+                        && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == repo)
+                    {
+                        tab.check_tools();
+                    }
+                }
                 Action::OpenUrl(url) => {
                     if let Err(e) = crate::platform::open_url(&url) {
                         self.toasts.push(
@@ -624,9 +725,14 @@ impl CanopyApp {
                     self.apply(ctx, more);
                 }
                 Action::CheckUpdates => {
-                    self.settings.last_update_check = jiff::Timestamp::now().as_second();
-                    self.updater
-                        .start(ctx, self.settings.include_prereleases, true);
+                    if matches!(self.updater.install, updater::InstallState::Done { .. }) {
+                        self.settings_screen =
+                            Some(SettingsScreen::at(settings_screen::Section::Updates));
+                    } else {
+                        self.settings.last_update_check = jiff::Timestamp::now().as_second();
+                        self.updater
+                            .start(ctx, self.settings.include_prereleases, true);
+                    }
                 }
                 Action::InstallUpdate(available) => self.updater.install(ctx, &available),
                 Action::RestartInto(exe) => {
@@ -638,9 +744,32 @@ impl CanopyApp {
                     self.updater.state = UpdateState::UpToDate;
                 }
                 Action::CreateRequest { source } => self.create_request(ctx, &source),
-                Action::Host(job) => {
-                    if let Some(t) = self.tab() {
-                        t.host_action(job);
+                Action::Host { target, job } => {
+                    if let HostJob::Create(request) = &job
+                        && let Some(target) = &target
+                    {
+                        let (forge, request) = (target.forge().clone(), request.clone());
+                        match self.tab_at(target.repo()) {
+                            Some(tab) => tab.unsent_request = Some((forge, request)),
+                            None => open::keep_request(ctx, target.repo(), forge, request),
+                        }
+                    }
+                    let enabled = self.settings.hosting_api
+                        && crate::ui::legal::pending(&self.settings).is_none();
+                    if enabled
+                        && let Some(target) = target
+                        && let Some(tab) = self.tab()
+                        && tab.matches_host_target(&target)
+                    {
+                        tab.host_action(job);
+                    } else {
+                        self.toasts.push(
+                            ctx,
+                            ToastKind::Attention,
+                            Topic::Attention,
+                            "Hosting action cancelled",
+                            "The original repository or its hosting session is no longer active. Open the request again before retrying.",
+                        );
                     }
                 }
                 Action::LoadMoreRequests => {
@@ -820,6 +949,16 @@ impl CanopyApp {
         }
     }
 
+    fn fetch_in(&mut self, repo: &std::path::Path) {
+        let prune = self.settings.prune_for(repo);
+        if let Some(t) = self.tab_at(repo) {
+            t.op(Op::Fetch {
+                prune,
+                quiet: false,
+            });
+        }
+    }
+
     /// The remotes of the active repository, by name.
     fn remote_names(&self) -> Vec<String> {
         self.tabs
@@ -832,8 +971,10 @@ impl CanopyApp {
     /// The add-remote dialog (or, `publish`, the publish dialog) for the active repository, with
     /// a remote name it does not use yet and its URL protocol the repository's choice.
     fn add_remote_dialog(&self, publish: bool) -> Dialog {
-        let mut d = Dialog::add_remote(&self.settings);
-        if let (Some(t), Dialog::AddRemote { builder, .. }) = (self.tabs.get(self.active), &mut d) {
+        let tab = self.tabs.get(self.active);
+        let repo = tab.map(|t| t.path.clone()).unwrap_or_default();
+        let mut d = Dialog::add_remote(&self.settings, repo);
+        if let (Some(t), Dialog::AddRemote { builder, .. }) = (tab, &mut d) {
             builder.ssh = self.settings.protocol_for(&t.path) == settings::CloneProtocol::Ssh;
         }
         if publish {
@@ -857,6 +998,97 @@ mod tests {
         app.tabs
             .push(test_tab(canopy_core::RepoSnapshot::default()));
         app
+    }
+
+    #[test]
+    fn check_again_asks_for_git_and_the_repositorys_programs() {
+        let mut app = app_with_tab();
+        let (worker, _events, jobs) = crate::worker::Worker::detached();
+        app.tabs[0].worker = worker;
+        let repo = app.tabs[0].path.clone();
+        app.apply(
+            &egui::Context::default(),
+            vec![Action::CheckPrograms(Some(repo))],
+        );
+        assert!(app.git_version_check.is_some());
+        assert!(jobs.try_iter().any(|job| matches!(job, Job::Tools)));
+    }
+
+    #[test]
+    fn a_pending_host_mutation_cannot_move_to_another_tab_project_or_worker() {
+        use crate::hosting::{HostJob, HostWorker};
+        use crate::ui::legal::{PRIVACY_VERSION, TERMS_VERSION};
+        use canopy_core::forge::Forge;
+
+        let ctx = egui::Context::default();
+        let mut app = app_with_tab();
+        app.settings.hosting_api = true;
+        app.settings.accepted_terms = TERMS_VERSION.into();
+        app.settings.accepted_privacy = PRIVACY_VERSION.into();
+        app.settings.crash_reports = Some(false);
+        let forge = Forge::parse("https://github.com/example/app.git", &[]).expect("forge");
+        let (host, _events, jobs) = HostWorker::detached(forge.clone());
+        app.tabs[0].forges = vec![("origin".into(), forge.clone())];
+        app.tabs[0].host = Some(host);
+
+        // A close was offered by the original tab's worker. No transport runs in this test.
+        let action = Action::host(&app.tabs[0], HostJob::SetOpen(7, false));
+        let mut second = test_tab(canopy_core::RepoSnapshot::default());
+        second.path = "another-checkout".into();
+        second.forges = vec![("origin".into(), forge.clone())];
+        let (second_host, _other_events, second_jobs) = HostWorker::detached(forge.clone());
+        second.host = Some(second_host);
+        app.tabs.push(second);
+
+        app.active = 1;
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(
+            second_jobs.is_empty() && jobs.is_empty(),
+            "do not retarget a confirmation"
+        );
+
+        app.active = 0;
+        let another = Forge::parse("https://gitlab.com/example/app.git", &[]).expect("other forge");
+        app.tabs[0].forges[0].1 = another.clone();
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(
+            jobs.is_empty(),
+            "the parsed remote changed before the old worker was replaced"
+        );
+        let (changed_host, _changed_events, changed_jobs) = HostWorker::detached(another);
+        let old_worker = app.tabs[0].host.replace(changed_host);
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(
+            changed_jobs.is_empty(),
+            "the new project must not get the old close"
+        );
+
+        app.tabs[0].forges[0].1 = forge.clone();
+        app.tabs[0].host = old_worker;
+        app.settings.hosting_api = false;
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(jobs.is_empty(), "the setting is checked at dispatch");
+        app.settings.hosting_api = true;
+        let consent = std::mem::take(&mut app.settings.accepted_terms);
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(jobs.is_empty(), "consent is checked at dispatch");
+        app.settings.accepted_terms = consent;
+
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(matches!(jobs.try_recv(), Ok(HostJob::SetOpen(7, false))));
+        assert!(jobs.is_empty() && second_jobs.is_empty() && changed_jobs.is_empty());
+
+        let (new_session, _new_events, new_jobs) = HostWorker::detached(forge);
+        app.tabs[0].host = Some(new_session);
+        app.apply(&ctx, vec![action]);
+        assert!(
+            new_jobs.is_empty(),
+            "re-signing in also invalidates the old action"
+        );
+        assert!(
+            format!("{:?}", app.toasts).contains("Hosting action cancelled"),
+            "the user is told the action did not run",
+        );
     }
 
     /// A saved well-known program that is no longer installed is not started: the system's runs
@@ -1001,6 +1233,144 @@ mod tests {
         assert!(matches!(&app.tabs[0].stale_result, Some(Ok(rows)) if rows.is_empty()));
     }
 
+    #[test]
+    fn finish_dispatch_rechecks_dialog_request_repository_and_worker() {
+        use crate::worker::{FlowFinishRequest, Worker};
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let snap = canopy_core::RepoSnapshot::default();
+        let (first, _, first_jobs) = Worker::detached();
+        let mut first_tab = test_tab(snap.clone());
+        first_tab.worker = first;
+        app.tabs.push(first_tab);
+        let (second, _, second_jobs) = Worker::detached();
+        let mut second_tab = test_tab(snap);
+        second_tab.path = PathBuf::from("other");
+        second_tab.worker = second;
+        app.tabs.push(second_tab);
+
+        let begin = |app: &mut CanopyApp| {
+            app.apply(
+                &ctx,
+                vec![Action::FlowFinish(Some("feature/example".into()))],
+            );
+            let Some(Dialog::FlowFinish(form)) = app.dialogs.current_mut() else {
+                panic!("missing Finish form");
+            };
+            form.begin_submission()
+        };
+        let submit = |app: &mut CanopyApp, request| {
+            app.apply(
+                &ctx,
+                vec![Action::SubmitFlowFinish(Op::FlowFinish {
+                    request,
+                    kind: canopy_core::FlowKind::Feature,
+                    name: "example".into(),
+                    options: canopy_core::FlowFinish::default(),
+                    push: None,
+                })],
+            );
+        };
+        let from_first = begin(&mut app);
+        app.active = 1;
+        submit(&mut app, from_first);
+        assert!(
+            first_jobs.is_empty() && second_jobs.is_empty(),
+            "a switch cannot retarget Finish"
+        );
+        app.active = 0;
+        let (replacement, events, replacement_jobs) = Worker::detached();
+        app.tabs[0].worker = replacement;
+        submit(&mut app, from_first);
+        assert!(
+            replacement_jobs.is_empty(),
+            "the same path with a new worker is not the original tab"
+        );
+
+        app.dialogs.close();
+        let fresh = begin(&mut app);
+        submit(&mut app, from_first);
+        assert!(
+            replacement_jobs.is_empty(),
+            "the old action cannot submit a replacement form"
+        );
+        submit(&mut app, fresh);
+        submit(&mut app, fresh);
+        assert!(
+            matches!(replacement_jobs.try_recv(), Ok(Job::Op(Op::FlowFinish { request, .. })) if request == fresh)
+        );
+        assert!(
+            replacement_jobs.is_empty(),
+            "one click queues at most one finish"
+        );
+        assert!(
+            matches!(app.dialogs.current(), Some(Dialog::FlowFinish(form)) if form.waiting_for(fresh))
+        );
+
+        app.dialogs.close();
+        let reopened = begin(&mut app);
+        submit(&mut app, reopened);
+        assert!(
+            replacement_jobs.is_empty(),
+            "closing a form did not cancel the queued operation"
+        );
+        events
+            .send(crate::worker::Event::OpFinished {
+                label: "Finishing feature example".into(),
+                kind: crate::worker::OpKind::FlowFinish(FlowFinishRequest::new()),
+                announce: true,
+                result: Err("unrelated refusal".into()),
+            })
+            .expect("old result");
+        app.tabs[0].poll(&[]);
+        assert!(app.tabs[0].flow_finish_pending());
+        let without_open = "repository could not be opened";
+        events
+            .send(crate::worker::Event::OpFinished {
+                label: "Finishing feature example".into(),
+                kind: crate::worker::OpKind::FlowFinish(fresh),
+                announce: true,
+                result: Err(without_open.into()),
+            })
+            .expect("answer for the first operation");
+        let notices = app.tabs[0].poll(&[]);
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.body.contains(without_open)),
+            "keep the original failure toast"
+        );
+        assert!(!app.tabs[0].flow_finish_pending());
+        assert_eq!(
+            app.tabs[0].flow_finish_result(fresh),
+            Some(&Err(without_open.into()))
+        );
+        assert!(
+            app.tabs[0].flow_finish_result(reopened).is_none(),
+            "the reopened form cannot receive the old refusal"
+        );
+
+        app.dialogs.close();
+        let accepted = begin(&mut app);
+        submit(&mut app, accepted);
+        assert!(matches!(
+            replacement_jobs.try_recv(),
+            Ok(Job::Op(Op::FlowFinish { request, .. })) if request == accepted
+        ));
+        app.dialogs.close();
+        app.tabs[0].worker.end_thread_for_test();
+        let after_death = begin(&mut app);
+        assert!(
+            !app.tabs[0].flow_finish_pending(),
+            "a dead worker cannot leave new forms waiting"
+        );
+        submit(&mut app, after_death);
+        assert!(
+            replacement_jobs.is_empty(),
+            "no finish may queue on the dead worker"
+        );
+    }
+
     /// #90: removing a worktree asks the repository thread what it would delete (a fresh answer
     /// for every request, older ones dropped) and carries which other tab has the folder open.
     #[test]
@@ -1060,6 +1430,117 @@ mod tests {
             .expect("new reply");
         app.tabs[0].poll(&[]);
         assert!(matches!(&app.tabs[0].worktree_removal, Some(Err(e)) if e == "new"));
+    }
+
+    #[test]
+    fn a_confirmed_merge_goes_to_the_original_worktree_with_another_tab_active() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let (original_worker, _original_events, original_jobs) = crate::worker::Worker::detached();
+        let (other_worker, _other_events, other_jobs) = crate::worker::Worker::detached();
+        let mut original = test_tab(canopy_core::RepoSnapshot::default());
+        let repo = original.path.clone();
+        original.worker = original_worker;
+        let mut other = test_tab(canopy_core::RepoSnapshot::default());
+        other.path = PathBuf::from("other-worktree");
+        other.worker = other_worker;
+        assert_ne!(other.path, repo);
+        app.tabs.extend([original, other]);
+        app.active = 1;
+
+        let mode = canopy_core::MergeMode::FastForwardOnly;
+        app.apply(
+            &ctx,
+            vec![Action::OpIn {
+                repo: repo.clone(),
+                op: Op::Merge("topic".into(), mode),
+            }],
+        );
+        assert!(matches!(
+            original_jobs.try_recv(),
+            Ok(Job::Op(Op::Merge(target, canopy_core::MergeMode::FastForwardOnly))) if target == "topic"
+        ));
+        assert!(
+            other_jobs.try_recv().is_err(),
+            "no operation on the active worktree"
+        );
+
+        app.tabs.remove(0);
+        app.active = 0;
+        app.apply(
+            &ctx,
+            vec![Action::OpIn {
+                repo,
+                op: Op::Rebase("topic".into()),
+            }],
+        );
+        assert!(
+            other_jobs.try_recv().is_err(),
+            "a closed origin must not fall back to the active worktree"
+        );
+    }
+
+    /// The add-remote form adds to and fetches in the repository it was opened for, even when
+    /// another tab came to the front meanwhile.
+    #[test]
+    fn a_remote_is_added_where_its_form_was_opened() {
+        use crate::ui::kit::testkit;
+        let ctx = testkit::ctx();
+        let mut app = test_app();
+        let mut jobs = Vec::new();
+        for path in ["first", "second"] {
+            let (worker, _events, queue) = crate::worker::Worker::detached();
+            app.tabs.push(RepoTab::with_worker(
+                path.into(),
+                100,
+                DiffPrefs::default(),
+                worker,
+            ));
+            jobs.push(queue);
+        }
+        app.active = 0;
+        app.apply(&ctx, vec![Action::AddRemoteDialog]);
+        app.active = 1;
+        let Some(dialog) = app.dialogs.current_mut() else {
+            panic!("the form");
+        };
+        if let Dialog::AddRemote { builder, .. } = dialog {
+            builder.project = "demo/project".into();
+        }
+        let mut picker = crate::ui::folder_picker::FolderPicker::default();
+        let updater = Updater::default();
+        let mut run = Vec::new();
+        let tab = app.tabs.first();
+        let mut show = |_: &mut egui::Ui| {
+            if let Outcome::Run(actions) = dialogs::show(
+                &ctx,
+                dialog,
+                tab,
+                &mut picker,
+                false,
+                &updater,
+                "git version 2.55.0",
+            ) {
+                run.extend(actions);
+            }
+        };
+        let mut confirm = None;
+        for _ in 0..3 {
+            confirm = testkit::spoken(&ctx, &mut show)
+                .into_iter()
+                .filter(|node| node.role == egui::accesskit::Role::Button)
+                .find(|node| node.label.as_deref() == Some("Add remote"))
+                .and_then(|node| node.bounds);
+        }
+        let at = confirm.expect("the confirm button").center();
+        testkit::click(&ctx, at, &mut show);
+        app.apply(&ctx, run);
+        assert!(matches!(
+            jobs[0].try_recv(),
+            Ok(Job::Op(Op::AddRemote { name, .. })) if name == "origin"
+        ));
+        assert!(matches!(jobs[0].try_recv(), Ok(Job::Op(Op::Fetch { .. }))));
+        assert!(jobs[1].try_recv().is_err(), "nothing in the tab in front");
     }
 
     /// #90: the folders other tabs have open are read as the removal is sent, so a tab opened
@@ -1339,6 +1820,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn start_bisect_stays_on_the_original_worktree_after_switch_or_close() {
+        let ctx = egui::Context::default();
+        let head = canopy_core::HeadInfo {
+            branch: Some("main".into()),
+            oid: Some(canopy_core::Oid::from_bytes(&[1; 20]).expect("oid")),
+            detached: false,
+        };
+        let snap = canopy_core::RepoSnapshot {
+            head: head.clone(),
+            ..Default::default()
+        };
+        for close in [false, true] {
+            let mut app = test_app();
+            let mut receivers = Vec::new();
+            for name in ["origin", "other"] {
+                let (worker, _, jobs) = crate::worker::Worker::detached();
+                let mut tab = test_tab(snap.clone());
+                tab.worker = worker;
+                tab.path = PathBuf::from(name);
+                app.tabs.push(tab);
+                receivers.push(jobs);
+            }
+            let origin = app.tabs[0].path.clone();
+            let question = history::start_bisect(&origin, &head, None).expect("question");
+            app.apply(&ctx, vec![Action::SwitchTab(1), question]);
+            let Some(Dialog::Confirm { repo, op, .. }) = app.dialogs.current().cloned() else {
+                panic!("confirm the named worktree");
+            };
+            assert_eq!(repo, origin);
+            if close {
+                app.apply(&ctx, vec![Action::CloseTab(0)]);
+            }
+            app.apply(&ctx, vec![Action::OpIn { repo, op }]);
+            let started = |job: &Job| matches!(job, Job::Op(Op::StartBisect { .. }));
+            assert_eq!(
+                receivers[0].try_iter().filter(started).count(),
+                usize::from(!close)
+            );
+            assert_eq!(receivers[1].try_iter().filter(started).count(), 0);
+        }
+    }
+
     /// A repository's diff options made every repository's default become the default, and the
     /// repository no longer keeps its own.
     #[test]
@@ -1437,18 +1961,43 @@ mod tests {
         let mut app = test_app();
         app.apply(
             &ctx,
-            vec![Action::SetAppearance(AppearanceChoice::HighContrast(true))],
+            vec![Action::SetAppearance(AppearanceChoice::HighContrast(
+                settings::ContrastPref::On,
+            ))],
         );
-        assert!(app.settings.high_contrast);
+        assert_eq!(app.settings.contrast, settings::ContrastPref::On);
         assert!(theme::high_contrast());
         assert!(palette(&ctx).strict);
         app.apply(
             &ctx,
-            vec![Action::SetAppearance(AppearanceChoice::HighContrast(false))],
+            vec![Action::SetAppearance(AppearanceChoice::HighContrast(
+                settings::ContrastPref::Off,
+            ))],
         );
         assert!(!theme::high_contrast());
         assert!(!palette(&ctx).strict);
     }
+    /// With an update installed, looking for another says what is waiting instead of checking.
+    #[test]
+    fn checking_for_updates_after_an_install_opens_its_page() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.updater.install = updater::InstallState::Done {
+            build: 1001,
+            installed: crate::selfupdate::Installed {
+                exe: None,
+                notes: Vec::new(),
+            },
+        };
+        let checked = app.settings.last_update_check;
+        app.apply(&ctx, vec![Action::CheckUpdates]);
+        assert_eq!(app.settings.last_update_check, checked);
+        assert!(
+            app.settings_screen
+                .is_some_and(|screen| screen.section == settings_screen::Section::Updates)
+        );
+    }
+
     #[test]
     fn insights_refresh_targets_its_repository_and_keeps_one_dialog() {
         let ctx = egui::Context::default();

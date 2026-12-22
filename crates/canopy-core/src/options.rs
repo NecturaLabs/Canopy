@@ -156,7 +156,8 @@ pub struct GitOptions {
 }
 
 impl Default for GitOptions {
-    /// Today's recommended practice (`docs/adr/0012-git-defaults.md`), with the user's git
+    /// Today's recommended practice
+    /// (`docs/adr/0024-follow-git-configuration-and-guard-pulls.md`), with the user's git
     /// configuration followed where it sets something.
     fn default() -> Self {
         Self {
@@ -368,7 +369,45 @@ impl Repo {
         }
         (config, Vec::new())
     }
+
+    /// How a fetch of `remote` (every remote when `None`) asks for tags, as the arguments that go
+    /// before the sub-command and after it: all of them, unless Canopy follows the configuration
+    /// and the remote's `remote.<name>.tagOpt` says otherwise. With one that does, `--tags` would
+    /// override it, so the others ask through the same key, with [`ALL_TAGS`] in the environment.
+    pub(crate) fn tag_args(
+        &self,
+        remote: Option<&str>,
+    ) -> crate::Result<(Vec<String>, Option<&'static str>)> {
+        let remotes: Vec<String> = if let Some(name) = remote {
+            vec![name.to_owned()]
+        } else {
+            let names = self.git().remotes()?;
+            names.iter().flatten().map(str::to_owned).collect()
+        };
+        let key = |name: &String| format!("remote.{name}.tagOpt");
+        let unset: Vec<&String> = remotes
+            .iter()
+            .filter(|name| self.configured_value(&key(name)).is_none())
+            .collect();
+        if unset.len() == remotes.len() {
+            return Ok((Vec::new(), Some("--tags")));
+        }
+        // `-c` ends the key at the first `=`, which a remote's name may have; the option that
+        // does not needs Git 2.31.
+        let ask = |name: &String| {
+            let (variable, value) = ALL_TAGS;
+            if name.contains('=') {
+                vec![format!("--config-env={}={variable}", key(name))]
+            } else {
+                vec!["-c".to_owned(), format!("{}={value}", key(name))]
+            }
+        };
+        Ok((unset.into_iter().flat_map(ask).collect(), None))
+    }
 }
+
+/// The environment variable the arguments of [`Repo::tag_args`] read their value from.
+pub(crate) const ALL_TAGS: (&str, &str) = ("CANOPY_ALL_TAGS", "--tags");
 
 #[cfg(test)]
 mod tests {

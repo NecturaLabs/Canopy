@@ -167,8 +167,19 @@ jobs:
           git config --global user.name "Canopy CI"
           git config --global user.email "ci@canopy.invalid"
           git config --global init.defaultBranch main
+      - name: Windows installer swap helpers
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\packaging\test-windows-swap.ps1
+      - name: Windows installer purge confirmation
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\packaging\test-purge-confirmation.ps1
       # Every test binary runs even after one fails, so a run reports every failure at once.
       - run: cargo test --workspace --locked --no-fail-fast
+      - name: Report worktree trust filesystem case behavior
+        if: runner.os == 'Windows' || runner.os == 'macOS'
+        run: cargo test --locked -p canopy-core --test trust_worktree_spelling -- --nocapture
       # A window the compositor is not drawing must keep answering its pings (ADR 0007). The check
       # runs the app on a stand-in compositor with software OpenGL, and must pass.
       - name: Install the tools for the hidden-window check
@@ -285,6 +296,11 @@ jobs:
           python3 tools/prune-releases.py selftest
           python3 tools/sign-manifest.py selftest
           python3 tools/check-pr-commits.py --selftest
+          python3 -B tools/benchmark-core.py --selftest
+          python3 -B tools/test-mock-hosting.py
+      - name: Debian package builder tests
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && needs.changes.outputs.code == 'true' }}
+        run: python3 -B -m unittest discover -s packaging/linux/deb
       # A pinned, checksum-verified ShellCheck, so every runner reports the same findings.
       # packaging/ is held to every rule; tools/ to warnings and errors.
       - name: ShellCheck
@@ -336,7 +352,7 @@ jobs:
       # A prebuilt binary rather than the cargo-deny container action.
       - id: deny
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
-        uses: taiki-e/install-action@4a76afe23f9e08d2d9550fb56e556444e8611d21 # v2.90.4
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-deny
       - name: cargo deny check

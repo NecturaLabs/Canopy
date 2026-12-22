@@ -81,20 +81,23 @@ param(
     #           (Test-EframeCanopy).
     function Get-PurgeTargets {
         @(
-            @{ Kind = 'eframe'; Path = (Join-Path $env:APPDATA 'canopy\data') },
-            @{ Kind = 'vendor'; Path = (Join-Path $env:APPDATA 'io.necturalabs.Canopy') },
-            @{ Kind = 'vendor'; Path = (Join-Path $env:APPDATA 'NecturaLabs\Canopy') },
-            @{ Kind = 'vendor'; Path = (Join-Path $env:LOCALAPPDATA 'NecturaLabs\Canopy') }
+            @{ Kind = 'eframe'; Path = (Join-Path $env:APPDATA 'canopy\data'); AppParent = (Join-Path $env:APPDATA 'canopy') },
+            @{ Kind = 'vendor'; Path = (Join-Path $env:APPDATA 'io.necturalabs.Canopy'); AppParent = $null },
+            @{ Kind = 'vendor'; Path = (Join-Path $env:APPDATA 'NecturaLabs\Canopy'); AppParent = (Join-Path $env:APPDATA 'NecturaLabs') },
+            @{ Kind = 'vendor'; Path = (Join-Path $env:LOCALAPPDATA 'NecturaLabs\Canopy'); AppParent = (Join-Path $env:LOCALAPPDATA 'NecturaLabs') }
         )
     }
 
     function Test-EframeCanopy([string]$Dir) {
         $found = $false
         $ron = Join-Path $Dir 'app.ron'
-        if ((Test-Path -LiteralPath $ron -PathType Leaf) -and (Select-String -LiteralPath $ron -SimpleMatch 'canopy-settings-v1' -Quiet)) { $found = $true }
+        if (-not (Test-ReparsePoint $ron) -and (Test-Path -LiteralPath $ron -PathType Leaf) -and (Select-String -LiteralPath $ron -SimpleMatch 'canopy-settings-v1' -Quiet)) { $found = $true }
         foreach ($sub in @(@('logs', 'canopy-*.jsonl'), @('crashes', 'crash-*.txt'))) {
             $d = Join-Path $Dir $sub[0]
-            if ((Test-Path -LiteralPath $d -PathType Container) -and @(Get-ChildItem -LiteralPath $d -Filter $sub[1] -File -Force).Count -gt 0) { $found = $true }
+            if ((Test-ReparsePoint $d) -or -not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+            $ownFiles = @(Get-ChildItem -LiteralPath $d -Filter $sub[1] -File -Force |
+                Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+            if ($ownFiles.Count -gt 0) { $found = $true }
         }
         if (-not $found) { return $false }
         # Recognisable data is not enough: a stranger's file beside it keeps the folder.
@@ -433,10 +436,12 @@ installed build with an older one unless -Version asks for it.
     # What -Purge does with target $T: 'delete', 'keep' (it exists but is not recognisably
     # Canopy's), or '' when it does not exist. A symlink or junction is never followed.
     function Get-PurgeVerdict($T) {
-        if (-not (Test-Path -LiteralPath $T.Path)) { return '' }
+        if ($T.AppParent -and (Test-ReparsePoint $T.AppParent)) { return 'keep' }
         if (Test-ReparsePoint $T.Path) { return 'keep' }
+        if (-not (Test-Path -LiteralPath $T.Path)) { return '' }
         if (-not (Test-Path -LiteralPath $T.Path -PathType Container)) { return 'keep' }
-        if ($T.Kind -eq 'vendor' -or (Test-Path -LiteralPath (Join-Path $T.Path '.canopy-data') -PathType Leaf)) { return 'delete' }
+        $marker = Join-Path $T.Path '.canopy-data'
+        if ($T.Kind -eq 'vendor' -or ((Test-Path -LiteralPath $marker -PathType Leaf) -and -not (Test-ReparsePoint $marker))) { return 'delete' }
         if ($T.Kind -eq 'eframe' -and (Test-EframeCanopy $T.Path)) { return 'delete' }
         return 'keep'
     }
@@ -446,7 +451,7 @@ installed build with an older one unless -Version asks for it.
         $keep = @()
         foreach ($t in Get-PurgeTargets) {
             switch (Get-PurgeVerdict $t) {
-                'delete' { $delete += $t.Path }
+                'delete' { $delete += $t }
                 'keep' { $keep += $t.Path }
             }
         }
@@ -457,13 +462,12 @@ installed build with an older one unless -Version asks for it.
         }
         if ($delete.Count -eq 0) {
             Say 'No Canopy settings or data found to purge.'
-            return $false
+            return
         }
         Say "-Purge deletes Canopy's settings, logs and caches:"
-        foreach ($d in $delete) { Say "  $d" }
-        if (Confirm-Action 'Delete them?') { return $true }
+        foreach ($d in $delete) { Say "  $($d.Path)" }
+        if (Confirm-Action 'Delete them?') { return $delete }
         Say 'Keeping them.'
-        return $false
     }
 
     # Deletes folder $Path and everything in it without ever entering a link, as `rm -rf` does:
@@ -484,27 +488,22 @@ installed build with an older one unless -Version asks for it.
         Remove-Item -LiteralPath $Path -Force
     }
 
-    function Invoke-Purge([bool]$Confirmed) {
-        if ($Confirmed) {
-            foreach ($t in Get-PurgeTargets) {
-                # Checked again: only what was listed and still qualifies goes.
-                if ((Get-PurgeVerdict $t) -eq 'delete') {
-                    Remove-TreeNoFollow $t.Path
-                    Say "  removed $($t.Path)"
-                }
-            }
-            # The parents, only when that left them empty.
-            foreach ($parent in @((Join-Path $env:APPDATA 'canopy'), (Join-Path $env:APPDATA 'NecturaLabs'), (Join-Path $env:LOCALAPPDATA 'NecturaLabs'))) {
-                if ((Test-Path -LiteralPath $parent -PathType Container) -and -not (Test-ReparsePoint $parent) -and -not (Get-ChildItem -LiteralPath $parent -Force)) {
-                    Remove-Item -LiteralPath $parent -Force
-                }
+    function Invoke-Purge([object[]]$Approved) {
+        foreach ($t in $Approved) {
+            # Checked again: only a folder listed at confirmation and still eligible goes.
+            if ((Get-PurgeVerdict $t) -ne 'delete') { continue }
+            Remove-TreeNoFollow $t.Path
+            Say "  removed $($t.Path)"
+            $parent = $t.AppParent
+            if ($parent -and (Test-Path -LiteralPath $parent -PathType Container) -and -not (Test-ReparsePoint $parent) -and -not (Get-ChildItem -LiteralPath $parent -Force)) {
+                Remove-Item -LiteralPath $parent -Force
             }
         }
     }
 
     function Invoke-Uninstall([string]$Root) {
-        $purgeOk = $false
-        if ($Purge) { $purgeOk = Invoke-ConfirmPurge }
+        $approvedPurgeTargets = @()
+        if ($Purge) { $approvedPurgeTargets = @(Invoke-ConfirmPurge) }
         if (-not (Test-Path -LiteralPath $Root)) {
             Say "Canopy is not installed in $Root; nothing to remove."
         } else {
@@ -547,7 +546,7 @@ installed build with an older one unless -Version asks for it.
             }
         }
         if ($Purge) {
-            Invoke-Purge $purgeOk
+            Invoke-Purge $approvedPurgeTargets
         } else {
             Say 'Settings and data were kept (-Uninstall -Purge removes them).'
         }
@@ -576,33 +575,114 @@ installed build with an older one unless -Version asks for it.
         }
     }
 
-    function Move-Entries([string]$From, [string]$To) {
-        foreach ($e in @(Get-ChildItem -LiteralPath $From -Force | Where-Object { -not $_.Name.StartsWith('.') })) {
-            Move-Item -LiteralPath $e.FullName -Destination (Join-Path $To $e.Name)
+    # Check at each level before recursing. A junction or symbolic link is not installer-owned
+    # content, even if its name is in the ownership list.
+    function Assert-SwapEntry($Entry) {
+        if ($Entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            Fail "will not move or remove a linked entry: $($Entry.FullName)"
+        }
+        if ($Entry.PSIsContainer) {
+            foreach ($child in @(Get-ChildItem -LiteralPath $Entry.FullName -Force)) {
+                Assert-SwapEntry $child
+            }
         }
     }
 
-    # Puts the previous version back after a failed or interrupted swap. In phase 'in' it first
-    # removes the entries that came from the staging folder ($Staged; by then every old entry is
-    # aside). It never deletes an old entry and never moves one over an existing name. Returns
-    # $false when something could not be put back; the rest stays in $Previous.
-    function Undo-Swap([string]$Root, [string]$Previous, [string]$Phase, [string[]]$Staged) {
+    function Get-SwapEntry([string]$Path) {
+        try { Get-Item -LiteralPath $Path -Force -ErrorAction Stop }
+        catch [System.Management.Automation.ItemNotFoundException] { $null }
+    }
+
+    function Assert-SwapDirectory([string]$Path) {
+        $directory = Get-SwapEntry $Path
+        if (-not $directory -or -not $directory.PSIsContainer -or
+            ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Fail "not a plain installer swap directory: $Path"
+        }
+    }
+
+    function Move-SwapEntry($Entry, [string]$Destination) {
+        # Unlike Move-Item, these fail if a directory appears at the destination; they
+        # do not put the source inside that directory.
+        if ($Entry.PSIsContainer) {
+            [IO.Directory]::Move($Entry.FullName, $Destination)
+        } else {
+            [IO.File]::Move($Entry.FullName, $Destination)
+        }
+    }
+
+    function Move-Entries(
+        [string]$From, [string]$To, [string[]]$Names,
+        [Collections.Generic.List[string]]$Moved
+    ) {
+        Assert-SwapDirectory $From
+        Assert-SwapDirectory $To
+        foreach ($name in $Names) {
+            if ($InstalledEntries -notcontains $name -or $name -eq '.canopy-install') {
+                Fail "not an installer swap entry: $name"
+            }
+            $e = Get-SwapEntry (Join-Path $From $name)
+            if (-not $e) { continue }
+            Assert-SwapEntry $e
+            $dest = Join-Path $To $name
+            if (Get-SwapEntry $dest) { Fail "will not replace an existing entry: $dest" }
+            Move-SwapEntry $e $dest
+            if ($null -ne $Moved) { $Moved.Add($name) }
+        }
+    }
+
+    # Restore only the previous version. In phase 'in', remove only entries confirmed moved
+    # from staging. An uncertain or occupied name is left in place, with its backup retained.
+    function Undo-Swap([string]$Root, [string]$Previous, [string]$Phase, [string[]]$Moved) {
+        try {
+            Assert-SwapDirectory $Root
+            Assert-SwapDirectory $Previous
+        } catch { return $false }
         $ok = $true
         if ($Phase -eq 'in') {
-            foreach ($name in $Staged) {
-                $p = Join-Path $Root $name
-                if (Test-Path -LiteralPath $p) {
-                    try { Remove-Item -LiteralPath $p -Recurse -Force } catch { $ok = $false }
+            foreach ($name in $Moved) {
+                if ($InstalledEntries -notcontains $name -or $name -eq '.canopy-install') {
+                    $ok = $false
+                    continue
                 }
+                $p = Join-Path $Root $name
+                try {
+                    $e = Get-SwapEntry $p
+                    if ($e) {
+                        Assert-SwapEntry $e
+                        Remove-Item -LiteralPath $p -Recurse -Force
+                    }
+                } catch { $ok = $false }
             }
         }
         foreach ($e in @(Get-ChildItem -LiteralPath $Previous -Force)) {
             $dest = Join-Path $Root $e.Name
-            if (Test-Path -LiteralPath $dest) { $ok = $false; continue }
-            try { Move-Item -LiteralPath $e.FullName -Destination $dest } catch { $ok = $false }
+            try {
+                if ($InstalledEntries -notcontains $e.Name -or (Get-SwapEntry $dest)) {
+                    $ok = $false
+                    continue
+                }
+                Assert-SwapEntry $e
+                Move-SwapEntry $e $dest
+            } catch { $ok = $false }
         }
         if ($ok) { Remove-Item -LiteralPath $Previous -Force -ErrorAction SilentlyContinue }
         return $ok
+    }
+
+    # Old .previous.* folders can hold unrelated user files moved by earlier installers.
+    # Clean only this attempt's backup, and keep it if its contents changed unexpectedly.
+    function Clear-PreviousSwap([string]$Path) {
+        try {
+            Assert-SwapDirectory $Path
+            foreach ($e in @(Get-ChildItem -LiteralPath $Path -Force)) {
+                if ($InstalledEntries -notcontains $e.Name) { return }
+                Assert-SwapEntry $e
+            }
+            Remove-Item -LiteralPath $Path -Recurse -Force
+        } catch {
+            Warn "kept the previous version at $Path ($($_.Exception.Message))"
+        }
     }
 
     function Invoke-Install([string]$Root) {
@@ -633,7 +713,7 @@ installed build with an older one unless -Version asks for it.
         $work = Join-Path $Root ('.staging.' + [IO.Path]::GetRandomFileName())
         $previous = ''
         $phase = ''
-        $staged = @()
+        $movedNew = [Collections.Generic.List[string]]::new()
         $succeeded = $false
         try {
             $lock = Lock-Install $Root
@@ -743,13 +823,14 @@ installed build with an older one unless -Version asks for it.
             New-Item -ItemType Directory -Path $previous | Out-Null
             try {
                 $phase = 'aside'
-                Move-Entries $Root $previous
+                $oldNames = @($InstalledEntries | Where-Object { $_ -ne '.canopy-install' })
+                Move-Entries $Root $previous $oldNames
                 $phase = 'in'
-                Move-Entries $new $Root
+                Move-Entries $new $Root $staged $movedNew
                 $phase = ''
             } catch {
                 $why = $_.Exception.Message
-                $restored = Undo-Swap $Root $previous $phase $staged
+                $restored = Undo-Swap $Root $previous $phase ($movedNew.ToArray())
                 $phase = ''
                 if ($restored) { Fail "could not move the new version into $Root; the previous one was kept ($why)" }
                 Fail "could not install the new version, nor put all of the previous one back ($why). Its remaining files are in $previous; move them back into $Root, or run the installer again."
@@ -760,10 +841,7 @@ installed build with an older one unless -Version asks for it.
             $receipt['root'] = $Root
             $receipt['version'] = $ver
             Write-Receipt $Root $receipt
-            # This swap's old version, and leftovers of an upgrade whose old canopy.exe was in use.
-            Get-ChildItem -LiteralPath $Root -Force -Filter '.previous.*' | ForEach-Object {
-                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
-            }
+            Clear-PreviousSwap $previous
 
             # Register: Start Menu shortcut, Apps & features entry, user PATH. Each only where it
             # is this install's own, or free.
@@ -840,7 +918,7 @@ installed build with an older one unless -Version asks for it.
         } finally {
             # Ctrl+C stops the script without running catch blocks; finally still runs.
             if ($phase) {
-                if (-not (Undo-Swap $Root $previous $phase $staged)) {
+                if (-not (Undo-Swap $Root $previous $phase ($movedNew.ToArray()))) {
                     Warn "the previous version could not be fully put back; its remaining files are in $previous"
                 }
             }

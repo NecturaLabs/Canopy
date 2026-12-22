@@ -1,6 +1,6 @@
 //! Diffs as plain data, and single-hunk patches for staging part of a file.
 
-use git2::{Diff, DiffOptions, Patch};
+use git2::{Diff, Patch};
 
 use crate::Result;
 use crate::model::ChangeKind;
@@ -168,14 +168,28 @@ impl Whitespace {
     }
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "made only by `unwritten_options`, with the index write off"
+)]
+pub(crate) type Options = git2::DiffOptions;
+
+/// Diff options that leave the index file alone. By default libgit2 writes the times it finds
+/// there, and here it only reads (ADR 0001).
+pub(crate) fn unwritten_options() -> Options {
+    let mut opts = Options::new();
+    opts.update_index(false);
+    opts
+}
+
 pub(crate) fn options(
     path: &str,
     old_path: Option<&str>,
     context: u32,
     whitespace: Whitespace,
-) -> DiffOptions {
-    let mut opts = DiffOptions::new();
-    opts.pathspec(path)
+) -> Result<Options> {
+    let mut opts = unwritten_options();
+    opts.pathspec(path)?
         .disable_pathspec_match(true)
         .include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -195,9 +209,9 @@ pub(crate) fn options(
         }
     }
     if let Some(old) = old_path {
-        opts.pathspec(old);
+        opts.pathspec(old)?;
     }
-    opts
+    Ok(opts)
 }
 
 pub(crate) fn delta_kind(status: git2::Delta) -> Option<ChangeKind> {

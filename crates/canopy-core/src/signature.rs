@@ -61,7 +61,8 @@ impl Repo {
         let status = parse(out.trim_end_matches('\n'));
         // Git prints `N` for a signed commit it has no way to check (no allowed-signers file),
         // so a signature in the commit itself means "cannot be checked", not "unsigned".
-        if status == SignatureStatus::Unsigned && self.git().extract_signature(&oid, None).is_ok() {
+        let signed = |header| self.git().extract_signature(&oid, Some(header)).is_ok();
+        if status == SignatureStatus::Unsigned && (signed("gpgsig") || signed("gpgsig-sha256")) {
             return Ok(SignatureStatus::Unavailable);
         }
         Ok(status)

@@ -82,8 +82,8 @@ ground, periwinkle signature, selection bar, zenith lift and constellation art
 
 | Theme | Idea | Ground and signature |
 |---|---|---|
-| Midnight (default) | Concept 1 | neutral blue-black `#0F1012` under `#151619` chrome, `#24262B` seams, an indigo `#5E6AD2` primary and `#7C86FF` focus |
-| Daylight | Concept 1 by day | white canvas `#FFFFFF` under `#F7F7F8` chrome, `#E6E6EA` seams, the same indigo primary |
+| Midnight (default) | Concept 1 | neutral blue-black `#0F1012` under `#151619` chrome, `#303338` seams, an indigo `#5E6AD2` primary and `#7C86FF` focus |
+| Daylight | Concept 1 by day | white canvas `#FFFFFF` under `#F7F7F8` chrome, `#D1D1D5` seams, the same indigo primary |
 | Observatory | Build 690's Midnight | navy-ink `#0B0F19` under `#111723` chrome, a periwinkle `#646CD6` primary, starlight links |
 
 Custom is a fourth choice, not a palette in the table: Midnight or Daylight recoloured from the
@@ -134,16 +134,21 @@ commit header uses it for long author names and provides their full text in a to
 
 `Palette::fields` gives each field of a pull or merge request its own colour, so the eye finds the
 number, the author or the age by colour as well as by place: `number` (orange), `author` (teal),
-`time` (olive), `label` (pink; the ink of a label and the base of its 24% tint) and `comments`
-(violet; the details header only, since the list response carries no count). The title is `text` and the state is its tone's colour (`state_style`). The hues avoid
+`time` (olive) and `comments` (violet). The title is `text` and the state is its tone's colour
+(`state_style`). The field hues avoid
 the indigo accent, the green, amber and red of status, and each other: every token is 4.5:1 on the
 plain grounds, hover states and selected rows, and at least 7 OKLab points (x100) from the other
 fields and 6 from `text`, `text_dim`, `text_faint` and `accent` (`every_theme_keeps_the_request_fields_apart`;
 3 and 2.5 at high contrast, where every colour is pulled toward the ends of the lightness scale).
 Colour never carries a field alone: each keeps its place on the row, the number its `#` or `!`,
 the comment count its icon and tooltip. The tokens are lifted for high contrast and kept by the
-Custom theme like the syntax colours. `Badge::hue(color)` draws a label as a tint of `label` with
-`Palette::ink` text. The semantic pill roles and the Backlog view reuse these tokens.
+Custom theme like the syntax colours.
+
+Canopy uses the provider's RGB colour when it is valid. The list and details use the same
+opaque tint with ink chosen to meet 4.5:1 contrast; provider colours stay out of the theme's ink
+cache. When there is no valid colour, Canopy picks a theme colour from the exact label name.
+Different labels can share a colour: the text identifies each label. The overflow count stays
+neutral even when its text matches a label name.
 
 Every pairing (text on every surface and state, labels on every fill end, focus, outlines, lanes,
 syntax, request fields, coloured components, glass over any backdrop) is a test in `theme.rs`, run for every theme
@@ -179,7 +184,9 @@ mono face is JetBrains Mono NL, the build without programming ligatures: a versi
 shows exact text, so `->`, `!=` or `::` draw as the characters typed and look like what copying
 them gives (`fonts::tests::code_text_has_no_ligatures`). Every family ends in Canopy CJK, a
 subset of Noto Sans CJK (everyday Han, kana and Hangul, 5.7 MB), so CJK file names, branches and
-messages draw in a matching sans instead of missing-glyph boxes.
+messages draw in a matching sans instead of missing-glyph boxes. No system font is read, so every
+symbol in Canopy's own text has to be in a bundled face; `crates/canopy-app/tests/ui_symbols.rs`
+fails on one that is not.
 Inter Regular, Medium and SemiBold distinguish body text, controls and headings; monospace is
 reserved for code and identifiers. Sizes scale with the interface zoom and display density.
 
@@ -284,7 +291,9 @@ kit's helpers in `nectura-ui/src/kit/anim.rs`.
 
 | Token | Duration | Use |
 |---|---|---|
-| (none) | 0 | Rows, selection, menu-item highlight, palette filtering, keyboard-opened menus change at once |
+| (none) | 0 | Selection, menu-item highlight, palette filtering and keyboard-opened menus change at once |
+| `ROW_MOVE` | 200ms | Existing Changes, History and sidebar rows slide after a data update |
+| `ROW_IN` / `ROW_OUT` | 180 / 140ms | New rows fade in where they land; removed rows fade out behind the remaining rows |
 | `FAST` / `FAST_OUT` | 80 / 120ms | Hover in and out, press release, focus ring in |
 | `PRESS_IN` / `PRESS_MIN` | 50 / 100ms | A press eases in; it stays visible at least this long after the button goes up, so a quick click (or one that starts an operation) is seen |
 | `BASE` | 150ms | Chevrons, label crossfades, tooltips, field halo |
@@ -295,6 +304,13 @@ kit's helpers in `nectura-ui/src/kit/anim.rs`.
 | `EXIT_POPUP` / `EXIT_DIALOG` / `EXIT_TOAST` | 100 / 120 / 160ms | Exits |
 | `TOOLTIP_DELAY` / `TOOLTIP_SKIP` | 450 / 300ms | First tooltip delay (Settings' Tooltip delay: Quick 150ms, Normal, Slow 1s); no delay right after one closed |
 | `LOADING_DELAY` / `LOADING_MIN` | 150 / 400ms | Passive loading (skeleton rows, a field checking its value) appears late and stays a minimum time. A button's own operation (Fetch, Pull) is the user's action: its spinner starts at the click and crossfades in over `BASE` |
+
+In Changes, History and the sidebar's branch, remote branch, tag, stash and submodule lists, row
+motion starts only when repository data changes. The unfiltered History graph slides as a block,
+with its labels and hit targets, so adjacent lane segments stay joined. Other lists keep their
+hit targets in the final layout while the painting moves. Scrolling, resizing and opening or
+closing sidebar sections do not start row motion. Sidebar rows move within their own list;
+other sections move together with their headings.
 
 Curves are cubic Béziers (`EASE_OUT` by default); springs (`SWITCH`, `PRESS`, the indicator
 pair) use the exact damped solution and repaint only while moving. Buttons scale their content
@@ -367,7 +383,7 @@ in the density's metrics:
   instead of at the far window edge. Narrow views omit lower-priority columns; long messages
   elide, and busy graphs compress their lane spacing. Measurements stay bounded to the viewport.
 - History details sit below the graph, initially 40% of its available height, growing with
-  a tall window. The resizable pane can shrink to 260 points; its maximum leaves
+  a tall window. The pane starts at 260 points or more and can be dragged down to 160; its maximum leaves
   history controls and six complete rows. Expand opens the details in the content area, with Back
   to history to restore the split. Both controls sit beside the commit summary and remain
   available while files load or no file is selected. When that readable split cannot fit, History and Commit details
@@ -386,7 +402,7 @@ in the density's metrics:
   follows the header and card contents; a manual resize takes precedence.
 - Commit metadata and the Changes file list take at most 40% of their available width, leaving
   the rest for the diff or request details. The request list starts at 45% of the pane (320 to
-  560 points, following the window) and goes to 60% or 800 points. The Changes file list and the
+  560 points, following the window; down to 240 in a pane under 660 points) and goes to 60% or 800 points. The Changes file list and the
   request list are resized with `kit::split::SplitHandle` (drag, the arrow keys while it has focus,
   a double-click resets it) and keep their width across restarts; the request list keeps only a
   width the user set, else it follows the window. Pane limits follow the current viewport.
@@ -397,8 +413,8 @@ in the density's metrics:
 - A request row has no fixed height. Comfortable (the default): the state glyph and `#number title`
   (medium weight, the number in `fields.number`, the title in `text`, up to two lines, an ellipsis
   only after the second), the checks and review glyphs at the right of the first line, the author
-  (`fields.author`) and age (`fields.time`) in `small_size` with the label chips (a tint of
-  `fields.label`) right-aligned on that line, and the description in `small_size` `text_dim` (up to
+  (`fields.author`) and age (`fields.time`) in `small_size` with the label chips right-aligned on
+  that line, and the description in `small_size` `text_dim` (up to
   two lines). A row is at least `request_row_height` and otherwise as tall as its text plus `SM`
   above and below; the list virtualises by the measured heights. Dense: one line, the state glyph,
   `#number title` cut with an ellipsis, the label chips (at most 40% of the line, with "+N" or "N
@@ -410,8 +426,7 @@ in the density's metrics:
   whole-app density (Settings, Appearance, Density) sets metrics, radii and type size for every
   view and is stored on its own (`Settings::request_density`, `Settings, Appearance, Request list`;
   default Comfortable), so Dense text in a Comfortable app and the other way round are both valid.
-  The request details header colours its number, author, update time, labels and comment count
-  from the same field tokens.
+  The request details header uses the same field colours and label tints as the list.
 - The list's header holds the filter field (`SearchField`, the Filter command's chord as its
   keycap) with a funnel `IconButton` (active while a filter other than the text is set, named
   "Filters: N on") and a sort `IconButton` (a menu with the current choice checked). The funnel's
@@ -423,7 +438,10 @@ in the density's metrics:
   is one (texts "Checks passed", "Checks failed", "Checks running"; a neutral state such as a
   skipped pipeline shows nothing), otherwise from the request's remembered details ("All N checks
   passed", "N of M checks failed"…). "Review required" (GitHub only) is `USER_CIRCLE_DASHED` in
-  `Tone::Neutral`: a to-do, not a warning.
+  `Tone::Neutral`: a to-do, not a warning. A positive comment count uses the comment field
+  colour and a chat icon beside these glyphs in both densities. The tooltip and accessible
+  row name say the count in words; they still do when the row is too narrow for the badge.
+  The title keeps its minimum space. Zero and unavailable counts have no badge.
 - The request conversation ends with a primary Comment action. It stays visibly placed below the
   editor when empty, with a short explanation of why it is disabled.
 - Review summaries name each reviewer's state in text as well as showing its icon and colour.
@@ -435,10 +453,10 @@ in the density's metrics:
 - The action toolbar uses `action_bar_height` (58 points in Comfortable density), with 46-point tools and body-size
   captions. It never scrolls: when the tools are wider than the bar, only the active view keeps its name and the Local
   only badge goes; the tools that still do not fit move, in order, into a More menu (dots-three icon, "More actions")
-  pinned at the right end, each row with the tool's icon, label, shortcut and disabled reason. The view switcher and
-  Fetch, Pull and Push never move. Document tabs scroll horizontally when needed. The commit form scrolls independently above its fixed Commit button. Long status paths truncate with
-  a tooltip. Diff controls share a row with the filename when space permits and wrap below it, and hunk actions use named icons in narrow
-  panes.
+  pinned at the right end, each row with the tool's icon, label, shortcut and disabled reason. The view switcher stays on the bar.
+  At the narrowest widths, Fetch, Pull and Push or Publish move into More. Document tabs scroll horizontally when needed.
+  The commit form scrolls independently above its fixed Commit button. Long status paths truncate with a tooltip. Diff
+  controls share a row with the filename when space permits and wrap below it, and hunk actions use named icons in narrow panes.
 - When there is no remote, the toolbar says "Local only" as dim status text with an explanatory
   tooltip, rather than styling it as an active control. The sidebar's Remotes section shows a small
   card instead of rows: an `elevated` surface in an `edge` hairline with a cloud-off glyph, "Local
@@ -484,14 +502,14 @@ in the density's metrics:
   its lines keep the full added/removed tint only in the gutter, with a quiet wash over the code.
   A line wider than the pane fades out at the edge. A hunk header shows its title and actions
   only; how to pick lines is in the Stage hunk and Unstage hunk tooltips.
-- The diff header names the file with its folder and its +/− count on the left; the diff
+- The diff header names the file with its folder and its +/− count on the left (a binary or Git
+  LFS file without a line diff has no count); the diff
   options, layout switch, Blame and the file's action keep to the right edge. From 720 points it
   is one row, the name cut to leave the controls their room; narrower, it is one row when both
   parts fit whole (measured on the two-row layout for that file) and two rows otherwise.
-- Conflict side previews (no line numbers) drop the indentation their lines share, and a line
-  too long for the card is cut back to a word or number boundary before its ellipsis, so a number
-  is never cut in two, unless that would lose more than a quarter of what fits. A file both sides
-  deleted offers one "Delete it", not one per side.
+- The versions of a conflict (no line numbers) drop the indentation their lines share. Lines
+  wider than the conflict scroll sideways and fade out at its edge. A file both sides deleted
+  offers one "Delete it", not one per side.
 - A repository that is not trusted leads History, Changes and Requests with the kit warning
   `Banner` "Read-only: this repository is not trusted" and a Trust… ghost action at its right end
   (`views/state_banner.rs`); it stacks above the operation banner. Settings shows the kit `Callout`
@@ -534,11 +552,16 @@ in the density's metrics:
   design spec's Commit / Commit and push `SplitButton`, and Amend last commit is a plain
   `Checkbox` with no indeterminate state. Both kit components exist; the composer does not use
   them yet.
-- Conflict cards: each side is headed "Current (branch)" or "Incoming (branch)". Accept current
-  and Accept incoming are the card's main choices (Secondary); "Accept both (current first)",
-  "Accept both (incoming first)", "Accept ancestor" and "Edit" are Ghost until chosen. A chosen
-  option shows a check. The resolver footer holds only its buttons; "Save resolved file" is the
-  one Primary.
+- A conflict is one hairline block in the flow of the file, with no fill or card of its own. Each
+  version (Current, Incoming, and Ancestor when it is shown) has one strip with its name, its
+  branch and its Accept button, over its lines. The sides are next to each other when every line
+  fits in half the width, else under each other; a line too long for the whole width scrolls
+  sideways. Accept both (a menu with the order) and Edit are Ghost buttons along the bottom.
+- A chosen version's button has a check and the versions left out are dimmed. A Result strip
+  appears only for text that is not already on screen (both, or an edit). The block the keys act
+  on has an accent edge when the file has several.
+- "Save resolved file" is the resolver's one Primary; "Save progress" shows only while some
+  conflicts are resolved and others are not.
 - Without a GitHub or GitLab remote, Requests offers Publish… (no remote at all) or Add remote…
   (remotes elsewhere) under its empty-state illustration.
 - A clean working tree uses one kit `EmptyState` across the main pane, with the clean
@@ -549,9 +572,12 @@ in the density's metrics:
 - Short clean panes use the kit’s compact icon instead of the illustration, keeping the sync
   and amend actions reachable. The primary action uses `EmptyState::action_min_width` to keep
   its button width even with a short label. The conflict resolver’s body can shrink below its
-  normal scroll minimum rather than painting code across its fixed Save footer.
-- Minimum window size is 900×560 desktop units (`app::update_window_minimum`); interface zoom does not increase it. Compact layouts are checked at 960×600 and at
-  interface zoom up to 160%; dimensions above are logical points after zoom.
+  normal scroll minimum rather than painting code across its fixed Save footer. In a
+  pane under 360 points tall (`resolve::PINNED_MIN`), and for a whole-file choice, the header, the
+  conflicts and the buttons scroll as one page instead. The commit composer does the same when its
+  column is too short to pin it. A page draws its buttons itself: a panel nested in a scroll area
+  paints and takes clicks past the area's edge.
+- Minimum window size is 900×560 desktop units (`app::update_window_minimum`); interface zoom does not increase it. At 200% interface zoom, a 960×600 window gives the layout 480×300 logical points.
 - Below `COMPACT_WIDTH` the view switcher names only the active view; the others keep their icon
   and count. In windows under 600 points tall the history inspector starts at 260 points and the
   commit composer stops at 260, so the lists keep their rows. Prose and its fields (pull request
@@ -590,6 +616,13 @@ Tab leaves the list. A click puts focus on the clicked row, so the arrows and Sh
 from it. A row's actions stay revealed while one of them has focus; a tree row's chevron
 is no Tab stop. Containers are named groups holding their parts in the order shown: a list, a tree,
 a menu, a radio group, a segmented control, a tab list, a select's open list, a callout, a dialog.
+Unfiltered History uses a focused header when scrolling hides the focused commit, keeping its
+identity by SHA across refreshes. Its offscreen menu only copies that commit's SHA or message. Arrow keys
+reveal the selection, even at either end of the list.
+In a long, unfiltered History pane, the minimap sits in its own gutter. Its outline shows the
+visible range. A click or drag scrolls without picking a commit or taking a Tab stop. The
+miniature graph combines nearby rows to keep painting bounded even for large histories.
+
 Linux's adapter drops two states, so there the name carries them: a disclosure's ", expanded" or
 ", collapsed", and a disabled control's ", unavailable" (roles it reports as read-only excepted);
 a disabled control's reason is its description everywhere. Overlays (the palette, the cheatsheet,
@@ -707,13 +740,18 @@ The rest of the kit, each with the states `--overlay gallery` shows:
   crossed-out cloud (upstream gone) for a merged branch, with the deciding check in its tooltip,
   and the ahead and behind counts as mono text. Screen readers hear the whole name, "current
   branch" and the marker. Each level is one `tree_indent` (14).
+- Only the sidebar's branch rows add a drag gesture to `TreeRow`; clicks, double clicks
+  and keyboard selection still work. A valid target gets the focus-colour outline and the
+  text by the pointer explains the drop. Invalid targets do not get an outline. Escape
+  cancels the drag. Releasing over a valid target opens a confirmation; it never changes
+  the repository by itself. The branch menu and Merge dialog are the keyboard alternatives.
 
 ### Text field
 
 `kit::field` draws every text input (single-line, search, secret, numeric and the commit composer);
 no view uses egui's `TextEdit` directly. The placeholder reads at 4.5:1 on every surface. At rest
-the edge is a hairline as quiet as the buttons' and selects' edges, just enough to trace the well
-(1.5:1); High contrast restores an input outline of 4.5:1. Both are tested per theme, style and
+the edge is a hairline like the buttons' and selects' edges, clear enough that the well never fades
+into its ground (1.9:1); High contrast restores an input outline of 4.5:1. Both are tested per theme, style and
 contrast, and the look is cached per palette, so a high contrast or custom theme never reuses its
 base theme's. In a dark theme the well is a faint lift of the surface; in a light theme it is a
 plate as light as the lightest surface, so a field never reads as a disabled control. The commit
@@ -804,6 +842,17 @@ to two actions under it, their labels in line with the text (`Callout::show_acti
 hear it as a group named for its tone (Note, Success, Warning, Error) holding the title, text and
 actions once each; the icon is painted, never spoken. `Card::compact`
 gives picture-led cards (the settings theme cards) `SM` padding instead of `card_pad`.
+
+### Bisect in History
+
+During a checkout bisect, the banner identifies the checked-out commit. History marks
+the commits Git has already classified. In the [dark example](screenshots/bisect.png)
+and [light example](screenshots/bisect-light.png), the selected row is the commit to
+test. **Bad** marks the upper bound and **Good** marks the lower bound. The buttons
+below the banner apply to the checkout even if you select another row.
+
+When Git finds the first bad commit, the banner names that commit and the test buttons
+disappear. The checkout can still be on a different commit.
 
 ### Document tabs
 
@@ -1020,7 +1069,9 @@ Four pieces, all from theme tokens and text, never colour alone:
 The Git LFS dialog (`views/dialogs/lfs.rs`) is a Reading-width dialog with a segmented control
 (Files, Tracked patterns, Locks), lists of at most 240 points before they scroll, and a Close
 button only: each row's action is its own small button, and a force unlock opens the standard danger
-confirmation naming the file and the lock's owner.
+confirmation naming the file and the lock's owner. Without `git-lfs`, the Files tab still lists
+objects that are not downloaded. Tracked patterns and Locks explain why they cannot load, and
+Refresh is disabled and explains how to install Git LFS.
 
 ### Git identity
 
@@ -1051,9 +1102,17 @@ is an ordinary dialog opened once after the consent dialogs. History's column he
 - The `HEAD` commit has an additional soft glow ring (`accent` at 35%, radius +4px).
 - Filtering shows matching commits without graph lanes; clearing the filter restores the graph.
 
+### Repository settings navigation
+
+Settings groups repository pages under a left-aligned **This repository** label only while a repository is open.
+Overview identifies the current repository. Remotes and hosting, Git behavior, Diffs and Git
+configuration keep the remaining controls in their own pages. Editable settings can still be
+changed directly in search results.
+The arrow beside a repository result opens its page and scrolls to that setting.
+
 ### Git configuration editing
 
-The Git page edits the main global Git file; This repository edits its common local Git file.
+The Git page edits the main global Git file; This repository → Git configuration edits the common local Git file.
 Rows use the existing Select/TextField and row layout, with where a value is set in a note mark,
 named by scope and path ("your global git config (~/.gitconfig)"), or by path alone for an
 included file. A row's select reads "Value (Recommended)" while the value is the recommended one,

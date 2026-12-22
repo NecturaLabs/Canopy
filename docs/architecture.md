@@ -35,31 +35,36 @@ UI-agnostic and synchronous. It returns plain data and never spawns threads of i
 | `model.rs` | Plain data passed to the UI: `RepoSnapshot`, `BranchInfo`, `RemoteInfo`, `TagInfo`, `StashInfo`, `FileEntry`, `WorkingStatus`, `CommitSummary`, `CommitDetails`, `RefLabel`. |
 | `repo.rs` | `Repo`: open, discover (walking upward), init. `snapshot()` gathers HEAD, repository state, branches with ahead/behind, remotes, tags, stashes, status and the first N commits in topological order. |
 | `graph.rs` | Lane layout for the commit graph (below). Unit tested. |
+| `image_diff.rs` | Reads up to 20 MiB per raster diff side, checking regular worktree files and blob metadata before copying. Only an explicit retry in a trusted folder may fetch missing objects. |
 | `diff.rs` | `FileDiff`, `Hunk`, `DiffLine`, `Whitespace`; context and whitespace options; builds single-hunk patches for hunk staging. |
 | `message.rs` | Hints on a commit message before it is committed: a summary over 72 characters and description lines over 72 that cannot be wrapped (not indented, not quoted, more than one word). Pure; counts characters, not bytes. The composer shows them when Settings → Git → Check commit messages is on, and they never block the commit. |
 | `lines.rs` | Line-level staging: stage, unstage or discard chosen lines of one hunk, as an edited patch piped to `git apply`. |
 | `status.rs` | Working-tree status split into staged, unstaged and conflicted, with file mode and type changes and a limit above which untracked folders collapse into one entry (`untracked_children` expands one level). In a partial clone it never downloads; a missing `HEAD` tree is `Error::NotDownloaded`, and `snapshot()` then carries `status_unavailable` instead of failing. |
 | `partial.rs` | Partial clones: recognising them (`promisor` remotes, `*.promisor` packs) and downloading the objects a read needs through `git fetch --filter=blob:none --stdin` via `cli.rs`, the command git itself uses for a lazy fetch. Reads (`commit_details`, `file_diff`, `status`) run libgit2 first and take a `MissingObjects` argument: `Fail` stays offline and returns `Error::NotDownloaded`, `Download` fetches exactly the missing trees and blobs and retries. Remote names that start with `-` are refused. `convert_legacy_partial_clone` rewrites an `extensions.partialClone` repository into the `promisor` form through `git config` (the app asks first and opens it afterwards). `is_in_trusted_folder` says whether a repository's working folder and git directories lie inside a trusted folder (paths resolved, a root never accepted, folders compared by what they are on disk, not by spelling: `same_file::Handle`, so capitalization and links never decide); the app downloads on its own only then (ADR 0009, 0014). |
+| `integration_approval.rs` | Records the working folder, both Git directories, the exact checked-out branch and both commit IDs for a branch-drop confirmation. The worker keeps the confirmation, checks it again after approval and invokes the existing operation with the branch’s name, or its full ref when a tag shares that name. This check does not lock out external Git processes. |
 | `ops.rs` | Every mutation, run through the `git` executable via `cli.rs`: stage, unstage, discard (paths passed literally); hunk and line stage/unstage/discard (`git apply`); commit and amend; branch create, checkout, rename, delete (`-d`, or `-D` as a separate call), publish; merge in four modes, rebase, continue/abort; tag create, delete, push; stash save, apply, pop, drop; reset soft, mixed, hard; detached checkout; cherry-pick; revert; remotes; clone, fetch, pull, push; fetching a pull request's head. `Repo::force_push_target` (`PushTarget`) names the remote ref a force push would overwrite (`dest_ref`), by the same rules as `push`, and the tip this repository saw there (`seen`, from the remote-tracking ref the remote's fetch settings map it to). It refuses when none does. `Repo::force_push` sends `--force-with-lease=<dest_ref>:<seen>` (empty when unseen), so a later fetch cannot make a newer remote commit match. |
 | `conflict.rs` | Merge conflicts: parsing conflict markers, rendering a partial resolution, and resolving a conflicted path (the one plain file write, saving a hand-edited resolution, goes through `paths::safe_join`, and staging it goes through git). |
 | `pull.rs` | The user's effective `git pull` configuration (`pull.ff`, `branch.<name>.rebase`, `pull.rebase`, `merge.ff`), read through git with the setting, value, scope and file it comes from (`Repo::pull_config`, `PullConfig`, `ConfigSource`, `ConfigScope`): the default a pull strategy starts from. `ops.rs` always passes the chosen `PullStrategy` (five strategies) to git, and `pull_strategy` follows the configuration, else a fallback; `pull_fetched` brings in the upstream as `pull_preview` fetched it. |
-| `pull_preview.rs` | What a pull would do, worked out before it runs (`Repo::pull_preview`, `PullPreview`, whose `tip` is the upstream commit it compared): fetches the upstream, counts commits each side has, finds conflicts with `git merge-tree --write-tree` when both moved on, and the incoming files that are also uncommitted; `Repo::compare_upstream` does the same without fetching. The worker asks the user before a pull that diverges under fast-forward only or would conflict, then brings in the fetched upstream with `Repo::pull_fetched` (ADR 0012); if the upstream moved since the preview it asks again instead. |
-| `options.rs` | Canopy's git choices (`GitOptions`: follow the git configuration, autostash, follow-tags, submodule updates, `ConflictStyle`, `PushDefault`, `Cleanup`, tag pruning), kept on the `Repo` and set by the worker from Settings, and the flags and `-c` overrides each run gets: none for a choice the user's configuration sets while Canopy follows it, Canopy's choice otherwise (ADR 0012). |
+| `pull_preview.rs` | What a pull would do, worked out before it runs (`Repo::pull_preview`, `PullPreview`, whose `tip` is the upstream commit it compared): fetches the upstream, counts commits each side has, finds conflicts with `git merge-tree --write-tree` when both moved on, and the incoming files that are also uncommitted; `Repo::compare_upstream` does the same without fetching. The worker asks the user before a pull that diverges under fast-forward only or would conflict, then brings in the fetched upstream with `Repo::pull_fetched` (ADR 0024); if the upstream moved since the preview it asks again instead. |
+| `options.rs` | Canopy's git choices (`GitOptions`: follow the git configuration, autostash, follow-tags, submodule updates, `ConflictStyle`, `PushDefault`, `Cleanup`, tag pruning), kept on the `Repo` and set by the worker from Settings, and the flags and `-c` overrides each run gets: none for a choice the user's configuration sets while Canopy follows it, Canopy's choice otherwise (ADR 0024). |
 | `leftovers.rs` | What a killed Canopy leaves behind: the staging name `write_atomic` uses carries the process id (`staging_file_name`, `staging_file_owner`), `process_is_gone` says whether a process is certainly gone (`/proc` on Linux, unknown elsewhere) and `owner_is_gone` falls back to an hour of silence, `Repo::abandoned_staging_files` reports the leftovers in a working tree without touching them, and `sweep_temp_dirs` removes Canopy's own abandoned folders in the system's temporary folder (patch export staging). Git's lock files are never touched. |
 | `paths.rs` | `safe_join`: the only way `canopy-core` touches a file inside a working tree. Refuses empty, absolute, `..` and `.git` paths and any symbolic link component. |
 | `programs.rs` | `programs(repo)`: the configuration keys (repository and worktree level, never the user's) and hooks that make git run a program, named for the read-only refusal (`read_only_message` in `worker.rs`). Its `reads` tests are the control fixtures for the reads that run `git` (blame, change search, file history, insights). |
 | `config.rs` | Shared bounded Git configuration reader with NUL-delimited scope/origin records, include expansion, canonical boolean reads and non-UTF-8 file paths; typed supported-key editing and direct-scope reset through the Git CLI; non-sensitive global recommendations with partial-failure reporting. |
 | `identity.rs` | The identity Git will put into the next commit: author and committer from `git var`, each value's source (environment variable, configuration scope and file, or Git's guess from the computer) from one `git config --get-regexp`, and `set` / `clear` for `user.name` and `user.email` at the local or global scope. Canopy keeps no identity of its own and never writes `author.*` or `committer.*`. Inputs are validated before git runs; `looks_like_placeholder` only warns. |
 | `ignore.rs` | Ignore rules: add a rule to `.gitignore`, `info/exclude` or the global file, preview what it would ignore, ask git why a path is ignored (`check-ignore -v`), stop tracking a path. Bounded ignored-path reads with collapsed ignored folders and atomic, optional starter templates. |
+| `ignore_overlay.rs` | When Git uses an alternate global config, mirrors only its effective excludes path in a temporary config on the libgit2 handle. Status, the ignore preview, the file watcher and the submodule discard check read the same path Canopy uses to save global rules. The user's configuration is not modified. |
 | `stale.rs` | Stale linked worktree and local branch candidates, commit-age filtering and protection reasons; fresh identity, tip, working-tree and reachability checks before batch removal through safe branch deletion and non-force worktree removal. |
 | `flow.rs` | git-flow without the `git flow` binary: the AVH config keys, start and finish for feature, bugfix, release and hotfix, with a `merge-tree` pre-flight that refuses on conflicts; a single-commit feature or bugfix fast-forwards when possible, matching AVH; optional rebase onto develop first; a hotfix merges back into the open release. |
 | `worktree.rs` | Removing a linked working folder and forgetting those that are gone: `worktree_removal` reads what the removal would delete (modified, untracked and ignored files, commits only a detached `HEAD` reaches) with the protections of `stale.rs` (index flags, locked, current, missing, non-UTF-8) and its own (submodule repositories kept under the entry's `modules`, a repository nested in an untracked or ignored folder), `remove_worktree` reads it again with the folders the application's other tabs have open (`OpenFolder`, compared by resolved path), refuses a folder that differs from what was confirmed and runs `git worktree remove` (`--force` only for listed changes), `forget_preview` asks git (`worktree prune --dry-run`, in English) what it would forget and what that deletes (reading each entry's own `HEAD` file, blocked when it cannot), and `forget_worktrees` runs `git worktree prune` only when git's set is still exactly the confirmed one. `Repo::worktrees` also lists folders that are missing or unreadable and locked ones. |
 | `metrics.rs` | Local repository activity across refs and HEAD: 52 UTC weeks, mailmap-aware shortlog authors, last commit and object storage. Local branch comparisons against the cached remote default (then main/master) and upstream, unique commits, age and stale/merged hints. It uses conservative tree-entry containment for squash hints without merge-tree, object writes or repository-defined programs, counts only branches, tags and remotes, and stops its walk a week before the 52-week window; effective configuration is read through Git and CLI reads disable lazy fetching. |
 | `merged.rs` | Which local branches are merged into a base (reachable, upstream gone, squash-merged) and which check proved it; the base itself (`branch_base`, `update_base`) and the guarded deletion of merged branches (`remove_merged_branches`). |
 | `gone.rs` | After a fetch that prunes, deletes the local branches whose upstream the remote deleted with `git branch -d` (`remove_gone_branches`), so only merged ones go; reads `remote.<name>.prune` and `fetch.prune` while following the git configuration to know whether the fetch pruned. |
+| `bisect.rs` | Reads a bounded Git bisect log and the marks it records after the worker checks trust. It offers marks only for the checkout Git expects. Before marking or resetting, it checks that the worktree, checkout and bisect log still match. Reset also checks Git’s recorded starting checkout. The worker caches a bounded, local Git estimate by bisect session and candidate. It never executes log entries or variable assignments. |
 | `blame.rs` | `Repo::blame`: `git blame --porcelain` of one file as of a commit or the working tree, parsed into lines and the commits they come from (renames followed; uncommitted lines carry the all-zero id). Never runs a textconv; reading the working tree runs the file's clean filter, so that is refused for a file with one outside a trusted folder. In a partial clone it downloads only when the caller allows it (`NotDownloaded` otherwise). |
 | `signature.rs` | `Repo::commit_signature`: what `git log --format=%G?` says of a commit's signature (unsigned, verified, untrusted, expired, invalid, cannot be checked). Verifying can start the program `gpg.program`/`gpg.ssh.program` names, which a repository's configuration can set, so the worker runs it (`Job::Signature`, `Event::Signature`) only in a trusted folder. |
 | `file_history.rs` | `Repo::file_history`: the commits that changed one path, newest first, from `HEAD` or a given commit, followed through renames with `git --literal-pathspecs log --follow -M --name-status -z` via `cli.rs`. Each entry carries the path the file had in that commit and the old path when it renamed it, so its diff opens with `DiffSource::Commit`. Read by the worker (`Job::FileHistory`, `Event::FileHistory`; only the last queued one runs), with a one-minute limit and `GIT_NO_LAZY_FETCH=1`, so a partial clone is never downloaded into for it. |
+| `commit_range.rs` | `Repo::review_commit_range`: local first-parent commit preview from the current branch tip back to an excluded anchor, oldest first, capped at 200. A merge in the range, missing history, or a changed checkout returns no partial rows. Uses libgit2 only, without downloading objects. |
 | `search_changes.rs` | `Repo::search_changes`: the pickaxe, `git log -S<text>` or `-G<regex> --name-only -z`, newest commit first, one hit per matching file; the text is one argument with its `-S`/`-G` prefix, so it never reads as an option; lazy fetch is off, so a partial clone downloads nothing |
 | `test_support.rs` | Tests only: `isolate_git!` reruns a unit test in a child process with a private home and an empty global Git configuration, as `tests/support` does for the integration tests. |
 | `tools.rs` | The programs a repository needs besides `git` (`git-lfs` for LFS attributes, `ssh` for an SSH remote, the signing program for `commit.gpgsign`/`tag.gpgsign`) and the installation steps per system; `Repo::missing_tools` reads configuration and two small files, so the worker runs it once per tab (`Job::Tools`, `Event::ToolsMissing`). |
@@ -67,7 +72,7 @@ UI-agnostic and synchronous. It returns plain data and never spawns threads of i
 | `submodule.rs` | Submodule status (also in every snapshot), update, sync, add (with URL and folder checks) and remove, and the commit pair, with the commits between them, that a submodule's diff shows. |
 | `forge.rs` | Recognises GitHub and GitLab remotes and builds their web, request and clone URLs. Pure string handling; credentials in a remote URL are dropped, never emitted. |
 | `update.rs` | Build numbers for the update check: `parse_build` reads one (digits only; a semantic version has none) and `is_newer` orders builds as integers. |
-| `cli.rs` | Runs the `git` executable non-interactively (`GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=true`, no console window on Windows), returns git's stderr on failure and streams `--progress` output line by line for long operations. Keeps the environment's repository variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the rest of `git rev-parse --local-env-vars` but the configuration ones) away from git, so a command works in the repository Canopy gave it, the one it checked and shows. Registers Canopy's askpass hook and redacts URLs and arguments for the log (`redact_url`, `loggable`). |
+| `cli.rs` | Runs the `git` executable non-interactively (`GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=true`, no console window on Windows), preserves Git’s stderr for error classification and redacts recognized credentials in displayed errors, progress and logs. Keeps the environment's repository variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the rest of `git rev-parse --local-env-vars` but the configuration ones) away from git, so a command works in the repository Canopy gave it, the one it checked and shows. Registers Canopy's askpass hook and also removes private Git argument values from the log (`loggable`). |
 
 The app calls `delete_merged_branch` and `force_delete_branch` (the old `delete_branch(name,
 force)` wrapper is gone), `stage_all_except_repositories` (its `stage_all` wrapper is gone; it
@@ -95,9 +100,10 @@ thread.
 | `github.rs`, `gitlab.rs` | The two providers' REST calls (GitHub API v3, GitLab API v4 including self-hosted hosts) and the one GraphQL query each for a list's checks and reviews (`rollup`). GitLab's draft filter is `draft` from GitLab 19.0 and `wip` before it, without a sign-in or when `GET /version` is unreadable (`gitlab::draft_param`, read for a draft search only, with a sign-in only since GitLab refuses `/version` without one, and kept per `Client` once the host answers). |
 | `http.rs` | One `ureq` agent per client, the common headers, timeouts, and HTTP failures mapped to `Error` with the server's own message, made plain text (`plain_text`) before client-token redaction. JSON shape errors retain their location without quoting response values. The token travels only in an `Authorization` header. GitHub requests send `X-GitHub-Api-Version: 2026-03-10` to `api.github.com` and `2022-11-28` to every other GitHub host (Enterprise Server 3.20 and older know only that one). The GraphQL endpoint on the same host (`graphql`: same headers, no redirects). One 10 MiB body limit for every response. |
 | `transport.rs` | The `ureq` agent every request and download goes through: its own default transports, except that a read the kernel interrupted (`EINTR` on a socket with a receive timeout, which neither `std` nor `ureq` read again) is read again, so a complete response is not reported as a network error. `default_agent` gives Sentry's crash-report transport the same reads (`crash_reports.rs`). |
-| `model.rs` | Provider-neutral request, review, check and comment types; `Rollup`/`ReviewDecision` (a list row's checks and review). |
+| `model.rs` | Provider-neutral request, label, review, check and comment types; labels keep only visible text and optional validated RGB; `Rollup`/`ReviewDecision` (a list row's checks and review). |
 | `preview.rs` | `description_preview`: a request's description flattened to one line of plain text (at most `PREVIEW_CHARS`), from the list response's own body, for a row and its text filter. |
 | `token.rs` | `TOKEN_PREFIXES`, the shapes of GitHub and GitLab tokens, for scrubbing logs, errors and crash reports. Nothing here finds a token. |
+| `account_repositories.rs` | A project-free, no-redirect client for one named GitHub.com account, returning only that account’s validated owned repositories and bounded page numbers (ADR 0025). |
 | `cli_token.rs` | The only credential source (ADR 0017): the sign-in of the `gh` or `glab` CLI. `login_from_cli` runs `auth status` and the token command for a host through argv (no shell, host as one argument, no token variables in the child's environment, ten seconds in all, output capped) and returns a `CliLogin` whose `Debug` hides the token and whose `CliAccount` (account, listed scopes) may be shown, or a `CliError` (not installed, signed out, missing scope, failed) in words for the user, with `fix_command` (the command to run) and `install_page`. The parser reads `gh`'s and `glab`'s current `auth status` words. Tests use fake executables in a temporary directory. |
 | `updates.rs` | Canopy's own update manifest, fetched anonymously from the public `NecturaLabs/app-updates` repository with its minisign signature, and trusted only when that verifies against a built-in key (ADR 0021). |
 | `error.rs` | Errors, carrying the server's message. |
@@ -112,12 +118,13 @@ thread.
 | `lfs.rs` | `LfsState`, a tab's view of Git LFS: the files `Job::Lfs` found (read after every snapshot, never in a refresh) and which have no downloaded object, the install steps when `git lfs` does not work, and the patterns and locks the dialog reads (answers carry a serial; an older one is dropped), plus the size and object-id formatting of the diff card and the rows. |
 | `action.rs` | `Action`: what the user asked for during a frame. Views emit actions and never import `app`. |
 | `app/mod.rs` | `CanopyApp`: state, start-up, the frame (`eframe::App::ui`), opening repositories, theme. The window's AccessKit name ("<repository> — Canopy"); `Watched`, the copy of the settings whose change reloads diffs or forges, compared each frame instead of cloning `Settings`; and, for the app's tests, `test_app()` and `test_tab()`, a `CanopyApp` and a `RepoTab` with no threads. |
-| `app/input.rs` | Keyboard: bare keys, chords and the commands they run. |
+| `app/input.rs` | Keyboard: bare keys, chords and the commands they run; corrections to the window's input before egui sees it (`InputFixes`). |
 | `app/palette.rs` | The command palette's entries, including the Appearance ones (Style, Density, Translucent surfaces, High contrast, Motion). |
 | `app/dispatch.rs` | Applies the actions a frame collected. |
 | `app/background.rs` | Polled every frame: worker and hosting events, credential prompts, the update check, auto-fetch (each tab has its own due time, `RepoTab::next_fetch`; its first is `first_fetch_delay` after the tab is scheduled, between half the interval and a whole one by a hash of the path, so it does not depend on the tab's position), at most `MAX_BACKGROUND_FETCHES` of those fetches running at once, the timed refresh of the open request list. |
-| `app/open.rs` | The opener thread: opens and creates repositories in request order, off the UI thread. Keeps commit, conflict and request-comment drafts per worktree during the run. New tabs are `RepoTab::unloaded`; every change of the active tab goes through `CanopyApp::activate`, which loads it the first time it is shown, and the per-frame `load_active_tab` is the backstop (issue #62). |
+| `app/open.rs` | The opener thread: opens and creates repositories in request order, off the UI thread. Keeps commit, conflict, request-comment and new-request drafts per worktree during the run. New tabs are `RepoTab::unloaded`; every change of the active tab goes through `CanopyApp::activate`, which loads it the first time it is shown, and the per-frame `load_active_tab` is the backstop (issue #62). |
 | `app/clone.rs`, `app/request_flow.rs` | Cloning on a background thread; creating and checking out pull and merge requests. |
+| `app/account_repositories.rs` | The Welcome repository picker owns one cancelable request at a time. It retains validated rows only in the dialog and hands a selected name to the normal clone confirmation (ADR 0025). |
 | `app/screenshot.rs` | Headless screenshots for `--screenshot`: waits until the window is final, keeps the pointer out of the picture (`raw_input_hook` drops pointer input), opens the dialog overlays and, for `--overlay menu-*`, a context menu by a synthetic right click on the widget it finds by its AccessKit name. |
 | `app/demo_requests.rs` | Invented pull and merge requests the requests view shows under `--screenshot --demo-requests`, each row carrying a rollup as with a token; never reachable in a normal run, no network. |
 | `tab.rs` | `RepoTab`: one open repository's snapshot, selections, in-flight work and the state a failed or superseded job leaves behind. |
@@ -126,6 +133,7 @@ thread.
 | `read_limit.rs` | The process-wide limit on the background refreshes repository threads run: a counting `Limiter` (permits from the core count, 2 to 4) and one `Lane` per worker (`set_priority` for the shown tab, which never waits; `close` when the worker is dropped, which ends a wait). `Lane::acquire` returns a `Permit` or `None` once closed. Used by `run` in `worker.rs` before a refresh or status read that no operation caused. |
 | `identity_worker.rs` | Serial background jobs for identity and supported Git configuration writes, including global recommendations; events refresh identity, Settings facts and affected tabs, with Git errors surfaced as toasts. |
 | `avatars.rs` | Twelve-hour persistent thumbnail and no-picture cache that classifies misses (about the author: cached; repository refused: the tab stops asking; unknown commit: another of the author's is tried, at most 1024 remembered; unreachable: a 10-minute pause), the off switch and budget checked before every provider request, `explain` (why pictures are missing, for the views), serialized across the per-host picture threads (which pull request jobs never wait for), an hourly lookup budget that leaves GitHub's anonymous quota to pull requests, files unused for 30 days deleted at start-up, with bounded PNG/JPEG decoding off the UI thread and a per-tab texture cache that drops the least recently shown picture past 256. |
+| `image_diff.rs` | Repository-worker PNG and JPEG decoding (8192 pixels per side and a 256 MiB decoder allocation limit). Uploads textures up to 2048 pixels per side in the diff pane. |
 | `hosting.rs` | A background thread per repository tab for pull and merge requests through `canopy-hosting` (`HostJob`). `resolve_token` asks the CLI once per thread (ADR 0017) and `HostEvent::Cli` carries what it said (`CliState`: the account and scopes, or why no credential); nothing else supplies a token and nothing is saved. `check_cli` runs the same question on its own thread for Settings → Accounts (at most four at once; the page shows up to four hosts of open repositories), which has no tab for a host such as gitlab.com. `remove_saved_tokens` deletes the `tokens.json` of earlier builds at start. With a CLI sign-in, a list refresh also fetches the rows' checks and reviews (`add_rollup`, one query after the jobs queued behind the list, on a lane of its own so later jobs never wait for it, paused until a rate limit resets, an hour at most) and sends the list twice, first without them, dropping the checks of a list a newer one replaced. Dropping the `HostWorker` turns off its switch, which the thread's client and its author-picture thread's client both carry, so a job under way sends nothing more. |
 | `askpass.rs` | Credential prompts for git and ssh: Canopy's own executable is `GIT_ASKPASS`/`SSH_ASKPASS`, and the running app answers over loopback (ADR 0005). |
 | `updater.rs` | The update check against the manifest, and the background install (`Updater::install`, `InstallState`); nothing is downloaded until the user chooses Update. |
@@ -134,9 +142,10 @@ thread.
 | `build_info.rs` | The build number and short commit hash embedded by `build.rs`, and the release notes the release workflow embeds. |
 | `crash_reports.rs` | Opt-in, scrubbed crash reports to Sentry, and what a report may carry (`DATA_VERSION`). |
 | `logging.rs` | Structured per-run JSON-lines logs, timed spans, local crash files and the diagnostics Settings copies. |
-| `highlight.rs` | Syntax highlighting of diffs and blame (`syntect`; a blamed file is one hunk of added lines, `whole_file`) on two shared highlighter threads, cached per file revision; stale requests are abandoned. |
+| `highlight.rs` | Syntax highlighting of diffs, blame and conflicts (`syntect`; a blamed file is one hunk of added lines, `whole_file`; a conflicted one a diff of its sides, ancestors and hand edits, `conflict_file`) on two shared highlighter threads, cached per file revision; stale requests are abandoned. |
 | `hostile.rs` | Test only (Unix): one hostile repository per program source (hooks, filters, merge driver, submodule update command, `core.sshCommand`, credential helper, `gpg.program`). Ordinary git runs the program, the repository thread of an untrusted repository refuses the action and starts nothing, a trusted one runs it as in a terminal. |
 | `keymap.rs` | Every keyboard shortcut in one table (`BINDINGS`) that dispatches keys and renders the cheatsheet and Settings → Keyboard; the keys the user changed (`Settings::keybindings`) are applied on top of it each frame (`apply_saved`) and Settings → Keyboard listens for a new key with `capture_key`; see `docs/keybindings.md`. |
+| `number_format.rs` | Formats integer counts. The app sets the selected format once per frame so views use the same preference. |
 | `settings.rs` | Settings persisted through `settings_store.rs`: appearance, Git, integrations, updates, privacy answers, trusted folders and the trust safety switch, per-repository choices (`repos`, keyed by working directory), recent and open repositories. A saved theme or option this build no longer has reads as its default (`known`, `known_option`) and a setting it no longer has is ignored; the next save writes the file without either. |
 | `settings_file.rs` | Export, import and reset of preferences: the versioned JSON format, the keys that are never exported or replaced (consent, trust, session memory), validation, and the file choosers on a background thread. |
 | `settings_store.rs` | The settings file (`settings.json`, schema 1): atomic writes (temporary file, flush, rename, folder flush) on the `settings-writer` thread, and reading with recovery (an unreadable file is kept as `settings.json.bad`, ADR 0018). |
@@ -162,6 +171,7 @@ thread.
 | `branch_tree.rs` | The sidebar's Branches as a tree: names grouped into folders by their `/` prefixes, built once per snapshot (`SnapIndex::branch_tree`), and the rows the open folders show. |
 | `views/sidebar.rs` | Branches (a tree of prefix folders with merged markers), worktrees, remotes, tags, stashes and submodules; expansion changes are persisted per shared Git directory, supplied by the repository worker snapshot. |
 | `views/history.rs` | Virtualised commit-graph table. |
+| `views/history_minimap.rs` | Pointer-only scroll gutter and cached, bounded overview of loaded History rows. |
 | `views/commit_detail.rs` | Selected commit: metadata, parents, changed files, diff. Also the views' shared file rows and screen-reader helpers: `without_icons` (keeps icon glyphs out of a label's spoken name) and `say_unavailable` (a disabled button says ", unavailable" and why, which the Linux AT-SPI adapter does not). |
 | `views/changes.rs` | Staging area and commit composer. |
 | `views/blame.rs` | The blame of the selected file, drawn in place of its diff (`RepoTab::blame`, read by `Job::Blame`): virtualised rows with commit id, author, date, line number and the code, coloured by language like the diff once `Event::BlameHighlight` arrives; a click on a line's commit sends `Action::Reveal`. |
@@ -177,10 +187,11 @@ thread.
 | `views/dialogs/merged.rs` | Clean up merged branches from the tab's `merged` reading: proven rows start selected, unproven ones need a confirmation, protected and checked-out branches are never listed. |
 | `views/dialogs/update_base.rs` | Update from base: the comparison the worker made (`Job::BaseCompare`), Rebase (recommended) or Merge when diverged, the files that would conflict, then `Op::UpdateFromBase`. |
 | `views/dialogs/file_history.rs` | File history: the commits of one file from the tab's worker-loaded `file_history`, a row opens that commit in History with the file's diff (`Action::ShowFileVersion`). |
+| `views/dialogs/commit_range.rs` | Read-only History range preview; a one-shot `Job::ReviewCommitRange` reply is accepted only for the original worktree, worker and checkout. |
 | `views/dialogs/search_changes.rs` | Search the history for changed text: the text and regular-expression fields, a Search button that keeps the dialog open (`Outcome::RunKeep`) and the tab's worker-loaded `change_search`, a row opens that commit with the file's diff (`Action::ShowFileVersion`) |
 | `views/dialogs/insights.rs` | Repository insights: the weekly activity painter, top authors and branch table, rendering only worker-loaded tab data, with loading/error states and an explicit refresh. |
 | `views/dialogs/ignore.rs` | Repository-bound ignore form: rule destinations and previews, ignored paths and deciding-rule explanations. Reads and mutations go through the repository worker; serials discard superseded reads and status changes invalidate cached results. |
-| `views/dialogs/lfs.rs` | The Git LFS dialog: the files whose objects are not downloaded (Download runs `git lfs pull`, Fetch objects only `git lfs fetch`), the tracked patterns (track, untrack) and the locks (lock, unlock, confirmed force unlock). Lists come from the tab's `lfs` state, read by `Job::LfsPatterns` and `Job::LfsLocks` (refused in an untrusted repository); every action is an `Op` and is disabled with the install steps while git-lfs is missing. |
+| `views/dialogs/lfs.rs` | The Git LFS dialog: the files whose objects are not downloaded (Download runs `git lfs pull`, Fetch objects only `git lfs fetch`), the tracked patterns (track, untrack) and the locks (lock, unlock, confirmed force unlock). Lists come from the tab's `lfs` state, read by `Job::LfsPatterns` and `Job::LfsLocks` (refused in an untrusted repository). When Git LFS is known missing, the tab queues neither read, actions show the install steps, and the local Files list stays visible. |
 | `views/dialogs/reader.rs` | The full-size reading modal for the Terms of Service and Privacy Policy, used by the consent too: a measured column with headings, lists and kit links, scrolling with fades; each document starts at the top when the reader opens. |
 | `views/dialogs/{url,start,credential,update,common}.rs` | The remote URL builder, where a new branch starts, credential prompts, the update dialog (what is new, installing, restarting), shared fields and buttons. |
 | `views/statusbar.rs` | Branch, ahead/behind, repository state, running job. |
@@ -317,6 +328,60 @@ repository and update the submodule pointer here.
   `Details` is kept in the tab (`details_error`) and shown in the details pane, with a Retry
   button when downloading can fix it.
 
+### Partial clones from public remotes ([#117](https://github.com/NecturaLabs/Canopy/issues/117))
+
+A Linux probe on `dev` (`0f4c62da`, Git 2.56.1) read four disposable, single-branch clones made
+with `--no-checkout`: both `blob:none` and `tree:0` on GitHub and GitLab. The clones contained real
+missing objects, not just a filter setting.
+
+| Remote and commit | Missing after blobless clone | Missing after treeless clone | First 50 History rows |
+| --- | ---: | ---: | --- |
+| [GitHub · ripgrep](https://github.com/BurntSushi/ripgrep), `3e85c6c1` | 5,207 | 2,337 | Matches Git topo order |
+| [GitLab · CLI](https://gitlab.com/gitlab-org/cli), `871809a9` | 28,928 | 6,118 | Matches Git date order; differs from topo order |
+
+The missing counts did not change after offline reads or after a download refused by the trust
+gate. Trusted reads fetched the objects for the selected diff and two changed files in each
+clone. Line counts agreed with Git's first-parent diff. Before downloading, treeless status
+was unavailable; after fetching the HEAD tree, Canopy could read it. These clones had no checked
+out files, so that status was not a clean working-tree check.
+
+The first Git checkout timed out. Fetching the missing HEAD blobs in one batch let Git check out
+all four working trees. Canopy and Git then agreed on clean status, one unstaged file after an
+edit, and its one-line addition on each clone.
+
+The Linux app was also tested on a fresh GitHub blobless clone. When the test made its origin
+unavailable, the selected diff showed Retry and the file carried a not-downloaded marker.
+Restoring origin caused a refresh but no new fetch until Retry was clicked. The diff then
+appeared and the marker cleared. After opening both changed files and restarting, the commit
+details showed both line counts even with origin unavailable again. Switching to the second
+uncached file briefly showed the previous file's diff below the new filename; selecting another
+file now clears the old diff first ([#364](https://github.com/NecturaLabs/Canopy/pull/364)).
+
+From the same commits, the first ten file-history entries matched `git log --follow` on both
+blobless clones without a download. Both treeless clones reported a missing tree. Offline blame
+on the same files left the missing-object counts unchanged in all four clones: blobless clones
+reported that content had not been downloaded, and treeless clones reported a missing tree.
+Trusted blame on those two blobless files was still fetching when the 55-second test limit
+expired. On a shorter-history file from each blobless clone, trusted blame fetched the missing
+objects, and all 38 GitHub lines and 39 GitLab lines matched Git in text and attributed commit.
+
+A soft reset moved each treeless clone back two first-parent commits to a missing tree.
+Offline and denied status reads reported that the tree was not downloaded without changing
+the object packs. Trusted status fetched the tree and matched Git's staged paths and status
+codes: three on GitHub, seven on GitLab, and no unstaged changes on either.
+
+The Linux app also recovered a selected diff on a fresh GitLab blobless clone. When the test
+restored origin, no fetch started until Retry was clicked. The file's not-downloaded marker
+cleared, and the displayed one deletion and one addition matched Git's first-parent diff.
+
+On fresh treeless clones from both hosts, Changes failed to load with origin unavailable.
+Restoring origin refreshed the view without fetching. Retry fetched the `HEAD` tree and restored
+Changes. Canopy matched Git's staged deletion counts: 231 on GitHub, 2,052 on GitLab. The
+selected diffs matched Git at 26 and eight deletions respectively. Both clones had an empty
+index because they were made without a checkout, so these deletions were expected.
+
+Live Retry was not checked on platforms other than Linux.
+
 ## Window and rendering
 
 eframe draws with OpenGL (glow). The build uses a patched copy of eframe (`vendor/eframe`,
@@ -379,9 +444,10 @@ without any further computation.
   segments as lines and lane changes as cubic curves; it does no graph reasoning of its own.
 - Trailing free lanes are trimmed so the graph column is only as wide as needed.
 
-The layout is linear in the number of commits times the number of active lanes and runs on the
-worker as part of the snapshot. It is covered by unit tests for linear history, branch and merge,
-octopus merges, multiple roots and lane reuse.
+The layout runs on the worker as part of the snapshot. It keeps the active lanes and next colour
+between rows. Given the same commit order, continuing from that state gives the same rows as one
+pass, including at boundaries between merges and disconnected histories. Each snapshot still
+starts a fresh walk and layout.
 
 ## Why libgit2 and the git CLI
 
@@ -399,6 +465,36 @@ octopus merges, multiple roots and lane reuse.
   passphrase and host-key questions come to Canopy's own prompt instead (`askpass.rs`, ADR 0005).
 - Hunk staging builds a single-hunk patch in `diff.rs` and applies it with
   `git apply --cached`, which handles context and whitespace the same way `git add -p` does.
+
+### History walker evaluation ([#102](https://github.com/NecturaLabs/Canopy/issues/102))
+
+Keep libgit2 for History. None of the tested gitoxide orderings preserved Canopy's existing
+commit order on every fixture. Its closest mode, `DateOrder`, returned the same commits and
+parent lists on 24 generated histories but put commits in a different order in 21 of them.
+Since the graph assigns lanes in the order it receives commits, this is not a drop-in change.
+
+The Linux release probe compared the exact ordered IDs and per-commit parents from
+`Repo::commits` on `dev` (`0f4c62da`) with [gix 0.91.0](https://docs.rs/gix/0.91.0/gix/)
+(`sha1` only, default features disabled) and Git 2.56.1. The 24 seeded histories used 18 commits
+each, up to three parents per commit, and a 12-second timestamp range to exercise ties and
+clock skew. Counts below are histories in which the order changed, not counts of wrong commits:
+
+| Order | gitoxide, graph off | gitoxide, graph on | Git CLI |
+| --- | ---: | ---: | ---: |
+| Topological | 24/24 | 24/24 | 24/24 |
+| Date | 21/24 | 21/24 | 21/24 |
+
+Both gitoxide modes matched the full order and parents on the 5,300-commit fixture and its
+blobless clone, including the first 2,000 rows. On the shallow clone, all 106 positions matched,
+but a direct gitoxide object read retained the parent of the shallow boundary where Canopy
+and `git rev-list --parents` omitted it. An unborn repository returned no rows. A separate
+nine-commit fixture with a detached tip, multiple roots, a merge and a tag matched in date order;
+topological order first differed at row three.
+
+This was an order and parent check, not a speed, memory or platform comparison. The probe did not
+enable gitoxide network clients, and the Linux binary linked neither OpenSSL nor libssh2. If
+a future adapter preserves the same ordered rows and shallow behavior, compare equal metadata
+work and first-page time with and without a commit-graph file before revisiting the choice.
 
 ### Repository configuration that runs programs (audit, issue #28)
 
@@ -481,15 +577,18 @@ for (a folder holding someone else's file is used but left unmarked, and `--purg
 repositories) are `settings.json` in the config folder, `{"schema": 1, "settings": {…}}`
 (`settings_store.rs`). A frame that saves only serialises them; the `settings-writer` thread
 writes a temporary file, flushes it, renames it over the real one and flushes the folder, so an
-interrupted write leaves the previous file. An unreadable file is moved to `settings.json.bad`,
-defaults load and the notification center says so once. eframe's `app.ron` (same folder) keeps
+interrupted write leaves the previous file. When `settings.json` is a link, the file it points to
+is the one replaced. Canopy starts with defaults and shows a recovery
+notice if it cannot read the file. It moves the original to `settings.json.bad` when possible;
+otherwise it leaves the file in place and does not save settings for that session. eframe's `app.ron` (same folder) keeps
 the window's place and size and the notifications. No hosting token is saved (ADR 0017; an earlier
 build's `tokens.json` is deleted at start from its old folder, and the move leaves it there),
 `logs/` and `crashes/` in the state folder hold the per-run logs and local crash reports, and
 `avatars/` in the cache folder the profile pictures. The data folder is created and marked but
 holds nothing yet. At start, `storage::migrate` moves what the two folders of earlier builds held
 (`eframe::storage_dir("canopy")` and the one named after the app id) a file at a time, never
-overwriting. Repository state is never cached on disk; it is always read from the repository.
+overwriting. A file that cannot be moved stays where it was, the log says why, and the next start
+tries again. Repository state is never cached on disk; it is always read from the repository.
 
 ## Error handling
 
@@ -543,8 +642,8 @@ overwriting. Repository state is never cached on disk; it is always read from th
 - The command palette builds its entries when it opens (or when a snapshot or request list
   arrives while it is open) and ranks them only when the query changes.
 - No per-frame allocation of large collections and no repository access per frame.
-  `cargo test --release -p canopy-app frame_cost -- --ignored --nocapture` renders the real views
-  over a synthetic huge repository and prints the CPU time per frame.
+  The optional headless frame benchmark below renders the real views over a large synthetic
+  snapshot and measures CPU frame cost.
 - `tools/mkfixture.sh <dir> big` creates a 5000-commit repository with regular merges for
   checking layout and scrolling.
 
@@ -554,3 +653,82 @@ repository snapshots clear Amend; late HEAD-message responses fill only an empty
 amend draft in a clean repository.
 Squash messages use a separate event, fill only an empty normal-commit draft, and never enable
 Amend; successful squash operations clear Amend before opening Changes.
+
+### Core benchmark
+
+Run `python3 tools/benchmark-core.py` on an idle machine before a release or after a
+performance change. It builds fresh, disposable `big` fixtures in a private temporary
+directory, then runs the actual `canopy-core` reads in the Cargo release profile. The
+5,000- and 50,000-mainline fixtures have 5,300 and 53,000 commits including merged
+topic branches. No dependencies beyond those used to build Canopy are added; the driver
+uses Python 3, Bash and Git. Set `TMPDIR` to choose the fixture filesystem on Linux or
+macOS and keep it the same for comparisons.
+
+Each row prints the first operation on a new repository handle and the median and
+nearest-rank p95 of 21 repeats on the same handle. The graph rows take pre-loaded commits,
+so they time layout alone and require no repository handle. “First” is cold for the
+operation, not a guarantee of cold filesystem caches: fixture creation and other cases can
+warm them. Setup, result checks and result destruction are outside the timer. The page
+limit is 2,000; commit details and the file diff use the final merge relative to its first
+parent. The fixture is clean, has a narrow graph, and does not exercise a large file diff
+or a large set of modified files.
+
+The command exits non-zero and names any operation whose repeated p95 exceeds its budget.
+`--report-only` ignores budgets for baseline gathering. `--size 5000` limits the run to
+one fixture. `--samples` changes the odd number of warm samples; use the default for
+budget checks.
+
+The initial baseline was measured at Canopy `0f4c62d` plus this harness on a shared
+AMD EPYC 9V74 Linux VM (Debian 13, kernel 6.18.64, tmpfs fixtures, Git 2.56.1,
+Rust 1.100.0, workspace release profile, 21 warm samples). All figures are
+milliseconds.
+
+| Operation | 5,300 total: first / median / p95 | 53,000 total: first / median / p95 |
+|---|---:|---:|
+| Snapshot, page | 36.161 / 15.823 / 16.449 | 338.545 / 93.048 / 109.356 |
+| Snapshot, all | 36.630 / 32.768 / 51.768 | 482.885 / 439.009 / 1189.979 |
+| History, page | 33.042 / 21.812 / 89.637 | 557.836 / 97.400 / 149.626 |
+| History, all | 32.748 / 31.154 / 44.508 | 464.019 / 416.140 / 684.744 |
+| Graph, page | 0.280 / 0.097 / 0.129 | 0.671 / 0.158 / 0.189 |
+| Graph, all | 0.457 / 0.308 / 0.369 | 9.192 / 8.556 / 10.697 |
+| Commit details | 0.143 / 0.034 / 0.063 | 0.162 / 0.037 / 0.064 |
+| File diff | 0.117 / 0.032 / 0.066 | 0.127 / 0.036 / 0.062 |
+
+These are initial regression ceilings with headroom for sampling noise, not a
+cross-machine speed guarantee. When comparing a change, run both revisions on the same
+host and fixture filesystem. The 53,000-commit full snapshot keeps the [30-tab stress
+test](stress-test.md) p95 ceiling of 2 seconds. The initial-page snapshot and the
+small commit details and diff use tighter ceilings because this harness times one
+repository's core calls, not UI worker jobs with 30 open repositories.
+
+<!-- core-benchmark-budgets -->
+| Operation | 5,000 mainline p95 limit (ms) | 50,000 mainline p95 limit (ms) |
+|---|---:|---:|
+| `snapshot-page` | 50 | 250 |
+| `snapshot-all` | 250 | 2000 |
+| `history-page` | 150 | 300 |
+| `history-all` | 100 | 1200 |
+| `graph-page` | 0.5 | 0.6 |
+| `graph-all` | 1.25 | 25 |
+| `commit-details` | 0.25 | 0.25 |
+| `file-diff` | 0.25 | 0.25 |
+<!-- /core-benchmark-budgets -->
+
+### Headless frame benchmark
+
+Run `python3 tools/benchmark-core.py --frames --report-only` to include the headless UI in the same
+release-mode run. It renders a 1440 × 900 viewport over 50,000 synthetic commits, 20,000 tags,
+roughly 5,000 changed files, a 50,000-line diff and a file with 400 conflicts. The five cases cover
+history, history with the diff in view, unified changes, split changes and the conflict resolver.
+The tab uses a detached worker, so this measures no Git work, network, native presentation or GPU
+rendering. The fixture is separate from the on-disk `big` fixture used for core reads; its graph is
+one lane wide.
+
+First is the first frame of that case, not a fresh process or empty global UI cache. Four settling
+frames are excluded, then the harness reports the median and nearest-rank p95 over 121 frames
+with scroll input. Supply a ceiling derived from an idle reference run, in milliseconds, using
+`--frames --frame-p95-limit-ms MS` without `--report-only`. The command names every case over that
+ceiling and exits non-zero. There is no default headless budget: the [30-tab stress
+test](stress-test.md) measures native frame cadence, so its limits do not apply to these CPU
+timings. Compare the same host and release configuration. A reference UI budget and workload
+coverage for a wide graph remain open.

@@ -227,7 +227,9 @@ server_pid=$!
 port=
 i=0
 while [ -z "$port" ] && [ $i -lt 100 ]; do
-    port=$(sed -n 's/.*port \([0-9][0-9]*\).*/\1/p' "$tmp/server.log" | head -n 1)
+    if [ -s "$tmp/server.log" ]; then
+        port=$(sed -n 's/.*port \([0-9][0-9]*\).*/\1/p' "$tmp/server.log" | head -n 1)
+    fi
     [ -n "$port" ] || sleep 0.1
     i=$((i + 1))
 done
@@ -753,6 +755,20 @@ edited" ]
         echo "theirs" >"$home/.local/share/canopy/$foreign"
         run_status --uninstall --purge --yes
         check "unmarked folder with $foreign kept" [ -f "$home/.local/share/canopy/$foreign" ]
+        rm -rf "$home/.local/share/canopy"
+    done
+    # What only a link names is someone else's: it makes no folder Canopy's.
+    mkdir -p "$tmp/theirs"
+    echo "canopy-settings-v1" >"$tmp/theirs/canopy-1.jsonl"
+    cp "$tmp/theirs/canopy-1.jsonl" "$tmp/theirs/crash-1.txt"
+    for name in .canopy-data app.ron logs crashes logs/canopy-1.jsonl crashes/crash-1.txt; do
+        mkdir -p "$(dirname "$home/.local/share/canopy/$name")"
+        case $name in
+            logs | crashes) ln -s "$tmp/theirs" "$home/.local/share/canopy/$name" ;;
+            *) ln -s "$tmp/theirs/canopy-1.jsonl" "$home/.local/share/canopy/$name" ;;
+        esac
+        run_status --uninstall --purge --yes
+        check "unmarked folder with only a linked $name kept" [ -L "$home/.local/share/canopy/$name" ]
         rm -rf "$home/.local/share/canopy"
     done
     mkdir -p "$home/.local/share/canopy/logs"

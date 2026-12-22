@@ -94,13 +94,16 @@ def commits_since(base: str | None, ref: str = "HEAD") -> list[tuple[str, str, s
 
 # GitHub logins whose commits are not credited: the maintainers. Bots are never credited.
 MAINTAINERS = ("nectura",)  # compared case-insensitively, as GitHub compares logins
+# Addresses coding agents sign with: tools a maintainer ran, not contributors.
+AGENT_EMAILS = ("noreply@anthropic.com", "noreply@openai.com")
 NOREPLY = re.compile(r"^(?:\d+\+)?(?P<login>[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?)@users\.noreply\.github\.com$")
 PERSON = re.compile(r"^(?P<name>.*?)\s*<(?P<email>[^>]*)>$")
 
 
 def credits(author: str, body: str) -> list[str]:
     """Who to credit for a commit: its author and `Co-authored-by:` people, as `@login` when the
-    address is GitHub's no-reply one, else by name (never the address); maintainers and bots left out."""
+    address is GitHub's no-reply one, else by name (never the address); maintainers, bots and coding agents
+    left out."""
     people = [author] + re.findall(r"^Co-authored-by:\s*(.+)$", body, re.M | re.I)
     out = []
     for person in people:
@@ -108,6 +111,8 @@ def credits(author: str, body: str) -> list[str]:
         if not m:
             continue
         name, email = m["name"].strip(), m["email"].strip()
+        if email.casefold() in AGENT_EMAILS:
+            continue
         login = n["login"] if (n := NOREPLY.match(email)) else None
         if login and (login.endswith("[bot]") or login.casefold() in MAINTAINERS):
             continue
@@ -159,7 +164,8 @@ def special_groups(m: re.Match, body: str) -> list[str]:
 
 def generated_notes(commits: list[tuple[str, ...]]) -> str:
     """Keep a Changelog sections built from commit subjects, each line crediting its outside
-    contributors; security fixes and breaking changes come first, in sections of their own."""
+    contributors; security fixes and breaking changes come first, in sections of their own. A change
+    committed twice (on a branch and again on another) is one line."""
     groups: dict[str, list[str]] = {}
     for subject, body, *rest in commits:
         m = SUBJECT.match(subject)
@@ -170,7 +176,9 @@ def generated_notes(commits: list[tuple[str, ...]]) -> str:
         people = credits(rest[0] if rest else "", body)
         by = f" by {' and '.join([', '.join(people[:-1]), people[-1]] if len(people) > 1 else people)}" if people else ""
         for title in titles:
-            groups.setdefault(title, []).append(f"- {desc[:1].upper()}{desc[1:]}{by}.")
+            line = f"- {desc[:1].upper()}{desc[1:]}{by}."
+            if line not in groups.setdefault(title, []):
+                groups[title].append(line)
     order = ["Security", "Breaking changes"] + [t for t, _ in GROUPS]
     return "\n\n".join(f"### {t}\n\n" + "\n".join(groups[t]) for t in order if t in groups)
 
@@ -288,7 +296,8 @@ def selftest() -> None:
         "- Refuse unsigned updates.\n\n"
         "### Added\n\n- New thing.",
     )
-    # Outside contributors are credited on their lines; maintainers and bots are not.
+    # Outside contributors are credited on their lines; maintainers, bots and coding agents are not. The
+    # second "a crash" is the first one again.
     expect_eq(
         generated_notes([
             ("feat(appearance): match the system's mode", "", "Billy M <142944908+billy1204@users.noreply.github.com>"),
@@ -296,9 +305,11 @@ def selftest() -> None:
             ("build(deps): bump egui", "", "dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>"),
             ("fix: a race", "Co-authored-by: Ada <ada@example.invalid>\nCo-authored-by: Nectura <45967738+Nectura@users.noreply.github.com>", "Nectura <45967738+Nectura@users.noreply.github.com>"),
             ("perf: faster graph", "", "Lin <lin@users.noreply.github.com>"),
+            ("fix: a race", "", "Claude <noreply@anthropic.com>"),
+            ("fix: a crash", "Co-authored-by: Claude Opus <noreply@anthropic.com>", "Nectura <45967738+Nectura@users.noreply.github.com>"),
             ("fix: lower-case maintainer", "", "N <nectura@users.noreply.github.com>"),
         ]),
-        "### Added\n\n- Match the system's mode by @billy1204.\n\n### Fixed\n\n- A crash.\n- A race by Ada.\n- Lower-case maintainer.\n\n"
+        "### Added\n\n- Match the system's mode by @billy1204.\n\n### Fixed\n\n- A crash.\n- A race by Ada.\n- A race.\n- Lower-case maintainer.\n\n"
         "### Changed\n\n- Bump egui.\n- Faster graph by @lin.",
     )
     log = "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- New thing.\n\n## [0.1.0] - 2026-09-01\n\n- First.\n\n[0.1.0]: https://x\n"

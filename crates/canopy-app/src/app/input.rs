@@ -1,10 +1,119 @@
 //! Keyboard handling: bare keys, chords and the commands they run.
 
 use super::*;
+use crate::tab::RepoTrust;
+use crate::views::diff::FocusChangedLine;
+
+/// What [`InputFixes::apply`] remembers between frames.
+#[derive(Default)]
+pub(super) struct InputFixes {
+    /// The logical key each held physical key was pressed as.
+    held: std::collections::HashMap<egui::Key, egui::Key>,
+    /// The dialog on screen: its kind, and what tells it from another of that kind.
+    dialog: Option<(std::mem::Discriminant<Dialog>, String)>,
+    /// Where the pointer was last released: a touch has no position afterwards.
+    released: Option<egui::Pos2>,
+    /// Where and when a click closed a dialog, or brought the next one.
+    closed_by_click: Option<(Instant, egui::Pos2)>,
+    /// The press of a dropped click is gone; its release goes too.
+    dropping: bool,
+}
+
+impl InputFixes {
+    /// Corrects the window's input before egui sees it.
+    ///
+    /// - A key is released as what it was pressed as. With Shift let go first, `?` is released as
+    ///   `/`; egui then takes `?` as still held, and its next press as a repeat.
+    /// - The second click of a double click on a dialog's button does not land on what the closed
+    ///   dialog covered, nor answer the next dialog.
+    pub(super) fn apply(
+        &mut self,
+        ctx: &egui::Context,
+        dialog: Option<&Dialog>,
+        raw: &mut egui::RawInput,
+    ) {
+        let dialog = dialog.map(|dialog| {
+            let which = match dialog {
+                Dialog::Consent { step, .. } => format!("{step:?}"),
+                Dialog::Credential { serial, .. } => serial.to_string(),
+                Dialog::Confirm { title, .. } => title.clone(),
+                _ => String::new(),
+            };
+            (std::mem::discriminant(dialog), which)
+        });
+        if self.dialog != dialog {
+            if self.dialog.is_some() && ctx.input(|i| i.pointer.primary_released()) {
+                self.closed_by_click = self.released.map(|at| (Instant::now(), at));
+            }
+            self.dialog = dialog;
+        }
+        let double_click =
+            Duration::from_secs_f64(ctx.options(|o| o.input_options.max_double_click_delay));
+        let near = ctx.options(|o| o.input_options.max_click_dist);
+        let mut events = Vec::with_capacity(raw.events.len());
+        for mut event in raw.events.drain(..) {
+            match &mut event {
+                egui::Event::WindowFocused(false) => self.held.clear(),
+                egui::Event::Key {
+                    key,
+                    physical_key: Some(physical),
+                    pressed,
+                    modifiers,
+                    ..
+                } => {
+                    let before = if *pressed {
+                        self.held.insert(*physical, *key)
+                    } else {
+                        self.held.remove(physical)
+                    };
+                    if let Some(before) = before.filter(|before| before != key) {
+                        if *pressed {
+                            events.push(egui::Event::Key {
+                                key: before,
+                                physical_key: Some(*physical),
+                                pressed: false,
+                                repeat: false,
+                                modifiers: *modifiers,
+                            });
+                        } else {
+                            *key = before;
+                        }
+                    }
+                }
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    ..
+                } => {
+                    if *pressed {
+                        self.dropping = self.closed_by_click.take().is_some_and(|(at, place)| {
+                            at.elapsed() < double_click && place.distance(*pos) <= near
+                        });
+                        if self.dropping {
+                            continue;
+                        }
+                    } else if std::mem::take(&mut self.dropping) {
+                        continue;
+                    } else {
+                        self.released = Some(*pos);
+                    }
+                }
+                _ => {}
+            }
+            events.push(event);
+        }
+        raw.events = events;
+    }
+}
 
 impl CanopyApp {
     /// Runs the keyboard table for this frame.
-    pub(super) fn keyboard(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    pub(super) fn keyboard(&mut self, ui: &egui::Ui, actions: &mut Vec<Action>) {
+        let ctx = ui.ctx();
+        let sidebar_focused = self.tabs.get(self.active).is_some()
+            && ctx.content_rect().width() >= theme::COMPACT_WIDTH
+            && ctx.memory(|m| m.has_focus(SplitHandle::id_in(ui, SIDEBAR_SPLIT)));
         let modal =
             self.dialogs.current().is_some() || self.settings_screen.is_some() || self.palette.open;
         let overlay = modal || self.cheatsheet.open;
@@ -26,6 +135,29 @@ impl CanopyApp {
         // Settings → Keyboard may be waiting for a row's new key: it takes the press first.
         keymap::capture_key(ctx);
         let fired = keymap::dispatch(ctx, |b, chord| {
+            // The sidebar uses Home and End to clamp its size. Leave these keys for its
+            // focused handle instead of jumping in the repository view.
+            if sidebar_focused
+                && !overlay
+                && !chord.ctrl
+                && !chord.shift
+                && matches!(chord.key, egui::Key::Home | egui::Key::End)
+            {
+                return false;
+            }
+            if b.command.is_bisect() && (overlay || menu_open) {
+                return false;
+            }
+            if b.command == Command::FocusChangedLine
+                && (menu_open
+                    || self
+                        .tabs
+                        .get(self.active)
+                        .and_then(FocusChangedLine::input)
+                        .is_none())
+            {
+                return false;
+            }
             if b.command == Command::ContextMenu {
                 // Listed for the cheatsheet; the focused row consumes the key itself.
                 return false;
@@ -104,9 +236,9 @@ impl CanopyApp {
             C::Settings => actions.push(Action::Settings),
             C::ZoomIn | C::ZoomOut | C::ZoomReset => {
                 self.settings.zoom = match command {
-                    C::ZoomIn => (self.settings.zoom + 0.1).min(1.6),
-                    C::ZoomOut => (self.settings.zoom - 0.1).max(0.8),
-                    _ => 1.0,
+                    C::ZoomIn => (self.settings.zoom + 0.1).min(*settings::ZOOM_RANGE.end()),
+                    C::ZoomOut => (self.settings.zoom - 0.1).max(*settings::ZOOM_RANGE.start()),
+                    _ => Settings::default().zoom,
                 };
                 apply_zoom(ctx, self.settings.zoom);
             }
@@ -133,20 +265,40 @@ impl CanopyApp {
             C::Pull => actions.push(Action::Pull),
             C::Push => actions.push(Action::Push),
             C::NewBranch => actions.push(Action::OpenDialog(Dialog::new_branch_at(Start::Head))),
-            C::Stash => actions.push(Action::OpenDialog(Dialog::Stash {
-                message: String::new(),
-                untracked: true,
-            })),
+            C::Stash => {
+                let conflicted =
+                    |s: &std::sync::Arc<canopy_core::RepoSnapshot>| !s.status.conflicted.is_empty();
+                let snap = self.tabs.get(self.active).and_then(|t| t.snap.as_ref());
+                if snap.is_some_and(conflicted) {
+                    self.toasts.push(
+                        ctx,
+                        ToastKind::Info,
+                        Topic::Attention,
+                        "Changes cannot be stashed yet",
+                        toolbar::STASH_CONFLICTS,
+                    );
+                    return;
+                }
+                actions.push(Action::OpenDialog(Dialog::Stash {
+                    message: String::new(),
+                    untracked: true,
+                }));
+            }
             C::PopStash => {
                 if let Some(op) = self.tabs.get(self.active).and_then(toolbar::pop_latest) {
                     actions.push(Action::Op(op));
                 }
             }
-            C::MergeDialog => actions.push(Action::OpenDialog(Dialog::Merge {
-                target: String::new(),
-                rebase: false,
-                mode: canopy_core::MergeMode::Default,
-            })),
+            C::MergeDialog => {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    actions.push(Action::OpenDialog(Dialog::Merge {
+                        repo: tab.path.clone(),
+                        target: String::new(),
+                        rebase: false,
+                        mode: canopy_core::MergeMode::Default,
+                    }));
+                }
+            }
             C::Commit => {
                 if view == Some(View::Changes) {
                     actions.push(Action::Commit);
@@ -235,6 +387,63 @@ impl CanopyApp {
                     }));
                 }
             }
+            C::BisectStart | C::BisectStartFromGood => {
+                if let Some(tab) = self.tabs.get(self.active)
+                    && tab.trust == RepoTrust::Trusted
+                    && tab.running.is_none()
+                    && let Some(snap) = &tab.snap
+                    && snap.state == canopy_core::RepoState::Clean
+                {
+                    let good = if command == C::BisectStartFromGood {
+                        if tab.view != View::History
+                            || tab.selected_commit.is_none()
+                            || tab.selected_commit == snap.head.oid
+                        {
+                            return;
+                        }
+                        tab.selected_commit
+                    } else {
+                        None
+                    };
+                    if let Some(start) = history::start_bisect(&tab.path, &snap.head, good) {
+                        actions.push(start);
+                    }
+                }
+            }
+            C::BisectFirstGood => {
+                if let Some(tab) = self
+                    .tabs
+                    .get(self.active)
+                    .filter(|tab| tab.view == View::History)
+                    && let Some(good) = tab.selected_commit
+                    && let Some(action) = tab.bisect_first_good_action(good)
+                {
+                    actions.push(action);
+                }
+            }
+            C::BisectMarkGood | C::BisectMarkBad | C::BisectSkip => {
+                if let Some(tab) = self.tabs.get(self.active)
+                    && let Some(target) = tab.bisect_mark_target()
+                {
+                    let mark = match command {
+                        C::BisectMarkGood => canopy_core::BisectMark::Good,
+                        C::BisectMarkBad => canopy_core::BisectMark::Bad,
+                        _ => canopy_core::BisectMark::Skip,
+                    };
+                    actions.push(crate::views::state_banner::mark_bisect(
+                        &tab.path, target, mark,
+                    ));
+                }
+            }
+            C::BisectReset => {
+                if let Some(reset) = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(RepoTab::bisect_reset_action)
+                {
+                    actions.push(reset);
+                }
+            }
             C::CopySha => {
                 if let Some(oid) = self.tabs.get(self.active).and_then(|t| t.selected_commit) {
                     actions.push(Action::Copy(oid.to_string()));
@@ -262,6 +471,15 @@ impl CanopyApp {
                     t.focus_summary = true;
                 }
             }
+            C::FocusChangedLine => {
+                if let Some(target) = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(FocusChangedLine::for_tab)
+                {
+                    actions.push(Action::FocusChangedLine(target));
+                }
+            }
             C::ToggleStage | C::Discard => {
                 let Some(t) = self.tabs.get(self.active) else {
                     return;
@@ -272,14 +490,10 @@ impl CanopyApp {
                 let path = sel.entry.path.clone();
                 if command == C::Discard {
                     if sel.source == canopy_core::DiffSource::Unstaged && !sel.conflicted {
-                        actions.push(Action::Confirm {
-                            title: format!("Discard changes to {path}?"),
-                            body: "Its unstaged changes are thrown away. This cannot be undone."
-                                .into(),
-                            confirm: "Discard changes".into(),
-                            danger: true,
-                            op: Op::Discard(vec![sel.entry]),
-                        });
+                        actions.push(changes::discard_one(
+                            &sel.entry,
+                            changes::delete_untracked(t),
+                        ));
                     }
                 } else if sel.source == canopy_core::DiffSource::Staged {
                     actions.push(Action::Op(Op::Unstage(vec![path])));
@@ -287,6 +501,19 @@ impl CanopyApp {
                     // Every file picked with Ctrl-click or Shift-click, else the open one.
                     let mut paths = t.stage_targets();
                     if paths.is_empty() {
+                        // Staging a conflicted file calls it resolved, conflict markers and all.
+                        let unresolved =
+                            |r: &crate::tab::Resolver| r.path != path || r.is_unresolved();
+                        if sel.conflicted && t.resolver.as_ref().is_none_or(unresolved) {
+                            self.toasts.push(
+                                ctx,
+                                ToastKind::Info,
+                                Topic::Attention,
+                                format!("{path} still has conflicts"),
+                                "Choose a version for each one, then save the resolved file.",
+                            );
+                            return;
+                        }
                         paths.push(path);
                     }
                     actions.push(Action::Op(Op::Stage(paths)));
@@ -333,8 +560,10 @@ impl CanopyApp {
                 }
             }
             C::UnstageAll => {
-                if view == Some(View::Changes) {
-                    actions.push(Action::Op(Op::UnstageAll));
+                if let Some(tab) = self.tabs.get(self.active)
+                    && tab.view == View::Changes
+                {
+                    actions.push(changes::unstage_all(tab));
                 }
             }
         }
@@ -383,6 +612,7 @@ mod tests {
                 web_url: String::new(),
                 labels: Vec::new(),
                 description: String::new(),
+                comment_count: None,
                 rollup: None,
             })
             .collect();
@@ -393,6 +623,58 @@ mod tests {
             ..Default::default()
         }));
         tab
+    }
+
+    #[test]
+    fn bisect_start_keys_open_the_same_scoped_confirmation() {
+        let mut app = test_app();
+        let mut tab = requests_tab(0);
+        tab.trust = RepoTrust::Trusted;
+        tab.view = View::History;
+        let oid = canopy_core::Oid::from_bytes(&[1; 20]).expect("bad");
+        let picked = canopy_core::Oid::from_bytes(&[2; 20]).expect("good");
+        let head = canopy_core::HeadInfo {
+            branch: Some("main".into()),
+            oid: Some(oid),
+            detached: false,
+        };
+        tab.snap = Some(std::sync::Arc::new(canopy_core::RepoSnapshot {
+            head: head.clone(),
+            ..Default::default()
+        }));
+        let repo = tab.path.clone();
+        tab.selected_commit = Some(picked);
+        app.tabs.push(tab);
+
+        for (key, expected_good) in [
+            (Command::BisectStart, None),
+            (Command::BisectStartFromGood, Some(picked)),
+        ] {
+            let actions = run(&mut app, key);
+            assert!(
+                matches!(actions.as_slice(), [Action::OpenDialog(Dialog::Confirm {
+                repo: worktree,
+                op: Op::StartBisect { expected, good },
+                ..
+            })] if worktree == &repo && expected == &head && *good == expected_good),
+                "{actions:?}"
+            );
+        }
+        assert!(
+            run(&mut app, Command::BisectReset).is_empty(),
+            "no active session"
+        );
+        assert!(
+            run(&mut app, Command::BisectMarkBad).is_empty(),
+            "no candidate"
+        );
+        app.tabs[0].view = View::Changes;
+        assert!(
+            run(&mut app, Command::BisectStartFromGood).is_empty(),
+            "requires a History selection"
+        );
+        app.tabs[0].trust = RepoTrust::Untrusted;
+        assert!(run(&mut app, Command::BisectStart).is_empty());
     }
 
     #[test]
@@ -443,7 +725,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    app.keyboard(ui.ctx(), &mut actions);
+                    app.keyboard(ui, &mut actions);
                     let tab = &mut app.tabs[0];
                     requests::show(ui, tab, true, &mut actions);
                 },
@@ -541,6 +823,155 @@ mod tests {
         assert_eq!(resolver.editing, None);
     }
 
+    /// The stage key on a conflicted file stages it only once no conflict marker is left.
+    #[test]
+    fn the_stage_key_leaves_an_unresolved_file_alone() {
+        use crate::tab::{FileSelection, Resolver};
+        use crate::worker::Worker;
+        use canopy_core::{ChangeKind, ConflictFile, ConflictKind, DiffSource, FileEntry};
+        let mut app = test_app();
+        let (worker, _, _) = Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            PathBuf::from("fixture"),
+            100,
+            settings::DiffPrefs::default(),
+            worker,
+        );
+        tab.view = View::Changes;
+        tab.file = Some(FileSelection {
+            source: DiffSource::Unstaged,
+            entry: FileEntry {
+                path: "conflict.txt".into(),
+                old_path: None,
+                kind: ChangeKind::Conflicted,
+                additions: 0,
+                deletions: 0,
+                lfs: false,
+                old_mode: None,
+                new_mode: None,
+            },
+            conflicted: true,
+        });
+        app.tabs.push(tab);
+        let mut stages = |kind, text: Option<&str>| {
+            let mut resolver = Resolver::new("conflict.txt".into());
+            if let Some(text) = text {
+                let file = std::sync::Arc::new(ConflictFile::parse(text));
+                resolver.reload(Some(kind), Ok(file));
+            }
+            app.tabs[0].resolver = Some(resolver);
+            !run(&mut app, Command::ToggleStage).is_empty()
+        };
+        let marked = "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
+        assert!(!stages(ConflictKind::BothModified, None), "still loading");
+        assert!(!stages(ConflictKind::BothModified, Some(marked)));
+        assert!(!stages(ConflictKind::DeletedByThem, Some("a\n")));
+        assert!(stages(ConflictKind::BothModified, Some("a\n")));
+    }
+
+    fn key(key: egui::Key, physical: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(physical),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// `?` typed with Shift let go before the key is released: every press is a new one.
+    #[test]
+    fn a_key_is_released_as_what_it_was_pressed_as() {
+        use egui::Key;
+        let ctx = egui::Context::default();
+        let mut fixes = InputFixes::default();
+        for _ in 0..3 {
+            let mut fresh = false;
+            for event in [
+                key(Key::Questionmark, Key::Slash, true),
+                key(Key::Slash, Key::Slash, false),
+            ] {
+                let mut raw = egui::RawInput {
+                    events: vec![event],
+                    ..Default::default()
+                };
+                fixes.apply(&ctx, None, &mut raw);
+                let mut output = ctx.run_ui(raw, |ui| {
+                    fresh |= ui.input(|i| {
+                        i.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                egui::Event::Key {
+                                    key: Key::Questionmark,
+                                    pressed: true,
+                                    repeat: false,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                });
+                output.textures_delta.clear();
+            }
+            assert!(fresh);
+            assert!(ctx.input(|i| i.keys_down.is_empty()));
+        }
+    }
+
+    /// The second click of a double click on a dialog's button ends with the dialog; the next
+    /// click, or one elsewhere, counts.
+    #[test]
+    fn a_double_click_does_not_reach_what_a_dialog_covered() {
+        use crate::ui::legal::Pending;
+        let at = egui::pos2(40.0, 40.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let away = egui::pos2(200.0, 40.0);
+        let consent = |step| Dialog::Consent {
+            step,
+            updated: false,
+            reading: None,
+        };
+        let confirm = |title: &str| Dialog::Confirm {
+            title: title.into(),
+            body: String::new(),
+            confirm: String::new(),
+            danger: false,
+            op: Op::StageAll,
+            repo: PathBuf::new(),
+        };
+        for (next, second, passes) in [
+            (None, at, 0),
+            (Some(confirm("Another question")), at, 0),
+            (Some(consent(Pending::CrashReports)), at, 0),
+            (Some(consent(Pending::Terms)), at, 2),
+            (None, away, 2),
+        ] {
+            let ctx = egui::Context::default();
+            let mut fixes = InputFixes::default();
+            let mut feed = |dialog: Option<&Dialog>, events: Vec<egui::Event>| {
+                let mut raw = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                fixes.apply(&ctx, dialog, &mut raw);
+                let passed = raw.events.len();
+                ctx.run_ui(raw, |_| {}).textures_delta.clear();
+                passed
+            };
+            let first = consent(Pending::Terms);
+            assert_eq!(feed(Some(&first), vec![button(at, true)]), 1);
+            assert_eq!(feed(Some(&first), vec![button(at, false)]), 1);
+            let click = |pos| vec![button(pos, true), button(pos, false)];
+            assert_eq!(feed(next.as_ref(), click(second)), passes);
+            assert_eq!(feed(next.as_ref(), click(at)), 2);
+        }
+    }
+
     #[test]
     fn the_stage_key_stages_every_selected_unstaged_file() {
         use crate::tab::FileSelection;
@@ -602,7 +1033,7 @@ mod tests {
         let mut actions = Vec::new();
         let mut left = false;
         let mut output = ctx.run_ui(raw, |ui| {
-            app.keyboard(ui.ctx(), &mut actions);
+            app.keyboard(ui, &mut actions);
             left = ui.ctx().input(|i| {
                 i.events.iter().any(|e| {
                     matches!(
@@ -630,6 +1061,7 @@ mod tests {
         for settings_open in [false, true] {
             let ctx = crate::ui::kit::testkit::ctx();
             let mut app = test_app();
+            app.settings.zoom = 1.9;
             app.tabs
                 .push(test_tab(canopy_core::RepoSnapshot::default()));
             if settings_open {
@@ -641,7 +1073,7 @@ mod tests {
             let mut press = |k: Key, modifiers: Modifiers| {
                 let mut actions = Vec::new();
                 frame(&ctx, key_with(k, modifiers), |ui| {
-                    app.keyboard(ui.ctx(), &mut actions);
+                    app.keyboard(ui, &mut actions);
                 });
                 actions
             };
@@ -651,12 +1083,12 @@ mod tests {
             let fetch = press(Key::F, shift);
             let quit = press(Key::Q, Modifiers::COMMAND);
             let zoomed = app.settings.zoom;
-            assert!(zoomed > 1.15, "Ctrl+= zoomed in: {zoomed}");
+            assert_eq!(zoomed, 2.0, "Ctrl+= must stop at 200%");
             assert!(fetch.is_empty(), "Fetch stays blocked: {fetch:?}");
             assert!(matches!(quit.as_slice(), [Action::Quit]), "{quit:?}");
             let mut press = |k: Key, modifiers: Modifiers| {
                 frame(&ctx, key_with(k, modifiers), |ui| {
-                    app.keyboard(ui.ctx(), &mut Vec::new());
+                    app.keyboard(ui, &mut Vec::new());
                 });
             };
             press(Key::Num0, Modifiers::COMMAND);
@@ -690,7 +1122,7 @@ mod tests {
         let mut trigger = egui::Id::NULL;
         let mut draw = |events| {
             frame(&ctx, events, |ui| {
-                app.keyboard(ui.ctx(), &mut Vec::new());
+                app.keyboard(ui, &mut Vec::new());
                 let button = crate::ui::kit::Button::new("Stash").show(ui);
                 trigger = button.id;
                 if button.clicked() {
@@ -768,7 +1200,7 @@ mod tests {
         let run = |app: &mut CanopyApp, events: Vec<egui::Event>, open: bool| {
             let mut actions = Vec::new();
             frame(&ctx, events, |ui| {
-                app.keyboard(ui.ctx(), &mut actions);
+                app.keyboard(ui, &mut actions);
                 let button = ui.button("Row");
                 let _ = egui::Popup::menu(&button)
                     .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
@@ -836,9 +1268,127 @@ mod tests {
         };
         frame(&ctx, vec![press], |ui| {
             build(ui);
-            app.keyboard(ui.ctx(), &mut actions);
+            app.keyboard(ui, &mut actions);
         });
         actions
+    }
+
+    #[test]
+    fn the_configured_diff_focus_key_uses_the_contextual_palette_action() {
+        use canopy_core::{
+            ChangeKind, DiffLine, DiffSource, FileDiff, FileEntry, Hunk, LineKind, WorkingStatus,
+        };
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        keymap::apply_saved(&BTreeMap::new());
+        let mut app = test_app();
+        let entry = FileEntry {
+            path: "changed.txt".into(),
+            old_path: None,
+            kind: ChangeKind::Modified,
+            additions: 1,
+            deletions: 0,
+            lfs: false,
+            old_mode: None,
+            new_mode: None,
+        };
+        let mut tab = test_tab(canopy_core::RepoSnapshot {
+            status: WorkingStatus {
+                unstaged: vec![entry.clone()],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        tab.view = View::Changes;
+        tab.file = Some(crate::tab::FileSelection {
+            source: DiffSource::Unstaged,
+            entry,
+            conflicted: false,
+        });
+        let diff = Arc::new(FileDiff {
+            path: "changed.txt".into(),
+            kind: Some(ChangeKind::Modified),
+            hunks: vec![Hunk {
+                header: "@@ -0,0 +1 @@".into(),
+                old_start: 0,
+                old_lines: 0,
+                new_start: 1,
+                new_lines: 1,
+                lines: vec![DiffLine {
+                    kind: LineKind::Added,
+                    old_no: None,
+                    new_no: Some(1),
+                    text: "new line".into(),
+                }],
+            }],
+            ..Default::default()
+        });
+        tab.diff = Some(Arc::clone(&diff));
+        tab.diff_layout = Some(crate::views::diff::DiffLayout::new(diff, false));
+        app.tabs.push(tab);
+
+        let id = "FocusChangedLine.Changes";
+        let row = keymap::binding_by_id(id).expect("Settings keyboard row");
+        assert!(keymap::is_remappable(row));
+        assert!(keymap::listed_here(row), "one cheatsheet row");
+        assert!(row.current_chords().is_empty(), "no shipped key");
+        let palette_hint = |app: &CanopyApp| {
+            app.palette_entries()
+                .into_iter()
+                .find_map(|(entry, action)| {
+                    (entry.label == "Focus first changed line"
+                        && matches!(action, Action::FocusChangedLine(_)))
+                    .then_some(entry.shortcut)
+                })
+        };
+        assert_eq!(palette_hint(&app).as_deref(), Some(""));
+        let press = |app: &mut CanopyApp| {
+            let ctx = egui::Context::default();
+            let events = crate::ui::kit::testkit::key(egui::Key::V);
+            let mut actions = Vec::new();
+            let mut retained = false;
+            frame(&ctx, events.clone(), |ui| {
+                app.keyboard(ui, &mut actions);
+                retained = ui.input(|i| i.events.contains(&events[0]));
+            });
+            (actions, retained)
+        };
+        assert!(matches!(press(&mut app), (actions, true) if actions.is_empty()));
+
+        keymap::apply_saved(&BTreeMap::from([(id.to_owned(), "V".to_owned())]));
+        assert_eq!(palette_hint(&app).as_deref(), Some("v"));
+        assert!(matches!(press(&mut app), (actions, false)
+            if matches!(actions.as_slice(), [Action::FocusChangedLine(_)])));
+        assert!(
+            app.tabs[0].line_sel.is_none(),
+            "the key only requests focus"
+        );
+        assert!(
+            keyboard_with_focus(&mut app, egui::Key::V, |ui| {
+                ui.text_edit_singleline(&mut String::new()).id
+            })
+            .is_empty(),
+            "typing the configured letter does not run the command"
+        );
+        app.palette.open = true;
+        assert!(matches!(press(&mut app), (actions, true) if actions.is_empty()));
+        app.palette.open = false;
+        app.tabs[0].view = View::History;
+        assert!(matches!(press(&mut app), (actions, true) if actions.is_empty()));
+        app.tabs[0].view = View::Changes;
+
+        keymap::apply_saved(&BTreeMap::from([(
+            id.to_owned(),
+            keymap::UNBOUND.to_owned(),
+        )]));
+        assert_eq!(palette_hint(&app).as_deref(), Some(""));
+        assert!(matches!(press(&mut app), (actions, true) if actions.is_empty()));
+        keymap::apply_saved(&BTreeMap::from([(id.to_owned(), "V".to_owned())]));
+        app.tabs[0].reload_diff();
+        assert!(palette_hint(&app).is_none());
+        assert!(matches!(press(&mut app), (actions, true) if actions.is_empty()));
+        keymap::apply_saved(&BTreeMap::new());
     }
 
     /// usersim F2: a button left focused (the bell after Esc closes the center) keeps Space, Enter
@@ -898,7 +1448,7 @@ mod tests {
         let mut actions = Vec::new();
         let mut text_left = false;
         frame(&ctx, events, |ui| {
-            app.keyboard(ui.ctx(), &mut actions);
+            app.keyboard(ui, &mut actions);
             text_left = ui.input(|i| {
                 i.events
                     .iter()
@@ -918,7 +1468,7 @@ mod tests {
         assert!(!egui::Popup::is_any_open(&ctx), "Escape closed the list");
         let mut actions = Vec::new();
         frame(&ctx, key(egui::Key::S), |ui| {
-            app.keyboard(ui.ctx(), &mut actions);
+            app.keyboard(ui, &mut actions);
             show(ui);
         });
         assert!(!actions.is_empty(), "a closed list leaves the key alone");

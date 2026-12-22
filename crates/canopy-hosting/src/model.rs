@@ -144,6 +144,41 @@ impl RequestQuery {
     }
 }
 
+/// Red, green and blue channels in an opaque colour.
+const RGB_CHANNELS: usize = 3;
+
+/// A visible request label and its optional provider colour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestLabel {
+    /// Plain visible label text.
+    pub name: String,
+    /// RGB channels decoded from the provider's hexadecimal colour.
+    pub colour: Option<[u8; RGB_CHANNELS]>,
+}
+
+impl From<String> for RequestLabel {
+    fn from(name: String) -> Self {
+        Self { name, colour: None }
+    }
+}
+
+impl From<&str> for RequestLabel {
+    fn from(name: &str) -> Self {
+        Self::from(name.to_owned())
+    }
+}
+
+/// Validate an RGB body without accepting alpha, a sign, or a shorthand value.
+pub(crate) fn label_rgb(hex: &str) -> Option<[u8; RGB_CHANNELS]> {
+    const RGB_HEX_DIGITS: usize = 6;
+    const HEX_RADIX: u32 = 16;
+    if hex.len() != RGB_HEX_DIGITS || !hex.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let [_, red, green, blue] = u32::from_str_radix(hex, HEX_RADIX).ok()?.to_be_bytes();
+    Some([red, green, blue])
+}
+
 /// One row of a request list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestSummary {
@@ -170,21 +205,31 @@ pub struct RequestSummary {
     pub updated_at: i64,
     /// The request's page in the browser.
     pub web_url: String,
-    /// Label names.
-    pub labels: Vec<String>,
+    /// Labels in the response's order.
+    pub labels: Vec<RequestLabel>,
     /// The start of the description as plain text on one line (see
     /// [`description_preview`](crate::description_preview)); empty when it has none. The list
     /// response carries the description, so a row needs no request of its own.
     pub description: String,
+    /// Conversation comments from the list itself; `None` if the provider did not report it.
+    pub comment_count: Option<u64>,
     /// Where the checks and the reviews stand, when the list came with them (see [`Rollup`]);
     /// `None` when they are not known.
     pub rollup: Option<Rollup>,
 }
 
-/// What a reviewer scans a request list for: where the request's CI checks and reviews stand.
+impl RequestSummary {
+    /// The comment count the server supplied; GitHub's list may learn it from its rollup.
+    pub fn listed_comment_count(&self) -> Option<u64> {
+        self.rollup
+            .and_then(|r| r.comment_count)
+            .or(self.comment_count)
+    }
+}
+
+/// What a reviewer scans a request list for: checks, reviews, and (on GitHub) comment count.
 ///
-/// [`crate::Client::rollup`] reads it for a whole page of requests in one query; the request
-/// list itself carries neither.
+/// [`crate::Client::rollup`] reads it for a whole page of requests in one query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Rollup {
     /// The combined state of the checks on the head commit (GitHub's status check rollup,
@@ -193,6 +238,8 @@ pub struct Rollup {
     /// The review standing; `None` when nobody has approved or asked for changes and no review
     /// is required.
     pub review: Option<ReviewDecision>,
+    /// GitHub conversation comments, not inline review comments; `None` when not supplied.
+    pub comment_count: Option<u64>,
 }
 
 /// Where a request's reviews stand, as a whole.
@@ -238,6 +285,17 @@ pub struct Comment {
     pub created_at: i64,
 }
 
+/// Lists whose available pages did not cover their whole history.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DetailsIncomplete {
+    /// The review history is incomplete; do not infer an overall verdict from it.
+    pub reviews: bool,
+    /// The check list is incomplete; do not infer an overall status from it.
+    pub checks: bool,
+    /// There are comments beyond those shown.
+    pub comments: bool,
+}
+
 /// Everything the request detail view shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestDetails {
@@ -260,10 +318,14 @@ pub struct RequestDetails {
     pub deletions: Option<u32>,
     /// One verdict per reviewer, in order of first review.
     pub reviews: Vec<Review>,
+    /// Provider verdict for this head when GitHub review history hit the page cap.
+    pub current_review_decision: Option<ReviewDecision>,
     /// CI checks on the head commit.
     pub checks: Vec<Check>,
     /// Conversation comments, oldest first.
     pub comments: Vec<Comment>,
+    /// Detail lists that were cut short.
+    pub incomplete: DetailsIncomplete,
 }
 
 /// What [`crate::Client::create`] opens.

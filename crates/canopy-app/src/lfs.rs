@@ -54,6 +54,8 @@ pub struct LfsState {
     pub locks: Option<Result<Vec<LfsLock>, String>>,
     /// The Git LFS dialog was opened: its lists are read again after an LFS command.
     pub dialog_seen: bool,
+    /// The Git LFS dialog is open for this repository now.
+    pub dialog_open: bool,
     /// The diff card shows the pointer text.
     pub show_pointer: bool,
 }
@@ -67,6 +69,11 @@ impl LfsState {
             .map(|f| f.path.clone())
             .collect();
         self.info = info;
+        if self.is_missing() {
+            // The dialog says how to install it, instead of git's error about a missing command.
+            self.next_patterns_serial();
+            self.next_locks_serial();
+        }
     }
 
     /// The repository stores files with LFS.
@@ -88,6 +95,11 @@ impl LfsState {
     /// How many files have no object downloaded.
     pub fn not_downloaded(&self) -> usize {
         self.pointer_only.len()
+    }
+
+    /// Whether the repository worker found that Git LFS is not installed.
+    pub fn is_missing(&self) -> bool {
+        self.info.missing.is_some()
     }
 
     /// Why Git LFS commands cannot run, with the steps that fix it; `None` when they can.
@@ -181,6 +193,7 @@ mod tests {
             in_use: true,
             files: Vec::new(),
             missing: Some(MissingTool {
+                guide: Some(canopy_core::ToolGuide::GitLfs),
                 program: "git-lfs".into(),
                 needed_for: "Git LFS files",
                 install: vec!["Install git-lfs.".into(), "Restart.".into()],

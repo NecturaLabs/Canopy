@@ -38,9 +38,9 @@ still created and marked, as the issue's layout and the installers' table have i
 
 **Migration** (`storage::migrate`, first thing in `main`): the contents of the two old folders move
 one file at a time to their new places. A file is never overwritten (the move is a hard link that
-refuses an existing destination, then removal of the old name; across file systems or where links
-are unavailable, a flushed copy under a per-process temporary name that is linked into place the
-same way), never partly present at its new place and leaves the old place only after it arrived,
+refuses an existing destination, then removal of the old name; across file systems, a flushed copy
+under a per-process temporary name that is linked into place the same way; where there are no hard
+links, renamed over an empty file that claimed the name first), never partly present at its new place and leaves the old place only after it arrived,
 so a run cut short, or a second run, finishes the job. Links and files Canopy
 does not know stay. Emptied old folders go.
 

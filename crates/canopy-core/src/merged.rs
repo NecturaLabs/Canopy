@@ -164,7 +164,7 @@ impl Repo {
             .find_branch(branch, BranchType::Local)
             .ok()
             .and_then(|b| b.upstream().ok())
-            .and_then(|u| u.name().ok().flatten().map(str::to_owned));
+            .and_then(|u| crate::branch_name(&u).ok().flatten());
         let remote = upstream
             .as_deref()
             .and_then(|u| u.split_once('/'))
@@ -296,22 +296,23 @@ impl Repo {
             return Err(Error::invalid(format!("'{base}' is not a valid base.")));
         }
         let git = self.git();
+        let branch = self.branch_ref(base);
         let base_commit = git
-            .revparse_single(base)
+            .revparse_single(branch.as_deref().unwrap_or(base))
             .and_then(|o| o.peel_to_commit())
             .map_err(|e| Error::invalid(format!("Could not resolve the base '{base}': {e}")))?;
         let base_id = base_commit.id();
         let base_tree = base_commit.tree_id();
-        let base_ref = git
-            .resolve_reference_from_short_name(base)
-            .ok()
-            .and_then(|r| r.name().ok().map(str::to_owned));
+        let base_ref = branch.or_else(|| {
+            let found = git.resolve_reference_from_short_name(base).ok()?;
+            found.name().ok().map(str::to_owned)
+        });
         let squash = squash && cli::has_merge_tree_write_tree();
 
         let mut out = Vec::new();
         for item in git.branches(Some(BranchType::Local))? {
             let (branch, _) = item?;
-            let Some(name) = branch.name()?.map(str::to_owned) else {
+            let Some(name) = crate::branch_name(&branch)? else {
                 continue;
             };
             let Ok(full) = branch.get().name().map(str::to_owned) else {

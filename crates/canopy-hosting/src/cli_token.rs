@@ -11,6 +11,7 @@
 use std::ffi::OsStr;
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -265,6 +266,7 @@ fn read_login(
         Ok(out) => Ok(out),
         Err(RunError::NotFound) => Err(CliError::NotInstalled { kind }),
         Err(RunError::TimedOut) => Err(failed(&took_longer(timeout))),
+        Err(RunError::Stopped) => Err(failed("the sign-in check was stopped")),
         Err(RunError::Io(e)) => Err(failed(&format!("it could not be run ({e})"))),
     };
     let status_args: &[&str] = match kind {
@@ -329,6 +331,140 @@ fn read_login(
         }),
         None => Err(failed("it printed no usable token")),
     }
+}
+
+/// The name that the account listing may ask `gh` for. Do not use a display name or the
+/// broader query-language login syntax here: it is a single named github.com account. An
+/// Enterprise Managed User's login has the form `name_company`.
+pub(crate) fn github_account_login(login: &str) -> bool {
+    const MAX_LOGIN_LEN: usize = 39;
+    !login.is_empty()
+        && login.len() <= MAX_LOGIN_LEN
+        && !login.starts_with('-')
+        && login
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Reads a single active github.com account, then fetches that exact account's stored token.
+pub(crate) fn github_account_from_cli(on: &AtomicBool) -> Result<CliLogin, CliError> {
+    github_account_with(on, OsStr::new("gh"), CLI_TIMEOUT)
+}
+
+fn github_account_with(
+    on: &AtomicBool,
+    program: &OsStr,
+    timeout: Duration,
+) -> Result<CliLogin, CliError> {
+    const KIND: ForgeKind = ForgeKind::GitHub;
+    const HOST: &str = "github.com";
+    let deadline = Instant::now() + timeout;
+    let failed = |message: &str| CliError::Failed {
+        kind: KIND,
+        message: message.to_owned(),
+    };
+    // Both operations may run a CLI that itself checks GitHub. Check immediately before each
+    // spawn in the runner, and do not expose either command's output to diagnostics.
+    let run = |args: &[&str]| {
+        run_capture_with_switch(program, args, deadline, Some(on)).map_err(|err| match err {
+            RunError::NotFound => CliError::NotInstalled { kind: KIND },
+            RunError::TimedOut => failed(&took_longer(timeout)),
+            RunError::Stopped => failed("the account repository list was closed or turned off"),
+            RunError::Io(_) => failed("GitHub CLI could not be run"),
+        })
+    };
+    // --no-refresh came with the version that can refresh a token, so a CLI that does not know the
+    // flag cannot refresh one; nor does an even older one know --active.
+    let unknown = |ran: &Captured, flag: &str| {
+        !ran.success
+            && ran
+                .text
+                .to_ascii_lowercase()
+                .contains(&format!("unknown flag: {flag}"))
+    };
+    let mut flags = vec!["--active", "--no-refresh"];
+    let status = loop {
+        let args = [&["auth", "status"][..], &flags, &["--hostname", HOST]].concat();
+        let ran = run(&args)?;
+        let known = flags.len();
+        flags.retain(|flag| !unknown(&ran, flag));
+        if flags.len() == known {
+            break ran;
+        }
+    };
+    let only_active = flags.contains(&"--active");
+    let mut accounts = status_accounts(&status.text, HOST);
+    // A CLI that knows one account per host lists it without saying that it is active, and has
+    // no --user to ask for it by.
+    let only_one =
+        !only_active && matches!(accounts.as_slice(), [account] if account.active.is_none());
+    // Every account is listed otherwise, and one that no longer works fails the whole command.
+    if !only_active && !only_one {
+        accounts.retain(|account| account.active == Some(true));
+    }
+    if ((only_active || only_one) && !status.success) || accounts.is_empty() {
+        if accounts.is_empty()
+            && SIGNED_OUT_WORDS
+                .iter()
+                .any(|word| status.text.to_ascii_lowercase().contains(word))
+        {
+            return Err(CliError::SignedOut {
+                kind: KIND,
+                host: HOST.into(),
+            });
+        }
+        return Err(failed(
+            "GitHub CLI did not confirm an active github.com account",
+        ));
+    }
+    let mut accounts = accounts.into_iter();
+    let active = accounts
+        .next()
+        .filter(|account| only_one || account.active == Some(true))
+        .ok_or_else(|| failed("GitHub CLI did not confirm an active github.com account"))?;
+    if accounts.next().is_some() {
+        return Err(failed(
+            "GitHub CLI did not identify exactly one active github.com account",
+        ));
+    }
+    let user = active
+        .report
+        .user
+        .filter(|user| github_account_login(user))
+        .ok_or_else(|| failed("GitHub CLI did not identify the account's login"))?;
+    let scope = required_scope(KIND);
+    // A fine-grained token has no scopes to list; GitHub answers for what it may read.
+    if let Some(scopes) = &active.report.scopes
+        && !scopes.iter().any(|s| s == scope)
+    {
+        return Err(CliError::MissingScope {
+            kind: KIND,
+            host: HOST.into(),
+            user: Some(user),
+            scope,
+        });
+    }
+    let mut args = vec!["auth", "token", "--hostname", HOST];
+    if !only_one {
+        args.extend(["--user", &user]);
+    }
+    if flags.contains(&"--no-refresh") {
+        args.push("--no-refresh");
+    }
+    let output = run(&args)?;
+    let token = output.stdout.trim();
+    if !output.success || !usable(token) {
+        return Err(failed(
+            "GitHub CLI did not return a usable token for this account",
+        ));
+    }
+    Ok(CliLogin {
+        token: token.to_owned(),
+        account: CliAccount {
+            user: Some(user),
+            scopes: active.report.scopes,
+        },
+    })
 }
 
 /// Why a CLI that ran past `timeout` was stopped, in the unit the timeout was given in.
@@ -445,8 +581,9 @@ struct StatusReport {
 /// One account the CLI listed for the host.
 #[derive(Default)]
 struct Account {
-    /// `Active account: true`: the one `gh auth token` answers for.
-    active: bool,
+    /// `Active account: true`: the one `gh auth token` answers for. `None` when the CLI does
+    /// not say, as before `gh` 2.40, which keeps one account per host.
+    active: Option<bool>,
     report: StatusReport,
 }
 
@@ -464,6 +601,19 @@ struct Account {
 /// read, and a line belongs to the account above it, so another host's scopes or token are never
 /// taken for this one's. Of several accounts on the host, the active one counts, else the first.
 fn parse_status(text: &str, host: &str) -> StatusReport {
+    let accounts = status_accounts(text, host);
+    let chosen = accounts
+        .iter()
+        .position(|a| a.active == Some(true))
+        .unwrap_or(0);
+    accounts
+        .into_iter()
+        .nth(chosen)
+        .map(|a| a.report)
+        .unwrap_or_default()
+}
+
+fn status_accounts(text: &str, host: &str) -> Vec<Account> {
     let host = host.to_lowercase();
     let mut accounts: Vec<Account> = Vec::new();
     // Whether the lines being read belong to an account of `host` (the last one in `accounts`).
@@ -482,7 +632,7 @@ fn parse_status(text: &str, host: &str) -> StatusReport {
                     .nth(1)
                     .map(str::to_owned);
                 accounts.push(Account {
-                    active: false,
+                    active: None,
                     report: StatusReport {
                         signed_in: true,
                         user,
@@ -499,7 +649,9 @@ fn parse_status(text: &str, host: &str) -> StatusReport {
         {
             let value = value.trim();
             match key.trim().to_lowercase().as_str() {
-                "active account" => account.active = value.eq_ignore_ascii_case("true"),
+                "active account" => {
+                    account.active = Some(value.eq_ignore_ascii_case("true"));
+                }
                 "token scopes" => {
                     let scopes: Vec<String> = value
                         .split(',')
@@ -520,12 +672,7 @@ fn parse_status(text: &str, host: &str) -> StatusReport {
             }
         }
     }
-    let chosen = accounts.iter().position(|a| a.active).unwrap_or(0);
     accounts
-        .into_iter()
-        .nth(chosen)
-        .map(|a| a.report)
-        .unwrap_or_default()
 }
 
 /// What a finished CLI printed.
@@ -540,6 +687,7 @@ struct Captured {
 enum RunError {
     NotFound,
     TimedOut,
+    Stopped,
     Io(std::io::Error),
 }
 
@@ -613,7 +761,25 @@ impl Drain {
 /// Runs `program args` and collects its output, killing it at `deadline`. Reading the output ends
 /// by then too, however long a program the CLI started keeps its pipes.
 fn run_capture(program: &OsStr, args: &[&str], deadline: Instant) -> Result<Captured, RunError> {
-    let mut child = command(program).args(args).spawn().map_err(|e| {
+    run_capture_with_switch(program, args, deadline, None)
+}
+
+fn run_capture_with_switch(
+    program: &OsStr,
+    args: &[&str],
+    deadline: Instant,
+    switch: Option<&AtomicBool>,
+) -> Result<Captured, RunError> {
+    let enabled = || switch.is_none_or(|on| on.load(Ordering::SeqCst));
+    let mut command = command(program);
+    command.args(args);
+    if !enabled() {
+        return Err(RunError::Stopped);
+    }
+    if switch.is_some() && Instant::now() >= deadline {
+        return Err(RunError::TimedOut);
+    }
+    let mut child = command.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             RunError::NotFound
         } else {
@@ -623,6 +789,11 @@ fn run_capture(program: &OsStr, args: &[&str], deadline: Instant) -> Result<Capt
     let out = Drain::start(child.stdout.take());
     let err = Drain::start(child.stderr.take());
     let status = loop {
+        if !enabled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(RunError::Stopped);
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() >= deadline => {
@@ -656,6 +827,7 @@ fn run_capture(program: &OsStr, args: &[&str], deadline: Instant) -> Result<Capt
 )]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
@@ -709,6 +881,16 @@ status) echo "github.com"; echo "  ✓ Logged in to github.com account octocat (
 token) echo "{TOKEN}";;
 esac"#
         )
+    }
+
+    #[test]
+    fn github_logins_include_managed_users() {
+        for login in ["octocat", "octo-cat", "octo_acme"] {
+            assert!(github_account_login(login), "{login}");
+        }
+        for login in ["", "-octo", "octo cat", "octo/cat", "octo\ncat"] {
+            assert!(!github_account_login(login), "{login:?}");
+        }
     }
 
     #[test]
@@ -799,6 +981,194 @@ esac"#,
         );
         let err = fake.login(ForgeKind::GitHub, "github.com").unwrap_err();
         assert!(err.to_string().contains("keyring is locked"), "{err}");
+    }
+
+    #[test]
+    fn github_account_repositories_use_the_explicit_named_account_and_no_other_host() {
+        let fake = Fake::new(&format!(
+            r#"
+case "$2" in
+status)
+  echo "  ✓ Logged in to github.com account octocat (keyring)"
+  echo "  - Active account: true"
+  echo "  - Token scopes: 'repo'"
+  ;;
+token) echo "{TOKEN}";;
+esac
+"#
+        ));
+        let on = AtomicBool::new(true);
+        let login = github_account_with(&on, fake.path().as_os_str(), CLI_TIMEOUT).expect("login");
+        assert_eq!(login.account.user.as_deref(), Some("octocat"));
+        assert_eq!(login.into_parts().0, TOKEN);
+        assert_eq!(
+            std::fs::read_to_string(fake.dir.path().join("args.log")).expect("args"),
+            "auth status --active --no-refresh --hostname github.com\nauth token --hostname github.com --user octocat --no-refresh\n"
+        );
+    }
+
+    #[test]
+    fn github_account_repository_sign_in_refuses_ambiguous_unnamed_or_unscoped_status() {
+        for body in [
+            "echo 'Logged in to github.com account octocat'; echo 'Active account: false'; echo 'Token scopes: repo'",
+            "echo 'Logged in to github.com account inactive-user'; echo 'Active account: false'; echo 'Token scopes: repo'; echo 'Logged in to github.com account octocat'; echo 'Active account: true'; echo 'Token scopes: read:org'",
+            "echo 'Logged in to github.com account octocat'; echo 'Active account: true'; echo 'Token scopes: gist'; echo 'Logged in to other.invalid account other'; echo 'Active account: true'; echo 'Token scopes: repo'",
+            "echo 'Logged in to github.com account --bad'; echo 'Active account: true'; echo 'Token scopes: repo'",
+            "echo 'Logged in to github.com account'; echo 'Active account: true'; echo 'Token scopes: repo'",
+            "echo 'Logged in to github.com account octocat'; echo 'Active account: true'; echo 'Token scopes: repo'; echo 'Logged in to github.com account other'; echo 'Active account: true'; echo 'Token scopes: repo'",
+            "echo 'Logged in to github.com account octocat'; echo 'Active account: true'; echo 'Token scopes: repo'; exit 1",
+        ] {
+            let fake = Fake::new(body);
+            github_account_with(&AtomicBool::new(true), fake.path().as_os_str(), CLI_TIMEOUT)
+                .expect_err("unverified active account");
+            assert_eq!(
+                std::fs::read_to_string(fake.dir.path().join("args.log")).expect("args"),
+                "auth status --active --no-refresh --hostname github.com\n"
+            );
+        }
+    }
+
+    #[test]
+    fn a_disabled_account_repository_list_never_spawns_the_cli() {
+        let fake = Fake::new("exit 1");
+        let on = AtomicBool::new(false);
+        github_account_with(&on, fake.path().as_os_str(), CLI_TIMEOUT).expect_err("off");
+        assert!(!fake.dir.path().join("args.log").exists());
+    }
+
+    /// Before 2.40 the CLI kept one account per host: it never says "Active account" and has no
+    /// `--user`.
+    #[test]
+    fn a_github_cli_with_one_account_per_host_is_asked_for_that_account() {
+        let run = |listed: &str| {
+            let fake = Fake::new(&format!(
+                r#"
+case " $* " in *" --active "*) echo "unknown flag: --active" >&2; exit 1;; esac
+case " $* " in *" --no-refresh "*) echo "unknown flag: --no-refresh" >&2; exit 1;; esac
+case " $* " in *" --user "*) echo "unknown flag: --user" >&2; exit 1;; esac
+case "$2" in
+status) {listed} ;;
+token) echo "{TOKEN}";;
+esac
+"#
+            ));
+            let on = AtomicBool::new(true);
+            github_account_with(&on, fake.path().as_os_str(), CLI_TIMEOUT)
+        };
+        let one = "echo '  ✓ Logged in to github.com as octocat (/home/o/.config/gh/hosts.yml)'; echo '  ✓ Token scopes: gist, read:org, repo'";
+        let login = run(one).expect("the one account");
+        assert_eq!(login.account.user.as_deref(), Some("octocat"));
+        assert_eq!(login.token, TOKEN);
+        run(&format!("{one}; {one}")).expect_err("two accounts and neither is active");
+        run(&format!("{one}; exit 1")).expect_err("the account does not work");
+    }
+
+    /// An older CLI cannot refresh a token, so it is asked without the flags it does not know;
+    /// the account taken is still the active one.
+    #[test]
+    fn an_older_github_cli_is_asked_without_the_flags_it_does_not_know() {
+        for (unknown, asked) in [
+            (
+                &["--no-refresh"][..],
+                "auth status --active --no-refresh --hostname github.com\nauth status --active --hostname github.com\nauth token --hostname github.com --user octocat\n",
+            ),
+            (
+                &["--active", "--no-refresh"],
+                "auth status --active --no-refresh --hostname github.com\nauth status --no-refresh --hostname github.com\nauth status --hostname github.com\nauth token --hostname github.com --user octocat\n",
+            ),
+        ] {
+            let mut refuse = String::new();
+            for flag in unknown {
+                let _ = writeln!(
+                    refuse,
+                    r#"case " $* " in *" {flag} "*) echo "unknown flag: {flag}" >&2; exit 1;; esac"#
+                );
+            }
+            let others = if unknown.contains(&"--active") {
+                r#"echo "Logged in to github.com account other"; echo "Active account: false""#
+            } else {
+                ":"
+            };
+            let fake = Fake::new(&format!(
+                r#"
+{refuse}
+case "$2" in
+status)
+  {others}
+  echo "Logged in to github.com account octocat"
+  echo "Active account: true"
+  echo "Token scopes: repo"
+  ;;
+token) echo "{TOKEN}";;
+esac
+"#
+            ));
+            let on = AtomicBool::new(true);
+            let login =
+                github_account_with(&on, fake.path().as_os_str(), CLI_TIMEOUT).expect("login");
+            assert_eq!(login.account.user.as_deref(), Some("octocat"));
+            assert_eq!(login.into_parts().0, TOKEN);
+            assert_eq!(
+                std::fs::read_to_string(fake.dir.path().join("args.log")).expect("args"),
+                asked
+            );
+        }
+    }
+
+    /// A fine-grained token lists no scopes, and logins may end in or repeat a hyphen.
+    #[test]
+    fn a_sign_in_without_scopes_and_unusual_logins_are_accepted() {
+        for user in ["octocat", "foo-", "c--"] {
+            let fake = Fake::new(&format!(
+                r#"
+case "$2" in
+status) echo "Logged in to github.com account {user}"; echo "Active account: true";;
+token) echo "{TOKEN}";;
+esac
+"#
+            ));
+            let on = AtomicBool::new(true);
+            let login =
+                github_account_with(&on, fake.path().as_os_str(), CLI_TIMEOUT).expect("login");
+            assert_eq!(login.account.user.as_deref(), Some(user));
+        }
+    }
+
+    #[test]
+    fn turning_account_repositories_off_between_cli_calls_stops_the_token_spawn() {
+        let fake = Fake::new("exit 0");
+        let on = AtomicBool::new(true);
+        let program = fake.path();
+        let deadline = Instant::now() + CLI_TIMEOUT;
+        let status_args = [
+            "auth",
+            "status",
+            "--active",
+            "--no-refresh",
+            "--hostname",
+            "github.com",
+        ];
+        let token_args = [
+            "auth",
+            "token",
+            "--hostname",
+            "github.com",
+            "--user",
+            "octocat",
+            "--no-refresh",
+        ];
+        assert!(
+            run_capture_with_switch(program.as_os_str(), &status_args, deadline, Some(&on)).is_ok()
+        );
+        on.store(false, Ordering::SeqCst);
+        assert!(matches!(
+            run_capture_with_switch(program.as_os_str(), &token_args, deadline, Some(&on)),
+            Err(RunError::Stopped)
+        ));
+        assert_eq!(
+            std::fs::read_to_string(fake.dir.path().join("args.log")).expect("args"),
+            "auth status --active --no-refresh --hostname github.com\n"
+        );
     }
 
     #[test]

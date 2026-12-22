@@ -351,7 +351,7 @@ impl Repo {
         };
         let omitted = omitted(old.as_ref(), new.as_ref());
         if omitted.is_none() && (old.is_some() || new.is_some()) {
-            let mut opts = diff::options(&out.path, None, context, whitespace);
+            let mut opts = diff::options(&out.path, None, context, whitespace)?;
             let old_name = old_name.unwrap_or_else(|| out.path.clone());
             let patch = Patch::from_buffers(
                 old.as_ref().and_then(|l| l.bytes.as_deref()).unwrap_or(&[]),
@@ -445,12 +445,7 @@ impl Repo {
 
     /// `git lfs <args>`, streaming git-lfs's progress lines.
     fn lfs_stream(&self, args: &[&str], progress: impl FnMut(&str)) -> Result<String> {
-        cli::run_streaming_env(
-            Some(self.workdir()),
-            &lfs_args(args),
-            &[FORCE_PROGRESS],
-            progress,
-        )
+        cli::run_lfs_streaming(self.workdir(), &lfs_args(args), &[FORCE_PROGRESS], progress)
     }
 
     /// `git lfs pull`: downloads the LFS objects of the current checkout and writes them into

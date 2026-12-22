@@ -141,8 +141,10 @@ fn left(ui: &mut Ui, tab: Option<&RepoTab>, bar_width: f32, actions: &mut Vec<Ac
                         }
                     }
                     Some(u) => {
-                        let spoken = format!("{} ahead, {} behind {u}", b.ahead, b.behind);
-                        let before = format!("↑{} ↓{}  ", b.ahead, b.behind);
+                        let ahead = crate::number_format::count(ui, b.ahead);
+                        let behind = crate::number_format::count(ui, b.behind);
+                        let spoken = format!("{ahead} ahead, {behind} behind {u}");
+                        let before = format!("↑{ahead} ↓{behind}  ");
                         let (shown, cut) = fit(ui, &font, upstream_max, &before, u, "");
                         let label = spoken_label(ui, small(shown, p.accent2), &spoken);
                         if cut {
@@ -189,8 +191,9 @@ fn left(ui: &mut Ui, tab: Option<&RepoTab>, bar_width: f32, actions: &mut Vec<Ac
             let n = s.status.len();
             if n > 0 {
                 whole(ui, "changed", |ui| {
+                    let changed = crate::number_format::count(ui, n);
                     without_icons(ui.label(small(
-                        format!("{}  {n} changed", icon::PENCIL_SIMPLE_LINE),
+                        format!("{}  {changed} changed", icon::PENCIL_SIMPLE_LINE),
                         p.text_faint,
                     )));
                 });
@@ -362,10 +365,35 @@ fn right_cluster(
         }
     }
     // The version itself is in About; here only its absence, which breaks every change.
-    if !git_version.starts_with("git version") {
+    if !git_version.is_empty() && !git_version.starts_with("git version ") {
         without_icons(ui.label(small(format!("{}  {git_version}", icon::WARNING), p.danger)))
             .kit_tooltip("Install git and make sure it is on PATH")
             .show();
+    }
+}
+
+/// The remote branch with the name of `branch`, which has no upstream, as `remote/branch`, and
+/// whether it is at the same commit. Where several remotes have one, it is the one a push goes to.
+pub(crate) fn untracked_remote(
+    snap: &canopy_core::RepoSnapshot,
+    branch: &canopy_core::BranchInfo,
+) -> Option<(String, bool)> {
+    let to = pushes_to(snap);
+    let there = snap
+        .remote_branches
+        .iter()
+        .filter(|r| r.branch == branch.name)
+        .min_by_key(|r| Some(r.remote.as_str()) != to)?;
+    let same = branch.target.is_some() && branch.target == there.target;
+    Some((format!("{}/{}", there.remote, there.branch), same))
+}
+
+/// Where a push without an upstream goes (`Repo::push`): `origin`, else the only remote.
+fn pushes_to(snap: &canopy_core::RepoSnapshot) -> Option<&str> {
+    match snap.remotes.as_slice() {
+        remotes if remotes.iter().any(|r| r.name == "origin") => Some("origin"),
+        [only] => Some(only.name.as_str()),
+        _ => None,
     }
 }
 
@@ -376,36 +404,21 @@ fn unpublished(
     snap: &canopy_core::RepoSnapshot,
     branch: &canopy_core::BranchInfo,
 ) -> (String, String, Option<String>) {
-    // Where a push without an upstream goes (`Repo::push`): `origin`, else the only remote.
-    let pushes_to = match snap.remotes.as_slice() {
-        remotes if remotes.iter().any(|r| r.name == "origin") => Some("origin"),
-        [only] => Some(only.name.as_str()),
-        _ => None,
-    };
-    let there = snap
-        .remote_branches
-        .iter()
-        .filter(|r| r.branch == branch.name)
-        .min_by_key(|r| Some(r.remote.as_str()) != pushes_to);
-    let Some(there) = there else {
+    let pushes_to = pushes_to(snap);
+    let Some((name, same)) = untracked_remote(snap, branch) else {
         return (
             "not published".to_owned(),
             "No remote has this branch. Push publishes it.".to_owned(),
             None,
         );
     };
-    let name = format!("{}/{}", there.remote, there.branch);
-    let same = branch.target.is_some() && branch.target == there.target;
-    let text = if same {
-        format!("same as {name}, not tracking it")
-    } else {
-        format!("{name} exists, not tracking it")
-    };
-    let tip = if same && pushes_to == Some(there.remote.as_str()) {
+    let there = name.strip_suffix(&format!("/{}", branch.name));
+    let text = format!("not tracking {name}");
+    let tip = if same && pushes_to == there {
         format!(
             "This branch has no upstream. Push sets {name}, at the same commit, as its upstream."
         )
-    } else if let Some(remote) = pushes_to.filter(|r| *r != there.remote) {
+    } else if let Some(remote) = pushes_to.filter(|r| Some(*r) != there) {
         format!(
             "This branch has no upstream, and {name} is not where Push goes: it publishes the \
              branch to {remote}/{} and sets that as its upstream.",
@@ -457,12 +470,15 @@ mod tests {
         snap.remote_branches = vec![remote("origin", "feature/graph", a)];
         assert_eq!(
             unpublished(&snap, &branch).0,
-            "same as origin/feature/graph, not tracking it"
+            "not tracking origin/feature/graph"
         );
+        let there = |same| Some(("origin/feature/graph".to_owned(), same));
+        assert_eq!(untracked_remote(&snap, &branch), there(true));
         snap.remote_branches = vec![remote("origin", "feature/graph", b)];
+        assert_eq!(untracked_remote(&snap, &branch), there(false));
         assert_eq!(
             unpublished(&snap, &branch).0,
-            "origin/feature/graph exists, not tracking it"
+            "not tracking origin/feature/graph"
         );
     }
 
@@ -581,6 +597,49 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn number_format_applies_to_the_status_bars_spoken_sync_count() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let mut snapshot = canopy_core::RepoSnapshot::default();
+        snapshot.head.branch = Some("main".into());
+        snapshot.branches.push(canopy_core::BranchInfo {
+            name: "main".into(),
+            is_head: true,
+            upstream: Some("origin/main".into()),
+            ahead: 1_234,
+            behind: 5_678,
+            target: None,
+            worktree: None,
+        });
+        tab.snap = Some(Arc::new(snapshot));
+        crate::number_format::set_for_frame(&ctx, crate::number_format::NumberFormat::Dot);
+
+        let nodes = crate::ui::kit::testkit::spoken(&ctx, |ui| {
+            show(
+                ui,
+                Some(&tab),
+                "git",
+                &UpdateState::default(),
+                &InstallState::default(),
+                &mut Toasts::default(),
+                &mut Vec::new(),
+            );
+        });
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.value.as_deref() == Some("1.234 ahead, 5.678 behind origin/main")),
+            "{nodes:?}"
+        );
+    }
+
     /// A branch name too long for the bar is cut in its middle to its share of the bar, and the
     /// rest of the bar, the bell included, stays on screen (audit F1).
     #[test]

@@ -7,20 +7,21 @@ use std::sync::Arc;
 use egui::text::LayoutJob;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Galley, Id, Layout, Margin, Painter, Rect,
-    Response, RichText, Ui, pos2, vec2,
+    Response, RichText, Sense, Ui, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 
 use canopy_core::RefKind;
 use canopy_core::forge::ForgeKind;
 use canopy_hosting::{
-    CheckState, MergeMethod, RequestDetails, RequestState, RequestSummary, ReviewDecision, Rollup,
-    StateFilter, visible_name,
+    CheckState, CliError, MergeMethod, RequestDetails, RequestLabel, RequestState, RequestSummary,
+    ReviewDecision, Rollup, StateFilter, visible_name,
 };
 
 use crate::action::Action;
 use crate::hosting::HostJob;
 use crate::keymap::Command;
+use crate::number_format::{self, NumberFormat};
 use crate::request_view::{
     self, ChecksChoice, DraftChoice, RequestDensity, RequestSort, RequestView, ReviewChoice,
     Standing,
@@ -29,10 +30,10 @@ use crate::tab::{RepoTab, host_unreachable};
 use crate::ui::art;
 use crate::ui::kit::avatar::{Avatar, AvatarSize, Person};
 use crate::ui::kit::button::{LinkButton, icon_button_side};
-use crate::ui::kit::chip::{Badge, DiffStat};
+use crate::ui::kit::chip::{self, Badge};
 use crate::ui::kit::choice::Segmented;
 use crate::ui::kit::field::{SearchField, TextArea};
-use crate::ui::kit::git::RefPill;
+use crate::ui::kit::git::{RefPill, diff_counts_galley, show_diff_counts};
 use crate::ui::kit::overlay::{Popover, TooltipExt};
 use crate::ui::kit::progress::{Skeleton, Spinner};
 use crate::ui::kit::row::{self, Disclosure, ListRow, Roving, RowKind, SectionHeader};
@@ -51,8 +52,17 @@ const WAIT: &str = "Wait for the current operation";
 const LOADING: &str = "Loading the request…";
 /// Why an action is off when the details could not be loaded.
 const DETAILS_FAILED: &str = "The request's details could not be loaded";
+/// Why an action is off while the CLI gives no credential.
+const NEEDS_SIGN_IN: &str = "Sign in first: Settings \u{2192} Accounts";
 /// The widest a branch pill in the request header grows before it is cut.
 const BRANCH_PILL_MAX: f32 = 240.0;
+/// The room the merge button and its box's padding need beside the method.
+const MERGE_ROOM: f32 = 130.0;
+/// The padding and edge of the merge controls' box above and below them.
+const INSET_BOX_PAD: i8 = 9;
+/// The room Approve and the gap after it need on that line.
+const APPROVE_ROOM: f32 = 110.0;
+
 /// Shows the requests view. Returns the list panel's rectangle and the id of the handle between
 /// it and the details when they sit side by side, for the content pane's two cards
 /// (`app::PaneSplit::beside`).
@@ -64,6 +74,25 @@ pub fn show(
 ) -> Option<(Rect, Id)> {
     state_banner::show(ui, tab, actions);
     let Some((_, forge)) = tab.forge().cloned() else {
+        if tab.hosting_remote_unavailable() {
+            empty(
+                ui,
+                art::local_only(),
+                "Saved hosting remote unavailable",
+                "The saved remote was removed or now points to another project.",
+                Some((
+                    "Open Remotes and hosting".into(),
+                    Action::SettingsGroup(
+                        crate::views::settings_screen::Section::Repository(
+                            crate::views::settings_screen::RepositorySection::Remotes,
+                        ),
+                        "Hosting",
+                    ),
+                )),
+                actions,
+            );
+            return None;
+        }
         let local = tab.snap.as_ref().is_some_and(|s| s.remotes.is_empty());
         let (body, button) = no_forge(local);
         empty(
@@ -115,8 +144,14 @@ pub fn show(
     let room = ui.available_width();
     let pane_max = (room * LIST_MAX_SHARE).max(LIST_FLOOR);
     let (lo, hi) = (pane_max.min(LIST_MIN), pane_max.min(LIST_MAX));
+    // A narrow pane (a quarter-screen tile) keeps the share, so the details keep the larger part.
+    let least = if room < LIST_NARROW_ROOM {
+        LIST_NARROW_MIN
+    } else {
+        LIST_DEFAULT_MIN
+    };
     let default_width = (room * LIST_SHARE)
-        .clamp(LIST_DEFAULT_MIN, LIST_DEFAULT_MAX)
+        .clamp(least, LIST_DEFAULT_MAX)
         .clamp(lo, hi);
     // The list's width: where its handle is being dragged to, else the user's saved one (the
     // panel's own state, kept across restarts), else the default.
@@ -190,6 +225,10 @@ const LIST_OWN_WIDTH: &str = "requests-list-own-width";
 const LIST_SHARE: f32 = 0.45;
 const LIST_DEFAULT_MIN: f32 = 320.0;
 const LIST_DEFAULT_MAX: f32 = 560.0;
+/// A pane narrower than this gives the list its share alone, down to [`LIST_NARROW_MIN`].
+const LIST_NARROW_ROOM: f32 = 660.0;
+/// The least it gives there: its state switch and its two icons side by side.
+const LIST_NARROW_MIN: f32 = 240.0;
 /// The default width before the list took a share of the pane.
 const LIST_OLD_DEFAULT: f32 = 380.0;
 /// The most of the pane the list can be dragged to, its widest and its narrowest, and the least
@@ -206,19 +245,30 @@ fn checks_summary(failed: usize, pending: usize, total: usize) -> (&'static str,
         (
             icon::X_CIRCLE,
             Tone::Danger,
-            format!("{failed} of {total} checks failed"),
+            format!(
+                "{} of {} checks failed",
+                number_format::count_in_message(failed),
+                number_format::count_in_message(total)
+            ),
         )
     } else if pending > 0 {
         (
             icon::CIRCLE_DASHED,
             Tone::Warning,
-            format!("{pending} of {total} checks running"),
+            format!(
+                "{} of {} checks running",
+                number_format::count_in_message(pending),
+                number_format::count_in_message(total)
+            ),
         )
     } else {
         (
             icon::CHECK_CIRCLE,
             Tone::Success,
-            format!("All {total} checks passed"),
+            format!(
+                "All {} checks passed",
+                number_format::count_in_message(total)
+            ),
         )
     }
 }
@@ -343,7 +393,9 @@ impl Signals {
         let total = d.checks.len();
         let count = |state| d.checks.iter().filter(|c| c.state == state).count();
         let (failed, pending) = (count(CheckState::Failure), count(CheckState::Pending));
-        let ci = if failed > 0 {
+        let ci = if d.incomplete.checks {
+            None
+        } else if failed > 0 {
             Some(Ci::Failing { failed, total })
         } else if pending > 0 {
             Some(Ci::Running { pending, total })
@@ -351,7 +403,9 @@ impl Signals {
             (total > 0).then_some(Ci::Passing { total })
         };
         let said = |verdict: &str| d.reviews.iter().any(|r| r.state == verdict);
-        let review = if said(CHANGES_REQUESTED) {
+        let review = if d.incomplete.reviews {
+            None
+        } else if said(CHANGES_REQUESTED) {
             Some(Verdict::ChangesRequested)
         } else if said("Approved") {
             Some(Verdict::Approved)
@@ -392,17 +446,28 @@ impl Signals {
             Some(Ci::Passing { total }) => out.push((
                 icon::CHECK_CIRCLE,
                 Tone::Success,
-                format!("All {total} checks passed"),
+                format!(
+                    "All {} checks passed",
+                    number_format::count_in_message(total)
+                ),
             )),
             Some(Ci::Failing { failed, total }) => out.push((
                 icon::X_CIRCLE,
                 Tone::Danger,
-                format!("{failed} of {total} checks failed"),
+                format!(
+                    "{} of {} checks failed",
+                    number_format::count_in_message(failed),
+                    number_format::count_in_message(total)
+                ),
             )),
             Some(Ci::Running { pending, total }) => out.push((
                 icon::CIRCLE_DASHED,
                 Tone::Warning,
-                format!("{pending} of {total} checks running"),
+                format!(
+                    "{} of {} checks running",
+                    number_format::count_in_message(pending),
+                    number_format::count_in_message(total)
+                ),
             )),
             Some(Ci::Overall(CheckState::Success)) => {
                 out.push((
@@ -732,11 +797,13 @@ fn filter_bar(ui: &mut Ui, tab: &mut RepoTab, items: &[RequestSummary], actions:
     {
         ui.add_space(theme::XS);
         ui.horizontal(|ui| {
+            let shown = number_format::count(ui, shown);
+            let loaded = number_format::count(ui, items.len());
             ui.label(
                 RichText::new(if tab.requests.query.is_empty() {
-                    format!("{shown} of {} shown", items.len())
+                    format!("{shown} of {loaded} shown")
                 } else {
-                    format!("{shown} of {} found", items.len())
+                    format!("{shown} of {loaded} found")
                 })
                 .size(m.meta_size)
                 .color(p.text_faint),
@@ -761,9 +828,11 @@ fn tab_noun(tab: &RepoTab) -> &'static str {
 
 /// Queues the request view for the repository's saved settings.
 fn remember_view(tab: &RepoTab, actions: &mut Vec<Action>) {
-    if let Some(repo) = tab.sidebar_key() {
+    if tab.sidebar_key().is_some() {
         actions.push(Action::RememberRequestView {
-            repo: repo.to_path_buf(),
+            path: tab.path.clone(),
+            forge: tab.forge().map(|(_, forge)| forge.clone()),
+            pinned: tab.hosting_remote_is_pinned(),
             view: tab.request_view.clone(),
         });
     }
@@ -849,6 +918,15 @@ fn filter_choices(ui: &mut Ui, view: &mut RequestView, authors: &[String]) {
     }
 }
 
+/// Keep the visible thumb out of the pane splitter's hit area without taking room from its lane.
+fn request_list_scroll() -> egui::style::ScrollStyle {
+    let mut scroll = theme::solid_scroll();
+    let gap = split::HIT / 2.0 + theme::XS;
+    scroll.bar_outer_margin += gap;
+    scroll.floating_allocated_width += gap;
+    scroll
+}
+
 /// The rows of the list: the requests that pass the view's filters, in its order, each as tall
 /// as its text needs.
 fn rows(
@@ -894,7 +972,7 @@ fn rows(
     // handle never covers a status glyph or a label chip, as in the notification center.
     let out = ui
         .scope(|ui| {
-            ui.spacing_mut().scroll = theme::solid_scroll();
+            ui.spacing_mut().scroll = request_list_scroll();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .id_salt("requests-rows")
@@ -1077,7 +1155,9 @@ struct RowLayout {
     meta: Option<Arc<Galley>>,
     description: Option<Arc<Galley>>,
     labels: LabelChips,
-    /// Width kept at the right end of the title line for the checks and review glyphs.
+    /// A positive comment count, when the row has room beside its title.
+    comments: Option<Arc<Galley>>,
+    /// Width kept at the right end of the title line for comments, checks and reviews.
     signals: f32,
     /// The text's height, blocks and the gaps between them.
     text_height: f32,
@@ -1108,14 +1188,27 @@ impl RowLayout {
         };
         let small = FontId::proportional(m.small_size);
         let dense = density == RequestDensity::Dense;
+        let after_checks = (text_width - signals).max(0.0);
+        let title_least = (after_checks * DENSE_TITLE_SHARE)
+            .max(DENSE_TITLE_EMS * m.body_size)
+            .min(after_checks);
+        let comments = positive_comment_count(r)
+            .map(|count| {
+                let count = usize::try_from(count).unwrap_or(usize::MAX);
+                let count = number_format::count_in(painter.ctx(), count);
+                painter.layout_no_wrap(
+                    format!("{} {count}", icon::CHATS),
+                    small.clone(),
+                    p.fields.comments,
+                )
+            })
+            .filter(|galley| after_checks - comment_badge_width(galley) >= title_least);
+        let signals = signals + comments.as_ref().map_or(0.0, |g| comment_badge_width(g));
         let after_signals = (text_width - signals).max(0.0);
         // A dense row shares its line between the title and the labels, and the title is the
         // row's content: it keeps at least `DENSE_TITLE_SHARE` of the line and `DENSE_TITLE_EMS`
         // of text, and the labels yield first (fewer chips, then a count, then none).
         let (labels, title_width) = if dense {
-            let title_least = (after_signals * DENSE_TITLE_SHARE)
-                .max(DENSE_TITLE_EMS * m.body_size)
-                .min(after_signals);
             let room = (after_signals - title_least - theme::MD).max(0.0);
             let labels = LabelChips::fit(painter, &r.labels, &small, room);
             let gap = if labels.used > 0.0 { theme::MD } else { 0.0 };
@@ -1150,6 +1243,7 @@ impl RowLayout {
                 meta: None,
                 description: None,
                 labels,
+                comments,
                 signals,
                 text_height,
                 height: (text_height + 2.0 * theme::XS).max(RowKind::List.height()),
@@ -1197,12 +1291,21 @@ impl RowLayout {
             meta: Some(meta),
             description,
             labels,
+            comments,
             signals,
             text_height,
             height: (text_height + 2.0 * theme::SM).max(RowKind::Request.height()),
             density,
         }
     }
+}
+
+fn positive_comment_count(r: &RequestSummary) -> Option<u64> {
+    r.listed_comment_count().filter(|&count| count != 0)
+}
+
+fn comment_badge_width(galley: &Galley) -> f32 {
+    galley.size().x + theme::SM
 }
 
 /// What a row is drawn with besides the request.
@@ -1265,8 +1368,21 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
         tooltip = format!("{tooltip}\n{said}");
         info = format!("{info}, {said}");
     }
+    if let Some(count) = positive_comment_count(r) {
+        let shown = number_format::count_in(ui.ctx(), usize::try_from(count).unwrap_or(usize::MAX));
+        let label = format!("{shown} comment{}", if count == 1 { "" } else { "s" });
+        tooltip = format!("{tooltip}\n{label}");
+        info = format!("{info}, {label}");
+    }
     if !r.labels.is_empty() {
-        tooltip = format!("{tooltip}\nLabels: {}", r.labels.join(", "));
+        tooltip = format!(
+            "{tooltip}\nLabels: {}",
+            r.labels
+                .iter()
+                .map(|label| label.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     if !r.description.is_empty() {
         let spoken: String = r.description.chars().take(DESCRIPTION_SPOKEN).collect();
@@ -1308,13 +1424,21 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
                 );
                 right -= m.icon_md + theme::XS;
             }
+            if let Some(comments) = &layout.comments {
+                let size = comments.size();
+                painter.galley(
+                    pos2(right - size.x, title_y - size.y / 2.0),
+                    Arc::clone(comments),
+                    p.fields.comments,
+                );
+            }
             let title_height = layout.title.size().y;
             painter.galley(pos2(x, y), Arc::clone(&layout.title), rc.text);
             if layout.density == RequestDensity::Dense {
                 // The labels at the right of the title, before the glyphs.
                 layout
                     .labels
-                    .paint(painter, c.right() - layout.signals, title_y);
+                    .paint(painter, c.right() - layout.signals, title_y, rc.ground);
                 return;
             }
             y += title_height + theme::XS;
@@ -1322,7 +1446,7 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
                 painter.galley(pos2(x, y), Arc::clone(meta), p.text_faint);
                 layout
                     .labels
-                    .paint(painter, c.right(), y + meta.size().y / 2.0);
+                    .paint(painter, c.right(), y + meta.size().y / 2.0, rc.ground);
                 y += meta.size().y + theme::XS;
             }
             if let Some(description) = &layout.description {
@@ -1333,18 +1457,74 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
     response
 }
 
-/// The labels that fit in a room, as small chips tinted with the label field's colour; a last
-/// chip says how many more there are.
+/// The source of a request label's tint. A summary count is not a label, even if its
+/// text matches a real label's name.
+#[derive(Clone, Copy)]
+enum LabelTint {
+    Provider([u8; 3]),
+    Name(u32),
+    Count,
+}
+
+impl LabelTint {
+    fn from_label(label: &RequestLabel) -> Self {
+        label
+            .colour
+            .map_or_else(|| Self::name(&label.name), Self::Provider)
+    }
+
+    fn name(name: &str) -> Self {
+        // FNV-1a over the exact name keeps the palette lane stable across runs and platforms.
+        // Different names may share a lane; colour supplements the text, never replaces it.
+        const OFFSET: u32 = 0x811c_9dc5;
+        const PRIME: u32 = 0x0100_0193;
+        Self::Name(name.bytes().fold(OFFSET, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(PRIME)
+        }))
+    }
+
+    fn colours(self, p: &Palette, ground: Color32) -> (Color32, Color32) {
+        let hue = self.hue(p);
+        match self {
+            // A provider can send any RGB. Do not send it into Palette's permanent ink cache.
+            Self::Provider(_) => provider_label_colours(p, hue),
+            Self::Name(_) | Self::Count => label_chip_colours(p, hue, ground),
+        }
+    }
+
+    /// A provider's colour can be close to the pane's own: a faint edge keeps the chip a chip.
+    fn outline(self, painter: &Painter, rect: Rect, rounding: CornerRadius, ink: Color32) {
+        const STRENGTH: f32 = 0.25;
+        if matches!(self, Self::Provider(_)) {
+            let edge = egui::Stroke::new(1.0, ink.gamma_multiply(STRENGTH));
+            painter.rect_stroke(rect, rounding, edge, egui::StrokeKind::Inside);
+        }
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the host's validated RGB is request data, not a theme colour"
+    )]
+    fn hue(self, p: &Palette) -> Color32 {
+        match self {
+            Self::Provider([r, g, b]) => Color32::from_rgb(r, g, b),
+            Self::Name(hash) => p.lanes[(hash as usize) % p.lanes.len()],
+            Self::Count => Tone::Neutral.color(p),
+        }
+    }
+}
+
+/// The labels that fit in a room, with a neutral chip for any remaining count.
 #[derive(Default)]
 struct LabelChips {
-    /// Each chip's text and width.
-    chips: Vec<(Arc<Galley>, f32)>,
+    /// Each chip's text, width, and tint.
+    chips: Vec<(Arc<Galley>, f32, LabelTint)>,
     /// Their width together, with the gaps.
     used: f32,
 }
 
 impl LabelChips {
-    fn fit(painter: &Painter, labels: &[String], font: &FontId, room: f32) -> Self {
+    fn fit(painter: &Painter, labels: &[RequestLabel], font: &FontId, room: f32) -> Self {
         let pad = theme::XS + 2.0;
         let chip = |text: String| {
             let galley = painter.layout_no_wrap(text, font.clone(), Color32::PLACEHOLDER);
@@ -1354,13 +1534,13 @@ impl LabelChips {
         let mut fits = Vec::new();
         let mut used = 0.0;
         for label in labels {
-            let (galley, width) = chip(label.clone());
+            let (galley, width) = chip(label.name.clone());
             let gap = if fits.is_empty() { 0.0 } else { theme::XS };
             if used + gap + width > room {
                 break;
             }
             used += gap + width;
-            fits.push((galley, width));
+            fits.push((galley, width, LabelTint::from_label(label)));
         }
         let hidden = labels.len() - fits.len();
         if hidden > 0 {
@@ -1372,7 +1552,7 @@ impl LabelChips {
             });
             let gap = if fits.is_empty() { 0.0 } else { theme::XS };
             if used + gap + width <= room {
-                fits.push((galley, width));
+                fits.push((galley, width, LabelTint::Count));
                 used += gap + width;
             } else if fits.is_empty() {
                 return Self::default();
@@ -1382,16 +1562,17 @@ impl LabelChips {
     }
 
     /// The chips with their right end at `right`, centred on `y`.
-    fn paint(&self, painter: &Painter, right: f32, y: f32) {
+    fn paint(&self, painter: &Painter, right: f32, y: f32, ground: Color32) {
         let p = palette(painter.ctx());
         let pad = theme::XS + 2.0;
-        let fill = Palette::badge_fill(p.fields.label);
-        let ink = p.ink(p.fields.label, fill);
         let mut x = right - self.used;
-        for (galley, width) in &self.chips {
+        for (galley, width, tint) in &self.chips {
+            let (fill, ink) = tint.colours(p, ground);
             let height = galley.size().y + 2.0;
             let rect = Rect::from_min_size(pos2(x, y - height / 2.0), vec2(*width, height));
-            painter.rect_filled(rect, CornerRadius::same(theme::metrics().radius_sm), fill);
+            let rounding = CornerRadius::same(theme::metrics().radius_sm);
+            painter.rect_filled(rect, rounding, fill);
+            tint.outline(painter, rect, rounding, ink);
             painter.galley(
                 pos2(x + pad, y - galley.size().y / 2.0),
                 Arc::clone(galley),
@@ -1399,6 +1580,53 @@ impl LabelChips {
             );
             x += width + theme::XS;
         }
+    }
+}
+
+/// Keep the same opaque provider tint in the list and on the details pane. The row's
+/// selection and hover overlays remain visible around the chip, not behind its text. The tint is
+/// faint enough for the theme's text to be readable on any colour.
+fn provider_label_colours(p: &Palette, hue: Color32) -> (Color32, Color32) {
+    (theme::over(Palette::badge_fill(hue), p.s().pane), p.text)
+}
+
+/// Replicate the kit badge's sizing and accessible label without adding external hues to its cache.
+fn request_label_badge(ui: &mut Ui, label: &RequestLabel, p: &Palette) {
+    let badge = Badge::new(label.name.clone());
+    let tint = LabelTint::from_label(label);
+    if !matches!(tint, LabelTint::Provider(_)) {
+        badge.hue(tint.hue(p)).show(ui);
+        return;
+    }
+    let size = badge.measure(ui);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let (fill, ink) = tint.colours(p, p.s().pane);
+        let font = FontId::new(theme::metrics().micro_size, theme::semibold());
+        let galley = chip::layout(ui, label.name.clone(), font);
+        let painter = ui.painter();
+        let rounding = chip::radius_for(theme::FULL, rect.height());
+        painter.rect_filled(rect, rounding, fill);
+        tint.outline(painter, rect, rounding, ink);
+        painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
+    }
+    chip::label_response(response, &label.name, None);
+}
+
+/// The usual badge colours, adjusted only if their ink cannot read on the actual row.
+fn label_chip_colours(p: &Palette, hue: Color32, ground: Color32) -> (Color32, Color32) {
+    const MIN_CONTRAST: f64 = 4.5;
+    let fill = Palette::badge_fill(hue);
+    let ink = p.ink(hue, fill);
+    let behind = theme::over(fill, ground);
+    if theme::contrast(ink, behind) >= MIN_CONTRAST {
+        (fill, ink)
+    } else if theme::contrast(p.text, behind) >= MIN_CONTRAST {
+        (fill, p.text)
+    } else {
+        // The badge ink already accounts for this surface. Make that tint opaque so
+        // simultaneous row overlays cannot make the chip's text unreadable.
+        (theme::over(fill, p.s().pane), ink)
     }
 }
 
@@ -1468,12 +1696,61 @@ fn unselected(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec
     }
 }
 
+const DETAIL_SCROLL: &str = "request-details";
+
+fn detail_scroll_scope(
+    repo: &std::path::Path,
+    kind: ForgeKind,
+    selected_remote: Option<&(String, canopy_core::forge::Forge)>,
+    number: u64,
+) -> Id {
+    let remote = selected_remote.map(|(name, forge)| {
+        (
+            name.as_str(),
+            forge.host.as_str(),
+            forge.port,
+            forge.path.as_str(),
+        )
+    });
+    Id::new((repo, kind, remote, number))
+}
+
+/// A different request starts at its header, not at the previous request's action buttons.
+/// Refreshing or loading details for the same selection does not reset the scroll.
+fn reset_detail_scroll(ui: &Ui, selection: Option<Id>) {
+    let changed = ui.data_mut(|data| {
+        let slot = ui.id().with("request-details-selection");
+        if data.get_temp::<Id>(slot) == selection {
+            return false;
+        }
+        if let Some(selection) = selection {
+            data.insert_temp(slot, selection);
+        } else {
+            data.remove::<Id>(slot);
+        }
+        true
+    });
+    if changed {
+        // Reset the whole state so a scrollbar drag or kinetic scroll cannot carry over either.
+        let scroll = ui.make_persistent_id(egui::IdSalt::new(DETAIL_SCROLL));
+        egui::scroll_area::State::default().store(ui.ctx(), scroll);
+    }
+}
+
 fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Action>) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     let ground = theme::surfaces(ui.ctx()).pane;
-    let Some(number) = tab.requests.selected else {
-        unselected(ui, tab, kind, actions);
+    let selected = tab.requests.selected;
+    reset_detail_scroll(
+        ui,
+        selected.map(|number| detail_scroll_scope(&tab.path, kind, tab.forge(), number)),
+    );
+    let Some(number) = selected else {
+        // Its text wraps clear of the pane's edges.
+        egui::Frame::NONE
+            .inner_margin(Margin::symmetric(crate::ui::points_i8(theme::MD), 0))
+            .show(ui, |ui| unselected(ui, tab, kind, actions));
         return;
     };
     let summary = match &tab.requests.list {
@@ -1495,6 +1772,7 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
     }
     let now = jiff::Timestamp::now().as_second();
     let out = egui::ScrollArea::vertical()
+        .id_salt(DETAIL_SCROLL)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             egui::Frame::new()
@@ -1514,13 +1792,16 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                                 .color(p.fields.number),
                         );
                         if let Some(d) = &details {
-                            let n = d.comments.len();
+                            let n = number_format::count(ui, d.comments.len());
                             ui.label(
                                 RichText::new(format!("{} {n}", icon::CHATS))
                                     .size(m.body_size)
                                     .color(p.fields.comments),
                             )
-                            .kit_tooltip(format!("{n} comment{}", if n == 1 { "" } else { "s" }))
+                            .kit_tooltip(format!(
+                                "{n} comment{}",
+                                if d.comments.len() == 1 { "" } else { "s" }
+                            ))
                             .show();
                         }
                     });
@@ -1559,7 +1840,7 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                         ui.add_space(theme::XS);
                         ui.horizontal_wrapped(|ui| {
                             for l in &summary.labels {
-                                Badge::new(l.clone()).hue(p.fields.label).show(ui);
+                                request_label_badge(ui, l, p);
                             }
                         });
                     }
@@ -1617,13 +1898,14 @@ fn branch_line(r: &RequestSummary) -> String {
 
 fn branch_pill(ui: &mut Ui, name: &str) {
     let pill = RefPill::new(name, RefKind::LocalBranch);
+    let widest = BRANCH_PILL_MAX.min(ui.max_rect().width());
     // The whole name on hover only when the pill cuts it.
-    let pill = if pill.width(ui) > BRANCH_PILL_MAX {
+    let pill = if pill.width(ui) > widest {
         pill.tooltip(name)
     } else {
         pill
     };
-    pill.max_width(BRANCH_PILL_MAX).show(ui);
+    pill.max_width(widest).show(ui);
 }
 
 /// `#` for GitHub pull requests, `!` for GitLab merge requests.
@@ -1664,6 +1946,9 @@ fn merge_blocker(tab: &RepoTab, r: &RequestSummary, d: Option<&RequestDetails>) 
     if r.state != RequestState::Open {
         return Some(Blocker::quiet("Only an open request can be merged"));
     }
+    if tab.requests.has_credential() == Some(false) {
+        return Some(Blocker::quiet(NEEDS_SIGN_IN));
+    }
     if r.draft {
         return Some(Blocker {
             reason: "Drafts cannot be merged",
@@ -1700,26 +1985,38 @@ fn merge_blocker(tab: &RepoTab, r: &RequestSummary, d: Option<&RequestDetails>) 
 /// asking for changes, a conflict check still running. Each with how serious it is.
 fn merge_risks(d: &RequestDetails) -> Vec<(Tone, String)> {
     let mut risks = Vec::new();
+    if d.incomplete.checks || d.incomplete.reviews {
+        risks.push((Tone::Warning, "Some checks or reviews are missing".into()));
+    }
     let total = d.checks.len();
     let count = |state| d.checks.iter().filter(|c| c.state == state).count();
+    let checks = if d.incomplete.checks {
+        "loaded checks"
+    } else {
+        "checks"
+    };
     let failed = count(CheckState::Failure);
     if failed > 0 {
-        risks.push((Tone::Danger, format!("{failed} of {total} checks failed")));
+        risks.push((Tone::Danger, format!("{failed} of {total} {checks} failed")));
     }
     let pending = count(CheckState::Pending);
     if pending > 0 {
         risks.push((
             Tone::Warning,
-            format!("{pending} of {total} checks running"),
+            format!("{pending} of {total} {checks} running"),
         ));
     }
     let askers: Vec<&str> = d
         .reviews
         .iter()
-        .filter(|r| r.state == CHANGES_REQUESTED)
+        .filter(|r| !d.incomplete.reviews && r.state == CHANGES_REQUESTED)
         .map(|r| r.author.as_str())
         .collect();
-    if !askers.is_empty() {
+    if d.incomplete.reviews && d.current_review_decision == Some(ReviewDecision::ChangesRequested) {
+        risks.push((Tone::Danger, "Changes requested".into()));
+    } else if d.incomplete.reviews && d.current_review_decision == Some(ReviewDecision::Required) {
+        risks.push((Tone::Warning, "Review required".into()));
+    } else if !askers.is_empty() {
         risks.push((
             Tone::Danger,
             format!("Changes requested by {}", askers.join(", ")),
@@ -1832,6 +2129,7 @@ fn action_bar(
                     .clicked()
                 {
                     actions.push(Action::OpenDialog(Dialog::ConfirmHost {
+                        target: tab.host_target(),
                         title: format!(
                             "Close {} {}?",
                             kind.request_abbrev(),
@@ -1855,7 +2153,7 @@ fn action_bar(
                     .show(menu.ui)
                     .clicked()
                 {
-                    actions.push(Action::Host(HostJob::SetOpen(r.number, true)));
+                    actions.push(Action::host(tab, HostJob::SetOpen(r.number, true)));
                 }
             }
             RequestState::Merged => {
@@ -1877,6 +2175,8 @@ fn action_bar(
         let approve = approve_action(tab, r);
         let approve_reason = if busy {
             WAIT
+        } else if tab.requests.has_credential() == Some(false) {
+            NEEDS_SIGN_IN
         } else if r.draft {
             "Drafts cannot be approved yet"
         } else if failed {
@@ -1884,30 +2184,44 @@ fn action_bar(
         } else {
             LOADING
         };
+        let methods_width =
+            select::fit_width(ui, MergeMethod::ALL.into_iter().map(MergeMethod::label));
         ui.horizontal_wrapped(|ui| {
-            if Button::new("Approve")
-                .icon(icon::CHECK)
-                .icon_tone(Tone::Success)
-                .enabled(approve.is_some())
-                .shortcut(Command::ApproveRequest)
-                .disabled_reason(approve_reason)
-                .show(ui)
-                .clicked()
-                && let Some(action) = approve
-            {
+            // On one line, Approve is centred on the merge controls' box; else the box is under it.
+            let beside = ui.available_width() >= APPROVE_ROOM + methods_width + MERGE_ROOM;
+            let margin = if beside {
+                Margin::symmetric(0, INSET_BOX_PAD)
+            } else {
+                Margin {
+                    bottom: crate::ui::points_i8(theme::SM),
+                    ..Margin::ZERO
+                }
+            };
+            let clicked = egui::Frame::NONE
+                .outer_margin(margin)
+                .show(ui, |ui| {
+                    Button::new("Approve")
+                        .icon(icon::CHECK)
+                        .icon_tone(Tone::Success)
+                        .enabled(approve.is_some())
+                        .shortcut(Command::ApproveRequest)
+                        .disabled_reason(approve_reason)
+                        .show(ui)
+                        .clicked()
+                })
+                .inner;
+            if clicked && let Some(action) = approve {
                 actions.push(action);
             }
-            if ui.available_size_before_wrap().x < 220.0 {
+            if !beside {
                 ui.end_row();
             }
             InsetBox::new().show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let methods = MergeMethod::ALL.map(|method| (method, method.label()));
-                    let fit =
-                        select::fit_width(ui, MergeMethod::ALL.into_iter().map(MergeMethod::label));
                     Select::new(&mut tab.requests.merge_method, &methods)
                         .name("Merge method")
-                        .width(fit.min(ui.available_width().max(80.0)))
+                        .width(methods_width.min(ui.available_width().max(80.0)))
                         .id_salt("merge-method")
                         .show(ui);
                     let dialog = merge_confirmation(tab, kind, r, d);
@@ -1988,31 +2302,26 @@ fn credential_problem(tab: &RepoTab) -> Option<CredentialProblem> {
     if let Some(Err(error)) = &tab.requests.cli {
         // Titled as Settings → Accounts words the state: not installed and failing are not
         // "not signed in".
+        let limit =
+            "Without a sign-in this request can be read, not approved, merged or commented on.";
         Some(CredentialProblem {
             title: crate::views::settings_screen::account_status(error.kind(), &Err(error.clone()))
                 .0,
-            text: format!(
-                "{error} Until then Canopy can only read this request: approving, merging and commenting need a sign-in."
-            ),
+            text: match error {
+                CliError::Failed { message, .. } => format!("{limit}\n{message}"),
+                _ => limit.to_owned(),
+            },
             fix: "Open Accounts",
         })
     } else if tab.requests.token_rejected {
-        let (cli, command) = tab.forge().map_or_else(
-            || ("GitHub or GitLab CLI".to_owned(), String::new()),
-            |(_, forge)| {
-                (
-                    format!("{} CLI", forge.kind.name()),
-                    format!(
-                        " with `{}`",
-                        canopy_hosting::login_command(forge.kind, &forge.authority())
-                    ),
-                )
-            },
+        let cli = tab.forge().map_or_else(
+            || "GitHub or GitLab CLI".to_owned(),
+            |(_, forge)| format!("{} CLI", forge.kind.name()),
         );
         Some(CredentialProblem {
             title: "The host refused the sign-in".to_owned(),
             text: format!(
-                "The {cli}'s sign-in is expired, revoked or lacks the scope this needs. Sign in again{command} to approve, merge or comment."
+                "The {cli}'s sign-in is expired, revoked or lacks the scope this needs. Sign in again to approve, merge or comment."
             ),
             fix: "Open Accounts",
         })
@@ -2060,10 +2369,11 @@ pub(crate) fn approve_action(tab: &RepoTab, request: &RequestSummary) -> Option<
         .is_some_and(|details| details.summary.number == request.number);
     (request.state == RequestState::Open
         && !request.draft
+        && tab.requests.has_credential() != Some(false)
         && loaded
         && tab.requests.busy.is_none()
         && tab.running.is_none())
-    .then(|| Action::Host(HostJob::Approve(request.number)))
+    .then(|| Action::host(tab, HostJob::Approve(request.number)))
 }
 
 /// Shared by the pointer and keyboard paths; both confirm the reviewed head before merging.
@@ -2088,6 +2398,7 @@ pub(crate) fn merge_confirmation(
         format!("{}. ", said.join("; "))
     };
     Some(Dialog::ConfirmHost {
+        target: tab.host_target(),
         title: format!(
             "Merge {} {}?",
             kind.request_abbrev(),
@@ -2122,14 +2433,22 @@ enum Stat {
 }
 
 /// The summary line's parts: commits, files, lines and the conflict state, as far as known.
-fn summary_stats(d: &RequestDetails) -> Vec<Stat> {
+fn summary_stats(d: &RequestDetails, number_format: NumberFormat) -> Vec<Stat> {
     let plural = |n: u32| if n == 1 { "" } else { "s" };
     let mut stats = Vec::new();
     if let Some(c) = d.commits {
-        stats.push(Stat::Text(format!("{c} commit{}", plural(c))));
+        stats.push(Stat::Text(format!(
+            "{} commit{}",
+            number_format.integer(i128::from(c)),
+            plural(c)
+        )));
     }
     if let Some(f) = d.changed_files {
-        stats.push(Stat::Text(format!("{f} file{} changed", plural(f))));
+        stats.push(Stat::Text(format!(
+            "{} file{} changed",
+            number_format.integer(i128::from(f)),
+            plural(f)
+        )));
     }
     if let (Some(a), Some(r)) = (d.additions, d.deletions) {
         let count = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
@@ -2147,7 +2466,7 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     // Stats: the counts in the dim text, the lines in the added and removed colours.
-    let stats = summary_stats(d);
+    let stats = summary_stats(d, number_format::in_view(ui));
     if !stats.is_empty() {
         ui.scope(|ui| {
             // As tall as its text, like the commit details' summary.
@@ -2162,7 +2481,8 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
                             ui.label(RichText::new(text).size(m.meta_size).color(p.text_dim));
                         }
                         Stat::Lines(added, removed) => {
-                            DiffStat::new(*added, *removed).show(ui);
+                            let galley = diff_counts_galley(ui, *added, *removed);
+                            show_diff_counts(ui, *added, *removed, galley);
                         }
                     }
                 }
@@ -2187,6 +2507,26 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
     });
     ui.add_space(theme::LG);
 
+    let incomplete: Vec<_> = [
+        (d.incomplete.checks, "checks"),
+        (d.incomplete.reviews, "reviews"),
+        (d.incomplete.comments, "comments"),
+    ]
+    .into_iter()
+    .filter_map(|(missing, name)| missing.then_some(name))
+    .collect();
+    if !incomplete.is_empty() {
+        ui.label(
+            RichText::new(format!(
+                "Incomplete lists: {}. Open this request on its host to see the full lists.",
+                incomplete.join(", ")
+            ))
+            .size(m.meta_size)
+            .color(p.warning),
+        );
+        ui.add_space(theme::SM);
+    }
+
     // Checks.
     if !d.checks.is_empty() {
         let failed = d
@@ -2199,7 +2539,18 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
             .iter()
             .filter(|c| c.state == CheckState::Pending)
             .count();
-        let (glyph, tone, text) = checks_summary(failed, pending, d.checks.len());
+        let (glyph, tone, text) = if d.incomplete.checks {
+            (
+                icon::WARNING_CIRCLE,
+                Tone::Warning,
+                format!(
+                    "{} checks loaded",
+                    number_format::count_in_message(d.checks.len())
+                ),
+            )
+        } else {
+            checks_summary(failed, pending, d.checks.len())
+        };
         // Open at first when something failed; then as the reviewer left it.
         let open_id = ui.id().with(("checks-open", d.summary.number));
         let mut open = ui.data(|data| data.get_temp(open_id)).unwrap_or(failed > 0);
@@ -2235,14 +2586,31 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
         ui.add_space(theme::SM);
     }
 
+    // The separate provider verdict says nothing about which historical reviewers still agree.
+    if d.incomplete.reviews
+        && let Some(decision) = d.current_review_decision
+    {
+        let (label, color) = match decision {
+            ReviewDecision::Approved => ("Current review: Approved", p.success),
+            ReviewDecision::ChangesRequested => ("Current review: Changes requested", p.danger),
+            ReviewDecision::Required => ("Current review: Review required", p.warning),
+        };
+        ui.label(RichText::new(label).size(m.meta_size).color(color));
+        ui.add_space(theme::XS);
+    }
     // Reviews.
     if !d.reviews.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Reviews").size(m.meta_size).color(p.text_dim));
+            let label = if d.incomplete.reviews {
+                "Reviews from loaded pages"
+            } else {
+                "Reviews"
+            };
+            ui.label(RichText::new(label).size(m.meta_size).color(p.text_dim));
             for r in &d.reviews {
-                let (g, c) = match r.state.as_str() {
-                    "Approved" => (icon::CHECK_CIRCLE, p.success),
-                    "Changes requested" => (icon::WARNING_CIRCLE, p.danger),
+                let (g, c) = match (d.incomplete.reviews, r.state.as_str()) {
+                    (false, "Approved") => (icon::CHECK_CIRCLE, p.success),
+                    (false, "Changes requested") => (icon::WARNING_CIRCLE, p.danger),
                     _ => (icon::CHAT_CIRCLE, p.text_dim),
                 };
                 ui.label(
@@ -2302,19 +2670,26 @@ fn comment_box(ui: &mut Ui, tab: &mut RepoTab, number: u64, actions: &mut Vec<Ac
         .value;
     ui.add_space(theme::SM);
     let empty = tab.requests.comment.trim().is_empty();
-    let can = !empty && tab.requests.busy.is_none();
+    let signed_out = tab.requests.has_credential() == Some(false);
+    let can = !empty && !signed_out && tab.requests.busy.is_none();
     ui.horizontal(|ui| {
         let clicked = Button::new("Comment")
             .primary()
             .enabled(can)
-            .disabled_reason(if empty { "Write a comment first" } else { WAIT })
+            .disabled_reason(if signed_out {
+                NEEDS_SIGN_IN
+            } else if empty {
+                "Write a comment first"
+            } else {
+                WAIT
+            })
             .show(ui)
             .clicked();
         if (clicked || submitted) && can {
-            actions.push(Action::Host(HostJob::Comment(
-                number,
-                tab.requests.comment.trim().to_owned(),
-            )));
+            actions.push(Action::host(
+                tab,
+                HostJob::Comment(number, tab.requests.comment.trim().to_owned()),
+            ));
         }
     });
 }
@@ -2325,7 +2700,6 @@ mod tests {
     use super::*;
     use crate::views::settings_screen::Section;
     use crate::worker::Worker;
-    use canopy_hosting::CliError;
 
     fn signed_out(kind: ForgeKind) -> crate::hosting::CliState {
         crate::hosting::signed_out(kind, "github.com")
@@ -2357,6 +2731,7 @@ mod tests {
             web_url: "https://github.com/example/project/pull/7".into(),
             labels: vec![],
             description: String::new(),
+            comment_count: None,
             rollup: None,
         }
     }
@@ -2373,7 +2748,9 @@ mod tests {
             deletions: None,
             checks: vec![],
             reviews: vec![],
+            current_review_decision: None,
             comments: vec![],
+            incomplete: canopy_hosting::DetailsIncomplete::default(),
         }
     }
 
@@ -2462,6 +2839,109 @@ mod tests {
         tab
     }
 
+    #[test]
+    fn changing_requests_resets_detail_scroll_but_a_details_refresh_keeps_it() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut tab = loaded_tab(RequestState::Open);
+        let mut first = details(RequestState::Open);
+        first.body = "Fixture content.\n\n".repeat(12);
+        let mut second = first.clone();
+        second.summary.number = 8;
+        tab.requests.list = Some(Ok(Arc::from([
+            first.summary.clone(),
+            second.summary.clone(),
+        ])));
+        tab.requests.details = Some(Ok(Arc::new(first.clone())));
+        let draw = |tab: &mut RepoTab, set_offset| {
+            let mut scroll_id = None;
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(244.0, 224.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    detail(ui, tab, ForgeKind::GitHub, &mut Vec::new());
+                    scroll_id = Some(ui.make_persistent_id(egui::IdSalt::new(DETAIL_SCROLL)));
+                },
+            );
+            frame.textures_delta.clear();
+            let scroll = scroll_id.expect("detail frame");
+            let mut state = egui::scroll_area::State::load(&ctx, scroll).expect("scroll");
+            let offset = state.offset.y;
+            if let Some(y) = set_offset {
+                state.offset.y = y;
+                state.store(&ctx, scroll);
+            }
+            offset
+        };
+        assert_eq!(draw(&mut tab, Some(80.0)), 0.0);
+        first.head_sha = Some("9876543".into());
+        tab.requests.details = Some(Ok(Arc::new(first)));
+        assert_eq!(
+            draw(&mut tab, None),
+            80.0,
+            "refresh keeps the reading position"
+        );
+
+        tab.select_request(8);
+        assert_eq!(
+            draw(&mut tab, None),
+            0.0,
+            "a different request starts at its header"
+        );
+        tab.requests.details = Some(Ok(Arc::new(second)));
+        assert_eq!(
+            draw(&mut tab, None),
+            0.0,
+            "loaded details do not restore the old scroll"
+        );
+    }
+
+    #[test]
+    fn detail_scroll_scope_distinguishes_repos_and_hosted_projects() {
+        use canopy_core::forge::Forge;
+
+        let remote = (
+            "origin".to_owned(),
+            Forge {
+                kind: ForgeKind::GitLab,
+                host: "gitlab.example.invalid".into(),
+                port: Some(8443),
+                path: "team/project".into(),
+            },
+        );
+        let repo = std::path::Path::new("fixture");
+        let scope =
+            |remote: &(String, Forge)| detail_scroll_scope(repo, remote.1.kind, Some(remote), 7);
+        let original = scope(&remote);
+        let mut changed = remote.clone();
+        changed.0 = "upstream".into();
+        assert_ne!(original, scope(&changed));
+        changed = remote.clone();
+        changed.1.kind = ForgeKind::GitHub;
+        assert_ne!(original, scope(&changed));
+        changed = remote.clone();
+        changed.1.host = "forge.example.invalid".into();
+        assert_ne!(original, scope(&changed));
+        changed = remote.clone();
+        changed.1.port = None;
+        assert_ne!(original, scope(&changed));
+        changed = remote.clone();
+        changed.1.path = "team/other".into();
+        assert_ne!(original, scope(&changed));
+        assert_ne!(
+            original,
+            detail_scroll_scope(
+                std::path::Path::new("other"),
+                ForgeKind::GitLab,
+                Some(&remote),
+                7
+            )
+        );
+    }
+
     /// #143: the summary line reads "8 commits · 8 files changed · +607 −98", with the lines in
     /// the theme's added and removed colours and the rest in the dim text.
     #[test]
@@ -2472,7 +2952,7 @@ mod tests {
         d.additions = Some(607);
         d.deletions = Some(98);
         assert_eq!(
-            summary_stats(&d),
+            summary_stats(&d, NumberFormat::default()),
             [
                 Stat::Text("8 commits".into()),
                 Stat::Text("1 file changed".into()),
@@ -2517,6 +2997,116 @@ mod tests {
             assert_eq!(colours("8 commits"), [p.text_dim], "{theme_id:?}");
             assert_eq!(colours("1 file changed"), [p.text_dim], "{theme_id:?}");
         }
+    }
+
+    #[test]
+    fn request_summary_groups_totals_without_changing_unknown_counts() {
+        use crate::number_format::{self, NumberFormat};
+
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let painted = |d: &RequestDetails| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+                    ..Default::default()
+                },
+                |ui| body(ui, d, 0, &mut Vec::new()),
+            );
+            out.textures_delta.clear();
+            let mut texts = Vec::new();
+            for c in &out.shapes {
+                colours_of(&c.shape, &mut texts);
+            }
+            texts.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        let mut d = details(RequestState::Open);
+        d.commits = Some(1_234);
+        d.changed_files = Some(2_345);
+        d.additions = Some(12_345);
+        d.deletions = Some(6_789);
+        for (format, commits, files, lines) in [
+            (
+                NumberFormat::Plain,
+                "1234 commits",
+                "2345 files changed",
+                "+12345−6789",
+            ),
+            (
+                NumberFormat::Comma,
+                "1,234 commits",
+                "2,345 files changed",
+                "+12,345−6,789",
+            ),
+            (
+                NumberFormat::Dot,
+                "1.234 commits",
+                "2.345 files changed",
+                "+12.345−6.789",
+            ),
+        ] {
+            number_format::set_for_frame(&ctx, format);
+            let texts = painted(&d);
+            for expected in [commits, files, lines, "no conflicts"] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "{format:?}: {expected:?} missing from {texts:?}"
+                );
+            }
+        }
+        d.deletions = None;
+        assert!(!painted(&d).iter().any(|text| text.starts_with("+12.345")));
+    }
+
+    #[test]
+    fn narrow_request_summary_keeps_the_grouped_diff_pair_visible_and_spoken() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Daylight, theme::Appearance::STILL);
+        number_format::set_for_frame(&ctx, NumberFormat::Dot);
+        let mut d = details(RequestState::Open);
+        d.commits = Some(1_234);
+        d.changed_files = Some(2_345);
+        d.additions = Some(12_345);
+        d.deletions = Some(6_789);
+        let width = 250.0;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 640.0))),
+                ..Default::default()
+            },
+            |ui| body(ui, &d, 0, &mut Vec::new()),
+        );
+        out.textures_delta.clear();
+        let (painted, clip) = out
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "+12.345−6.789" => {
+                    Some((text.visual_bounding_rect(), shape.clip_rect))
+                }
+                _ => None,
+            })
+            .expect("the line pair is visible");
+        assert!(
+            clip.left() <= painted.left()
+                && clip.right() >= painted.right()
+                && painted.right() <= width,
+            "{painted:?} outside {clip:?}"
+        );
+        let accesskit = out
+            .platform_output
+            .accesskit_update
+            .expect("accessibility update");
+        assert!(
+            accesskit
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == egui::accesskit::Role::Label
+                    && node.value() == Some("12.345 additions, 6.789 deletions"))
+        );
     }
 
     /// Each text in `shape` with the colour of each of its sections.
@@ -2852,8 +3442,9 @@ mod tests {
         }
     }
 
-    /// #136: a CLI that is not installed, signed out, short of a scope or failing says so, in the
-    /// CLI's own words, where the missing sign-in is reported.
+    /// #136: a CLI that is not installed, signed out, short of a scope or failing says so once,
+    /// where the missing sign-in is reported, with what the CLI printed when it failed. The
+    /// command that signs in is on the Accounts page the notice opens.
     #[test]
     fn why_the_cli_gave_no_credential_is_in_the_warning() {
         let kind = ForgeKind::GitHub;
@@ -2891,12 +3482,36 @@ mod tests {
             tab.requests.cli = Some(Err(error.clone()));
             let problem = credential_problem(&tab).unwrap();
             assert_eq!(problem.title, title);
-            assert!(
-                problem.text.starts_with(&error.to_string()),
+            assert!(problem.text.contains("can be read"), "{}", problem.text);
+            assert!(!problem.text.contains('`'), "{}", problem.text);
+            assert!(!problem.text.contains(title), "{}", problem.text);
+            assert_eq!(
+                problem.text.contains("it took longer than 10 seconds"),
+                matches!(error, CliError::Failed { .. }),
                 "{}",
                 problem.text
             );
-            assert!(problem.text.contains("can only read this request"));
+        }
+    }
+
+    /// Without a sign-in the host refuses all three, so none is offered; before the CLI has
+    /// answered they stay available.
+    #[test]
+    fn a_missing_sign_in_turns_off_approve_and_merge() {
+        let details = details(RequestState::Open);
+        for (cli, offered) in [
+            (None, true),
+            (Some(Ok(crate::hosting::demo_account())), true),
+            (Some(signed_out(ForgeKind::GitHub)), false),
+        ] {
+            let mut tab = test_tab();
+            tab.requests.cli = cli;
+            tab.requests.details = Some(Ok(Arc::new(details.clone())));
+            assert_eq!(approve_action(&tab, &details.summary).is_some(), offered);
+            assert_eq!(
+                merge_blocker(&tab, &details.summary, Some(&details)),
+                (!offered).then_some(Blocker::quiet(NEEDS_SIGN_IN))
+            );
         }
     }
 
@@ -3230,7 +3845,13 @@ mod tests {
 
     #[test]
     fn a_rollup_becomes_row_signals() {
-        let signals = |checks, review| Signals::of_rollup(Rollup { checks, review });
+        let signals = |checks, review| {
+            Signals::of_rollup(Rollup {
+                checks,
+                review,
+                comment_count: None,
+            })
+        };
         assert_eq!(
             signals(Some(CheckState::Failure), Some(ReviewDecision::Required)),
             Signals {
@@ -3279,6 +3900,7 @@ mod tests {
         seven.rollup = Some(Rollup {
             checks: Some(CheckState::Failure),
             review: None,
+            comment_count: None,
         });
         let mut eight = summary(RequestState::Open);
         eight.number = 8;
@@ -3286,6 +3908,7 @@ mod tests {
         eight.rollup = Some(Rollup {
             checks: Some(CheckState::Pending),
             review: Some(ReviewDecision::Required),
+            comment_count: None,
         });
         let mut draw = |rows: Vec<RequestSummary>| {
             tab.requests.list = Some(Ok(Arc::from(rows)));
@@ -3324,6 +3947,7 @@ mod tests {
         ten.rollup = Some(Rollup {
             checks: None,
             review: None,
+            comment_count: None,
         });
         let frame = draw(vec![ten]);
         assert!(
@@ -3496,6 +4120,70 @@ mod tests {
         };
         assert_eq!(confirm, "Merge");
         assert!(!danger);
+    }
+
+    #[test]
+    fn capped_reviews_show_the_provider_verdict_separately_from_history() {
+        let mut d = details(RequestState::Open);
+        d.reviews = vec![review("maya", "Approved")];
+        d.incomplete.reviews = true;
+        d.current_review_decision = Some(ReviewDecision::Required);
+        assert_eq!(Signals::of(&d).review, None, "do not cache it in the list");
+        assert!(
+            merge_risks(&d)
+                .iter()
+                .any(|(_, line)| line == "Review required")
+        );
+        let frame = render(theme::ThemeId::Midnight, SCREEN, |ui| {
+            body(ui, &d, 0, &mut Vec::new());
+        });
+        for words in [
+            "Incomplete lists: reviews",
+            "Current review: Review required",
+            "Reviews from loaded pages",
+            "maya: Approved",
+        ] {
+            assert!(frame.mentions(words), "{words}: {:?}", frame.texts);
+        }
+    }
+
+    #[test]
+    fn incomplete_details_warn_without_treating_loaded_reviews_as_current() {
+        let mut d = details(RequestState::Open);
+        d.checks = vec![check(CheckState::Success), check(CheckState::Failure)];
+        d.reviews = vec![review("maya", CHANGES_REQUESTED)];
+        d.incomplete = canopy_hosting::DetailsIncomplete {
+            checks: true,
+            reviews: true,
+            comments: true,
+        };
+        assert_eq!(
+            Signals::of(&d),
+            Signals {
+                ci: None,
+                review: None
+            }
+        );
+        assert_eq!(
+            merge_risks(&d),
+            [
+                (Tone::Warning, "Some checks or reviews are missing".into()),
+                (Tone::Danger, "1 of 2 loaded checks failed".into()),
+            ]
+        );
+        for theme in [theme::ThemeId::Midnight, theme::ThemeId::Observatory] {
+            let frame = render(theme, SCREEN, |ui| body(ui, &d, 0, &mut Vec::new()));
+            assert!(
+                frame.mentions("Incomplete lists: checks, reviews, comments"),
+                "{:?}",
+                frame.texts
+            );
+            assert!(
+                frame.mentions("Reviews from loaded pages"),
+                "{:?}",
+                frame.texts
+            );
+        }
     }
 
     /// KPL-F6 (V22): the checks line's icon is red, amber or green by the checks' state.
@@ -3838,6 +4526,7 @@ mod tests {
         r.rollup = Some(Rollup {
             checks: Some(CheckState::Failure),
             review: Some(ReviewDecision::Required),
+            comment_count: None,
         });
         let standing = row_signals(&ctx, &tab, &r)
             .map(Signals::standing)
@@ -3847,6 +4536,7 @@ mod tests {
         r.rollup = Some(Rollup {
             checks: Some(CheckState::Neutral),
             review: None,
+            comment_count: None,
         });
         let standing = row_signals(&ctx, &tab, &r)
             .map(Signals::standing)
@@ -3922,6 +4612,142 @@ mod tests {
                 Action::RememberRequestView { view, .. } if view.filters() == 0
             )),
             "the cleared view is queued for saving: {actions:?}"
+        );
+    }
+
+    /// #63: Requests exposes its controls and lets focus move from filtering to the detail pane.
+    #[test]
+    fn request_controls_are_named_and_request_rows_share_one_tab_stop() {
+        use egui::accesskit::Role;
+
+        let first = request(7, "Add keyboard help", "ann", "");
+        let second = request(8, "Tidy settings", "bob", "");
+        let mut loaded = details(RequestState::Open);
+        loaded.summary = first.clone();
+        let mut tab = tab_with(vec![first, second.clone()]);
+        tab.request_view.sort = RequestSort::Title;
+        tab.requests.selected = Some(7);
+        tab.requests.details = Some(Ok(Arc::new(loaded)));
+        tab.forges = vec![(
+            "origin".to_owned(),
+            canopy_core::forge::Forge::parse("https://github.com/acme/widgets.git", &[])
+                .expect("a GitHub remote"),
+        )];
+
+        let ctx = kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let draw = |tab: &mut RepoTab, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show(ui, tab, true, &mut Vec::new());
+                },
+            );
+            out.textures_delta.clear();
+            out.platform_output
+                .accesskit_update
+                .expect("accessibility tree")
+        };
+        draw(&mut tab, Vec::new());
+        let shown = draw(&mut tab, Vec::new());
+        let controls = [
+            Role::Button,
+            Role::CheckBox,
+            Role::Link,
+            Role::ListItem,
+            Role::MenuItem,
+            Role::RadioButton,
+            Role::Splitter,
+            Role::Switch,
+            Role::Tab,
+            Role::TextInput,
+            Role::MultilineTextInput,
+        ];
+        let unnamed: Vec<_> = shown
+            .nodes
+            .iter()
+            .filter(|(_, n)| controls.contains(&n.role()))
+            .filter(|(_, n)| n.label().is_none_or(|name| name.trim().is_empty()))
+            .map(|(_, n)| (n.role(), n.bounds()))
+            .collect();
+        assert!(unnamed.is_empty(), "unnamed request controls: {unnamed:?}");
+        for (role, name) in [
+            (Role::List, "Requests"),
+            (Role::TextInput, "Filter pull requests"),
+            (Role::Splitter, "Resize the request list"),
+            (Role::Button, "Check out"),
+            (Role::Button, "Copy link"),
+            (Role::MultilineTextInput, "Comment"),
+        ] {
+            assert!(
+                shown
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == role && n.label() == Some(name)),
+                "no {role:?} named {name:?}"
+            );
+        }
+        for (name, selected) in [("Add keyboard help", true), ("Tidy settings", false)] {
+            assert!(
+                shown.nodes.iter().any(|(_, n)| n.role() == Role::ListItem
+                    && n.is_selected() == Some(selected)
+                    && n.label().is_some_and(|label| label.contains(name))),
+                "no row named {name:?} with selected={selected}"
+            );
+        }
+
+        let focused = |update: egui::accesskit::TreeUpdate| {
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .map(|(_, n)| (n.role(), n.label().unwrap_or_default().to_owned()))
+        };
+        let mut saw_filter = false;
+        let mut selected = None;
+        for _ in 0..12 {
+            draw(&mut tab, kit::testkit::key(egui::Key::Tab));
+            if let Some((role, label)) = focused(draw(&mut tab, Vec::new())) {
+                saw_filter |= role == Role::TextInput && label == "Filter pull requests";
+                if role == Role::ListItem {
+                    selected = Some(label);
+                    break;
+                }
+            }
+        }
+        assert!(saw_filter, "Tab reaches the filter before the request rows");
+        assert!(selected.is_some_and(|label| label.contains("Add keyboard help")));
+
+        draw(&mut tab, kit::testkit::key(egui::Key::ArrowDown));
+        let moved = focused(draw(&mut tab, Vec::new()));
+        assert_eq!(
+            tab.requests.selected,
+            Some(8),
+            "Down selects the next request"
+        );
+        assert!(
+            moved.is_some_and(
+                |(role, label)| role == Role::ListItem && label.contains("Tidy settings")
+            ),
+            "focus follows the selected request"
+        );
+        // The detached worker does not deliver details. Supply the selected request's result
+        // before testing the transition from its row into the loaded detail pane.
+        let mut loaded = details(RequestState::Open);
+        loaded.summary = second;
+        tab.requests.details = Some(Ok(Arc::new(loaded)));
+        draw(&mut tab, Vec::new());
+        draw(&mut tab, kit::testkit::key(egui::Key::Tab));
+        let next = focused(draw(&mut tab, Vec::new()));
+        assert!(
+            next.as_ref().is_some_and(|(role, label)| {
+                *role == Role::Button && matches!(label.as_str(), "Check out" | "Open on GitHub")
+            }),
+            "the next Tab reaches the request detail actions: {next:?}"
         );
     }
 
@@ -4074,6 +4900,54 @@ mod tests {
         assert!(!nodes.iter().any(|(l, _)| l == "Review"), "{nodes:?}");
     }
 
+    #[test]
+    fn comment_badges_are_spoken_in_both_densities_and_hide_zero_and_unknown() {
+        for density in RequestDensity::ALL {
+            let mut with_comments = request(7, "A request with a long title", "ann", "");
+            with_comments.rollup = Some(Rollup {
+                comment_count: Some(12),
+                ..Rollup::default()
+            });
+            let mut one = request(6, "One note", "ann", "");
+            one.comment_count = Some(1);
+            let mut zero = request(8, "No notes", "ann", "");
+            zero.comment_count = Some(0);
+            let unknown = request(9, "Not loaded", "ann", "");
+            let mut tab = tab_with(vec![with_comments, one, zero, unknown]);
+            tab.request_density = density;
+            let frame = render(theme::ThemeId::Midnight, SCREEN, |ui| {
+                list(
+                    ui,
+                    &mut tab,
+                    ForgeKind::GitHub,
+                    Color32::BLACK,
+                    &mut Vec::new(),
+                );
+            });
+            assert!(frame.has(&format!("{} 12", icon::CHATS)), "{density:?}");
+            assert!(frame.has(&format!("{} 1", icon::CHATS)), "{density:?}");
+            assert!(!frame.has(&format!("{} 0", icon::CHATS)), "{density:?}");
+
+            for (request, expected) in [
+                ("#7", Some("12 comments")),
+                ("#6", Some("1 comment")),
+                ("#8", None),
+                ("#9", None),
+            ] {
+                let (name, _) = frame
+                    .nodes
+                    .iter()
+                    .find(|(name, _)| name.contains(&format!("request {request} ")))
+                    .unwrap_or_else(|| panic!("{request} not spoken: {:?}", frame.nodes));
+                if let Some(expected) = expected {
+                    assert!(name.contains(expected), "{density:?}: {name}");
+                } else {
+                    assert!(!name.contains(" comment"), "{density:?}: {name}");
+                }
+            }
+        }
+    }
+
     // ---------------------------------------------------------------------------- the scroll bar
 
     /// `count` requests with the busiest right edge a row has: a title that wraps, a description,
@@ -4082,9 +4956,11 @@ mod tests {
         let rows = (1..=count)
             .map(|n| RequestSummary {
                 labels: vec!["bug".into(), "accessibility".into(), "needs design".into()],
+                comment_count: Some(12),
                 rollup: Some(Rollup {
                     checks: Some(CheckState::Failure),
                     review: Some(ReviewDecision::ChangesRequested),
+                    comment_count: None,
                 }),
                 ..request(
                     n,
@@ -4143,7 +5019,7 @@ mod tests {
     /// every part of a row ends at least a handle, its margin and a gutter short of it.
     #[test]
     fn the_scroll_bar_is_visible_and_keeps_its_lane_clear_of_every_row() {
-        let solid = theme::solid_scroll();
+        let solid = request_list_scroll();
         // The handle at its widest (hovered), its margin and a gutter: the least a row may leave.
         let clear = solid.bar_width + solid.bar_inner_margin + theme::XS;
         for (size, density) in [vec2(420.0, 600.0), vec2(320.0, 480.0), vec2(800.0, 900.0)]
@@ -4155,6 +5031,20 @@ mod tests {
             let (shapes, right) = list_painted(&mut tab, size, false);
             let lane = right - solid.floating_allocated_width;
             let (fills, inks) = kit::testkit::painted_colors(&shapes);
+            let mut texts = Vec::new();
+            for shape in &shapes {
+                walk(&shape.shape, &mut texts);
+            }
+            assert!(
+                texts.iter().any(|(t, _)| t.starts_with("#1 A title")),
+                "{size:?}, {density:?}: {texts:?}"
+            );
+            assert!(
+                texts
+                    .iter()
+                    .any(|(t, _)| t == &format!("{} 12", icon::CHATS)),
+                "{size:?}, {density:?}: {texts:?}"
+            );
             let handle = fills
                 .iter()
                 .map(|(rect, _)| *rect)
@@ -4166,6 +5056,10 @@ mod tests {
                 handle.height() >= theme::SCROLL_HANDLE_MIN,
                 "{size:?}: a handle of {} is hard to grab",
                 handle.height()
+            );
+            assert!(
+                handle.right() <= right - split::HIT / 2.0,
+                "{size:?}, {density:?}: the visible scroll bar overlaps the split handle"
             );
             // What a row paints: its text, and its label chips (the row's own band, a hover or a
             // selection, is taller than a line and ends at the list's edge by design).
@@ -4215,6 +5109,114 @@ mod tests {
                 "the filter bar is {used} wide in a panel {width} wide"
             );
         }
+    }
+
+    #[test]
+    fn filtered_collection_counts_follow_the_number_format() {
+        let mut tab = overflowing(1_500);
+        let items = match &tab.requests.list {
+            Some(Ok(rows)) => Arc::clone(rows),
+            _ => unreachable!("the tab has a list"),
+        };
+        tab.requests.shown = Some((1..=1_234).collect());
+        tab.request_view.text = "title".into();
+
+        for (format, counts) in [
+            (NumberFormat::Plain, "1234 of 1500"),
+            (NumberFormat::Comma, "1,234 of 1,500"),
+            (NumberFormat::Dot, "1.234 of 1.500"),
+        ] {
+            for (host_search, suffix) in [(false, "shown"), (true, "found")] {
+                tab.requests.query = if host_search {
+                    tab.request_view.host_query()
+                } else {
+                    canopy_hosting::RequestQuery::default()
+                };
+                for theme_id in [theme::ThemeId::Midnight, theme::ThemeId::Daylight] {
+                    let frame = render(theme_id, vec2(320.0, 600.0), |ui| {
+                        number_format::set_for_frame(ui.ctx(), format);
+                        filter_bar(ui, &mut tab, &items, &mut Vec::new());
+                    });
+                    let text = format!("{counts} {suffix}");
+                    assert!(
+                        frame
+                            .texts
+                            .iter()
+                            .any(|(label, cut)| label == &text && !cut),
+                        "expected uncut count {text:?}: {:?}",
+                        frame.texts,
+                    );
+                    assert!(frame.has("Clear filters"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dragging_the_request_scrollbar_does_not_grab_the_resize_handle() {
+        let ctx = kit::testkit::ctx();
+        let mut tab = overflowing(70);
+        tab.forges = vec![(
+            "origin".to_owned(),
+            canopy_core::forge::Forge::parse("https://github.com/acme/widgets.git", &[])
+                .expect("a GitHub remote"),
+        )];
+        tab.requests.selected = Some(1);
+        let size = vec2(1200.0, 700.0);
+        let mut time = 0.0;
+        let mut frame = |events, tab: &mut RepoTab| {
+            time += 0.05;
+            let mut panel = Rect::NOTHING;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    panel = show(ui, tab, true, &mut Vec::new())
+                        .expect("request list")
+                        .0;
+                },
+            );
+            output.textures_delta.clear();
+            (panel, output.shapes)
+        };
+        frame(Vec::new(), &mut tab);
+        let (panel, shapes) = frame(Vec::new(), &mut tab);
+        let solid = request_list_scroll();
+        let lane = panel.right() - solid.floating_allocated_width;
+        let (fills, _) = kit::testkit::painted_colors(&shapes);
+        let thumb = fills
+            .iter()
+            .map(|(r, _)| *r)
+            .find(|r| {
+                r.left() >= lane
+                    && r.right() <= panel.right()
+                    && r.width() <= solid.bar_width + 0.5
+                    && r.height() >= theme::SCROLL_HANDLE_MIN
+                    && r.bottom() < panel.bottom()
+            })
+            .expect("the visible scrollbar thumb");
+        let start = thumb.center();
+        let end = pos2(start.x, panel.bottom() - 30.0);
+        frame(kit::testkit::press(start), &mut tab);
+        frame(vec![egui::Event::PointerMoved(end)], &mut tab);
+        frame(kit::testkit::release(end), &mut tab);
+        let (after, shapes) = frame(Vec::new(), &mut tab);
+        let mut labels = Vec::new();
+        for shape in &shapes {
+            walk(&shape.shape, &mut labels);
+        }
+        assert!(
+            labels
+                .iter()
+                .any(|(line, _)| line.starts_with("#70 A title")),
+            "drag the thumb to show the end of the list",
+        );
+        assert!((after.width() - panel.width()).abs() < 0.5);
+        assert_eq!(tab.requests.selected, Some(1));
     }
 
     #[test]
@@ -4272,6 +5274,15 @@ mod tests {
                 (list.width() - width_at(room)).abs() < 1.0
                     && (list_again.width() - list.width()).abs() < 1.0,
                 "an unset width follows the window: {room} gave {}",
+                list.width()
+            );
+        }
+        // In a quarter-screen tile the details keep the larger part.
+        for room in [480.0, 640.0] {
+            let (list, _) = frame(room, Vec::new(), &mut tab);
+            assert!(
+                (LIST_NARROW_MIN - 1.0..room / 2.0 + 1.0).contains(&list.width()),
+                "{room} gave {}",
                 list.width()
             );
         }
@@ -4455,7 +5466,7 @@ mod tests {
                 .to_owned(),
             "word ".repeat(80),
         ];
-        let many = || -> Vec<String> {
+        let many = || -> Vec<RequestLabel> {
             [
                 "bug",
                 "accessibility",
@@ -4463,11 +5474,11 @@ mod tests {
                 "good first issue",
                 "backend",
             ]
-            .map(String::from)
+            .map(RequestLabel::from)
             .to_vec()
         };
         for title in &titles {
-            for labels in [Vec::new(), vec!["bug".to_owned()], many()] {
+            for labels in [Vec::new(), vec!["bug".into()], many()] {
                 for width in [160.0, 240.0, 320.0, 480.0, 800.0] {
                     let r = RequestSummary {
                         labels: labels.clone(),
@@ -4538,6 +5549,203 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The last filled rectangle behind a chip's text, and the text's painted ink.
+    fn painted_chip(shapes: &[egui::epaint::ClippedShape], name: &str) -> (Color32, Color32) {
+        fn flatten<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+            if let egui::Shape::Vec(shapes) = shape {
+                for shape in shapes {
+                    flatten(shape, out);
+                }
+            } else {
+                out.push(shape);
+            }
+        }
+
+        let mut flat = Vec::new();
+        for shape in shapes {
+            flatten(&shape.shape, &mut flat);
+        }
+        let (index, center) = flat
+            .iter()
+            .enumerate()
+            .find_map(|(i, shape)| match shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    Some((i, t.visual_bounding_rect().center()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{name:?} not painted"));
+        let fill = flat[..index]
+            .iter()
+            .rev()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect)
+                    if rect.rect.contains(center) && rect.fill != Color32::TRANSPARENT =>
+                {
+                    Some(rect.fill)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no filled rectangle behind {name:?}"));
+        (fill, ink(shapes, name).0)
+    }
+
+    #[test]
+    fn request_label_tints_match_between_list_and_details_without_colouring_counts() {
+        for theme_id in theme::ThemeId::ALL {
+            let mut tab = loaded_tab(RequestState::Open);
+            let mut open = details(RequestState::Open);
+            // A name that looks exactly like an overflow chip still has its own tint.
+            open.summary.labels = vec![
+                RequestLabel {
+                    name: "bug".into(),
+                    colour: Some([0xff, 0xfa, 0xda]),
+                },
+                "+1".into(),
+            ];
+            tab.requests.list = Some(Ok(Arc::from([open.summary.clone()])));
+            tab.requests.details = Some(Ok(Arc::new(open)));
+            tab.requests.selected = None;
+            let list_shapes = painted(theme_id, SCREEN, |ui| {
+                list(
+                    ui,
+                    &mut tab,
+                    ForgeKind::GitHub,
+                    theme::surfaces(ui.ctx()).panel,
+                    &mut Vec::new(),
+                );
+            });
+            tab.requests.selected = Some(7);
+            let detail_shapes = painted(theme_id, SCREEN, |ui| {
+                detail(ui, &mut tab, ForgeKind::GitHub, &mut Vec::new());
+            });
+
+            let bug = painted_chip(&list_shapes, "bug");
+            let plus_one = painted_chip(&list_shapes, "+1");
+            assert_ne!(bug.0, plus_one.0, "{theme_id:?}: distinct label tints");
+            for (name, list_chip) in [("bug", bug), ("+1", plus_one)] {
+                assert_eq!(
+                    list_chip,
+                    painted_chip(&detail_shapes, name),
+                    "{theme_id:?}: list and detail share fill and ink for {name:?}"
+                );
+            }
+
+            let mut neutral = None;
+            let count_shapes = painted(theme_id, SCREEN, |ui| {
+                let p = palette(ui.ctx());
+                let hue = Tone::Neutral.color(p);
+                let fill = Palette::badge_fill(hue);
+                neutral = Some((fill, p.ink(hue, fill)));
+                let font = FontId::new(theme::metrics().micro_size, theme::semibold());
+                let long_name = "long-label-".repeat(10);
+                LabelChips::fit(
+                    ui.painter(),
+                    &["bug".into(), long_name.clone().into()],
+                    &font,
+                    140.0,
+                )
+                .paint(ui.painter(), 200.0, 40.0, p.s().panel);
+                LabelChips::fit(ui.painter(), &[long_name.into()], &font, 140.0).paint(
+                    ui.painter(),
+                    200.0,
+                    80.0,
+                    p.s().panel,
+                );
+            });
+            for count in ["+1", "1 label"] {
+                assert_eq!(
+                    Some(painted_chip(&count_shapes, count)),
+                    neutral,
+                    "{theme_id:?}: {count:?} is neutral"
+                );
+            }
+            assert_ne!(
+                Some(plus_one),
+                neutral,
+                "{theme_id:?}: literal +1 is a label"
+            );
+        }
+    }
+
+    #[test]
+    fn label_chips_remain_readable_over_combined_row_states() {
+        let restore_contrast = theme::high_contrast();
+        for high_contrast in [false, true] {
+            theme::set_high_contrast(high_contrast);
+            for theme_id in theme::ThemeId::ALL {
+                for style in Style::ALL {
+                    let ctx = kit::testkit::ctx_with(theme_id, style, theme::Density::Comfortable);
+                    let p = palette(&ctx);
+                    let s = p.s();
+                    let base = if style == Style::Deeper {
+                        s.pane
+                    } else {
+                        s.panel
+                    };
+                    let remote = [
+                        [0; 3],
+                        [255; 3],
+                        [11, 27, 60],
+                        [255, 250, 218],
+                        [229, 0, 255],
+                    ];
+                    let tints = (0..p.lanes.len())
+                        .map(|lane| LabelTint::Name(u32::try_from(lane).unwrap()))
+                        .chain([LabelTint::Count])
+                        .chain(remote.into_iter().map(LabelTint::Provider));
+                    for tint in tints {
+                        let hue = tint.hue(p);
+                        for selected in [false, true] {
+                            for hover in [0.0, 0.5, 1.0] {
+                                for pressed in [false, true] {
+                                    let ground = row::ground(
+                                        p, base, false, selected, hover, pressed, false,
+                                    );
+                                    let (fill, ink) = tint.colours(p, ground);
+                                    let ratio = theme::contrast(ink, theme::over(fill, ground));
+                                    assert!(
+                                        ratio >= 4.5,
+                                        "{theme_id:?}/{style:?} hc={high_contrast} hue={hue:?} \
+                                         selected={selected} hover={hover} pressed={pressed}: {ratio}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        theme::set_high_contrast(restore_contrast);
+    }
+
+    /// A host can send any colour: its chip's text stays readable on all of them.
+    #[test]
+    fn a_label_chip_is_readable_in_any_colour_a_host_sends() {
+        let restore_contrast = theme::high_contrast();
+        for high_contrast in [false, true] {
+            theme::set_high_contrast(high_contrast);
+            for theme_id in theme::ThemeId::ALL {
+                for style in Style::ALL {
+                    let ctx = kit::testkit::ctx_with(theme_id, style, theme::Density::Comfortable);
+                    let p = palette(&ctx);
+                    let steps = || (0..=255).step_by(51);
+                    for rgb in steps()
+                        .flat_map(|r| steps().flat_map(move |g| steps().map(move |b| [r, g, b])))
+                    {
+                        let (fill, ink) = LabelTint::Provider(rgb).colours(p, p.s().pane);
+                        let ratio = theme::contrast(ink, fill);
+                        assert!(
+                            ratio >= 4.5,
+                            "{theme_id:?}/{style:?} hc={high_contrast} {rgb:?}: {ratio}"
+                        );
+                    }
+                }
+            }
+        }
+        theme::set_high_contrast(restore_contrast);
     }
 
     /// Every field of a row is painted in its own token: the number, the author and the age in the
@@ -4611,11 +5819,12 @@ mod tests {
                 p.fields.comments,
                 "{theme_id:?}"
             );
-            let fill = Palette::badge_fill(p.fields.label);
+            let hue = LabelTint::name("bug").hue(p);
+            let fill = Palette::badge_fill(hue);
             assert_eq!(
                 ink(&shapes, "bug").0,
-                p.ink(p.fields.label, fill),
-                "{theme_id:?}: the label's ink on the tint of the label colour"
+                p.ink(hue, fill),
+                "{theme_id:?}: the label's ink on the tint of its assigned lane"
             );
         }
     }

@@ -60,15 +60,7 @@ pub(super) fn start(ctx: &egui::Context) -> Option<(Sender<OpenRequest>, Receive
                     &request.path,
                     request.create.as_ref(),
                     request.convert_legacy,
-                )
-                .map_err(|e| dialogs::OpenFailure {
-                    not_a_repository: matches!(e, canopy_core::Error::NotARepository(_)),
-                    legacy_partial_clone: match &e {
-                        canopy_core::Error::LegacyPartialClone { remote } => Some(remote.clone()),
-                        _ => None,
-                    },
-                    message: e.to_string(),
-                });
+                );
                 if done_tx.send(Opened { request, result }).is_err() {
                     break;
                 }
@@ -84,11 +76,24 @@ pub(super) fn start(ctx: &egui::Context) -> Option<(Sender<OpenRequest>, Receive
     }
 }
 
+impl From<canopy_core::Error> for dialogs::OpenFailure {
+    fn from(error: canopy_core::Error) -> Self {
+        Self {
+            not_a_repository: matches!(error, canopy_core::Error::NotARepository(_)),
+            legacy_partial_clone: match &error {
+                canopy_core::Error::LegacyPartialClone { remote } => Some(remote.clone()),
+                _ => None,
+            },
+            message: error.to_string(),
+        }
+    }
+}
+
 fn open(
     path: &std::path::Path,
     create: Option<&NewRepo>,
     convert_legacy: bool,
-) -> canopy_core::Result<PathBuf> {
+) -> Result<PathBuf, dialogs::OpenFailure> {
     let path = match path.to_str() {
         Some(typed) if typed.trim_start().starts_with('~') => settings::expand_home(typed),
         _ => path.to_path_buf(),
@@ -105,7 +110,7 @@ fn open(
 }
 
 /// Unsaved text retained for a repository during this run.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct RepositoryDraft {
     summary: String,
     body: String,
@@ -114,6 +119,7 @@ struct RepositoryDraft {
     resolution: Option<(Option<crate::tab::FileSelection>, crate::tab::Resolver)>,
     parked_resolvers: Vec<crate::tab::Resolver>,
     comments: Vec<crate::tab::RequestCommentDraft>,
+    request: Option<(canopy_core::forge::Forge, NewRequest)>,
 }
 
 fn draft_id(path: &std::path::Path) -> egui::Id {
@@ -133,27 +139,43 @@ pub(super) fn keep_draft(ctx: &egui::Context, tab: &RepoTab) {
         })
     });
     let comments = tab.request_comment_drafts();
-    if !tab.commit_summary.is_empty()
-        || !tab.commit_body.is_empty()
+    let (summary, body) = tab.message_without_amend();
+    if !summary.is_empty()
+        || !body.is_empty()
         || resolution.is_some()
         || !tab.parked_resolvers.is_empty()
         || !comments.is_empty()
+        || tab.unsent_request.is_some()
     {
         let draft = RepositoryDraft {
-            summary: tab.commit_summary.clone(),
-            body: tab.commit_body.clone(),
+            summary,
+            body,
             merge_prefill: tab.merge_prefill.clone(),
             template_prefill: tab.template_prefill.clone(),
             resolution,
             parked_resolvers: tab.parked_resolvers.clone(),
             comments,
+            request: tab.unsent_request.clone(),
         };
         ctx.data_mut(|d| d.insert_temp(draft_id(&tab.path), draft));
     }
 }
 
+/// Keeps a request refused after its tab closed or changed worktree with that folder's draft.
+pub(super) fn keep_request(
+    ctx: &egui::Context,
+    path: &std::path::Path,
+    forge: canopy_core::forge::Forge,
+    request: NewRequest,
+) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<RepositoryDraft>(draft_id(path))
+            .request = Some((forge, request));
+    });
+}
+
 /// Restores the draft; the next worker snapshot checks the file and reloads its conflicts.
-fn restore_draft(ctx: &egui::Context, tab: &mut RepoTab) {
+pub(super) fn restore_draft(ctx: &egui::Context, tab: &mut RepoTab) {
     let id = draft_id(&tab.path);
     if let Some(draft) = ctx.data_mut(|d| {
         let draft = d.get_temp::<RepositoryDraft>(id);
@@ -165,8 +187,11 @@ fn restore_draft(ctx: &egui::Context, tab: &mut RepoTab) {
         tab.merge_prefill = draft.merge_prefill;
         tab.template_prefill = draft.template_prefill;
         tab.request_comments = draft.comments;
+        tab.unsent_request = draft.request;
         tab.parked_resolvers = draft.parked_resolvers;
-        if let Some((file, resolver)) = draft.resolution {
+        if let Some((file, mut resolver)) = draft.resolution {
+            // The tab that asked for its colours is gone, and with it their answer.
+            resolver.ask_for_colours_again();
             tab.file = file;
             tab.resolver = Some(resolver);
         }
@@ -422,7 +447,15 @@ impl CanopyApp {
                             Topic::Attention,
                             "Git settings differ from the recommendation",
                             settings_screen::notice_body(&lines),
-                            Offer::GitSettings,
+                            Offer::GitReview(crate::ui::toast::GitReview::new(
+                                &path,
+                                settings_screen::recommendations_are_global(
+                                    &facts,
+                                    &self.settings,
+                                    &path,
+                                ),
+                                &lines,
+                            )),
                             &path,
                         );
                     }
@@ -523,6 +556,97 @@ impl CanopyApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The notice belongs to the repository whose own configuration it is about.
+    #[test]
+    fn a_repositorys_own_finding_raises_a_notice_for_that_repository() {
+        use crate::repo_config::{ConfigValue, GitFacts};
+        for (scope, global) in [("system", true), ("local", false)] {
+            let ctx = egui::Context::default();
+            let mut app = test_app();
+            let (send, reply) = crossbeam_channel::bounded(1);
+            send.send(GitFacts {
+                cleanup: Some(ConfigValue {
+                    key: "commit.cleanup".into(),
+                    value: "verbatim".into(),
+                    scope: scope.into(),
+                    origin: "file:config".into(),
+                    file: Some("/etc/gitconfig".into()),
+                }),
+                system_files: vec!["/etc/gitconfig".into()],
+                ..GitFacts::default()
+            })
+            .expect("facts");
+            app.config_reads = vec![("/work/fixture".into(), reply)];
+            app.poll_config_reads(&ctx);
+            let saved: String = app.toasts.to_json().split_whitespace().collect();
+            assert!(
+                saved.contains(&format!("\"global\":{global}")),
+                "{scope}: {saved}"
+            );
+        }
+    }
+
+    /// Git makes a new repository in the ref format the user's configuration asks for, and Canopy
+    /// opens it with the chosen template (#186).
+    #[test]
+    fn creating_a_reftable_repository_opens_it_with_the_template() {
+        if !crate::repo_config::in_isolated_git_env_with_config(
+            "app::open::tests::creating_a_reftable_repository_opens_it_with_the_template",
+            "[init]\n defaultRefFormat = reftable\n",
+        ) {
+            return;
+        }
+        let fixture = tempfile::tempdir().expect("fixture");
+        let path = fixture.path().join("project");
+        let new = NewRepo {
+            ignore_template: canopy_core::IgnoreTemplate::Rust,
+            branch: "main".into(),
+            follow_config: true,
+        };
+        assert_eq!(
+            open(&path, Some(&new), false).unwrap(),
+            path.canonicalize().unwrap()
+        );
+        assert!(path.join(".gitignore").is_file());
+        // An older Git ignores the setting and makes the usual format.
+        let format = canopy_core::cli::run(&path, &["rev-parse", "--show-ref-format"]);
+        if format.is_ok_and(|format| format.trim() == "reftable") {
+            assert!(path.join(".git/reftable").is_dir());
+        }
+        let head = Repo::open(&path).unwrap().head().unwrap();
+        assert_eq!(head.branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn creating_files_still_opens_with_the_selected_template() {
+        if !crate::repo_config::in_isolated_git_env_with_config(
+            "app::open::tests::creating_files_still_opens_with_the_selected_template",
+            "[init]\n defaultRefFormat = files\n",
+        ) {
+            return;
+        }
+        let fixture = tempfile::tempdir().expect("fixture");
+        let path = fixture.path().join("project");
+        let new = NewRepo {
+            ignore_template: canopy_core::IgnoreTemplate::Rust,
+            branch: "main".into(),
+            follow_config: true,
+        };
+        assert_eq!(
+            open(&path, Some(&new), false).unwrap(),
+            path.canonicalize().unwrap()
+        );
+        let bytes = std::fs::read(path.join(".gitignore")).unwrap();
+        assert_eq!(bytes, b"/target/\n**/*.rs.bk\n");
+        let blocked = fixture.path().join("file-not-folder");
+        std::fs::write(&blocked, b"keep").unwrap();
+        assert!(
+            open(&blocked, Some(&new), false).is_err(),
+            "a file is no folder"
+        );
+        assert_eq!(std::fs::read(blocked).unwrap(), b"keep");
+    }
 
     /// #62: the shown tab's worker skips the limit on background reads, and the tab that was
     /// shown before goes back behind it, whichever way the active tab changes.
@@ -645,7 +769,7 @@ mod tests {
         tx.send(crate::housekeeping::Swept {
             update: crate::selfupdate::UpdateSweep {
                 root: PathBuf::from("/opt/canopy"),
-                put_back: true,
+                put_back: crate::selfupdate::PutBack::Program,
                 stuck_lock: None,
             },
             update_refused: Some("/opt/canopy holds the files of an update".to_owned()),
@@ -934,12 +1058,21 @@ mod tests {
             common_dir: PathBuf::from(format!("/fixture/{name}/.git")),
             ..Default::default()
         };
+        let forge = canopy_core::forge::Forge::parse("https://github.com/example/main.git", &[])
+            .expect("eligible");
+        let make_tab = |snap: canopy_core::RepoSnapshot| {
+            let path = snap.workdir.clone();
+            let mut tab = test_tab(snap);
+            tab.path = path;
+            tab.forges = vec![("origin".into(), forge.clone())];
+            tab
+        };
         let mut app = test_app();
-        app.tabs.push(test_tab(snap("main")));
+        app.tabs.push(make_tab(snap("main")));
         let mut linked = snap("main");
         linked.workdir = PathBuf::from("/fixture/linked");
-        app.tabs.push(test_tab(linked.clone()));
-        app.tabs.push(test_tab(snap("other")));
+        app.tabs.push(make_tab(linked.clone()));
+        app.tabs.push(make_tab(snap("other")));
         app.poll(&ctx);
         let wanted = RequestView {
             text: "graph".into(),
@@ -952,7 +1085,9 @@ mod tests {
         app.apply(
             &ctx,
             vec![Action::RememberRequestView {
-                repo: main.clone(),
+                path: "/fixture/main".into(),
+                forge: Some(forge.clone()),
+                pinned: false,
                 view: wanted.clone(),
             }],
         );
@@ -967,8 +1102,8 @@ mod tests {
         let saved = serde_json::to_string(&app.settings).expect("settings serialize");
         let mut reopened = test_app();
         reopened.settings = serde_json::from_str(&saved).expect("settings deserialize");
-        reopened.tabs.push(test_tab(linked));
-        reopened.tabs.push(test_tab(snap("other")));
+        reopened.tabs.push(make_tab(linked));
+        reopened.tabs.push(make_tab(snap("other")));
         reopened.poll(&ctx);
         assert_eq!(reopened.tabs[0].request_view, wanted);
         assert!(reopened.tabs[1].request_view.is_default());
@@ -977,12 +1112,127 @@ mod tests {
         reopened.apply(
             &ctx,
             vec![Action::RememberRequestView {
-                repo: main.clone(),
+                path: "/fixture/linked".into(),
+                forge: Some(forge),
+                pinned: false,
                 view: RequestView::default(),
             }],
         );
         assert!(!reopened.settings.repo_requests.contains_key(&main));
         assert!(reopened.tabs[0].request_view.is_default());
+    }
+
+    #[test]
+    fn linked_worktree_searches_do_not_cross_hosting_projects_or_restart_into_pins() {
+        use crate::request_view::{ChecksChoice, RequestView};
+        use crate::settings::HostingRemote;
+        use canopy_core::forge::Forge;
+
+        let ctx = egui::Context::default();
+        let shared = PathBuf::from("/fixture/shared/.git");
+        let github = Forge::parse("https://github.com/example/main.git", &[]).expect("eligible");
+        let gitlab = Forge::parse("https://gitlab.com/example/sibling.git", &[]).expect("eligible");
+        let make_tab = |path: &str| {
+            let mut tab = test_tab(canopy_core::RepoSnapshot {
+                workdir: path.into(),
+                common_dir: shared.clone(),
+                ..canopy_core::RepoSnapshot::default()
+            });
+            tab.path = path.into();
+            tab.forges = vec![
+                ("origin".into(), github.clone()),
+                ("review".into(), gitlab.clone()),
+            ];
+            tab
+        };
+        let view = |text: &str| RequestView {
+            text: text.into(),
+            author: Some("private-author".into()),
+            checks: Some(ChecksChoice::Failed),
+            ..RequestView::default()
+        };
+        let action = |tab: &RepoTab, text| Action::RememberRequestView {
+            path: tab.path.clone(),
+            forge: tab.forge().map(|(_, forge)| forge.clone()),
+            pinned: tab.hosting_remote_is_pinned(),
+            view: view(text),
+        };
+
+        let mut app = test_app();
+        app.settings
+            .repo_requests
+            .insert(shared.clone(), view("legacy search"));
+        for (path, name, forge) in [
+            ("/fixture/a", "origin", &github),
+            ("/fixture/b", "review", &gitlab),
+        ] {
+            app.tabs.push(make_tab(path));
+            app.settings
+                .repo_mut(std::path::Path::new(path))
+                .hosting_remote = Some(HostingRemote::new(name, forge));
+        }
+        app.tabs.push(make_tab("/fixture/auto"));
+        app.poll(&ctx);
+        assert!(app.tabs[..2].iter().all(|t| t.request_view.is_default()));
+        assert!(
+            app.tabs[2].request_view.text.is_empty() && app.tabs[2].request_view.author.is_none()
+        );
+
+        let old_a = action(&app.tabs[0], "private-to-a");
+        app.apply(&ctx, vec![old_a.clone()]);
+        assert_eq!(app.tabs[0].request_view, view("private-to-a"));
+        assert!(app.tabs[1].request_view.is_default());
+        let normal = action(&app.tabs[2], "automatic search");
+        app.apply(&ctx, vec![normal]);
+        assert_eq!(
+            app.tabs[0].request_view,
+            view("private-to-a"),
+            "Automatic cannot write into pinned tabs"
+        );
+        assert!(app.tabs[1].request_view.is_default());
+        assert_eq!(
+            app.settings.repo_requests[&shared],
+            view("automatic search")
+        );
+
+        let saved = serde_json::to_string(&app.settings).expect("settings serialize");
+        assert!(!saved.contains("private-to-a"));
+        let mut reopened = test_app();
+        reopened.settings = serde_json::from_str(&saved).expect("settings deserialize");
+        reopened.tabs.push(make_tab("/fixture/a"));
+        reopened.tabs.push(make_tab("/fixture/b"));
+        let mut changed = make_tab("/fixture/auto");
+        changed.forges = vec![("review".into(), gitlab)];
+        reopened.tabs.push(changed);
+        reopened.poll(&ctx);
+        assert!(
+            reopened.tabs[..2]
+                .iter()
+                .all(|t| t.request_view.is_default())
+        );
+        assert!(
+            reopened.tabs[2].request_view.text.is_empty()
+                && reopened.tabs[2].request_view.author.is_none()
+        );
+        assert_eq!(
+            reopened.tabs[2].request_view.checks,
+            Some(ChecksChoice::Failed)
+        );
+
+        reopened
+            .settings
+            .repo_mut(std::path::Path::new("/fixture/a"))
+            .hosting_remote = None;
+        reopened.sync_hosting_remotes();
+        reopened.apply(&ctx, vec![old_a]);
+        assert!(
+            reopened.tabs[0].request_view.is_default(),
+            "an old pin-mode action is not applied"
+        );
+        assert_eq!(
+            reopened.settings.repo_requests[&shared],
+            view("automatic search")
+        );
     }
 
     #[test]
@@ -1183,6 +1433,7 @@ mod tests {
             web_url: String::new(),
             labels: Vec::new(),
             description: String::new(),
+            comment_count: None,
             rollup: None,
         };
         let mut app = test_app();

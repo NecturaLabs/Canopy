@@ -429,3 +429,12 @@ reason = "colours come only from nectura-ui/src/theme.rs (AGENTS.md, Conventions
 [[disallowed-methods]]
 path = "nectura_ui::kit::glass::ExitContext::from_on_exit"
 reason = "the token marks the one intended call, eframe's App::on_exit, where the context is current; it does not prove it"
+
+# libgit2 writes the index file while it reads, unless these options say no. The types and not
+# their `new` are refused, because `default()` makes one too.
+[[disallowed-types]]
+path = "git2::StatusOptions"
+reason = "libgit2 writes the index file by default; use canopy_core's status::options"
+[[disallowed-types]]
+path = "git2::DiffOptions"
+reason = "libgit2 writes the index file by default; use canopy_core's diff::unwritten_options"

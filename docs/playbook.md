@@ -83,6 +83,30 @@ and ImageMagick's `import` do the rest, and `tools/screenshot.sh` already prefer
 Never `pkill -f` a pattern that appears in your own command line: it kills the shell. Use
 `pgrep -x canopy` to see whether the app is still running.
 
+Recipes for single flows in the running app, each with its last result, are in
+[playbook/native-checks.md](playbook/native-checks.md).
+
+### Verify the merge request details cache
+
+Use a development build and a disposable Canopy profile and repository.
+Give the repository a `gitlab.com` remote, set `GIT_ALLOW_PROTOCOL=file`,
+and disable update checks and account pictures. Start a fresh loopback fixture
+with `tools/mock-hosting.py 8787 --gitlab`. Start Canopy with
+`CANOPY_HOSTING_API_BASE=http://127.0.0.1:8787` and a stub `glab` on its
+PATH that reports a fictional account. Do not use real credentials.
+
+1. In Merge requests, open !42, then !41, then !42 again within a minute.
+   The description for !42 should still say **load 1**. The fixture log
+   should show only one GET for the !42 details endpoint.
+2. Click Refresh. !42 should say **load 2** and the mock should log one
+   additional details GET for it. An approvals or notes GET is not a
+   details load.
+3. Select !41, wait more than a minute after the last !42 details GET,
+   then reopen !42 without clicking Refresh. It should say **load 3**.
+
+This checks caching and refresh in the running app, not a real GitLab
+account, token switch, or remote write.
+
 ## User simulation review (before every release)
 
 A standing review: once every change planned for a release is in, and before the release is cut,
@@ -138,6 +162,35 @@ or how flows feel end to end.
    the release's `install.sh`, no `.staging.*`, `.previous.*` or `.lock`), run its `uninstall.sh
    --uninstall`, and delete the test.
 
+On Linux, also drive **Settings → Updates** against the loopback feed. Check a signed
+manifest for the running build, then pair the newer manifest with the old signature; the
+second check must refuse it without requesting the archive. With the correctly signed
+manifest restored, serve a disposable damaged archive and verify the installed version and
+binary bytes stay unchanged. Put the original archive back and choose **Try again**. After
+the install, choose **Later**: Settings should name the installed build and ask for a restart,
+not say the running build is up to date. The palette’s **Check for updates** should return
+to that restart status without requesting another manifest. Use **Restart now** there and
+check that the new build opens with its embedded notes and retains the test repository and
+preferences.
+
+### Recovery from a partial swap on Linux
+
+Use both signed fixture builds from the check above, installed into separate disposable homes.
+Record hashes for the older installation's files and receipt. Leave an unrelated file in its
+install folder. Construct the interrupted state under that folder while neither build is running:
+put the old entries aside in `.previous.*` and list the new entry names in its `.staged` record,
+one per line. Put the new entries in `.staging.*/new`, then move only the new `bin` into the
+install folder. Put the PID of a fixture process that has exited in `.lock/pid`.
+
+Launch the newer binary from the install folder on the private display. After recovery, the
+old build and receipt should match their recorded hashes. The unrelated file should remain,
+and `.previous.*`, `.staging.*` and `.lock` should be gone.
+In Notifications, look for **Interrupted update undone** and its restart instruction. The
+running process can still be the newer build even though the old build is back on disk. Relaunch,
+confirm the older build is running, then retry the signed update from **Settings → Updates** and
+restart into the newer build. This exercises recovery from a constructed disk state, not an
+interruption during a live swap.
+
 ## Releasing, and the app-updates repository
 
 - Release enforcement uses mandatory Linux workspace tests on the exact commit, in a read-only
@@ -174,6 +227,10 @@ or how flows feel end to end.
   waits for them (20 minute limit; build 1116 was once stuck for an hour on a hung aarch64 job,
   #144) and ships the archives that built. Releases are immutable in Canopy and app-updates: each
   is a draft until every file is attached, and nothing can be added after it is published.
+- The **Linux ARM64 validation** workflow, started by hand, checks the runner's architecture and
+  Rust host, runs the workspace tests, launches Canopy on the test compositor and runs the
+  installer's disposable fixture. It is a native ARM64 runner check, not a release gate.
+  Linux ARM64 and Intel macOS remain experimental release targets.
 - `NecturaLabs/app-updates` (public) holds `canopy/latest.json`, `beta.json`, `install.sh`,
   `install.ps1` and the releases `canopy-build-<n>`. The build each channel serves is the `version`
   in its manifest: `gh api -H 'Accept: application/vnd.github.raw'
@@ -187,7 +244,10 @@ or how flows feel end to end.
   build 119 failed there (git's "dubious ownership"), so its tag was deleted and the fix released
   as build 120. A release job's composite actions come from the tag's own commit, so a workflow fix
   needs a new build, not a rerun of the old tag.
-- `APP_UPDATES_TOKEN` must exist in the Canopy repository's `release` environment (main only) or the feed step is skipped.
+- If `APP_UPDATES_TOKEN` is missing from Canopy's `release` environment (main only),
+  publishing the update feed fails and pruning does not run. If the token is missing when pruning
+  runs, that job fails too. Store the token in the `release` environment, then rerun the failed jobs
+  with `gh run rerun <run-id> --failed`. Do not create another tag to retry a failed job.
   `MANIFEST_SIGNING_KEY` (the PEM Ed25519 key of `packaging/update-signing.pub`; ADR 0021) must be
   there too, or the release fails before it touches the feed; the owner keeps an offline copy.
   `NETLIFY_AUTH_TOKEN` is the `site`

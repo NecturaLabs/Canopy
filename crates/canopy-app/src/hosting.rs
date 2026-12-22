@@ -5,8 +5,9 @@
 //! read when the thread starts, held in memory and sent only to the host it belongs to. Canopy
 //! saves no token and takes none from the environment or git's credential helpers.
 
+use std::path::PathBuf;
 use std::sync::{
-    Arc,
+    Arc, Weak,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -188,7 +189,7 @@ impl From<StateFilter> for ListKey {
 /// Work for the hosting thread.
 #[derive(Debug, Clone)]
 pub enum HostJob {
-    Avatar(canopy_core::Oid, String),
+    Avatar(canopy_core::Oid, String, crate::avatars::Lookup),
     List(ListKey),
     /// Page (2 or later) of the list for this key: the pages already loaded stay as they are.
     /// GitHub's search continues from the cursor the page before reported.
@@ -272,6 +273,35 @@ pub enum HostAction {
     Approve,
 }
 
+/// Where a request action was offered. A weak handle identifies the worker without keeping its
+/// network switch alive after the tab closes, changes project or restarts its sign-in.
+#[derive(Debug, Clone)]
+pub struct HostTarget {
+    repo: PathBuf,
+    forge: Forge,
+    session: Weak<AtomicBool>,
+}
+
+impl HostTarget {
+    /// The repository the action was offered in.
+    pub fn repo(&self) -> &std::path::Path {
+        &self.repo
+    }
+
+    /// The project the action was offered for.
+    pub fn forge(&self) -> &Forge {
+        &self.forge
+    }
+
+    pub fn matches(&self, repo: &std::path::Path, forge: &Forge, host: &HostWorker) -> bool {
+        self.repo == repo
+            && &self.forge == forge
+            && &host.forge == forge
+            && self.session.as_ptr() == Arc::as_ptr(&host.on)
+            && host.on.load(Ordering::SeqCst)
+    }
+}
+
 /// The UI's handle on a hosting thread for one forge.
 #[derive(Debug)]
 pub struct HostWorker {
@@ -330,6 +360,17 @@ impl HostWorker {
             ctx: egui::Context::default(),
         };
         (worker, tx, job_rx)
+    }
+
+    /// Bind a user action only to a worker for the tab's current validated forge.
+    pub fn target(&self, repo: &std::path::Path, forge: &Forge) -> Option<Box<HostTarget>> {
+        (forge == &self.forge && self.on.load(Ordering::SeqCst)).then(|| {
+            Box::new(HostTarget {
+                repo: repo.to_path_buf(),
+                forge: forge.clone(),
+                session: Arc::downgrade(&self.on),
+            })
+        })
     }
 
     pub fn send(&self, job: HostJob) {
@@ -425,15 +466,21 @@ fn run(
     // can take tens of seconds) must not hold up a pull or merge request action queued behind it.
     // Its client stops with the same switch, besides its own `avatars_enabled`.
     let avatar_jobs = {
-        let (jobs, job_rx) = unbounded::<(canopy_core::Oid, String)>();
+        let (jobs, job_rx) = unbounded::<(canopy_core::Oid, String, crate::avatars::Lookup)>();
         let (client, forge) = (build_client(token).with_switch(on), forge.clone());
         let (events, ctx) = (events.clone(), ctx.clone());
         let spawned = std::thread::Builder::new()
             .name(format!("avatars:{}", forge.host))
             .spawn(move || {
-                while let Ok((oid, email)) = job_rx.recv() {
-                    let result =
-                        crate::avatars::load(&client, &forge, oid, &email, &avatars_enabled);
+                while let Ok((oid, email, lookup)) = job_rx.recv() {
+                    let result = crate::avatars::load(
+                        &client,
+                        &forge,
+                        oid,
+                        &email,
+                        &avatars_enabled,
+                        lookup,
+                    );
                     if let Some(crate::avatars::Note::Blocked(why)) = &result.note {
                         log_blocked(&forge.host, why);
                     }
@@ -498,7 +545,7 @@ fn serve(
     client: &Client,
     forge: &Forge,
     jobs: &Receiver<HostJob>,
-    avatar_jobs: &Sender<(canopy_core::Oid, String)>,
+    avatar_jobs: &Sender<(canopy_core::Oid, String, crate::avatars::Lookup)>,
     emit: &(dyn Fn(HostEvent) -> bool + Sync),
 ) {
     let last = LastList::new(0);
@@ -567,7 +614,7 @@ fn serve_jobs(
     client: &Client,
     forge: &Forge,
     jobs: &Receiver<HostJob>,
-    avatar_jobs: &Sender<(canopy_core::Oid, String)>,
+    avatar_jobs: &Sender<(canopy_core::Oid, String, crate::avatars::Lookup)>,
     rollups: &Sender<Shown>,
     last: &LastList,
     emit: &(dyn Fn(HostEvent) -> bool + Sync),
@@ -596,10 +643,10 @@ fn serve_jobs(
         tracing::debug!(host = %forge.host, job = %label, "hosting job");
         let s = |e: canopy_hosting::Error| e.to_string();
         match job {
-            HostJob::Avatar(oid, email) => {
-                if let Err(unsent) = avatar_jobs.send((oid, email)) {
+            HostJob::Avatar(oid, email, lookup) => {
+                if let Err(unsent) = avatar_jobs.send((oid, email, lookup)) {
                     // No picture thread: end the request so the tab does not wait for it.
-                    let (oid, email) = unsent.into_inner();
+                    let (oid, email, _) = unsent.into_inner();
                     let result = crate::avatars::unavailable(jiff::Timestamp::now().as_second());
                     send(HostEvent::Avatar { oid, email, result });
                 }
@@ -977,6 +1024,7 @@ esac"#,
                 web_url: String::new(),
                 labels: Vec::new(),
                 description: String::new(),
+                comment_count: None,
                 rollup: None,
             })
             .collect()
@@ -985,6 +1033,7 @@ esac"#,
     const PASSING: canopy_hosting::Rollup = canopy_hosting::Rollup {
         checks: Some(canopy_hosting::CheckState::Success),
         review: Some(canopy_hosting::ReviewDecision::Approved),
+        comment_count: None,
     };
 
     #[test]
@@ -1027,6 +1076,7 @@ esac"#,
     #[test]
     fn a_rate_limited_rollup_waits_for_the_reset() {
         let mut list = rows(&[1]);
+        list[0].comment_count = Some(3); // GitLab's list or signed-in GitHub search.
         let mut paused = 0;
         let limited = |reset| {
             move |_: &[u64]| -> canopy_hosting::Result<Vec<(u64, canopy_hosting::Rollup)>> {
@@ -1042,6 +1092,7 @@ esac"#,
         ));
         assert_eq!(paused, 1_900);
         assert_eq!(list[0].rollup, None, "the rows stay as they were");
+        assert_eq!(list[0].listed_comment_count(), Some(3));
         let mut calls = 0;
         add_rollup(&mut list, true, &mut paused, 1_899, |_| {
             calls += 1;

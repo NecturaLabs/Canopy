@@ -8,9 +8,9 @@ use git2::{BranchType, Oid, Repository, Revwalk, Sort};
 use crate::diff::{self, DiffSource, FileDiff, Whitespace};
 use crate::graph;
 use crate::model::{
-    BranchInfo, ChangeKind, CommitDetails, CommitSummary, FileEntry, HeadInfo, RefKind, RefLabel,
-    RemoteBranchInfo, RemoteInfo, RepoSnapshot, RepoState, Signature, StashInfo, StatusUnavailable,
-    TagInfo, UntrackedListing, WorkingStatus, WorktreeInfo, WorktreeState,
+    BranchInfo, BranchUpstream, ChangeKind, CommitDetails, CommitSummary, FileEntry, HeadInfo,
+    RefKind, RefLabel, RemoteBranchInfo, RemoteInfo, RepoSnapshot, RepoState, Signature, StashInfo,
+    StatusUnavailable, TagInfo, UntrackedListing, WorkingStatus, WorktreeInfo, WorktreeState,
 };
 use crate::options::GitOptions;
 use crate::partial::{self, MissingObjects};
@@ -28,6 +28,9 @@ const INIT_CONFIG_LIMIT: std::time::Duration = std::time::Duration::from_secs(15
 pub struct Repo {
     git: Repository,
     workdir: PathBuf,
+    // libgit2 reads its config backend again when the file changes. Keep our per-handle
+    // override alive until the repository is dropped.
+    pub(crate) excludes_overlay: Option<crate::ignore_overlay::ExcludesOverlay>,
     /// How operations have git behave ([`Repo::set_options`]).
     options: std::cell::Cell<GitOptions>,
 }
@@ -56,18 +59,15 @@ impl Repo {
             git2::ErrorCode::NotFound => Error::NotARepository(path.to_path_buf()),
             _ => match partial::legacy_extension(path) {
                 Some(remote) => Error::LegacyPartialClone { remote },
-                None if partial::extension(path, "extensions.refstorage")
-                    .is_some_and(|format| format.eq_ignore_ascii_case("reftable")) =>
-                {
-                    Error::Reftable
-                }
                 None => Error::Git(e),
             },
         })?;
         let workdir = git.workdir().ok_or(Error::Bare)?.to_path_buf();
+        let excludes_overlay = crate::follow_git_excludes(&git);
         Ok(Self {
             git,
             workdir,
+            excludes_overlay,
             options: std::cell::Cell::default(),
         })
     }
@@ -206,19 +206,26 @@ impl Repo {
         Ok(self.state() == RepoState::Clean && self.index_conflicted()?)
     }
 
+    /// The branch a rebase in progress is moving, or `None` for a detached `HEAD`.
+    fn rebased_branch(&self) -> Option<String> {
+        let read = |folder: &str| {
+            std::fs::read_to_string(self.git.path().join(folder).join("head-name")).ok()
+        };
+        let name = read("rebase-merge").or_else(|| read("rebase-apply"))?;
+        name.trim().strip_prefix("refs/heads/").map(str::to_owned)
+    }
+
     /// Whether git holds uncommitted changes aside for the merge or rebase in progress
     /// (`--autostash` stopped on conflicts): they are not in the stash list, and come back when
     /// the operation is finished or aborted.
     #[must_use]
     pub fn autostash_held(&self) -> bool {
         let dir = self.git.path();
-        [
-            "MERGE_AUTOSTASH",
-            "rebase-merge/autostash",
-            "rebase-apply/autostash",
-        ]
-        .iter()
-        .any(|file| dir.join(file).exists())
+        // The merge's is a reference: a file only where references are files.
+        self.git.find_reference("MERGE_AUTOSTASH").is_ok()
+            || ["rebase-merge/autostash", "rebase-apply/autostash"]
+                .iter()
+                .any(|file| dir.join(file).exists())
     }
 
     /// Whether a merge, rebase (a pull's, say), cherry-pick or revert stopped with conflicts to
@@ -238,7 +245,7 @@ impl Repo {
         Ok(index.has_conflicts())
     }
 
-    fn state(&self) -> RepoState {
+    pub(crate) fn state(&self) -> RepoState {
         use git2::RepositoryState as S;
         match self.git.state() {
             S::Clean => RepoState::Clean,
@@ -262,14 +269,14 @@ impl Repo {
         let mut out = Vec::new();
         for item in self.git.branches(Some(BranchType::Local))? {
             let (branch, _) = item?;
-            let Some(name) = branch.name()?.map(str::to_owned) else {
+            let Some(name) = crate::branch_name(&branch)? else {
                 continue;
             };
             let target = branch.get().target();
             let upstream_branch = branch.upstream().ok();
             let upstream = upstream_branch
                 .as_ref()
-                .and_then(|u| u.name().ok().flatten().map(str::to_owned));
+                .and_then(|u| crate::branch_name(u).ok().flatten());
             let (ahead, behind) = match (target, upstream_branch.and_then(|u| u.get().target())) {
                 (Some(local), Some(up)) => self.git.graph_ahead_behind(local, up).unwrap_or((0, 0)),
                 _ => (0, 0),
@@ -286,6 +293,27 @@ impl Repo {
         }
         out.sort_by(|a, b| b.is_head.cmp(&a.is_head).then_with(|| a.name.cmp(&b.name)));
         Ok(out)
+    }
+
+    fn hosted_branch_upstream(&self, name: &str) -> Option<BranchUpstream> {
+        let local_ref = format!("refs/heads/{name}");
+        let remote = self.git.branch_upstream_remote(&local_ref).ok()?;
+        let remote = remote.as_str().ok()?;
+        if remote.is_empty() || remote == "." {
+            return None;
+        }
+        let merge = self.git.branch_upstream_merge(&local_ref).ok()?;
+        let merge = merge.as_str().ok()?;
+        if !git2::Reference::is_valid_name(merge) {
+            return None;
+        }
+        let branch = merge
+            .strip_prefix("refs/heads/")
+            .filter(|b| !b.is_empty())?;
+        Some(BranchUpstream {
+            remote: remote.to_owned(),
+            branch: branch.to_owned(),
+        })
     }
 
     /// The repository's working folders: the main one first, then those `git worktree add`
@@ -329,7 +357,7 @@ impl Repo {
         let mut linked = Vec::new();
         if let Ok(names) = self.git.worktrees() {
             let common = Repository::open(self.git.commondir()).ok();
-            for name in names.iter().flatten().flatten() {
+            for name in names.iter().flatten() {
                 let Ok(worktree) = self.git.find_worktree(name) else {
                     continue;
                 };
@@ -388,7 +416,6 @@ impl Repo {
             let Some((remote, name)) = remotes
                 .iter()
                 .flatten()
-                .flatten()
                 .filter_map(|r| Some((r, short.strip_prefix(r)?.strip_prefix('/')?)))
                 .max_by_key(|(r, _)| r.len())
                 .map(|(r, n)| (r.to_owned(), n.to_owned()))
@@ -414,7 +441,7 @@ impl Repo {
 
     fn remotes(&self) -> Result<Vec<RemoteInfo>> {
         let mut out = Vec::new();
-        for name in self.git.remotes()?.iter().flatten().flatten() {
+        for name in self.git.remotes()?.iter().flatten() {
             let url = self
                 .git
                 .find_remote(name)
@@ -433,7 +460,7 @@ impl Repo {
     /// first remote that has.
     pub(crate) fn default_remote_branch(&self) -> Option<(String, String)> {
         let remotes = self.git.remotes().ok()?;
-        let mut names: Vec<&str> = remotes.iter().flatten().flatten().collect();
+        let mut names: Vec<&str> = remotes.iter().flatten().collect();
         names.sort_by_key(|n| *n != "origin");
         names
             .into_iter()
@@ -578,6 +605,16 @@ impl Repo {
     pub fn snapshot(&self, max_commits: usize) -> Result<RepoSnapshot> {
         let head = self.head()?;
         let branches = self.branches()?;
+        let branch_upstreams = branches
+            .iter()
+            .filter(|branch| branch.upstream.is_some())
+            .filter_map(|branch| {
+                Some((
+                    branch.name.clone(),
+                    self.hosted_branch_upstream(&branch.name)?,
+                ))
+            })
+            .collect();
         let remote_branches = self.remote_branches()?;
         let tags = self.tags()?;
         let stashes = self.stashes();
@@ -648,8 +685,15 @@ impl Repo {
             common_dir: self.git.commondir().to_path_buf(),
             name: self.name(),
             state: self.state(),
+            rebasing: self.rebased_branch(),
+            bisect: None,
+            bisect_reset: None,
+            bisect_waiting_for_good: None,
+            bisect_marks: HashMap::new(),
+            bisect_progress: None,
             head,
             branches,
+            branch_upstreams,
             remote_branches,
             remotes: self.remotes()?,
             tags,
@@ -794,7 +838,7 @@ impl Repo {
     fn commit_tree_diff(
         &self,
         oid: Oid,
-        opts: Option<&mut git2::DiffOptions>,
+        opts: Option<&mut diff::Options>,
     ) -> Result<(git2::Commit<'_>, git2::Diff<'_>)> {
         let commit = self.git.find_commit(oid)?;
         let tree = commit.tree()?;
@@ -809,7 +853,7 @@ impl Repo {
     /// line counts, which read blobs; without it only trees are read, and only exact renames
     /// (same blob) are detected.
     fn commit_details_local(&self, oid: Oid, full: bool) -> Result<CommitDetails> {
-        let mut opts = git2::DiffOptions::new();
+        let mut opts = diff::unwritten_options();
         opts.context_lines(0).include_typechange(true);
         let (commit, mut d) = self.commit_tree_diff(oid, Some(&mut opts))?;
         let mut find = git2::DiffFindOptions::new();
@@ -900,7 +944,7 @@ impl Repo {
                 crate::paths::safe_join(&self.workdir, old)?;
             }
         }
-        let mut opts = diff::options(path, old_path, context, whitespace);
+        let mut opts = diff::options(path, old_path, context, whitespace)?;
         let d = match source {
             DiffSource::Unstaged => self.git.diff_index_to_workdir(None, Some(&mut opts))?,
             DiffSource::Staged => {
@@ -954,7 +998,7 @@ impl Repo {
         path: &str,
         old_path: Option<&str>,
     ) -> Result<Vec<Oid>> {
-        let mut opts = diff::options(path, old_path, 0, Whitespace::Show);
+        let mut opts = diff::options(path, old_path, 0, Whitespace::Show)?;
         match source {
             DiffSource::Commit(oid) => {
                 let commit = self.git.find_commit(*oid)?;
