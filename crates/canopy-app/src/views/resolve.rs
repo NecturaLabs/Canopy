@@ -1280,7 +1280,11 @@ impl Version<'_> {
                     // A line that goes on says so where it is cut.
                     let seen = area.inner_rect;
                     if area.state.offset.x + seen.width() < area.content_size.x - 1.0 {
-                        super::diff::fade_edge(ui.painter(), seen.y_range(), seen.right(), s.pane);
+                        // The area is as tall as the room below it, not as its lines.
+                        let spacing = ui.spacing().item_spacing.y;
+                        let lines = code_height(self.lines.len(), code_row_height(ui), spacing);
+                        let rows = egui::Rangef::new(seen.top(), seen.top() + lines);
+                        super::diff::fade_edge(ui.painter(), rows, seen.right(), s.pane);
                     }
                     area.inner
                 })
@@ -2271,6 +2275,42 @@ mod tests {
         assert!(on_screen > 0, "the bars of a conflict on screen");
         // Just below the 800 points: near enough to be drawn, not to be seen.
         assert_eq!(bars(54), (0, height));
+    }
+
+    /// The fade that says a line goes on covers the lines alone, not the edge of the conflict.
+    #[test]
+    fn the_fade_of_a_cut_line_ends_with_the_lines() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let long = "word ".repeat(60);
+        let mut r = resolver(&format!(
+            "<<<<<<< a\n{long}4\n=======\n{long}5\n>>>>>>> b\n"
+        ));
+        drawn(&ctx, &mut r, Vec::new());
+        let mut row = 0.0;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1000.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                row = code_row_height(ui);
+                egui::CentralPanel::default().show(ui, |ui| body(ui, &mut r));
+            },
+        );
+        output.textures_delta.clear();
+        let fades: Vec<f32> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds().height()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fades, [row, row], "one for each side, a line high");
     }
 
     /// Tabs widen and the shared indentation goes, and each colour stays on its word.
