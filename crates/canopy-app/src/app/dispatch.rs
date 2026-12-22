@@ -335,15 +335,11 @@ impl CanopyApp {
                     }
                 }
                 Action::Fetch => {
-                    let settings = &self.settings;
-                    if let Some(t) = self.tabs.get_mut(self.active) {
-                        let prune = settings.prune_for(&t.path);
-                        t.op(Op::Fetch {
-                            prune,
-                            quiet: false,
-                        });
+                    if let Some(repo) = self.tabs.get(self.active).map(|t| t.path.clone()) {
+                        self.fetch_in(&repo);
                     }
                 }
+                Action::FetchIn(repo) => self.fetch_in(&repo),
                 Action::Pull => {
                     let settings = &self.settings;
                     if let Some(t) = self.tabs.get_mut(self.active) {
@@ -938,6 +934,16 @@ impl CanopyApp {
         }
     }
 
+    fn fetch_in(&mut self, repo: &std::path::Path) {
+        let prune = self.settings.prune_for(repo);
+        if let Some(t) = self.tab_at(repo) {
+            t.op(Op::Fetch {
+                prune,
+                quiet: false,
+            });
+        }
+    }
+
     /// The remotes of the active repository, by name.
     fn remote_names(&self) -> Vec<String> {
         self.tabs
@@ -950,8 +956,10 @@ impl CanopyApp {
     /// The add-remote dialog (or, `publish`, the publish dialog) for the active repository, with
     /// a remote name it does not use yet and its URL protocol the repository's choice.
     fn add_remote_dialog(&self, publish: bool) -> Dialog {
-        let mut d = Dialog::add_remote(&self.settings);
-        if let (Some(t), Dialog::AddRemote { builder, .. }) = (self.tabs.get(self.active), &mut d) {
+        let tab = self.tabs.get(self.active);
+        let repo = tab.map(|t| t.path.clone()).unwrap_or_default();
+        let mut d = Dialog::add_remote(&self.settings, repo);
+        if let (Some(t), Dialog::AddRemote { builder, .. }) = (tab, &mut d) {
             builder.ssh = self.settings.protocol_for(&t.path) == settings::CloneProtocol::Ssh;
         }
         if publish {
@@ -1441,6 +1449,68 @@ mod tests {
             other_jobs.try_recv().is_err(),
             "a closed origin must not fall back to the active worktree"
         );
+    }
+
+    /// The add-remote form adds to and fetches in the repository it was opened for, even when
+    /// another tab came to the front meanwhile.
+    #[test]
+    fn a_remote_is_added_where_its_form_was_opened() {
+        use crate::ui::kit::testkit;
+        let ctx = testkit::ctx();
+        let mut app = test_app();
+        let mut jobs = Vec::new();
+        for path in ["first", "second"] {
+            let (worker, _events, queue) = crate::worker::Worker::detached();
+            app.tabs.push(RepoTab::with_worker(
+                path.into(),
+                100,
+                DiffPrefs::default(),
+                worker,
+            ));
+            jobs.push(queue);
+        }
+        app.active = 0;
+        app.apply(&ctx, vec![Action::AddRemoteDialog]);
+        app.active = 1;
+        let Some(dialog) = app.dialogs.current_mut() else {
+            panic!("the form");
+        };
+        if let Dialog::AddRemote { builder, .. } = dialog {
+            builder.project = "demo/project".into();
+        }
+        let mut picker = crate::ui::folder_picker::FolderPicker::default();
+        let updater = Updater::default();
+        let mut run = Vec::new();
+        let mut show = |_: &mut egui::Ui| {
+            if let Outcome::Run(actions) = dialogs::show(
+                &ctx,
+                dialog,
+                None,
+                &mut picker,
+                false,
+                &updater,
+                "git version 2.55.0",
+            ) {
+                run.extend(actions);
+            }
+        };
+        let mut confirm = None;
+        for _ in 0..3 {
+            confirm = testkit::spoken(&ctx, &mut show)
+                .into_iter()
+                .filter(|node| node.role == egui::accesskit::Role::Button)
+                .find(|node| node.label.as_deref() == Some("Add remote"))
+                .and_then(|node| node.bounds);
+        }
+        let at = confirm.expect("the confirm button").center();
+        testkit::click(&ctx, at, &mut show);
+        app.apply(&ctx, run);
+        assert!(matches!(
+            jobs[0].try_recv(),
+            Ok(Job::Op(Op::AddRemote { name, .. })) if name == "origin"
+        ));
+        assert!(matches!(jobs[0].try_recv(), Ok(Job::Op(Op::Fetch { .. }))));
+        assert!(jobs[1].try_recv().is_err(), "nothing in the tab in front");
     }
 
     /// #90: the folders other tabs have open are read as the removal is sent, so a tab opened

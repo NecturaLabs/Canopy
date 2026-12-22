@@ -273,6 +273,8 @@ pub enum Dialog {
         mode: canopy_core::MergeMode,
     },
     AddRemote {
+        /// The repository the form was opened for, even after a switch to another tab.
+        repo: std::path::PathBuf,
         name: String,
         builder: UrlBuilder,
         /// Push the current branch after adding (publishing a local-only repository).
@@ -494,8 +496,9 @@ impl Dialog {
 
     /// The add-remote dialog. The app names the remote for the repository when it opens it
     /// ([`Dialog::name_remote`]).
-    pub fn add_remote(settings: &Settings) -> Self {
+    pub fn add_remote(settings: &Settings, repo: std::path::PathBuf) -> Self {
         Self::AddRemote {
+            repo,
             name: "origin".into(),
             builder: UrlBuilder::new(settings),
             publish: false,
@@ -1489,6 +1492,7 @@ pub fn show(
             })
         }
         Dialog::AddRemote {
+            repo,
             name,
             builder,
             publish,
@@ -1564,11 +1568,11 @@ pub fn show(
                 };
                 let name = name.trim().to_owned();
                 if *publish {
-                    let (Some(tab), Some(branch)) = (tab, branch) else {
+                    let Some(branch) = branch else {
                         return Outcome::Keep;
                     };
                     return Outcome::Run(vec![Action::OpIn {
-                        repo: tab.path.clone(),
+                        repo: repo.clone(),
                         op: Op::PublishRepository {
                             branch: branch.to_owned(),
                             name,
@@ -1576,9 +1580,12 @@ pub fn show(
                         },
                     }]);
                 }
-                let mut run = vec![Action::Op(Op::AddRemote { name, url })];
+                let mut run = vec![Action::OpIn {
+                    repo: repo.clone(),
+                    op: Op::AddRemote { name, url },
+                }];
                 if *fetch {
-                    run.push(Action::Fetch);
+                    run.push(Action::FetchIn(repo.clone()));
                 }
                 Outcome::Run(run)
             })
@@ -3392,7 +3399,7 @@ mod tests {
         use super::remote_name_problem;
         let names = |existing: &[&str]| {
             let existing: Vec<String> = existing.iter().map(|s| (*s).to_owned()).collect();
-            let mut d = Dialog::add_remote(&crate::settings::Settings::default());
+            let mut d = Dialog::add_remote(&crate::settings::Settings::default(), "fixture".into());
             d.name_remote(&existing);
             match d {
                 Dialog::AddRemote { name, .. } => name,
@@ -3475,7 +3482,8 @@ mod tests {
                 }
                 std::sync::Arc::new(snap)
             });
-            let mut dialog = Dialog::add_remote(&crate::settings::Settings::default());
+            let mut dialog =
+                Dialog::add_remote(&crate::settings::Settings::default(), "fixture".into());
             if publish {
                 dialog = dialog.publishing();
             }
@@ -3530,7 +3538,8 @@ mod tests {
         use super::url::UrlSource;
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
-        let mut dialog = Dialog::add_remote(&crate::settings::Settings::default());
+        let mut dialog =
+            Dialog::add_remote(&crate::settings::Settings::default(), "fixture".into());
         if let Dialog::AddRemote { builder, .. } = &mut dialog {
             builder.source = UrlSource::Url;
             builder.url = "https://user:secret@github.com/o/r.git".into();
