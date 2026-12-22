@@ -2,7 +2,7 @@
 
 mod support;
 
-use canopy_core::{IgnoreRule, IgnoreTarget, MissingObjects, Repo, cli};
+use canopy_core::{IgnoreRule, IgnoreTarget, MissingObjects, Repo, cli, follow_git_excludes};
 use std::{fs, path::Path};
 use support::isolate_git;
 
@@ -54,6 +54,13 @@ fn an_alternate_global_config_agrees_across_status_preview_and_writing() {
             .trim(),
         "?? old-only.log",
     );
+
+    // A handle of its own, as the file watcher has.
+    let bare = git2::Repository::open(&path).expect("handle");
+    let _excludes = follow_git_excludes(&bare).expect("mirrored");
+    for (name, ignored) in [("old-only.log", false), ("current-only.log", true)] {
+        assert_eq!(bare.is_path_ignored(name).ok(), Some(ignored), "{name}");
+    }
 
     let rule = IgnoreRule::File("old-only.log".to_owned());
     let preview = repo

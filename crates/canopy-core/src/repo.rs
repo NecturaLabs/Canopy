@@ -68,20 +68,13 @@ impl Repo {
             },
         })?;
         let workdir = git.workdir().ok_or(Error::Bare)?.to_path_buf();
-        let mut repo = Self {
+        let excludes_overlay = crate::follow_git_excludes(&git);
+        Ok(Self {
             git,
             workdir,
-            excludes_overlay: None,
+            excludes_overlay,
             options: std::cell::Cell::default(),
-        };
-        if std::env::var_os("GIT_CONFIG_GLOBAL").is_some() {
-            if let Ok(overlay) = crate::ignore_overlay::ExcludesOverlay::install(&repo) {
-                repo.excludes_overlay = Some(overlay);
-            } else {
-                tracing::debug!("could not apply the alternate Git global excludes file");
-            }
-        }
-        Ok(repo)
+        })
     }
 
     /// Creates a new repository in `path` (creating the directory) and opens it. Its first

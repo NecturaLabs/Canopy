@@ -388,6 +388,7 @@ fn resolves_to_same_path(
 /// one it would remove in either mode. Returning it lets Discard refuse before the first mutation.
 fn reset_obstruction(dir: &Path, keep_untracked: bool) -> Result<Option<(PathBuf, bool)>> {
     let repo = git2::Repository::open(dir)?;
+    let _excludes = crate::follow_git_excludes(&repo);
     let head = repo.head()?.peel_to_tree()?;
     let mut tracked = Vec::new();
     tree_paths(&repo, &head, Path::new(""), &mut tracked)?;
