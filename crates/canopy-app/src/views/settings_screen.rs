@@ -52,7 +52,7 @@ use crate::ui::theme::{
     ThemeId, palette,
 };
 use crate::ui::widgets::{elide_middle, field_placeholder, forge_icon};
-use crate::updater::{self, UpdateState, Updater};
+use crate::updater::{self, InstallState, UpdateState, Updater};
 use crate::views::dialogs::Dialog;
 use crate::worker::Op;
 
@@ -505,6 +505,7 @@ pub struct SettingsData<'a> {
     /// The open repositories' tabs: Accounts lists the hosts of their GitHub/GitLab remotes.
     pub tabs: &'a [crate::tab::RepoTab],
     pub update: &'a UpdateState,
+    pub install: &'a InstallState,
     pub identity: IdentityView<'a>,
 }
 
@@ -813,7 +814,7 @@ impl Page<'_, '_> {
             Section::Accounts => {
                 sign_in_changed.append(&mut accounts(ui, screen, settings, data.tabs, actions));
             }
-            Section::Updates => updates(ui, settings, data.update, actions),
+            Section::Updates => updates(ui, settings, data.update, data.install, actions),
             Section::Privacy => {
                 let parent = screen.clone_parent(settings);
                 let open_accounts = privacy(
@@ -6251,9 +6252,15 @@ fn trusted_folder_list(ui: &mut Ui, s: &mut Settings) {
     }
 }
 
-fn updates(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &mut Vec<Action>) {
+fn updates(
+    ui: &mut Ui,
+    s: &mut Settings,
+    update: &UpdateState,
+    install: &InstallState,
+    actions: &mut Vec<Action>,
+) {
     if block(ui, "Version", "Canopy") {
-        update_status(ui, s, update, actions);
+        update_status(ui, s, update, install, actions);
     }
     if !Updater::enabled() {
         return;
@@ -6292,7 +6299,13 @@ fn updates(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &mut Ve
 }
 
 /// The running version, the last check's answer and the update actions.
-fn update_status(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &mut Vec<Action>) {
+fn update_status(
+    ui: &mut Ui,
+    s: &mut Settings,
+    update: &UpdateState,
+    install: &InstallState,
+    actions: &mut Vec<Action>,
+) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     if !Updater::enabled() {
@@ -6302,12 +6315,29 @@ fn update_status(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &
         );
         return;
     }
+    let installed = match install {
+        InstallState::Done { build, installed } => Some((*build, installed.exe.as_ref())),
+        _ => None,
+    };
     ui.horizontal_wrapped(|ui| {
         ui.label(
             RichText::new(format!("Canopy {}", crate::build_info::label()))
                 .font(FontId::new(m.lead_size, theme::medium()))
                 .color(p.text),
         );
+        if let Some((build, exe)) = installed {
+            let instruction = if exe.is_some() {
+                "Restart to use it."
+            } else {
+                "Reopen Canopy to use it."
+            };
+            ui.label(
+                RichText::new(format!("Build {build} installed. {instruction}"))
+                    .size(m.meta_size)
+                    .color(p.accent),
+            );
+            return;
+        }
         let (text, color) = match update {
             UpdateState::Idle => (String::new(), p.text_dim),
             UpdateState::Checking => ("Checking…".to_owned(), p.text_dim),
@@ -6326,15 +6356,26 @@ fn update_status(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &
     });
     ui.add_space(theme::SM);
     ui.horizontal_wrapped(|ui| {
-        if Button::new("Check now")
-            .icon(icon::ARROWS_CLOCKWISE)
-            .loading(*update == UpdateState::Checking)
-            .show(ui)
-            .clicked()
+        if let Some((_, Some(exe))) = installed
+            && Button::new("Restart now")
+                .primary()
+                .icon(icon::ARROW_CLOCKWISE)
+                .show(ui)
+                .clicked()
+        {
+            actions.push(Action::RestartInto(exe.clone()));
+        }
+        if installed.is_none()
+            && Button::new("Check now")
+                .icon(icon::ARROWS_CLOCKWISE)
+                .loading(*update == UpdateState::Checking)
+                .show(ui)
+                .clicked()
         {
             actions.push(Action::CheckUpdates);
         }
-        if matches!(update, UpdateState::Available(_))
+        if installed.is_none()
+            && matches!(update, UpdateState::Available(_))
             && Button::new("What's new")
                 .primary()
                 .icon(icon::SPARKLE)
@@ -7597,6 +7638,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -7701,6 +7743,7 @@ mod tests {
                             &SettingsData {
                                 tabs: &[],
                                 update: &UpdateState::Idle,
+                                install: &InstallState::Idle,
                                 identity: IdentityView {
                                     repo: None,
                                     identity: None,
@@ -7822,6 +7865,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -7925,6 +7969,7 @@ mod tests {
                             &SettingsData {
                                 tabs: &[],
                                 update: &UpdateState::Idle,
+                                install: &InstallState::Idle,
                                 identity: IdentityView {
                                     repo: None,
                                     identity: None,
@@ -7988,6 +8033,7 @@ mod tests {
                         &SettingsData {
                             tabs: tab.as_slice(),
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo,
                                 identity: None,
@@ -8030,6 +8076,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -8078,6 +8125,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -8121,6 +8169,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -8262,6 +8311,7 @@ mod tests {
         let data = SettingsData {
             tabs: &[tab],
             update: &UpdateState::Idle,
+            install: &InstallState::Idle,
             identity: IdentityView {
                 repo: Some(repo),
                 identity: None,
@@ -8392,6 +8442,7 @@ mod tests {
                     &SettingsData {
                         tabs: &[],
                         update: &UpdateState::Idle,
+                        install: &InstallState::Idle,
                         identity: IdentityView {
                             repo: Some(repo),
                             identity: None,
@@ -9165,6 +9216,70 @@ mod tests {
     }
 
     #[test]
+    fn updates_shows_the_installed_build_until_it_is_running() {
+        use crate::ui::kit::testkit;
+
+        let ctx = testkit::ctx();
+        let mut settings = Settings::default();
+        let mut actions = Vec::new();
+        let path = PathBuf::from("fixture/canopy");
+        let installed = |exe| InstallState::Done {
+            build: 9101,
+            installed: crate::selfupdate::Installed { exe, notes: vec![] },
+        };
+        let done = installed(Some(path.clone()));
+        let nodes = testkit::spoken(&ctx, |ui| {
+            update_status(
+                ui,
+                &mut settings,
+                &UpdateState::UpToDate,
+                &done,
+                &mut actions,
+            );
+        });
+        let contains = |nodes: &[testkit::Spoken], text| {
+            nodes.iter().any(|n| {
+                n.label.as_deref().is_some_and(|l| l.contains(text))
+                    || n.value.as_deref().is_some_and(|v| v.contains(text))
+            })
+        };
+        assert!(contains(&nodes, "Build 9101 installed. Restart to use it."));
+        assert!(!contains(&nodes, "Up to date"));
+        assert!(!contains(&nodes, "Check now"));
+        let restart = nodes
+            .iter()
+            .find(|n| n.label.as_deref() == Some("Restart now"))
+            .and_then(|n| n.bounds)
+            .expect("restart button");
+        testkit::click(&ctx, restart.center(), |ui| {
+            update_status(
+                ui,
+                &mut settings,
+                &UpdateState::UpToDate,
+                &done,
+                &mut actions,
+            );
+        });
+        assert!(matches!(actions.as_slice(), [Action::RestartInto(exe)] if *exe == path));
+
+        let manual = installed(None);
+        let nodes = testkit::spoken(&ctx, |ui| {
+            update_status(
+                ui,
+                &mut settings,
+                &UpdateState::UpToDate,
+                &manual,
+                &mut Vec::new(),
+            );
+        });
+        assert!(contains(
+            &nodes,
+            "Build 9101 installed. Reopen Canopy to use it."
+        ));
+        assert!(!contains(&nodes, "Restart now"));
+    }
+
+    #[test]
     fn number_format_is_found_by_searching_for_thousands_grouping() {
         let found = draw_screen(
             SettingsScreen::searching("thousands"),
@@ -9292,6 +9407,7 @@ mod tests {
                             &SettingsData {
                                 tabs: &[],
                                 update: &UpdateState::Idle,
+                                install: &InstallState::Idle,
                                 identity: IdentityView {
                                     repo: None,
                                     identity: None,
@@ -10344,6 +10460,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo,
                                 identity: None,
@@ -11477,6 +11594,7 @@ mod tests {
                             &SettingsData {
                                 tabs: &[],
                                 update: &UpdateState::Idle,
+                                install: &InstallState::Idle,
                                 identity: IdentityView {
                                     repo,
                                     identity: None,
@@ -11602,6 +11720,7 @@ mod tests {
                 let data = SettingsData {
                     tabs: &[],
                     update: &UpdateState::Idle,
+                    install: &InstallState::Idle,
                     identity: IdentityView {
                         repo: None,
                         identity: None,
