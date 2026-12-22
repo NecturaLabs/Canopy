@@ -293,6 +293,7 @@ jobs:
           python3 tools/sign-manifest.py selftest
           python3 tools/check-pr-commits.py --selftest
           python3 -B tools/benchmark-core.py --selftest
+          python3 -B tools/test-mock-hosting.py
       - name: Debian package builder tests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && needs.changes.outputs.code == 'true' }}
         run: python3 -B -m unittest discover -s packaging/linux/deb

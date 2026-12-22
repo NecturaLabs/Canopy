@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Usage: tools/mock-hosting.py [port]
+"""Usage: tools/mock-hosting.py [port] [--avatar-authors FILE] [--avatar-delay SECONDS]
 
 A stand-in for the GitHub REST API with a few canned pull requests, so the pull request view can
 be developed and screenshotted without a network or a token. Point Canopy at it with
@@ -7,10 +7,14 @@ CANOPY_HOSTING_API_BASE=http://127.0.0.1:<port> (development builds and --screen
 Every repository gets the same pull requests. POST /graphql answers the request list's checks and
 reviews (the rollup query) in GitHub's GraphQL shape; other POST/PUT/PATCH requests succeed and
 are logged.
+``--avatar-authors`` reads a JSON object of commit IDs to fixture author emails. Unmapped commits
+return no author picture when a mapping is supplied. ``--avatar-delay`` holds image replies
+without holding the pull request routes.
 """
+import argparse
 import json
 import re
-import sys
+import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -85,11 +89,18 @@ class Handler(BaseHTTPRequestHandler):
         parts = path.strip("/").split("/")
         if len(parts) == 4 and parts[3] == "commits":
             sha = parse_qs(urlsplit(self.path).query).get("sha", [""])[0]
+            authors = self.server.avatar_authors
+            email = authors.get(sha) if authors is not None else "maya.chen@example.com"
+            if email is None:
+                return self.reply([])
             picture = {"avatar_url": f"http://127.0.0.1:{self.server.server_port}/avatar.png"}
             return self.reply([{"sha": sha, "author": picture, "committer": picture,
-                                "commit": {"author": {"email": "maya.chen@example.com"},
-                                           "committer": {"email": "maya.chen@example.com"}}}])
+                                "commit": {"author": {"email": email},
+                                           "committer": {"email": email}}}])
         if path == "/avatar.png":
+            if self.server.avatar_delay:
+                self.log_message("holding avatar.png for %.1fs", self.server.avatar_delay)
+                time.sleep(self.server.avatar_delay)
             # A bundled PNG fixture; never fetch a real person's picture for the demo.
             body = (Path(__file__).resolve().parent.parent / "assets" / "icon-512.png").read_bytes()
             self.send_response(200)
@@ -151,7 +162,33 @@ class Handler(BaseHTTPRequestHandler):
     do_PUT = do_PATCH = do_POST
 
 
+def main():
+    parser = argparse.ArgumentParser(description="Local GitHub API fixture")
+    parser.add_argument("port", nargs="?", type=int, default=8787)
+    parser.add_argument("--avatar-authors", type=Path, help="JSON mapping of fixture commit IDs to emails")
+    parser.add_argument("--avatar-delay", type=float, default=0, metavar="SECONDS",
+                        help="delay image responses by up to 15 seconds")
+    args = parser.parse_args()
+    if not 0 <= args.avatar_delay <= 15:
+        parser.error("--avatar-delay must be between 0 and 15 seconds")
+    authors = None
+    if args.avatar_authors:
+        try:
+            authors = json.loads(args.avatar_authors.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            parser.error(f"cannot read --avatar-authors: {error}")
+        if not isinstance(authors, dict) or any(
+            not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha)
+            or not isinstance(email, str) or not email.strip()
+            for sha, email in authors.items()
+        ):
+            parser.error("--avatar-authors must map commit IDs to nonempty email strings")
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+        server.avatar_authors = authors
+        server.avatar_delay = args.avatar_delay
+        print(f"mock GitHub API on http://127.0.0.1:{server.server_port}", flush=True)
+        server.serve_forever()
+
+
 if __name__ == "__main__":
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8787
-    print(f"mock GitHub API on http://127.0.0.1:{port}", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    main()
