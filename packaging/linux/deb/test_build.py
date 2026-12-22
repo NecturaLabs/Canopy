@@ -133,6 +133,42 @@ class DebTests(unittest.TestCase):
         self.assertIn("--release", command)
         self.assertIn(build.TARGET, command)
 
+    def test_a_binary_of_another_build_is_refused(self):
+        notes = self.root / "notes.md"
+        notes.write_text("Fixture release notes.\n", encoding="utf-8")
+        args = argparse.Namespace(notes=notes, output=self.root / "test.deb", number="987",
+                                  commit="1" * 40, date=self.date)
+        for version in ("canopy build 986 (1111111)\n", "canopy build 987 (2222222)\n"):
+            canned = ["amd64\n", json.dumps({"target_directory": str(self.root)}), version]
+            with patch.object(build, "verify_source"), \
+                 patch.object(build, "run", side_effect=canned), \
+                 patch.object(build.subprocess, "run"), \
+                 patch.object(build, "package") as package:
+                with self.assertRaisesRegex(ValueError, "did not identify itself"):
+                    build.build(args)
+            package.assert_not_called()
+
+    def test_package_sets_owner_modes_and_times(self):
+        scratch, tree = self.make("modes")
+        (tree / "usr/share/doc/canopy/README.md").chmod(0o600)
+        (tree / "usr/share/doc").chmod(0o700)
+        seen = {}
+
+        def dpkg(args, **_):
+            self.assertIn("--root-owner-group", args)
+            for path in [tree, *tree.rglob("*")]:
+                info = path.stat()
+                seen[str(path.relative_to(tree))] = (info.st_mode & 0o777, info.st_mtime)
+            args[-1].write_bytes(b"deb")
+
+        with patch.object(build.subprocess, "run", side_effect=dpkg):
+            build.package(tree, self.root / "modes.deb", self.date, scratch)
+        midnight = dt.datetime(2026, 12, 7, tzinfo=dt.timezone.utc).timestamp()
+        self.assertEqual({time for _, time in seen.values()}, {midnight})
+        self.assertEqual(seen["usr/bin/canopy"][0], 0o755)
+        self.assertEqual(seen["usr/share/doc"][0], 0o755)
+        self.assertEqual(seen["usr/share/doc/canopy/README.md"][0], 0o644)
+
     def test_source_checks_ignore_routing_overrides(self):
         with patch.dict(os.environ, {
             "GIT_DIR": "other", "GIT_WORK_TREE": "other", "GIT_INDEX_FILE": "elsewhere",
