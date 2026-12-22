@@ -3421,7 +3421,7 @@ impl RepoTab {
                     let was_missing = self.lfs.is_missing();
                     self.lfs.set(info);
                     // Installed since the dialog opened: its lists were never asked for.
-                    if was_missing && !self.lfs.is_missing() && self.lfs.dialog_seen {
+                    if was_missing && !self.lfs.is_missing() && self.lfs.dialog_open {
                         self.read_lfs_lists();
                     }
                 }
@@ -7099,6 +7099,15 @@ mod tests {
         tab.poll(&[]);
         tab.read_lfs_lists();
         assert!(jobs.try_recv().is_err(), "nothing to ask without git-lfs");
+        events.send(info(false)).expect("event");
+        tab.poll(&[]);
+        assert!(
+            jobs.try_recv().is_err(),
+            "the lock list asks a server: never with the dialog closed"
+        );
+        events.send(info(true)).expect("event");
+        tab.poll(&[]);
+        tab.lfs.dialog_open = true;
         events.send(info(false)).expect("event");
         tab.poll(&[]);
         assert!(matches!(jobs.try_recv(), Ok(Job::LfsPatterns(_))));

@@ -1507,7 +1507,9 @@ pub fn show(
                 .unwrap_or_default();
             let problem = remote_name_problem(name.trim(), &remotes);
             let branch = snapshot.and_then(|s| s.head.branch.as_deref());
-            let publish_problem = if !*publish {
+            let publish_problem = if tab.is_none() {
+                Some("The repository tab for this dialog is closed.")
+            } else if !*publish {
                 None
             } else if snapshot.is_none_or(|s| s.head.oid.is_none()) {
                 Some("Create the first commit before publishing.")

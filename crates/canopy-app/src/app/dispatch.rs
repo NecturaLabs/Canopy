@@ -1493,11 +1493,12 @@ mod tests {
         let mut picker = crate::ui::folder_picker::FolderPicker::default();
         let updater = Updater::default();
         let mut run = Vec::new();
+        let tab = app.tabs.first();
         let mut show = |_: &mut egui::Ui| {
             if let Outcome::Run(actions) = dialogs::show(
                 &ctx,
                 dialog,
-                None,
+                tab,
                 &mut picker,
                 false,
                 &updater,

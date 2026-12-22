@@ -471,6 +471,9 @@ impl CanopyApp {
         self.poll_identity(ctx);
         self.sync_hosting_remotes();
         for tab in &mut self.tabs {
+            tab.lfs.dialog_open = self
+                .dialogs
+                .any(|d| matches!(d, Dialog::Lfs(form) if form.repo == tab.path));
             tab.requests.refresh.interval =
                 requests_refresh_interval(self.settings.auto_fetch_for(&tab.path));
             for n in tab.poll(&self.gitlab_hosts) {
