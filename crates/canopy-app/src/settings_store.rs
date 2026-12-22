@@ -85,18 +85,11 @@ fn decode(bytes: &[u8]) -> Result<Settings, String> {
 /// Reads the settings at `path`. An unreadable file is moved to `<path>.bad` (replacing an older
 /// one) so the next write cannot destroy it.
 pub fn load(path: &Path) -> Loaded {
-    if let Some(parent) = path.parent()
-        && fs::symlink_metadata(parent)
-            .is_ok_and(|metadata| crate::storage::is_link_or_reparse(&metadata))
-    {
-        return Loaded::Unreadable {
-            reason: "the settings folder is a link".into(),
-            kept: None,
-        };
-    }
     sweep_stale_temps(path);
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() && !crate::storage::is_link_or_reparse(&metadata) => {}
+    // Follows links: a settings file or folder kept elsewhere and linked here (a dotfiles
+    // repository) is read like any other.
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => {}
         Ok(_) => {
             return Loaded::Unreadable {
                 reason: "it is not a regular file".into(),
@@ -519,6 +512,31 @@ mod tests {
         assert!(matches!(load(&path), Loaded::Unreadable { kept: None, .. }));
         assert!(path.is_dir());
         assert!(!aside_path(&path).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_settings_file_or_folder_is_read() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let kept = dir.path().join("dotfiles");
+        fs::create_dir(&kept).expect("folder");
+        let settings = Settings {
+            zoom: 1.2,
+            ..Settings::default()
+        };
+        write_atomic(&store(&kept), &encode(&settings).expect("encode")).expect("write");
+
+        let linked_folder = dir.path().join("canopy");
+        std::os::unix::fs::symlink(&kept, &linked_folder).expect("folder link");
+        let config = dir.path().join("config");
+        fs::create_dir(&config).expect("folder");
+        std::os::unix::fs::symlink(store(&kept), store(&config)).expect("file link");
+        for path in [store(&linked_folder), store(&config)] {
+            let Loaded::Settings(loaded) = load(&path) else {
+                panic!("{} was not read", path.display());
+            };
+            assert_eq!(loaded.zoom, 1.2);
+        }
     }
 
     #[test]

@@ -338,17 +338,7 @@ impl CanopyApp {
         let Some(layout) = layout else {
             return (legacy(), None);
         };
-        let path = layout.settings_file();
-        if layout.has_linked_app_parent(&path) {
-            return (
-                Settings::default(),
-                Some((
-                    "the settings folder is inside a linked app folder".into(),
-                    None,
-                )),
-            );
-        }
-        match crate::settings_store::load(&path) {
+        match crate::settings_store::load(&layout.settings_file()) {
             crate::settings_store::Loaded::Settings(settings) => (*settings, None),
             crate::settings_store::Loaded::Missing => (legacy(), None),
             crate::settings_store::Loaded::Unreadable { reason, kept } => {

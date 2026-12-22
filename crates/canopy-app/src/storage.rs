@@ -183,7 +183,7 @@ impl Layout {
         })
     }
 
-    pub(crate) fn has_linked_app_parent(&self, path: &Path) -> bool {
+    fn has_linked_app_parent(&self, path: &Path) -> bool {
         below_linked_root(path, self.app_owned_parents.iter().map(PathBuf::as_path))
     }
 
@@ -523,7 +523,7 @@ fn remove_if_empty(dir: &Path) -> bool {
 }
 
 /// Includes Windows directory junctions, which are not always reported as symlinks.
-pub(crate) fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
