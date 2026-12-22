@@ -1087,6 +1087,7 @@ fn common(
         }
         let hidden = lines.len() - first.len() - last.len();
         ui.add_space(2.0);
+        let hidden = crate::number_format::count(ui, hidden);
         if Button::new(format!("{hidden} unchanged lines"))
             .ghost()
             .size(Size::Sm)
