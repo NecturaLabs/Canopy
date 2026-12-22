@@ -66,7 +66,10 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                     footer_buttons(ui, r, actions);
                 });
             } else {
-                whole(ui, r, actions);
+                let margin = crate::ui::points_i8(theme::LG);
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(margin, 0))
+                    .show(ui, |ui| whole(ui, r, actions));
             }
         });
         return;
@@ -116,9 +119,11 @@ fn rebase_note(ui: &mut Ui) {
 fn whole(ui: &mut Ui, r: &Resolver, actions: &mut Vec<Action>) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
+    // In a short pane the message starts right under the header, where it is seen.
+    let short = ui.clip_rect().height() < PINNED_MIN;
+    ui.add_space(if short { theme::SM } else { theme::XXL });
     match &r.file {
         None => {
-            ui.add_space(30.0);
             ui.vertical_centered(|ui| Spinner::new().label("the conflicted file").show(ui));
         }
         Some(Err(e)) => whole_file(ui, r, Some(e), actions),
@@ -131,7 +136,6 @@ fn whole(ui: &mut Ui, r: &Resolver, actions: &mut Vec<Action>) {
             whole_file(ui, r, None, actions);
         }
         Some(Ok(_)) => {
-            ui.add_space(30.0);
             ui.vertical_centered(|ui| {
                 commit_detail::without_icons(
                     ui.label(
@@ -295,7 +299,6 @@ fn whole_file(ui: &mut Ui, r: &Resolver, error: Option<&str>, actions: &mut Vec<
     let path = r.path.clone();
     let (title, body) = whole_file_text(r.kind, error);
     ui.vertical_centered(|ui| {
-        ui.add_space(40.0);
         commit_detail::without_icons(
             ui.label(RichText::new(icon::GIT_DIFF).size(m.icon_hero).color(p.warning)),
         );
@@ -542,11 +545,20 @@ fn spoken_block(lines: &[String]) -> String {
     text
 }
 
+/// The line numbers beside a block of code.
+#[derive(Clone, Copy)]
+struct Numbers {
+    /// The block's first line.
+    first: usize,
+    /// The file's last line: its width is every block's, so their code lines up.
+    last: usize,
+}
+
 fn code_lines_at(
     ui: &mut Ui,
     lines: &[String],
     color: egui::Color32,
-    first_line: Option<usize>,
+    numbers: Option<Numbers>,
     name: &str,
 ) {
     if lines.is_empty() {
@@ -562,10 +574,10 @@ fn code_lines_at(
     let row_h = code_row_height(ui);
     let pitch = row_h + ui.spacing().item_spacing.y;
     let width = ui.available_width();
-    let gutter = first_line.map_or(0.0, |line| {
+    let gutter = numbers.map_or(0.0, |numbers| {
         ui.painter()
             .layout_no_wrap(
-                (line + lines.len()).to_string(),
+                numbers.last.to_string(),
                 number_font(),
                 palette(ui.ctx()).text_faint,
             )
@@ -595,7 +607,7 @@ fn code_lines_at(
     // A side's preview (no line numbers) drops shared indentation. Recompute it for the
     // current content: a pointer-based cache can reuse an old value after a reload and
     // retains one context-memory entry for every block ever displayed.
-    let indent = if first_line.is_none() {
+    let indent = if numbers.is_none() {
         common_indent(lines)
     } else {
         0
@@ -637,11 +649,11 @@ fn code_lines_at(
         {
             resp.clone().kit_tooltip(line.as_str()).show();
         }
-        if let Some(line) = first_line {
+        if let Some(Numbers { first, .. }) = numbers {
             ui.painter().text(
                 egui::pos2(rect.min.x + gutter - theme::SM, top + row_h / 2.0),
                 egui::Align2::RIGHT_CENTER,
-                (line + i).to_string(),
+                (first + i).to_string(),
                 number_font(),
                 palette(ui.ctx()).text_faint,
             );
@@ -785,22 +797,29 @@ fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Res
             let row_h = code_row_height(ui);
             let near = ui.clip_rect().expand2(vec2(0.0, OVERSCAN));
             let mut k = 0;
-            let mut original_line = 1;
+            let lines_of = |segment: &Segment| match segment {
+                Segment::Common(lines) => lines.len(),
+                Segment::Conflict(region) => {
+                    region.ours.len()
+                        + region.theirs.len()
+                        + 3
+                        + region.base.as_ref().map_or(0, |base| base.len() + 1)
+                }
+            };
+            let last = file.segments.iter().map(lines_of).sum();
+            let mut first = 1;
             for (i, seg) in file.segments.iter().enumerate() {
+                let numbers = Numbers { first, last };
+                first += lines_of(seg);
                 match seg {
                     Segment::Common(lines) => {
                         // Its own id scope: ids inside must not depend on which cards
                         // above were drawn this frame.
                         ui.push_id(("common", i), |ui| {
-                            common(ui, r, i, lines, i + 1 == file.segments.len(), original_line);
+                            common(ui, r, i, lines, i + 1 == file.segments.len(), numbers);
                         });
-                        original_line += lines.len();
                     }
                     Segment::Conflict(region) => {
-                        original_line += region.ours.len()
-                            + region.theirs.len()
-                            + 3
-                            + region.base.as_ref().map_or(0, |base| base.len() + 1);
                         let signature = card_signature(r, k, region);
                         let (blocks, shape) = card_lines(r, k, region);
                         let known = r.layout.known(i, signature);
@@ -861,7 +880,7 @@ fn common(
     i: usize,
     lines: &[String],
     last_segment: bool,
-    first_line: usize,
+    numbers: Numbers,
 ) {
     let p = palette(ui.ctx());
     if lines.len() > FOLD && !r.expanded.contains(&i) {
@@ -876,8 +895,8 @@ fn common(
                 ui,
                 first,
                 p.text,
-                Some(first_line),
-                &unchanged_name(first_line, first.len()),
+                Some(numbers),
+                &unchanged_name(numbers.first, first.len()),
             );
         }
         let hidden = lines.len() - first.len() - last.len();
@@ -894,12 +913,15 @@ fn common(
         }
         ui.add_space(2.0);
         if !last.is_empty() {
-            let from = first_line + lines.len() - last.len();
+            let from = numbers.first + lines.len() - last.len();
             code_lines_at(
                 ui,
                 last,
                 p.text,
-                Some(from),
+                Some(Numbers {
+                    first: from,
+                    ..numbers
+                }),
                 &unchanged_name(from, last.len()),
             );
         }
@@ -908,8 +930,8 @@ fn common(
             ui,
             lines,
             p.text,
-            Some(first_line),
-            &unchanged_name(first_line, lines.len()),
+            Some(numbers),
+            &unchanged_name(numbers.first, lines.len()),
         );
     }
 }
@@ -1645,6 +1667,37 @@ mod tests {
         frame(&ctx, &mut r);
         assert!(r.layout.heights.contains_key(&(2 * 250 + 1)));
         assert!(!r.reveal);
+    }
+
+    /// The code of every block starts at the same place, however many digits its numbers have.
+    #[test]
+    fn unchanged_lines_above_and_below_a_conflict_line_up() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let text = "above\nb\nc\n<<<<<<< a\n1\n2\n=======\n3\n4\n>>>>>>> b\nbelow\n";
+        let mut r = Resolver::new("f".into());
+        r.reload(None, Ok(Arc::new(ConflictFile::parse(text))));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1000.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| body(ui, &mut r));
+            },
+        );
+        output.textures_delta.clear();
+        let left = |name: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == name => Some(text.pos.x),
+                _ => None,
+            })
+        };
+        assert!(left("11").is_some(), "the block below is numbered from 11");
+        assert_eq!(left("above").expect("drawn"), left("below").expect("drawn"));
     }
 
     #[test]
