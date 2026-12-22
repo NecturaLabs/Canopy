@@ -525,7 +525,7 @@ getrandom 0.2.17 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2018-2024 Th
 getrandom 0.3.4 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2018-2025 The rust-random Project Developers; Copyright (c) 2014 The Rust Project Developers
 getrandom 0.4.4 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2018-2026 The rust-random Project Developers; Copyright (c) 2014 The Rust Project Developers
 gimli 0.32.3 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2015 The Rust Project Developers
-git2 0.21.0 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2014 Alex Crichton
+git2 0.22.0 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2014 Alex Crichton
 glifo 0.2.0 (Apache-2.0 OR MIT), used under MIT: Copyright 2025 the Vello Authors
 glow 0.17.0 (MIT OR Apache-2.0 OR Zlib), used under MIT: Copyright (c) Joshua Groves, Dzmitry Malyshau
 half 2.7.1 (MIT OR Apache-2.0), used under MIT: Copyright (c) Kathryn Long
@@ -557,7 +557,7 @@ jiff-tzdb-platform 1.0.0 (Unlicense OR MIT), used under MIT: Copyright (c) 2015 
 kurbo 0.13.1 (Apache-2.0 OR MIT), used under MIT: Copyright (c) 2018 Raph Levien
 lazy_static 1.5.1 (MIT OR Apache-2.0), used under MIT: Copyright (c) Marvin Löbel
 libc 0.2.191 (MIT OR Apache-2.0), used under MIT: Copyright (c) The Rust Project Developers
-libgit2-sys 0.18.8+1.9.7 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2014 Alex Crichton
+libgit2-sys 0.19.0+2.0.0 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2014 Alex Crichton
 libz-sys 1.1.33 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2014 Alex Crichton; Copyright (c) 2020 Josh Triplett
 linebender_resource_handle 0.1.1 (Apache-2.0 OR MIT), used under MIT: Copyright (c) the linebender_resource_handle developers
 linux-raw-sys 0.12.1 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT): Copyright (c) Dan Gohman

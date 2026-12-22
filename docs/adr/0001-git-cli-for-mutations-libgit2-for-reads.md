@@ -70,6 +70,9 @@ Concretely:
   version on `PATH` at runtime.
 - **Bad:** with `GIT_TERMINAL_PROMPT=0` a remote that needs credentials fails unless a prompt
   program is registered; Canopy registers its own (ADR 0005).
+- **Bad:** libgit2 2.0 writes file times into the index when it reads status or a diff unless told
+  not to. `status::options` and `diff::unwritten_options` turn that off, and clippy refuses options
+  made any other way.
 - **Bad:** libgit2's view can lag a write made by the CLI, so the worker takes a fresh snapshot
   after every job that mutated the repository instead of patching its copy.
 

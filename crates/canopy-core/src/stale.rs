@@ -3,8 +3,10 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use git2::{BranchType, Oid, Repository, StatusOptions, WorktreeLockStatus};
+use git2::{BranchType, Oid, Repository, WorktreeLockStatus};
 
+use crate::paths::os_path;
+use crate::worktree::admin_head;
 use crate::{Error, Repo, Result, Signature, StaleCandidate, StaleKind};
 
 /// UTC seconds in an inactivity day.
@@ -51,7 +53,7 @@ impl Repo {
                 .into_iter()
                 .collect();
             let unmerged = self.stale_unique_commits(commit.id(), &exclude)?;
-            let mut options = StatusOptions::new();
+            let mut options = crate::status::options();
             options
                 .include_untracked(true)
                 .recurse_untracked_dirs(true)
@@ -86,7 +88,7 @@ impl Repo {
         }
         for item in self.git().branches(Some(BranchType::Local))? {
             let (branch, _) = item?;
-            let Some(name) = branch.name()?.map(str::to_owned) else {
+            let Some(name) = crate::branch_name(&branch)? else {
                 continue;
             };
             if branch.is_head() || defaults.contains(&name) || checked_out.contains(&name) {
@@ -143,19 +145,24 @@ impl Repo {
     ) -> Result<Vec<LinkedWorktree>> {
         let mut linked = Vec::new();
         let names = self.git().worktrees()?;
-        for name in &names {
-            let name = name?.ok_or_else(|| Error::invalid("Worktree name is not UTF-8"))?;
+        for id in names.iter_bytes() {
+            // Reserves the branch by the administrative HEAD alone, without the working folder.
+            let mut reserve = || {
+                let admin = main.commondir().join("worktrees").join(os_path(id));
+                let (branch, _) = admin_head(main, &admin)
+                    .ok_or_else(|| Error::invalid("Cannot read a worktree's HEAD"))?;
+                checked_out.extend(branch);
+                Ok::<_, Error>(())
+            };
+            // libgit2 looks a worktree up by a UTF-8 name only.
+            let Ok(name) = std::str::from_utf8(id) else {
+                reserve()?;
+                continue;
+            };
             let worktree = self.git().find_worktree(name)?;
             if !matches!(worktree.is_locked()?, WorktreeLockStatus::Unlocked) {
-                // Locked folders may be on an unplugged drive. Their administrative HEAD
-                // still reserves the branch, without needing to open the working folder.
-                let head = main.find_reference(&format!("worktrees/{name}/HEAD"))?;
-                if let Some(branch) = head
-                    .symbolic_target()?
-                    .and_then(|target| target.strip_prefix("refs/heads/"))
-                {
-                    checked_out.insert(branch.to_owned());
-                }
+                // Locked folders may be on an unplugged drive.
+                reserve()?;
                 continue;
             }
             linked.push(LinkedWorktree {
@@ -170,7 +177,7 @@ impl Repo {
     fn stale_default_branches(&self) -> Result<HashSet<String>> {
         let mut defaults = HashSet::new();
         for remote in &self.git().remotes()? {
-            let Some(remote) = remote? else { continue };
+            let Ok(remote) = remote else { continue };
             match self
                 .git()
                 .find_reference(&format!("refs/remotes/{remote}/HEAD"))

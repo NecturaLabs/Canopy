@@ -166,12 +166,6 @@ impl DialogStack {
             Ok(()) => {
                 self.dialogs.remove(at);
             }
-            Err(failure) if create && failure.initialized_reftable => {
-                self.dialogs[at] = Dialog::RepositoryInitialized {
-                    folder: path.to_path_buf(),
-                    message: failure.message.clone(),
-                };
-            }
             Err(failure) => match &mut self.dialogs[at] {
                 Dialog::Open { pending, error, .. } => {
                     *pending = None;

@@ -79,8 +79,8 @@ Canopy shows what is on disk, says why a read needs a download, and the status b
 "Downloads off · Trust…", which opens the same Trust prompt. The chip disappears when its refused
 details are no longer visible (ADR 0009).
 
-If Git initializes a repository with reftable, Canopy leaves it on disk and reports that it
-cannot open it. A selected starter `.gitignore` template is not added (#186).
+Repositories in Git's reftable ref format open like any other (#186), and so do SHA-256
+repositories.
 
 ### Trust
 

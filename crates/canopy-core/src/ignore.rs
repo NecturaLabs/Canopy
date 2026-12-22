@@ -435,7 +435,7 @@ fn append_line(existing: &[u8], line: &str, ignore_case: bool) -> Option<Vec<u8>
 impl Repo {
     /// Ignored paths for the management UI, without opening ignored directories or downloading.
     pub fn ignored_paths(&self, limit: usize) -> Result<IgnoredPaths> {
-        let mut options = git2::StatusOptions::new();
+        let mut options = crate::status::options();
         options
             .include_ignored(true)
             .include_untracked(false)

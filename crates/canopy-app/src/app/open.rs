@@ -85,7 +85,6 @@ impl From<canopy_core::Error> for dialogs::OpenFailure {
                 _ => None,
             },
             message: error.to_string(),
-            initialized_reftable: false,
         }
     }
 }
@@ -103,26 +102,7 @@ fn open(
         canopy_core::convert_legacy_partial_clone(&path)?;
     }
     if let Some(new) = create {
-        let existed = path.join(".git").exists();
-        if let Err(error) = Repo::init(&path, &new.branch, new.follow_config) {
-            // Init reports Reftable only from its final open, after Git initialized the folder. In
-            // one that already was a repository, Git created nothing.
-            if !existed && matches!(error, canopy_core::Error::Reftable) {
-                let mut message =
-                    "Git initialized the repository, but Canopy cannot open its reftable format."
-                        .to_owned();
-                if new.ignore_template != canopy_core::IgnoreTemplate::None {
-                    message.push_str(" The selected .gitignore template was not added.");
-                }
-                return Err(dialogs::OpenFailure {
-                    message,
-                    not_a_repository: false,
-                    legacy_partial_clone: None,
-                    initialized_reftable: true,
-                });
-            }
-            return Err(error.into());
-        }
+        Repo::init(&path, &new.branch, new.follow_config)?;
         Repo::open(&path)?.add_ignore_template(new.ignore_template)?;
     }
     let root = Repo::open(&path)?.workdir().to_path_buf();
@@ -294,7 +274,6 @@ impl CanopyApp {
             not_a_repository: false,
             message: "Canopy could not start the thread that opens repositories.".to_owned(),
             legacy_partial_clone: None,
-            initialized_reftable: false,
         };
         if !self.dialogs.finish_open(&path, create, Err(&failure)) {
             self.toasts.push(
@@ -367,13 +346,6 @@ impl CanopyApp {
                     });
                 }
                 Err(_) if asked => {}
-                Err(e) if e.initialized_reftable => self.toasts.push(
-                    ctx,
-                    ToastKind::Info,
-                    Topic::Attention,
-                    "Repository initialized",
-                    e.message,
-                ),
                 Err(e) => self.toasts.push(
                     ctx,
                     ToastKind::Error,
@@ -614,61 +586,35 @@ mod tests {
         }
     }
 
+    /// Git makes a new repository in the ref format the user's configuration asks for, and Canopy
+    /// opens it with the chosen template (#186).
     #[test]
-    fn creating_reftable_reports_initialized_and_skips_only_selected_template() {
+    fn creating_a_reftable_repository_opens_it_with_the_template() {
         if !crate::repo_config::in_isolated_git_env_with_config(
-            "app::open::tests::creating_reftable_reports_initialized_and_skips_only_selected_template",
+            "app::open::tests::creating_a_reftable_repository_opens_it_with_the_template",
             "[init]\n defaultRefFormat = reftable\n",
         ) {
             return;
         }
         let fixture = tempfile::tempdir().expect("fixture");
-        let git = &canopy_core::cli::run;
-        git(fixture.path(), &["init", "-q", "capability"]).expect("Git can initialize");
-        let supported = git(
-            &fixture.path().join("capability"),
-            &["rev-parse", "--show-ref-format"],
+        let path = fixture.path().join("project");
+        let new = NewRepo {
+            ignore_template: canopy_core::IgnoreTemplate::Rust,
+            branch: "main".into(),
+            follow_config: true,
+        };
+        assert_eq!(
+            open(&path, Some(&new), false).unwrap(),
+            path.canonicalize().unwrap()
         );
-        if !supported.is_ok_and(|format| format.trim() == "reftable") {
-            // An older Git cannot create a reftable using this setting.
-            return;
+        assert!(path.join(".gitignore").is_file());
+        // An older Git ignores the setting and makes the usual format.
+        let format = canopy_core::cli::run(&path, &["rev-parse", "--show-ref-format"]);
+        if format.is_ok_and(|format| format.trim() == "reftable") {
+            assert!(path.join(".git/reftable").is_dir());
         }
-        for (name, template) in [
-            ("with-template", canopy_core::IgnoreTemplate::Rust),
-            ("without-template", canopy_core::IgnoreTemplate::None),
-        ] {
-            let path = fixture.path().join(name);
-            let new = NewRepo {
-                ignore_template: template,
-                branch: "main".into(),
-                follow_config: true,
-            };
-            let failure = open(&path, Some(&new), false).expect_err("cannot open reftable");
-            assert!(failure.initialized_reftable);
-            let message = failure.message;
-            assert!(
-                message.starts_with("Git initialized the repository"),
-                "{message}"
-            );
-            assert_eq!(
-                message.contains("The selected .gitignore template was not added."),
-                template != canopy_core::IgnoreTemplate::None
-            );
-            assert_eq!(
-                git(&path, &["rev-parse", "--show-ref-format"])
-                    .unwrap()
-                    .trim(),
-                "reftable"
-            );
-            assert!(!path.join(".gitignore").exists());
-            let ordinary = open(&path, None, false).expect_err("ordinary Open still refuses");
-            assert!(!ordinary.initialized_reftable);
-            assert_eq!(ordinary.message, canopy_core::Error::Reftable.to_string());
-            // A second New repository there: Git created nothing.
-            let again = open(&path, Some(&new), false).expect_err("still cannot open reftable");
-            assert!(!again.initialized_reftable);
-            assert_eq!(again.message, canopy_core::Error::Reftable.to_string());
-        }
+        let head = Repo::open(&path).unwrap().head().unwrap();
+        assert_eq!(head.branch.as_deref(), Some("main"));
     }
 
     #[test]
@@ -694,49 +640,11 @@ mod tests {
         assert_eq!(bytes, b"/target/\n**/*.rs.bk\n");
         let blocked = fixture.path().join("file-not-folder");
         std::fs::write(&blocked, b"keep").unwrap();
-        let failure = open(&blocked, Some(&new), false).expect_err("cannot initialize a file");
-        assert!(!failure.initialized_reftable);
-        assert!(!failure.message.starts_with("Git initialized"));
+        assert!(
+            open(&blocked, Some(&new), false).is_err(),
+            "a file is no folder"
+        );
         assert_eq!(std::fs::read(blocked).unwrap(), b"keep");
-    }
-
-    #[test]
-    fn initialized_reftable_without_a_waiting_form_has_an_accurate_toast() {
-        let ctx = egui::Context::default();
-        let mut app = test_app();
-        let (requests, _waiting) = unbounded();
-        let (done, opened) = unbounded();
-        app.opener = Some((requests, opened));
-        app.pending_opens = 1;
-        done.send(Opened {
-            request: OpenRequest {
-                path: PathBuf::from("/fixture/reftable"),
-                create: Some(NewRepo {
-                    ignore_template: canopy_core::IgnoreTemplate::None,
-                    branch: "main".into(),
-                    follow_config: true,
-                }),
-                focus: true,
-                replace: None,
-                convert_legacy: false,
-            },
-            result: Err(dialogs::OpenFailure {
-                message:
-                    "Git initialized the repository, but Canopy cannot open its reftable format."
-                        .into(),
-                not_a_repository: false,
-                legacy_partial_clone: None,
-                initialized_reftable: true,
-            }),
-        })
-        .unwrap();
-        app.poll_opened(&ctx);
-        assert!(app.tabs.is_empty());
-        assert_eq!(app.pending_opens, 0);
-        let toasts = format!("{:?}", app.toasts);
-        assert!(toasts.contains("Repository initialized"));
-        assert!(toasts.contains("cannot open its reftable format"));
-        assert!(!toasts.contains("Could not create repository"));
     }
 
     /// #62: the shown tab's worker skips the limit on background reads, and the tab that was

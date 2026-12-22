@@ -351,7 +351,7 @@ impl Repo {
         };
         let omitted = omitted(old.as_ref(), new.as_ref());
         if omitted.is_none() && (old.is_some() || new.is_some()) {
-            let mut opts = diff::options(&out.path, None, context, whitespace);
+            let mut opts = diff::options(&out.path, None, context, whitespace)?;
             let old_name = old_name.unwrap_or_else(|| out.path.clone());
             let patch = Patch::from_buffers(
                 old.as_ref().and_then(|l| l.bytes.as_deref()).unwrap_or(&[]),

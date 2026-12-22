@@ -164,7 +164,7 @@ impl Repo {
             .find_branch(branch, BranchType::Local)
             .ok()
             .and_then(|b| b.upstream().ok())
-            .and_then(|u| u.name().ok().flatten().map(str::to_owned));
+            .and_then(|u| crate::branch_name(&u).ok().flatten());
         let remote = upstream
             .as_deref()
             .and_then(|u| u.split_once('/'))
@@ -312,7 +312,7 @@ impl Repo {
         let mut out = Vec::new();
         for item in git.branches(Some(BranchType::Local))? {
             let (branch, _) = item?;
-            let Some(name) = branch.name()?.map(str::to_owned) else {
+            let Some(name) = crate::branch_name(&branch)? else {
                 continue;
             };
             let Ok(full) = branch.get().name().map(str::to_owned) else {

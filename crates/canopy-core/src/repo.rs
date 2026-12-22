@@ -59,11 +59,6 @@ impl Repo {
             git2::ErrorCode::NotFound => Error::NotARepository(path.to_path_buf()),
             _ => match partial::legacy_extension(path) {
                 Some(remote) => Error::LegacyPartialClone { remote },
-                None if partial::extension(path, "extensions.refstorage")
-                    .is_some_and(|format| format.eq_ignore_ascii_case("reftable")) =>
-                {
-                    Error::Reftable
-                }
                 None => Error::Git(e),
             },
         })?;
@@ -217,13 +212,11 @@ impl Repo {
     #[must_use]
     pub fn autostash_held(&self) -> bool {
         let dir = self.git.path();
-        [
-            "MERGE_AUTOSTASH",
-            "rebase-merge/autostash",
-            "rebase-apply/autostash",
-        ]
-        .iter()
-        .any(|file| dir.join(file).exists())
+        // The merge's is a reference: a file only where references are files.
+        self.git.find_reference("MERGE_AUTOSTASH").is_ok()
+            || ["rebase-merge/autostash", "rebase-apply/autostash"]
+                .iter()
+                .any(|file| dir.join(file).exists())
     }
 
     /// Whether a merge, rebase (a pull's, say), cherry-pick or revert stopped with conflicts to
@@ -267,14 +260,14 @@ impl Repo {
         let mut out = Vec::new();
         for item in self.git.branches(Some(BranchType::Local))? {
             let (branch, _) = item?;
-            let Some(name) = branch.name()?.map(str::to_owned) else {
+            let Some(name) = crate::branch_name(&branch)? else {
                 continue;
             };
             let target = branch.get().target();
             let upstream_branch = branch.upstream().ok();
             let upstream = upstream_branch
                 .as_ref()
-                .and_then(|u| u.name().ok().flatten().map(str::to_owned));
+                .and_then(|u| crate::branch_name(u).ok().flatten());
             let (ahead, behind) = match (target, upstream_branch.and_then(|u| u.get().target())) {
                 (Some(local), Some(up)) => self.git.graph_ahead_behind(local, up).unwrap_or((0, 0)),
                 _ => (0, 0),
@@ -355,7 +348,7 @@ impl Repo {
         let mut linked = Vec::new();
         if let Ok(names) = self.git.worktrees() {
             let common = Repository::open(self.git.commondir()).ok();
-            for name in names.iter().flatten().flatten() {
+            for name in names.iter().flatten() {
                 let Ok(worktree) = self.git.find_worktree(name) else {
                     continue;
                 };
@@ -414,7 +407,6 @@ impl Repo {
             let Some((remote, name)) = remotes
                 .iter()
                 .flatten()
-                .flatten()
                 .filter_map(|r| Some((r, short.strip_prefix(r)?.strip_prefix('/')?)))
                 .max_by_key(|(r, _)| r.len())
                 .map(|(r, n)| (r.to_owned(), n.to_owned()))
@@ -440,7 +432,7 @@ impl Repo {
 
     fn remotes(&self) -> Result<Vec<RemoteInfo>> {
         let mut out = Vec::new();
-        for name in self.git.remotes()?.iter().flatten().flatten() {
+        for name in self.git.remotes()?.iter().flatten() {
             let url = self
                 .git
                 .find_remote(name)
@@ -459,7 +451,7 @@ impl Repo {
     /// first remote that has.
     pub(crate) fn default_remote_branch(&self) -> Option<(String, String)> {
         let remotes = self.git.remotes().ok()?;
-        let mut names: Vec<&str> = remotes.iter().flatten().flatten().collect();
+        let mut names: Vec<&str> = remotes.iter().flatten().collect();
         names.sort_by_key(|n| *n != "origin");
         names
             .into_iter()
@@ -836,7 +828,7 @@ impl Repo {
     fn commit_tree_diff(
         &self,
         oid: Oid,
-        opts: Option<&mut git2::DiffOptions>,
+        opts: Option<&mut diff::Options>,
     ) -> Result<(git2::Commit<'_>, git2::Diff<'_>)> {
         let commit = self.git.find_commit(oid)?;
         let tree = commit.tree()?;
@@ -851,7 +843,7 @@ impl Repo {
     /// line counts, which read blobs; without it only trees are read, and only exact renames
     /// (same blob) are detected.
     fn commit_details_local(&self, oid: Oid, full: bool) -> Result<CommitDetails> {
-        let mut opts = git2::DiffOptions::new();
+        let mut opts = diff::unwritten_options();
         opts.context_lines(0).include_typechange(true);
         let (commit, mut d) = self.commit_tree_diff(oid, Some(&mut opts))?;
         let mut find = git2::DiffFindOptions::new();
@@ -942,7 +934,7 @@ impl Repo {
                 crate::paths::safe_join(&self.workdir, old)?;
             }
         }
-        let mut opts = diff::options(path, old_path, context, whitespace);
+        let mut opts = diff::options(path, old_path, context, whitespace)?;
         let d = match source {
             DiffSource::Unstaged => self.git.diff_index_to_workdir(None, Some(&mut opts))?,
             DiffSource::Staged => {
@@ -996,7 +988,7 @@ impl Repo {
         path: &str,
         old_path: Option<&str>,
     ) -> Result<Vec<Oid>> {
-        let mut opts = diff::options(path, old_path, 0, Whitespace::Show);
+        let mut opts = diff::options(path, old_path, 0, Whitespace::Show)?;
         match source {
             DiffSource::Commit(oid) => {
                 let commit = self.git.find_commit(*oid)?;

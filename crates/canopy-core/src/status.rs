@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use git2::{Repository, Status, StatusOptions, StatusShow};
+use git2::{Repository, Status, StatusShow};
 
 use crate::diff::mode_of;
 use crate::model::{ChangeKind, FileEntry, UntrackedDir, UntrackedListing, WorkingStatus};
@@ -82,8 +82,22 @@ pub fn collect_with(repo: &Repository, untracked_limit: usize) -> Result<Working
     }
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "made only by `options`, with the index write off"
+)]
+pub(crate) type Options = git2::StatusOptions;
+
+/// Status options that leave the index file alone. By default libgit2 writes the times it finds
+/// there, and here it only reads (ADR 0001).
+pub(crate) fn options() -> Options {
+    let mut opts = Options::new();
+    opts.update_index(false);
+    opts
+}
+
 fn statuses(repo: &Repository, untracked_limit: usize, renames: bool) -> Result<WorkingStatus> {
-    let mut opts = StatusOptions::new();
+    let mut opts = options();
     opts.include_untracked(true)
         .recurse_untracked_dirs(false)
         .include_ignored(false)
@@ -243,7 +257,7 @@ struct Inside {
 /// Lists every untracked, unignored file below the untracked folders `dirs` (each relative and
 /// ending in `/`). Folders holding a repository of their own are returned as such, not entered.
 fn untracked_under(repo: &Repository, dirs: &[&[u8]]) -> Result<Inside> {
-    let mut opts = StatusOptions::new();
+    let mut opts = options();
     opts.show(StatusShow::Workdir)
         .include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -251,7 +265,7 @@ fn untracked_under(repo: &Repository, dirs: &[&[u8]]) -> Result<Inside> {
         .exclude_submodules(true)
         .disable_pathspec_match(true);
     for d in dirs {
-        opts.pathspec(d.strip_suffix(b"/").unwrap_or(d));
+        opts.pathspec(d.strip_suffix(b"/").unwrap_or(d))?;
     }
     let statuses = repo.statuses(Some(&mut opts))?;
     let mut inside = Inside {
