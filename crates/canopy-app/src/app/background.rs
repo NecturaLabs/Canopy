@@ -26,7 +26,7 @@ enum IdentityStep {
 fn notice_route(ok: bool, delivery: Delivery) -> (ToastKind, Topic) {
     match (ok, delivery) {
         (true, _) => (ToastKind::Success, Topic::Finished),
-        (false, Delivery::Attention | Delivery::InstallGuide(_)) => {
+        (false, Delivery::Attention | Delivery::MissingTool(_)) => {
             (ToastKind::Attention, Topic::Attention)
         }
         (false, Delivery::Card | Delivery::Quiet | Delivery::ForcePushStopped(_)) => {
@@ -43,8 +43,8 @@ pub(super) fn announce_notice(toasts: &mut Toasts, ctx: &egui::Context, repo: &P
         Delivery::ForcePushStopped(pin) => {
             toasts.push_force_push_stopped(ctx, n.title, n.body, repo, pin);
         }
-        Delivery::InstallGuide(guide) => {
-            toasts.push_tool_install(ctx, n.title, n.body, repo, guide);
+        Delivery::MissingTool(guide) => {
+            toasts.push_missing_tool(ctx, n.title, n.body, repo, guide);
         }
         Delivery::Card | Delivery::Attention => {
             toasts.push_for(ctx, kind, topic, n.title, n.body, Some(repo));
