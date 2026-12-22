@@ -292,6 +292,9 @@ jobs:
           python3 tools/prune-releases.py selftest
           python3 tools/sign-manifest.py selftest
           python3 tools/check-pr-commits.py --selftest
+      - name: Debian package builder tests
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && needs.changes.outputs.code == 'true' }}
+        run: python3 -B -m unittest discover -s packaging/linux/deb
       # A pinned, checksum-verified ShellCheck, so every runner reports the same findings.
       # packaging/ is held to every rule; tools/ to warnings and errors.
       - name: ShellCheck
