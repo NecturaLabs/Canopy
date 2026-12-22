@@ -69,7 +69,7 @@ UI-agnostic and synchronous. It returns plain data and never spawns threads of i
 | `submodule.rs` | Submodule status (also in every snapshot), update, sync, add (with URL and folder checks) and remove, and the commit pair, with the commits between them, that a submodule's diff shows. |
 | `forge.rs` | Recognises GitHub and GitLab remotes and builds their web, request and clone URLs. Pure string handling; credentials in a remote URL are dropped, never emitted. |
 | `update.rs` | Build numbers for the update check: `parse_build` reads one (digits only; a semantic version has none) and `is_newer` orders builds as integers. |
-| `cli.rs` | Runs the `git` executable non-interactively (`GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=true`, no console window on Windows), returns git's stderr on failure and streams `--progress` output line by line for long operations. Keeps the environment's repository variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the rest of `git rev-parse --local-env-vars` but the configuration ones) away from git, so a command works in the repository Canopy gave it, the one it checked and shows. Registers Canopy's askpass hook and redacts URLs and arguments for the log (`redact_url`, `loggable`). |
+| `cli.rs` | Runs the `git` executable non-interactively (`GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=true`, no console window on Windows), preserves Git’s stderr for error classification and redacts recognized credentials in displayed errors, progress and logs. Keeps the environment's repository variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the rest of `git rev-parse --local-env-vars` but the configuration ones) away from git, so a command works in the repository Canopy gave it, the one it checked and shows. Registers Canopy's askpass hook and also removes private Git argument values from the log (`loggable`). |
 
 The app calls `delete_merged_branch` and `force_delete_branch` (the old `delete_branch(name,
 force)` wrapper is gone), `stage_all_except_repositories` (its `stage_all` wrapper is gone; it
@@ -97,7 +97,7 @@ thread.
 | `github.rs`, `gitlab.rs` | The two providers' REST calls (GitHub API v3, GitLab API v4 including self-hosted hosts) and the one GraphQL query each for a list's checks and reviews (`rollup`). GitLab's draft filter is `draft` from GitLab 19.0 and `wip` before it, without a sign-in or when `GET /version` is unreadable (`gitlab::draft_param`, read for a draft search only, with a sign-in only since GitLab refuses `/version` without one, and kept per `Client` once the host answers). |
 | `http.rs` | One `ureq` agent per client, the common headers, timeouts, and HTTP failures mapped to `Error` with the server's own message, made plain text (`plain_text`) before client-token redaction. JSON shape errors retain their location without quoting response values. The token travels only in an `Authorization` header. GitHub requests send `X-GitHub-Api-Version: 2026-03-10` to `api.github.com` and `2022-11-28` to every other GitHub host (Enterprise Server 3.20 and older know only that one). The GraphQL endpoint on the same host (`graphql`: same headers, no redirects). One 10 MiB body limit for every response. |
 | `transport.rs` | The `ureq` agent every request and download goes through: its own default transports, except that a read the kernel interrupted (`EINTR` on a socket with a receive timeout, which neither `std` nor `ureq` read again) is read again, so a complete response is not reported as a network error. `default_agent` gives Sentry's crash-report transport the same reads (`crash_reports.rs`). |
-| `model.rs` | Provider-neutral request, review, check and comment types; `Rollup`/`ReviewDecision` (a list row's checks and review). |
+| `model.rs` | Provider-neutral request, label, review, check and comment types; labels keep only visible text and optional validated RGB; `Rollup`/`ReviewDecision` (a list row's checks and review). |
 | `preview.rs` | `description_preview`: a request's description flattened to one line of plain text (at most `PREVIEW_CHARS`), from the list response's own body, for a row and its text filter. |
 | `token.rs` | `TOKEN_PREFIXES`, the shapes of GitHub and GitLab tokens, for scrubbing logs, errors and crash reports. Nothing here finds a token. |
 | `cli_token.rs` | The only credential source (ADR 0017): the sign-in of the `gh` or `glab` CLI. `login_from_cli` runs `auth status` and the token command for a host through argv (no shell, host as one argument, no token variables in the child's environment, ten seconds in all, output capped) and returns a `CliLogin` whose `Debug` hides the token and whose `CliAccount` (account, listed scopes) may be shown, or a `CliError` (not installed, signed out, missing scope, failed) in words for the user, with `fix_command` (the command to run) and `install_page`. The parser reads `gh`'s and `glab`'s current `auth status` words. Tests use fake executables in a temporary directory. |
@@ -184,7 +184,7 @@ thread.
 | `views/dialogs/search_changes.rs` | Search the history for changed text: the text and regular-expression fields, a Search button that keeps the dialog open (`Outcome::RunKeep`) and the tab's worker-loaded `change_search`, a row opens that commit with the file's diff (`Action::ShowFileVersion`) |
 | `views/dialogs/insights.rs` | Repository insights: the weekly activity painter, top authors and branch table, rendering only worker-loaded tab data, with loading/error states and an explicit refresh. |
 | `views/dialogs/ignore.rs` | Repository-bound ignore form: rule destinations and previews, ignored paths and deciding-rule explanations. Reads and mutations go through the repository worker; serials discard superseded reads and status changes invalidate cached results. |
-| `views/dialogs/lfs.rs` | The Git LFS dialog: the files whose objects are not downloaded (Download runs `git lfs pull`, Fetch objects only `git lfs fetch`), the tracked patterns (track, untrack) and the locks (lock, unlock, confirmed force unlock). Lists come from the tab's `lfs` state, read by `Job::LfsPatterns` and `Job::LfsLocks` (refused in an untrusted repository); every action is an `Op` and is disabled with the install steps while git-lfs is missing. |
+| `views/dialogs/lfs.rs` | The Git LFS dialog: the files whose objects are not downloaded (Download runs `git lfs pull`, Fetch objects only `git lfs fetch`), the tracked patterns (track, untrack) and the locks (lock, unlock, confirmed force unlock). Lists come from the tab's `lfs` state, read by `Job::LfsPatterns` and `Job::LfsLocks` (refused in an untrusted repository). When Git LFS is known missing, the tab queues neither read, actions show the install steps, and the local Files list stays visible. |
 | `views/dialogs/reader.rs` | The full-size reading modal for the Terms of Service and Privacy Policy, used by the consent too: a measured column with headings, lists and kit links, scrolling with fades; each document starts at the top when the reader opens. |
 | `views/dialogs/{url,start,credential,update,common}.rs` | The remote URL builder, where a new branch starts, credential prompts, the update dialog (what is new, installing, restarting), shared fields and buttons. |
 | `views/statusbar.rs` | Branch, ahead/behind, repository state, running job. |
@@ -484,10 +484,50 @@ and `git rev-list --parents` omitted it. An unborn repository returned no rows. 
 nine-commit fixture with a detached tip, multiple roots, a merge and a tag matched in date order;
 topological order first differed at row three.
 
-This was an order and parent check, not a speed, memory or platform comparison. The probe did not
-enable gitoxide network clients, and the Linux binary linked neither OpenSSL nor libssh2. If
-a future adapter preserves the same ordered rows and shallow behavior, compare equal metadata
-work and first-page time with and without a commit-graph file before revisiting the choice.
+The first probe checked order and parents. It did not enable gitoxide network
+clients, and its Linux binary linked neither OpenSSL nor libssh2.
+
+#### Same-output timings on Linux
+
+The follow-up compared full `CommitSummary` rows and the truncation flag against
+`Repo::commits` at `8df64c7` before timing. This includes the ordered IDs and
+parents, summary, author name and email, and authored time and offset. The
+gitoxide 0.91.0 probe built the same owned rows.
+
+| Fixture | Rows | First read, libgit2 / gix (ms) | Same-handle read, libgit2 / gix (ms) | Peak RSS, libgit2 / gix (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Branched, graph present | 2,000 | 32.2 / 14.2 | 13.9 / 12.3 | 8.2 / 6.6 |
+| Branched, graph present | 5,300 | 38.9 / 29.4 | 31.9 / 27.7 | 10.5 / 7.6 |
+| Branched, no graph | 2,000 | 33.3 / 95.5 | 14.9 / 89.2 | 8.1 / 6.3 |
+| Branched, no graph | 5,300 | 46.7 / 133.3 | 31.5 / 129.2 | 10.6 / 7.3 |
+| Linear, graph present | 2,000 | 29.9 / 10.6 | 11.9 / 9.0 | 7.8 / 5.2 |
+| Linear, graph present | 5,300 | 34.1 / 26.7 | 26.6 / 22.9 | 10.1 / 7.3 |
+| Linear, no graph | 2,000 | 29.9 / 81.4 | 11.5 / 81.3 | 7.8 / 5.6 |
+| Linear, no graph | 5,300 | 33.7 / 121.3 | 29.7 / 123.8 | 10.0 / 6.8 |
+| Blobless, no graph | 2,000 | 34.2 / 90.9 | 12.8 / 81.8 | 7.7 / 5.6 |
+| Blobless, no graph | 5,300 | 40.4 / 121.5 | 29.1 / 115.0 | 10.0 / 6.5 |
+
+Each pair used 12 interleaved release-build trials on an AMD EPYC 9V74 x86-64
+cloud VM (Debian 13, Linux 6.18.64, Rust 1.100.0, Git 2.56.1). Both `big`
+and linear fixtures hold 5,300 commits; each graph/no-graph pair has the same
+objects and refs. The blobless clone had no commit graph. First read measures
+the walk and row materialization after a fresh repo open; its peak RSS is the
+whole single-query process. For repeated reads on one handle, the result is
+the median across processes of each process's last-six-query median. The
+filesystem cache was not cleared. These timings do not measure History paint
+or load times.
+
+On the branched fixture, a graph made gitoxide faster for the first page
+(14.2 ms versus 32.2 ms). With the graph removed, gitoxide took 95.5 ms
+versus 33.3 ms. Do not generalize the graph-present improvement to every
+repository. The ordering difference still rules out switching History.
+
+The skewed fixture reordered row three in gitoxide, and the full shallow walk
+returned a stored parent where Canopy exposes none. The table excludes both
+fixtures because their output differed. In a separate check of the unchanged
+Linux app, **Load more commits** added revision 3114 below revision 3115 on
+`big` and kept the selected commit. Disk-cold timings, other platforms and
+production dependency costs remain unmeasured.
 
 ### Repository configuration that runs programs (audit, issue #28)
 
@@ -632,8 +672,8 @@ overwriting. Repository state is never cached on disk; it is always read from th
 - The command palette builds its entries when it opens (or when a snapshot or request list
   arrives while it is open) and ranks them only when the query changes.
 - No per-frame allocation of large collections and no repository access per frame.
-  `cargo test --release -p canopy-app frame_cost -- --ignored --nocapture` renders the real views
-  over a synthetic huge repository and prints the CPU time per frame.
+  The optional headless frame benchmark below renders the real views over a large synthetic
+  snapshot and measures CPU frame cost.
 - `tools/mkfixture.sh <dir> big` creates a 5000-commit repository with regular merges for
   checking layout and scrolling.
 
@@ -704,5 +744,21 @@ repository's core calls, not UI worker jobs with 30 open repositories.
 | `file-diff` | 0.25 | 0.25 |
 <!-- /core-benchmark-budgets -->
 
-The UI frame budget, synthetic wide graph, and large-diff/many-file scenarios are separate
-follow-up work. The existing headless `frame_cost` test is not part of the core command.
+### Headless frame benchmark
+
+Run `python3 tools/benchmark-core.py --frames --report-only` to include the headless UI in the same
+release-mode run. It renders a 1440 × 900 viewport over 50,000 synthetic commits, 20,000 tags,
+roughly 5,000 changed files, a 50,000-line diff and a file with 400 conflicts. The five cases cover
+history, history with the diff in view, unified changes, split changes and the conflict resolver.
+The tab uses a detached worker, so this measures no Git work, network, native presentation or GPU
+rendering. The fixture is separate from the on-disk `big` fixture used for core reads; its graph is
+one lane wide.
+
+First is the first frame of that case, not a fresh process or empty global UI cache. Four settling
+frames are excluded, then the harness reports the median and nearest-rank p95 over 121 frames
+with scroll input. Supply a ceiling derived from an idle reference run, in milliseconds, using
+`--frames --frame-p95-limit-ms MS` without `--report-only`. The command names every case over that
+ceiling and exits non-zero. There is no default headless budget: the [30-tab stress
+test](stress-test.md) measures native frame cadence, so its limits do not apply to these CPU
+timings. Compare the same host and release configuration. A reference UI budget and workload
+coverage for a wide graph remain open.

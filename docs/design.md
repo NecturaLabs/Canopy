@@ -134,16 +134,21 @@ commit header uses it for long author names and provides their full text in a to
 
 `Palette::fields` gives each field of a pull or merge request its own colour, so the eye finds the
 number, the author or the age by colour as well as by place: `number` (orange), `author` (teal),
-`time` (olive), `label` (pink; the ink of a label and the base of its 24% tint) and `comments`
-(violet; the details header only, since the list response carries no count). The title is `text` and the state is its tone's colour (`state_style`). The hues avoid
+`time` (olive) and `comments` (violet). The title is `text` and the state is its tone's colour
+(`state_style`). The field hues avoid
 the indigo accent, the green, amber and red of status, and each other: every token is 4.5:1 on the
 plain grounds, hover states and selected rows, and at least 7 OKLab points (x100) from the other
 fields and 6 from `text`, `text_dim`, `text_faint` and `accent` (`every_theme_keeps_the_request_fields_apart`;
 3 and 2.5 at high contrast, where every colour is pulled toward the ends of the lightness scale).
 Colour never carries a field alone: each keeps its place on the row, the number its `#` or `!`,
 the comment count its icon and tooltip. The tokens are lifted for high contrast and kept by the
-Custom theme like the syntax colours. `Badge::hue(color)` draws a label as a tint of `label` with
-`Palette::ink` text. The semantic pill roles and the Backlog view reuse these tokens.
+Custom theme like the syntax colours.
+
+Canopy uses the provider's RGB colour when it is valid. The list and details use the same
+opaque tint with ink chosen to meet 4.5:1 contrast; provider colours stay out of the theme's ink
+cache. When there is no valid colour, Canopy picks a theme colour from the exact label name.
+Different labels can share a colour: the text identifies each label. The overflow count stays
+neutral even when its text matches a label name.
 
 Every pairing (text on every surface and state, labels on every fill end, focus, outlines, lanes,
 syntax, request fields, coloured components, glass over any backdrop) is a test in `theme.rs`, run for every theme
@@ -403,8 +408,8 @@ in the density's metrics:
 - A request row has no fixed height. Comfortable (the default): the state glyph and `#number title`
   (medium weight, the number in `fields.number`, the title in `text`, up to two lines, an ellipsis
   only after the second), the checks and review glyphs at the right of the first line, the author
-  (`fields.author`) and age (`fields.time`) in `small_size` with the label chips (a tint of
-  `fields.label`) right-aligned on that line, and the description in `small_size` `text_dim` (up to
+  (`fields.author`) and age (`fields.time`) in `small_size` with the label chips right-aligned on
+  that line, and the description in `small_size` `text_dim` (up to
   two lines). A row is at least `request_row_height` and otherwise as tall as its text plus `SM`
   above and below; the list virtualises by the measured heights. Dense: one line, the state glyph,
   `#number title` cut with an ellipsis, the label chips (at most 40% of the line, with "+N" or "N
@@ -416,8 +421,7 @@ in the density's metrics:
   whole-app density (Settings, Appearance, Density) sets metrics, radii and type size for every
   view and is stored on its own (`Settings::request_density`, `Settings, Appearance, Request list`;
   default Comfortable), so Dense text in a Comfortable app and the other way round are both valid.
-  The request details header colours its number, author, update time, labels and comment count
-  from the same field tokens.
+  The request details header uses the same field colours and label tints as the list.
 - The list's header holds the filter field (`SearchField`, the Filter command's chord as its
   keycap) with a funnel `IconButton` (active while a filter other than the text is set, named
   "Filters: N on") and a sort `IconButton` (a menu with the current choice checked). The funnel's
@@ -444,10 +448,10 @@ in the density's metrics:
 - The action toolbar uses `action_bar_height` (58 points in Comfortable density), with 46-point tools and body-size
   captions. It never scrolls: when the tools are wider than the bar, only the active view keeps its name and the Local
   only badge goes; the tools that still do not fit move, in order, into a More menu (dots-three icon, "More actions")
-  pinned at the right end, each row with the tool's icon, label, shortcut and disabled reason. The view switcher and
-  Fetch, Pull and Push never move. Document tabs scroll horizontally when needed. The commit form scrolls independently above its fixed Commit button. Long status paths truncate with
-  a tooltip. Diff controls share a row with the filename when space permits and wrap below it, and hunk actions use named icons in narrow
-  panes.
+  pinned at the right end, each row with the tool's icon, label, shortcut and disabled reason. The view switcher stays on the bar.
+  At the narrowest widths, Fetch, Pull and Push or Publish move into More. Document tabs scroll horizontally when needed.
+  The commit form scrolls independently above its fixed Commit button. Long status paths truncate with a tooltip. Diff
+  controls share a row with the filename when space permits and wrap below it, and hunk actions use named icons in narrow panes.
 - When there is no remote, the toolbar says "Local only" as dim status text with an explanatory
   tooltip, rather than styling it as an active control. The sidebar's Remotes section shows a small
   card instead of rows: an `elevated` surface in an `edge` hairline with a cloud-off glyph, "Local
@@ -559,8 +563,7 @@ in the density's metrics:
   and amend actions reachable. The primary action uses `EmptyState::action_min_width` to keep
   its button width even with a short label. The conflict resolver’s body can shrink below its
   normal scroll minimum rather than painting code across its fixed Save footer.
-- Minimum window size is 900×560 desktop units (`app::update_window_minimum`); interface zoom does not increase it. Compact layouts are checked at 960×600 and at
-  interface zoom up to 160%; dimensions above are logical points after zoom.
+- Minimum window size is 900×560 desktop units (`app::update_window_minimum`); interface zoom does not increase it. At 200% interface zoom, a 960×600 window gives the layout 480×300 logical points.
 - Below `COMPACT_WIDTH` the view switcher names only the active view; the others keep their icon
   and count. In windows under 600 points tall the history inspector starts at 260 points and the
   commit composer stops at 260, so the lists keep their rows. Prose and its fields (pull request
@@ -1040,7 +1043,9 @@ Four pieces, all from theme tokens and text, never colour alone:
 The Git LFS dialog (`views/dialogs/lfs.rs`) is a Reading-width dialog with a segmented control
 (Files, Tracked patterns, Locks), lists of at most 240 points before they scroll, and a Close
 button only: each row's action is its own small button, and a force unlock opens the standard danger
-confirmation naming the file and the lock's owner.
+confirmation naming the file and the lock's owner. Without `git-lfs`, the Files tab still lists
+objects that are not downloaded. Tracked patterns and Locks explain why they cannot load, and
+Refresh is disabled and explains how to install Git LFS.
 
 ### Git identity
 

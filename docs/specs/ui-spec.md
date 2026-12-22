@@ -9,7 +9,7 @@ options; do not use them as instructions to change the UI.
 | Topic | Current Canopy |
 |---|---|
 | Minimum window | 900×560 desktop units. Interface zoom does not raise that minimum. See [Layout](../design.md#layout). |
-| Toolbar | The toolbar never scrolls. When space runs out, it names only the active view and drops the Local only badge; it moves the remaining tools that do not fit into **More actions**. The view switcher, Fetch, Pull and Push stay in place. Document tabs can scroll independently. See [Layout](../design.md#layout). |
+| Toolbar | The toolbar never scrolls. When space runs out, it names only the active view and drops the Local only badge; it moves the remaining tools that do not fit into **More actions**. The view switcher stays in place. At the narrowest widths, Fetch, Pull and Push or Publish move into **More actions**. Document tabs can scroll independently. See [Layout](../design.md#layout). |
 | Type | The metrics retain a 38-point welcome heading and fractional sizes. Comfortable metadata is 12.5 points; uppercase section labels use 10.5 points. See [Typography](../design.md#typography). |
 | Motion and tooltip timing | Fast enter/exit is 80/120 ms, Base 150 ms and Slow 220 ms. Normal tooltip delay is 450 ms; Quick and Slow are available. See [Motion](../design.md#motion). |
 | Select labels | Labels wrap rather than shortening to one line. Painting is capped at three rows and 4,096 characters; the accessible name keeps the full label. See [Select](../design.md#select). |
@@ -179,7 +179,7 @@ Scale 1x-2x is handled by egui's pixels_per_point. Use integer point sizes (frac
 
 **History columns** hide by centre-pane width: below 720 hide SHA, below 560 hide author, and the date stays as a relative time. The message never goes below 240.
 
-**Toolbar** never wraps. When it overflows, items collapse into a "…" menu. Palette, Fetch, Pull and Push stay visible. Branch, Stash and the view toggle collapse first.
+**Toolbar** never wraps. When it overflows, actions move into **More actions**. The view switcher stays visible. At the narrowest widths, Fetch, Pull and Push or Publish also move into that menu.
 
 **Status bar** is one line. The left side holds branch, ahead/behind and in-progress state. The right side holds the job and the path. The path drops first, then secondary segments. Never wrap.
 
