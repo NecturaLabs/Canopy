@@ -7290,6 +7290,7 @@ mod tests {
             additions: None,
             deletions: None,
             reviews: Vec::new(),
+            current_review_decision: None,
             checks: Vec::new(),
             comments: Vec::new(),
             incomplete: canopy_hosting::DetailsIncomplete::default(),
@@ -7681,6 +7682,7 @@ mod tests {
             additions: None,
             deletions: None,
             reviews: Vec::new(),
+            current_review_decision: None,
             checks: vec![canopy_hosting::Check {
                 name: "build".into(),
                 state: canopy_hosting::CheckState::Failure,
@@ -8221,6 +8223,7 @@ mod tests {
             additions: None,
             deletions: None,
             reviews: Vec::new(),
+            current_review_decision: None,
             checks: Vec::new(),
             comments: Vec::new(),
             incomplete: canopy_hosting::DetailsIncomplete::default(),
