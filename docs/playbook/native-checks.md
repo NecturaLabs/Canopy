@@ -141,3 +141,19 @@ remained available for staging the whole file.
 In Side by side, **Unstage 1 line** restored the index, and **Discard 1 line…** asked before
 changing the working file. Confirming removed only the selected addition; a separate Cancel
 left the index and working file unchanged. This run did not cover native macOS or Windows.
+
+## Contrast in Appearance
+
+In a private Linux session, open **Settings → Appearance**. Select Midnight, Daylight and
+Observatory, and inspect each with **High contrast** on and off. With contrast on, the selected
+card and controls should still be distinct, and **Translucent surfaces** should be unavailable.
+At a small window size, Tab into the theme grid, use arrows to reach a lower card, and press
+Space to select it. Focus and the active card must stay visible when the grid scrolls.
+
+On December 17, 2026, on `dev` at `8df64c7`, the six built-in variants passed in Appearance at
+1440×900. The 960×600 run at 160% zoom used High contrast: Right and Down reached Custom in
+the two-column grid, and Space selected it and brought the full card into view. In a separate
+1440×900 run, a violet accent on Custom's Midnight base and a warm accent on its Daylight base
+were visible in History and Changes with contrast off and on. The contrast switch also
+responded to Space after keyboard focus reached it. This pass covered those three views only.
+It did not measure contrast ratios.
