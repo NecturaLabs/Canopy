@@ -21,6 +21,5 @@ only the current build keeps a release, and the notes of every build stay in
 - Themes with high-contrast variants, interface zoom, reduced motion, and settings that show your
   git configuration beside Canopy's recommendations.
 - In-app updates, opt-in crash reports, and no telemetry.
-- Pull and merge request labels use their provider colours when available.
 
 [Unreleased]: https://github.com/NecturaLabs/Canopy/commits/main
