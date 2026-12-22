@@ -269,7 +269,7 @@ impl Repo {
                 .any(|stage| index.get_path(sm.path(), stage).is_some());
             let mut info = SubmoduleInfo {
                 url: sm
-                    .opt_url_bytes()
+                    .url_bytes()
                     .map(|u| String::from_utf8_lossy(u).into_owned()),
                 head_id: sm.head_id(),
                 index_id: sm.index_id(),

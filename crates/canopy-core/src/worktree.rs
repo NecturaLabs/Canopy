@@ -4,7 +4,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use git2::{Oid, Repository, Status, StatusOptions, Worktree, WorktreeLockStatus};
+use git2::{Oid, Repository, Status, Worktree, WorktreeLockStatus};
 
 use crate::stale::worktree_index_protection;
 use crate::{
@@ -119,7 +119,7 @@ impl Repo {
     /// The linked working folder at `path`, or why there is none: the main folder is not one.
     fn linked_worktree(&self, path: &Path) -> Result<(String, Worktree)> {
         for name in &self.git().worktrees()? {
-            let Ok(Some(name)) = name else { continue };
+            let Ok(name) = name else { continue };
             let worktree = self.git().find_worktree(name)?;
             if same_folder(worktree.path(), path) {
                 return Ok((name.to_owned(), worktree));
@@ -235,7 +235,7 @@ impl Repo {
             ));
             return Ok(removal);
         }
-        let mut options = StatusOptions::new();
+        let mut options = crate::status::options();
         // Untracked folders are listed file by file, ignored ones as the single item git
         // reports (a `target/` is one entry, not a hundred thousand).
         options
@@ -336,7 +336,7 @@ impl Repo {
             others.push(workdir.to_path_buf());
         }
         if let Ok(names) = self.git().worktrees() {
-            for name in names.iter().flatten().flatten() {
+            for name in names.iter().flatten() {
                 if let Ok(worktree) = self.git().find_worktree(name) {
                     others.push(worktree.path().to_path_buf());
                 }
@@ -615,7 +615,7 @@ fn own_refs(common: &Repository, admin: &Path) -> Option<Vec<(String, Oid)>> {
         .lines()
         .filter_map(|line| {
             let (oid, name) = line.split_once(' ')?;
-            let target = common.find_object(Oid::from_str(oid).ok()?, None).ok()?;
+            let target = common.find_object(crate::parse_oid(oid).ok()?, None).ok()?;
             Some((name.to_owned(), target.peel_to_commit().ok()?.id()))
         })
         .collect();
@@ -665,6 +665,21 @@ fn prune_line(line: &str) -> Option<(&str, &str)> {
     (!id.is_empty()).then_some((id, reason.trim()))
 }
 
+/// What git writes to the `HEAD` file of a repository whose references are in a reftable: the
+/// real one is in the table.
+const REFTABLE_HEAD: &str = "refs/heads/.invalid";
+
+/// [`admin_head`] of a worktree whose references are in a reftable.
+fn reftable_head(admin: &Path) -> Option<(Option<String>, Option<Oid>)> {
+    let flags = git2::RepositoryOpenFlags::NO_SEARCH | git2::RepositoryOpenFlags::NO_DOTGIT;
+    let repo = Repository::open_ext(admin, flags, std::iter::empty::<&Path>()).ok()?;
+    let head = repo.find_reference("HEAD").ok()?;
+    let branch = head.symbolic_target().ok().flatten();
+    let branch = branch.and_then(|target| target.strip_prefix("refs/heads/"));
+    let tip = head.resolve().ok().and_then(|tip| tip.target());
+    Some((branch.map(str::to_owned), tip))
+}
+
 /// The branch and commit a linked worktree's own `HEAD` file (`<admin>/HEAD`) names, or `None`
 /// when it cannot be read or parsed. The file is read directly: libgit2 refuses reference names
 /// with a space or other characters in the folder's name, and git does not.
@@ -676,6 +691,9 @@ pub(crate) fn admin_head(
     let text = text.trim();
     if let Some(target) = text.strip_prefix("ref:") {
         let target = target.trim();
+        if target == REFTABLE_HEAD {
+            return reftable_head(admin);
+        }
         let branch = target.strip_prefix("refs/heads/").map(str::to_owned);
         let head = common
             .find_reference(target)
@@ -684,7 +702,7 @@ pub(crate) fn admin_head(
             .and_then(|r| r.target());
         return Some((branch, head));
     }
-    Oid::from_str(text).ok().map(|oid| (None, Some(oid)))
+    crate::parse_oid(text).ok().map(|oid| (None, Some(oid)))
 }
 
 /// Why a worktree with submodule repositories is not removed, or `None` when it has none. A

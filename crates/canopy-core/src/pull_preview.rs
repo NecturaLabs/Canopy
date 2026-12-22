@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use git2::{BranchType, Oid, StatusOptions};
+use git2::{BranchType, Oid};
 
 use crate::flow::{MergeTree, merge_tree};
 use crate::{Error, Repo, Result, cli};
@@ -177,7 +177,8 @@ impl Repo {
             .and_then(|b| b.upstream())
             .ok()?;
         let reference = upstream.get().name().ok()?.to_owned();
-        let shown = upstream.name().ok().flatten().unwrap_or(name).to_owned();
+        let shown = crate::branch_name(&upstream).ok().flatten();
+        let shown = shown.unwrap_or_else(|| name.to_owned());
         let remote = git
             .branch_upstream_remote(head_ref)
             .ok()
@@ -205,7 +206,7 @@ impl Repo {
 
     /// Every path with uncommitted changes, staged or not, untracked files included.
     fn uncommitted_paths(&self) -> Result<BTreeSet<String>> {
-        let mut options = StatusOptions::new();
+        let mut options = crate::status::options();
         options
             .include_untracked(true)
             .recurse_untracked_dirs(true)

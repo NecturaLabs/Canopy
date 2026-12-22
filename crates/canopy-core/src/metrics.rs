@@ -204,7 +204,6 @@ impl Repo {
             .remotes()?
             .iter()
             .flatten()
-            .flatten()
             .map(str::to_owned)
             .collect();
         remotes.sort_by_key(|name| (name != "origin", name.clone()));
@@ -251,10 +250,9 @@ impl Repo {
             .branches(Some(BranchType::Local))?
             .map(|item| {
                 let (branch, _) = item?;
-                let name = branch
-                    .name()?
+                let name = crate::branch_name(&branch)?
                     .ok_or_else(|| Error::invalid("Non-UTF-8 branch name"))?;
-                Ok((name.to_owned(), branch.get().peel_to_commit()?.id()))
+                Ok((name, branch.get().peel_to_commit()?.id()))
             })
             .collect::<Result<_>>()?;
         let mut out = Vec::new();
@@ -267,10 +265,9 @@ impl Repo {
             };
             let upstream_name = upstream
                 .as_ref()
-                .map(git2::Branch::name)
+                .map(crate::branch_name)
                 .transpose()?
-                .flatten()
-                .map(str::to_owned);
+                .flatten();
             let upstream_divergence = upstream
                 .as_ref()
                 .map(|b| self.metrics_divergence(*tip, b.get().peel_to_commit()?.id()))

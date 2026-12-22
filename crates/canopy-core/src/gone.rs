@@ -110,7 +110,7 @@ impl Repo {
     fn gone_candidates(&self, remote: Option<&str>) -> Result<Vec<GoneBranch>> {
         let git = self.git();
         let configured = git.remotes()?;
-        let configured: BTreeSet<&str> = configured.iter().flatten().flatten().collect();
+        let configured: BTreeSet<&str> = configured.iter().flatten().collect();
         let in_use: BTreeSet<String> = self
             .worktrees()
             .into_iter()
@@ -119,7 +119,7 @@ impl Repo {
         let mut out = Vec::new();
         for item in git.branches(Some(BranchType::Local))? {
             let (branch, _) = item?;
-            let Some(name) = branch.name()?.map(str::to_owned) else {
+            let Some(name) = crate::branch_name(&branch)? else {
                 continue;
             };
             let Ok(full) = branch.get().name() else {

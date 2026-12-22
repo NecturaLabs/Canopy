@@ -29,6 +29,12 @@ reason = "git runs through canopy_core::cli (AGENTS.md, Conventions); other prog
 
 # AGENTS.md, "Conventions": mutations go through the git CLI; libgit2 only reads.
 [[disallowed-methods]]
+path = "git2::StatusOptions::new"
+reason = "libgit2 writes the index file by default; use canopy_core's status::options or diff::unwritten_options"
+[[disallowed-methods]]
+path = "git2::DiffOptions::new"
+reason = "libgit2 writes the index file by default; use canopy_core's status::options or diff::unwritten_options"
+[[disallowed-methods]]
 path = "git2::Repository::init"
 reason = "libgit2 only reads; create repositories with the git CLI through canopy_core::cli (AGENTS.md)"
 [[disallowed-methods]]

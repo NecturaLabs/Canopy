@@ -168,14 +168,26 @@ impl Whitespace {
     }
 }
 
+/// Diff options that leave the index file alone. By default libgit2 writes the times it finds
+/// there, and here it only reads (ADR 0001).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place that makes them, with the index write off"
+)]
+pub(crate) fn unwritten_options() -> DiffOptions {
+    let mut opts = DiffOptions::new();
+    opts.update_index(false);
+    opts
+}
+
 pub(crate) fn options(
     path: &str,
     old_path: Option<&str>,
     context: u32,
     whitespace: Whitespace,
-) -> DiffOptions {
-    let mut opts = DiffOptions::new();
-    opts.pathspec(path)
+) -> Result<DiffOptions> {
+    let mut opts = unwritten_options();
+    opts.pathspec(path)?
         .disable_pathspec_match(true)
         .include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -195,9 +207,9 @@ pub(crate) fn options(
         }
     }
     if let Some(old) = old_path {
-        opts.pathspec(old);
+        opts.pathspec(old)?;
     }
-    opts
+    Ok(opts)
 }
 
 pub(crate) fn delta_kind(status: git2::Delta) -> Option<ChangeKind> {

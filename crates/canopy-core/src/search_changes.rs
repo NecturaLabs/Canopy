@@ -100,7 +100,7 @@ fn parse(out: &str) -> Vec<Vec<ChangeHit>> {
             else {
                 return None;
             };
-            let oid = Oid::from_str(id).ok()?;
+            let oid = crate::parse_oid(id).ok()?;
             let hits = tokens
                 .map(|path| path.trim_start_matches('\n'))
                 .filter(|path| !path.is_empty())

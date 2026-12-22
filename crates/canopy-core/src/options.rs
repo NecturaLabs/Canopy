@@ -382,12 +382,7 @@ impl Repo {
             vec![name.to_owned()]
         } else {
             let names = self.git().remotes()?;
-            names
-                .iter()
-                .flatten()
-                .flatten()
-                .map(str::to_owned)
-                .collect()
+            names.iter().flatten().map(str::to_owned).collect()
         };
         let key = |name: &String| format!("remote.{name}.tagOpt");
         let unset: Vec<&String> = remotes

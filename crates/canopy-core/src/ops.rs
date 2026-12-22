@@ -400,7 +400,7 @@ fn reset_obstruction(dir: &Path, keep_untracked: bool) -> Result<Option<(PathBuf
     let head = repo.head()?.peel_to_tree()?;
     let mut tracked = Vec::new();
     tree_paths(&repo, &head, Path::new(""), &mut tracked)?;
-    let mut options = git2::StatusOptions::new();
+    let mut options = crate::status::options();
     options
         .include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -1747,7 +1747,7 @@ impl Repo {
     /// The remote a branch with no upstream is pushed to: `origin`, else the only remote.
     fn remote_without_upstream(&self) -> Result<String> {
         let remotes = self.git().remotes()?;
-        let names: Vec<&str> = remotes.iter().flatten().flatten().collect();
+        let names: Vec<&str> = remotes.iter().flatten().collect();
         if names.contains(&"origin") {
             Ok("origin".to_owned())
         } else if let [only] = names.as_slice() {
