@@ -271,6 +271,9 @@ fn search_trigger(ui: &mut Ui) -> egui::Response {
 
 // ---------------------------------------------------------------------------------- action bar
 
+/// Why nothing can be stashed: git refuses while a file is conflicted.
+pub(crate) const STASH_CONFLICTS: &str = "Resolve the conflicts first";
+
 /// Below this width, remote tools can move into More so the view switcher stays visible.
 const REMOTE_OVERFLOW_WIDTH: f32 = 480.0;
 
@@ -646,10 +649,16 @@ fn spare_tools(tab: &RepoTab, busy: bool, busy_reason: &str) -> Vec<Spare> {
             })),
     );
     let dirty = snap.is_some_and(|s| !s.status.is_clean());
+    let conflicts = snap.is_some_and(|s| !s.status.conflicted.is_empty());
+    let no_stash = if conflicts {
+        STASH_CONFLICTS
+    } else {
+        "Nothing to stash"
+    };
     tools.push(
         Spare::new(work, icon::ARCHIVE, "Stash")
             .tooltip("Stash changes")
-            .enabled(dirty && !busy, or_busy("Nothing to stash"))
+            .enabled(dirty && !conflicts && !busy, or_busy(no_stash))
             .shortcut(Command::Stash)
             .tool(Tool::Stash)
             .action(Action::OpenDialog(Dialog::Stash {

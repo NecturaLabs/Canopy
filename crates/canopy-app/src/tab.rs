@@ -1,6 +1,6 @@
 //! State of one open repository: the latest snapshot, selections and in-flight work.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -274,6 +274,13 @@ pub struct Resolver {
     pub reveal: bool,
     /// The conflict being edited by hand, with its text.
     pub editing: Option<(usize, String)>,
+    /// What was written for each conflict in an editor that something else closed, for when it is
+    /// opened again.
+    pub put_aside: BTreeMap<usize, String>,
+    /// The editor was just opened and takes the keyboard when it is next drawn.
+    pub focus_editor: bool,
+    /// The repository is not trusted: nothing here can be chosen, as nothing can be saved.
+    pub read_only: bool,
     /// Long unchanged stretches the user expanded (segment indices).
     pub expanded: HashSet<usize>,
     /// Show the common ancestor of each conflict (diff3 files).
@@ -299,6 +306,9 @@ impl Resolver {
             focus: 0,
             reveal: false,
             editing: None,
+            put_aside: BTreeMap::new(),
+            focus_editor: false,
+            read_only: false,
             expanded: HashSet::new(),
             show_base: false,
             layout: crate::views::resolve::Layout::default(),
@@ -315,7 +325,9 @@ impl Resolver {
 
     /// Whether leaving this file would discard unsaved resolution work.
     pub fn has_draft(&self) -> bool {
-        self.editing.is_some() || self.choices.iter().any(Option::is_some)
+        self.editing.is_some()
+            || !self.put_aside.is_empty()
+            || self.choices.iter().any(Option::is_some)
     }
 
     /// Conflicts in the file (0 while loading or for whole-file conflicts).
@@ -326,9 +338,61 @@ impl Resolver {
         }
     }
 
-    /// Conflicts with a choice.
+    /// Conflicts with a choice. One whose text is still being written counts once the text is used.
     pub fn resolved(&self) -> usize {
-        self.choices.iter().filter(|c| c.is_some()).count()
+        let open = self.editing.as_ref().map(|(k, _)| *k);
+        let chosen = self.choices.iter().enumerate();
+        chosen
+            .filter(|(k, c)| c.is_some() && Some(*k) != open)
+            .count()
+    }
+
+    /// Whether the file still has something to resolve: conflicts between its lines, or a version
+    /// to pick as a whole.
+    pub fn is_unresolved(&self) -> bool {
+        use canopy_core::ConflictKind::{BothAdded, BothModified};
+        !matches!(self.kind, None | Some(BothModified | BothAdded))
+            || !matches!(&self.file, Some(Ok(file)) if file.conflicts() == 0)
+    }
+
+    /// What editing conflict `k` starts from: the current result, or both sides.
+    fn edit_start(&self, k: usize) -> Option<String> {
+        let Some(Ok(file)) = &self.file else {
+            return None;
+        };
+        let chosen = self.choices.get(k).cloned().flatten();
+        let choice = chosen.unwrap_or(canopy_core::Choice::OursThenTheirs);
+        Some(file.regions().nth(k)?.resolve(&choice).join("\n"))
+    }
+
+    /// Closes the editor before another choice is made, keeping what was written.
+    pub fn close_editor(&mut self) {
+        if let Some((k, text)) = self.editing.take()
+            && self.edit_start(k).is_some_and(|start| start != text)
+        {
+            self.put_aside.insert(k, text);
+        }
+    }
+
+    /// Opens the editor on conflict `k`, with the text it was closed with, if any. The conflict
+    /// whose editor this closes is unresolved if something was written there: its earlier choice
+    /// is not what the user wants any more.
+    pub fn edit(&mut self, k: usize) {
+        let Some(start) = self.edit_start(k).filter(|_| !self.read_only) else {
+            return;
+        };
+        if let Some(open) = self.editing.as_ref().map(|(open, _)| *open)
+            && open != k
+        {
+            self.close_editor();
+            if self.put_aside.contains_key(&open)
+                && let Some(slot) = self.choices.get_mut(open)
+            {
+                *slot = None;
+            }
+        }
+        self.editing = Some((k, self.put_aside.remove(&k).unwrap_or(start)));
+        self.focus_editor = true;
     }
 
     /// Moves the focus to the next (`delta` 1) or previous (-1) conflict, preferring unresolved
@@ -398,6 +462,9 @@ impl Resolver {
         self.focus = self.focus.min(choices.len().saturating_sub(1));
         self.choices = choices;
         self.kind = kind;
+        if !matches!((&self.file, &file), (Some(Ok(old)), Ok(new)) if old == new) {
+            self.put_aside.clear();
+        }
         // Unchanged, as after most operations: its colours stay.
         if !matches!((&self.file, &file), (Some(Ok(old)), Ok(new)) if old == new) {
             self.colours = None;
@@ -418,32 +485,27 @@ impl Resolver {
         }
     }
 
-    /// Starts editing the focused conflict by hand, from its current result or our side.
+    /// Starts editing the focused conflict by hand.
     pub fn edit_focused(&mut self) {
-        let Some(Ok(file)) = &self.file else { return };
-        let Some(region) = file.regions().nth(self.focus) else {
-            return;
-        };
-        // The same starting text as the Edit button: the current result, or both sides.
-        let choice = self
-            .choices
-            .get(self.focus)
-            .cloned()
-            .flatten()
-            .unwrap_or(canopy_core::Choice::OursThenTheirs);
-        self.editing = Some((self.focus, region.resolve(&choice).join("\n")));
+        self.edit(self.focus);
         self.reveal = true;
     }
 
     /// Sets the focused conflict's choice and moves on to the next unresolved one. The ancestor
     /// of a conflict that has none is no choice: it would drop both sides.
     pub fn choose(&mut self, choice: canopy_core::Choice) {
+        if self.read_only {
+            return;
+        }
         let region = match &self.file {
             Some(Ok(file)) => file.regions().nth(self.focus),
             _ => None,
         };
         if choice == canopy_core::Choice::Base && region.is_none_or(|r| r.base.is_none()) {
             return;
+        }
+        if self.editing.as_ref().is_some_and(|(k, _)| *k == self.focus) {
+            self.close_editor();
         }
         if let Some(slot) = self.choices.get_mut(self.focus) {
             *slot = Some(choice);
@@ -1292,6 +1354,8 @@ pub struct RepoTab {
     /// The summary and description the commit template filled in, while they stay as filled:
     /// such a message still counts as unwritten for the amend, merge and squash prefills.
     pub(crate) template_prefill: Option<(String, String)>,
+    /// The message Amend filled in, and the one it replaced (subject and body).
+    amend_prefill: Option<((String, String), (String, String))>,
     pub amend: bool,
     /// Move keyboard focus to the commit summary next frame.
     pub focus_summary: bool,
@@ -1539,6 +1603,7 @@ impl RepoTab {
             commit_body: String::new(),
             merge_prefill: None,
             template_prefill: None,
+            amend_prefill: None,
             amend: false,
             focus_summary: false,
             blur_composer: false,
@@ -1601,6 +1666,22 @@ impl RepoTab {
                 .is_some_and(|(summary, body)| {
                     *summary == self.commit_summary && *body == self.commit_body
                 })
+    }
+
+    /// Amend was turned off: the last commit's message goes, unless it was edited, and what was
+    /// there before comes back.
+    pub fn restore_message(&mut self) {
+        (self.commit_summary, self.commit_body) = self.message_without_amend();
+        self.amend_prefill = None;
+    }
+
+    /// The subject and body to keep for later: not the last commit's, which Amend filled in.
+    pub fn message_without_amend(&self) -> (String, String) {
+        let written = (self.commit_summary.clone(), self.commit_body.clone());
+        match &self.amend_prefill {
+            Some((amended, before)) if *amended == written => before.clone(),
+            _ => written,
+        }
     }
 
     /// Whether the composer can submit a commit through any input path.
@@ -3105,8 +3186,9 @@ impl RepoTab {
                             .snap
                             .as_ref()
                             .is_none_or(|old| old.state != canopy_core::RepoState::Merge);
-                    if s.state != canopy_core::RepoState::Clean {
+                    if s.state != canopy_core::RepoState::Clean && self.amend {
                         self.amend = false;
+                        self.restore_message();
                     }
                     if s.state != canopy_core::RepoState::Merge
                         && let Some((summary, body)) = self.merge_prefill.take()
@@ -3537,6 +3619,7 @@ impl RepoTab {
                     {
                         continue;
                     }
+                    let before = (self.commit_summary.clone(), self.commit_body.clone());
                     let mut parts = m.splitn(2, '\n');
                     parts
                         .next()
@@ -3548,6 +3631,8 @@ impl RepoTab {
                         .unwrap_or("")
                         .trim()
                         .clone_into(&mut self.commit_body);
+                    let amended = (self.commit_summary.clone(), self.commit_body.clone());
+                    self.amend_prefill = Some((amended, before));
                 }
                 Event::SquashMessage(message) => {
                     if !self.amend
@@ -3622,6 +3707,7 @@ impl RepoTab {
                                 // Nothing is committed yet: prefill the message and show the
                                 // staged result for review.
                                 self.amend = false;
+                                self.restore_message();
                                 self.worker.send(Job::SquashMessage(target.clone()));
                                 self.view = View::Changes;
                             }
@@ -4996,6 +5082,85 @@ mod tests {
             "keep the user's cleared message"
         );
         assert_eq!(tab.commit_body, "");
+    }
+
+    /// Amend turned off again takes its message with it; one that was edited stays.
+    #[test]
+    fn turning_amend_off_brings_the_message_back() {
+        let (worker, events, _jobs) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        tab.snap = Some(Arc::new(RepoSnapshot::default()));
+        for (edited, left) in [(false, ""), (true, "Last commit, better")] {
+            tab.amend = true;
+            events
+                .send(Event::HeadMessage("Last commit\n\nWhy".into()))
+                .expect("message");
+            tab.poll(&[]);
+            assert_eq!(tab.commit_summary, "Last commit");
+            if edited {
+                tab.commit_summary.push_str(", better");
+            }
+            tab.amend = false;
+            tab.restore_message();
+            assert_eq!(tab.commit_summary, left);
+        }
+        assert_eq!(tab.commit_body, "Why");
+    }
+
+    /// Text written for a conflict is not lost to another choice, and not saved half written.
+    #[test]
+    fn a_choice_keeps_the_text_an_open_editor_held() {
+        use canopy_core::{Choice, ConflictFile};
+        let mut r = Resolver::new("a.txt".into());
+        let text = "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
+        r.reload(None, Ok(Arc::new(ConflictFile::parse(text))));
+        r.choices[0] = Some(Choice::Theirs);
+        r.edit_focused();
+        assert_eq!(r.editing, Some((0, "b".into())));
+        assert_eq!(r.resolved(), 0, "the text is still being written");
+        r.editing = Some((0, "written".into()));
+        r.choose(Choice::Ours);
+        assert_eq!((r.editing.take(), r.resolved()), (None, 1));
+        r.edit_focused();
+        assert_eq!(r.editing, Some((0, "written".into())));
+
+        // An editor nothing was written in leaves nothing behind.
+        r.editing = Some((0, "a".into()));
+        r.choose(Choice::Theirs);
+        r.edit_focused();
+        assert_eq!(r.editing, Some((0, "b".into())));
+        r.choose(Choice::Ours);
+
+        r.editing = None;
+        r.read_only = true;
+        r.choose(Choice::Theirs);
+        r.edit_focused();
+        assert_eq!(r.choices, [Some(Choice::Ours)]);
+        assert_eq!(r.editing, None);
+    }
+
+    /// Opening another conflict's editor keeps the text of the first, which is then unresolved.
+    #[test]
+    fn each_conflict_keeps_its_own_text() {
+        use canopy_core::{Choice, ConflictFile};
+        let mut r = Resolver::new("a.txt".into());
+        let one = "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
+        let file = ConflictFile::parse(&format!("{one}between\n{one}"));
+        r.reload(None, Ok(Arc::new(file)));
+        r.choices = vec![Some(Choice::Theirs), Some(Choice::Ours)];
+        r.edit(0);
+        r.editing = Some((0, "first".into()));
+        r.edit(1);
+        assert_eq!(r.editing, Some((1, "a".into())));
+        assert_eq!(r.choices, [None, Some(Choice::Ours)]);
+        r.editing = Some((1, "second".into()));
+        r.edit(0);
+        assert_eq!(r.editing, Some((0, "first".into())));
+        r.editing = None;
+        assert!(r.has_draft(), "the second text is kept");
+        r.edit(1);
+        assert_eq!(r.editing, Some((1, "second".into())));
     }
 
     #[test]

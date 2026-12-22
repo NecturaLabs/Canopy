@@ -115,6 +115,8 @@ const AVATAR_GAP: f32 = 8.0;
 /// The shortest the details pane gets below the table; a window without room for it and the
 /// table shows one of them at a time.
 const DETAIL_MIN: f32 = 260.0;
+/// The shortest the details pane can be dragged: its header and a few lines of the diff.
+const DETAIL_DRAG_MIN: f32 = 160.0;
 /// The id `RepoTab::filter_history` focuses; the filter field takes focus from it.
 const FILTER_ID: &str = "history-filter";
 
@@ -248,7 +250,8 @@ pub fn show(
             });
     } else {
         let detail_max = (h - table_min).min(h * 0.70);
-        let detail_min = DETAIL_MIN.min(detail_max);
+        // Dragged by hand it can be shorter than the app would make it, for more commits.
+        let detail_min = DETAIL_DRAG_MIN.min(detail_max);
         let panel_id = egui::Id::new("details");
         let automatic_id = panel_id.with("automatic-height");
         let previous_default = ui.ctx().data_mut(|d| d.get_persisted::<f32>(automatic_id));
@@ -1329,7 +1332,10 @@ fn row_key(oid: Oid) -> egui::Id {
 fn hard_reset(oid: Oid) -> Action {
     Action::Confirm {
         title: format!("Hard reset the current branch to {}?", short_id(oid)),
-        body: "Every uncommitted change is thrown away. This cannot be undone.".into(),
+        body:
+            "Commits after it leave this branch, and every uncommitted change is thrown away. This \
+               cannot be undone."
+                .into(),
         confirm: "Hard reset".into(),
         danger: true,
         op: Op::Reset {

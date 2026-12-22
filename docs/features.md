@@ -160,7 +160,7 @@ change when current settings change; Canopy never rewrites existing commits to f
 |---|---|---|---|---|
 | Unstaged, staged and conflicted lists (empty ones hidden while another has content) | Done | Yes | Yes | Yes |
 | Clean working tree summary: branch status, Push/Pull/Publish, last commit | Done | ? | ? | ? |
-| Stage, unstage, discard per file and all (Ctrl/Shift-click select several files; Stage N files beside Stage all) | Done | Yes | Yes | Yes |
+| Stage, unstage, discard per file and all (Ctrl/Shift-click select several files; Stage N files beside Stage all); Stage all and Unstage all leave conflicted files, and the merge they belong to, as they are | Done | Yes | Yes | Yes |
 | Untracked folders the status lists as one entry (a folder holding a repository of its own, or any top folder when there are very many untracked files) are listed under "Untracked folders" with a Stage action; staging one that holds a repository asks first, since Git records it as a link nobody can clone, and Stage all leaves such folders out and says so | Done | Yes | ? | ? |
 | Publish any local branch (not only the checked-out one) to a remote from its context menu, making the remote branch its upstream | Done | Yes | ? | ? |
 | Hunk staging, unstaging and discard | Done | Yes | Yes | Yes |
@@ -172,7 +172,7 @@ change when current settings change; Canopy never rewrites existing commits to f
 | Ignore whitespace, context lines setting | Done | Yes | Yes | Yes |
 | Commit composer with Subject and Body fields and a subject counter (Enter in the subject moves to the body; Ctrl+Enter commits and leaves the boxes); pinned to the bottom of the file column, says why Commit is disabled in its tooltip | Done | Yes | Yes | Partial |
 | Unsent commit message kept when its tab closes, until the repository opens again (same session) | Done | ? | ? | ? |
-| Amend | Done | Yes | Yes | Yes |
+| Amend; turned off again, the message from before comes back | Done | Yes | Yes | Yes |
 | Amending a commit its upstream already has asks first: it rewrites published history and the next push needs force-with-lease | Done | Yes | ? | ? |
 | The commit template (`commit.template`) fills an empty message field once per tab in trusted folders, including after trusting an open tab; a draft or an amend keeps its text | Done | Yes | ? | Yes |
 | Commit signing (GPG/SSH) | Planned | Yes | Yes | Yes |
@@ -221,11 +221,11 @@ was local; SSH, a release build from main and native Windows/macOS were not chec
 | A branch checked out in another worktree opens it (double-click or Open worktree) instead of a checkout Git would refuse | Done | Yes | Yes | ? |
 | Merge into current | Done | Yes | Yes | Yes |
 | Rebase current onto | Done | Yes | Yes | Yes |
-| Merge, rebase, cherry-pick in progress: continue and abort | Done | Yes | Yes | Yes |
+| Merge, rebase, cherry-pick in progress: continue and abort; Unstage all asks first, a rebase names its branch | Done | Yes | Yes | Yes |
 | Interactive rebase editor | Planned | Yes | Yes | Yes |
 | **Review commits after this…** in History: a read-only, oldest-first preview on the checked-out branch, up to 200 commits. Merges, shallow or missing local history and stale checkouts stop the preview rather than showing an incomplete list. Does not start an editor or a rebase | Done (#79, preview only) | Yes | ? | ? |
 | Merge modes: fast-forward when possible, no fast-forward, fast-forward only, squash | Done | ? | ? | ? |
-| Built-in 3-way conflict resolver | Done | Yes | Yes | No |
+| Built-in 3-way conflict resolver; the stage key does not stage a file that still has conflicts, and text written by hand is kept when another choice closes its editor | Done | Yes | Yes | No |
 | Choices and unfinished edits stay with their conflicted file while another one is open in Changes, and come back when it is picked again | Done | Yes | Yes | No |
 | Drag a branch onto another to open a merge or rebase confirmation | Done | Yes | Yes | ? |
 | git-flow: set up, start and finish feature, bugfix, release and hotfix branches, optionally pushing the result | Done | Yes | Yes | Yes |
@@ -300,12 +300,12 @@ remote its upstream is on. A remote base is compared as last fetched, so fetch f
 | Feature | Canopy v0.1 | Fork | GitKraken | Sourcetree |
 |---|---|---|---|---|
 | Checkout commit (detached) | Done | Yes | Yes | Yes |
-| Cherry-pick | Done | Yes | Yes | Yes |
+| Cherry-pick; one whose change the branch already has says so and leaves nothing in progress (revert too) | Done | Yes | Yes | Yes |
 | Revert | Done | Yes | Yes | Yes |
 | Reset current branch (soft, mixed, hard) | Done | Yes | Yes | Yes |
 | Copy SHA or message | Done | Yes | Yes | Yes |
 | Tags: lightweight and annotated, delete, push | Done | Yes | Yes | Yes |
-| Stash: save (message, untracked), apply, pop, drop; an apply or pop that conflicts stops for you in Changes (a Needs your attention notice) and keeps the stash | Done | Yes | Yes | Yes |
+| Stash: save (message, untracked), apply, pop, drop; an apply or pop that conflicts stops for you in Changes (a Needs your attention notice) and keeps the stash; not offered while a file is conflicted | Done | Yes | Yes | Yes |
 | Pop and drop act on the stash you picked, by its commit, even if the list changed | Done | ? | ? | ? |
 | Patches: Export as patch… in a commit's menu writes the commit, or it and up to 49 commits before it along first parents (How many commits), as numbered .patch files with their authors, skipping merge commits, which git has no patch for; Apply patch… in the palette applies a file or a folder of them as commits, stopping in "Applying patches" for conflicts | Done | Yes | ? | Yes |
 

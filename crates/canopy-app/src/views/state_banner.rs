@@ -62,7 +62,7 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
             let (title, body) = fitting_words(
                 ui,
                 state.label(),
-                &snap.head.label(),
+                &snap.rebasing.clone().unwrap_or_else(|| snap.head.label()),
                 conflicts_left(ui.ctx(), conflicts),
             );
             let mut banner =

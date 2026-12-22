@@ -199,6 +199,10 @@ fn changes_and_worktrees(work: &Path) {
     }
     fs::remove_dir_all(work.with_file_name("linked")).expect("remove the folder");
     linked(WorktreeState::Missing);
+    // Without its folder it still keeps its branch out of the cleanup list.
+    let stale = repo.stale_candidates(0, i64::from(u32::MAX));
+    let stale = stale.expect("candidates");
+    assert!(stale.iter().all(|c| c.name != "topic"));
 }
 
 /// Stops a cherry-pick and a revert in the linked worktree and a merge in the main one: git keeps

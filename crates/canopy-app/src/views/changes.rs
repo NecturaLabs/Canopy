@@ -200,13 +200,22 @@ const PINNED_COMPOSER_MIN: f32 = 150.0;
 const FIRST_FILE_SPACE: f32 = 72.0;
 /// The share of the column the file lists keep, at most, above the composer.
 const LISTS_SHARE: f32 = 0.6;
+/// The same in a column shorter than [`SHORT_COLUMN`], where the larger share would hide the
+/// Amend checkbox.
+const LISTS_SHARE_SHORT: f32 = 0.5;
+const SHORT_COLUMN: f32 = 420.0;
 
 /// The default, smallest and largest height of the composer under the lists, in a column
 /// `available` points tall whose lists would take `lists` to show whole: the lists keep what
-/// they need up to [`LISTS_SHARE`] of the column, so every section shows its first files, and
+/// they need up to their share of the column, so every section shows its first files, and
 /// the composer takes the rest up to `cap`, its fields scrolling when it is squeezed.
 fn pinned_composer_sizes(available: f32, lists: f32, cap: f32) -> (f32, f32, f32) {
-    let kept = lists.min(available * LISTS_SHARE);
+    let share = if available < SHORT_COLUMN {
+        LISTS_SHARE_SHORT
+    } else {
+        LISTS_SHARE
+    };
+    let kept = lists.min(available * share);
     // Below the usual height, keep the file list usable and let the extra composer fields scroll.
     let minimum = (available - lists.min(FIRST_FILE_SPACE)).clamp(0.0, PINNED_COMPOSER_MIN);
     let max = (available - kept).clamp(minimum, cap);
@@ -565,7 +574,15 @@ fn clean_home(
                 ),
             }
         }
-        (Some(_), false) => ("Not pushed yet".to_owned(), "Push", Action::Push),
+        (Some(b), false) => (
+            match super::statusbar::untracked_remote(snap, b) {
+                Some((there, true)) => format!("Same as {there}"),
+                Some((there, false)) => format!("Not tracking {there}"),
+                None => "Not pushed yet".to_owned(),
+            },
+            "Push",
+            Action::Push,
+        ),
         (None, false) => (snap.head.label(), "Fetch", Action::Fetch),
     };
     let mut state = EmptyState::new("Working tree clean")
@@ -668,13 +685,24 @@ pub(crate) fn submodule_discard(delete_untracked: bool) -> &'static str {
 }
 
 /// Whether Discard deletes untracked files inside a submodule, by the options the worker has.
-fn delete_untracked(tab: &RepoTab) -> bool {
+pub(crate) fn delete_untracked(tab: &RepoTab) -> bool {
     tab.git_options
         .is_some_and(|o| o.discard_untracked_in_submodules)
 }
 
 /// The confirmation before the unstaged changes to `entry` are thrown away.
-fn discard_one(entry: &FileEntry, delete_untracked: bool) -> Action {
+pub(crate) fn discard_one(entry: &FileEntry, delete_untracked: bool) -> Action {
+    if entry.kind == canopy_core::ChangeKind::Untracked {
+        return Action::Confirm {
+            title: format!("Delete {}?", entry.path),
+            body: "Git does not track this file, so discarding it deletes it. It cannot be \
+                   recovered."
+                .into(),
+            confirm: "Delete file".into(),
+            danger: true,
+            op: Op::Discard(vec![entry.clone()]),
+        };
+    }
     Action::Confirm {
         title: format!("Discard changes to {}?", entry.path),
         body: if entry.is_submodule() {
@@ -685,6 +713,25 @@ fn discard_one(entry: &FileEntry, delete_untracked: bool) -> Action {
         confirm: "Discard changes".into(),
         danger: true,
         op: Op::Discard(vec![entry.clone()]),
+    }
+}
+
+/// Unstaging everything: at once, or after a question while a merge or another operation is in
+/// progress, whose commit would leave out what is unstaged. A bisect stages nothing.
+pub(crate) fn unstage_all(tab: &RepoTab) -> Action {
+    use canopy_core::RepoState;
+    let state = tab.snap.as_ref().map(|snap| snap.state);
+    if matches!(state, None | Some(RepoState::Clean | RepoState::Bisect)) {
+        return Action::Op(Op::UnstageAll);
+    }
+    Action::Confirm {
+        title: "Unstage every file?".into(),
+        body: "The operation in progress staged some of them. What you do not stage again is left \
+               out of its commit."
+            .into(),
+        confirm: "Unstage all".into(),
+        danger: false,
+        op: Op::UnstageAll,
     }
 }
 
@@ -829,7 +876,7 @@ fn list(
                         .show(ui)
                 };
                 if unstage.clicked() {
-                    actions.push(Action::Op(Op::UnstageAll));
+                    actions.push(unstage_all(tab));
                 }
             }
             _ => {}
@@ -1442,6 +1489,8 @@ fn composer_fields(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         .show(ui);
     if tab.amend && !was && tab.message_is_unwritten() {
         actions.push(Action::PrefillAmend);
+    } else if was && !tab.amend {
+        tab.restore_message();
     }
     ui.add_space(theme::SM);
 }
@@ -1533,6 +1582,53 @@ mod tests {
             confirm_of(discard_all_of(&[entry("a")], false)).0,
             "Discard changes to 1 file?"
         );
+    }
+
+    /// Git has no copy of an untracked file: the question says the file itself goes.
+    #[test]
+    fn discarding_an_untracked_file_says_it_is_deleted() {
+        let mut new = entry("notes.txt");
+        new.kind = canopy_core::ChangeKind::Untracked;
+        let Action::Confirm {
+            title,
+            body,
+            confirm,
+            danger,
+            ..
+        } = discard_one(&new, false)
+        else {
+            panic!("not a confirmation");
+        };
+        assert_eq!(title, "Delete notes.txt?");
+        assert_eq!(confirm, "Delete file");
+        assert!(body.contains("deletes it") && danger, "{body}");
+    }
+
+    /// Unstaging what a merge staged changes its commit, so it is asked about first.
+    #[test]
+    fn unstaging_everything_asks_while_an_operation_is_in_progress() {
+        let dir = tempfile::tempdir().expect("temporary tab");
+        let mut tab = RepoTab::new(
+            dir.path().into(),
+            &egui::Context::default(),
+            100,
+            crate::settings::DiffPrefs::default(),
+        );
+        let mut snap = unstaged_snapshot();
+        tab.snap = Some(std::sync::Arc::new(snap.clone()));
+        assert!(matches!(unstage_all(&tab), Action::Op(Op::UnstageAll)));
+        snap.state = canopy_core::RepoState::Bisect;
+        tab.snap = Some(std::sync::Arc::new(snap.clone()));
+        assert!(matches!(unstage_all(&tab), Action::Op(Op::UnstageAll)));
+        snap.state = canopy_core::RepoState::Merge;
+        tab.snap = Some(std::sync::Arc::new(snap));
+        assert!(matches!(
+            unstage_all(&tab),
+            Action::Confirm {
+                op: Op::UnstageAll,
+                ..
+            }
+        ));
     }
 
     /// #185: discarding a submodule says what goes (tracked changes inside, the commit it moved

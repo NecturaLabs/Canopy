@@ -165,10 +165,15 @@ impl Repo {
                 reserve()?;
                 continue;
             }
+            // A folder that is gone or cannot be read is not offered either.
+            let Ok(repo) = Repository::open_from_worktree(&worktree) else {
+                reserve()?;
+                continue;
+            };
             linked.push(LinkedWorktree {
                 name: name.to_owned(),
                 path: worktree.path().to_path_buf(),
-                repo: Repository::open_from_worktree(&worktree)?,
+                repo,
             });
         }
         Ok(linked)

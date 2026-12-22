@@ -307,6 +307,8 @@ struct Ctx<'a> {
     p: &'static Palette,
     source: &'a DiffSource,
     path: &'a str,
+    /// Git does not track the file: discarding all of it deletes it.
+    untracked: bool,
     conflicted: bool,
     /// Every line is on one side (a new or deleted file): the tint is softened so the whole file
     /// is not one solid slab of colour.
@@ -495,11 +497,16 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     let m = theme::metrics();
     let Some(sel) = tab.file.clone() else {
         // A clean tree has nothing to select: the list beside this already says so.
-        if !tab.snap.as_ref().is_some_and(|s| s.status.is_clean()) {
-            ui.centered_and_justified(|ui| {
-                ui.label(RichText::new("Select a file to see its diff").color(p.text_faint))
-            });
-        }
+        let empty_commit = tab.view == crate::tab::View::History
+            && tab.details.as_ref().is_some_and(|d| d.files.is_empty());
+        let text = if empty_commit {
+            "No files changed"
+        } else if tab.snap.as_ref().is_some_and(|s| s.status.is_clean()) {
+            return;
+        } else {
+            "Select a file to see its diff"
+        };
+        ui.centered_and_justified(|ui| ui.label(RichText::new(text).color(p.text_faint)));
         return;
     };
     if super::blame::shown(tab, &sel).is_some() {
@@ -654,6 +661,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         p,
         source: &sel.source,
         path: &sel.entry.path,
+        untracked: sel.entry.kind == ChangeKind::Untracked,
         conflicted: sel.conflicted,
         one_sided: !(show_old && show_new),
         editable: editable(&sel, &d, tab.diff_prefs.whitespace),
@@ -1526,7 +1534,10 @@ fn hunk_header(
                         }
                     };
                     if danger {
-                        let (title, confirm) = if n == 0 {
+                        let deletes = n == 0 && cx.untracked;
+                        let (title, confirm) = if deletes {
+                            (format!("Delete {path}?"), "Delete file".to_owned())
+                        } else if n == 0 {
                             (
                                 format!("Discard this hunk of {path}?"),
                                 "Discard hunk".to_owned(),
@@ -1539,7 +1550,13 @@ fn hunk_header(
                         };
                         actions.push(Action::Confirm {
                             title,
-                            body: "The change is thrown away. It cannot be recovered.".into(),
+                            body: if deletes {
+                                "Git does not track this file, so discarding it deletes it. It \
+                                 cannot be recovered."
+                            } else {
+                                "The change is thrown away. It cannot be recovered."
+                            }
+                            .into(),
                             confirm,
                             danger: true,
                             op,
@@ -2634,6 +2651,16 @@ mod tests {
         width: f32,
         events: Vec<egui::Event>,
     ) -> (Vec<(String, Rect)>, Vec<Action>) {
+        hunk_frame_of(ctx, false, width, events)
+    }
+
+    /// [`hunk_frame`] of a file git tracks, or one it does not.
+    fn hunk_frame_of(
+        ctx: &egui::Context,
+        untracked: bool,
+        width: f32,
+        events: Vec<egui::Event>,
+    ) -> (Vec<(String, Rect)>, Vec<Action>) {
         let d = FileDiff {
             hunks: vec![hunk(" +")],
             ..Default::default()
@@ -2647,6 +2674,7 @@ mod tests {
             },
             |ui| {
                 let cx = Ctx {
+                    untracked,
                     p: palette(ui.ctx()),
                     source: &DiffSource::Unstaged,
                     path: "file.rs",
@@ -3000,6 +3028,7 @@ mod tests {
         );
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let cx = Ctx {
+                untracked: false,
                 p: palette(ui.ctx()),
                 source: &DiffSource::Unstaged,
                 path: "file.rs",
@@ -3059,6 +3088,7 @@ mod tests {
             };
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let cx = Ctx {
+                    untracked: false,
                     p: palette(ui.ctx()),
                     source: &DiffSource::Unstaged,
                     path: "file.rs",
@@ -3559,38 +3589,29 @@ mod tests {
         }
     }
 
-    #[test]
-    fn discarding_a_hunk_asks_first() {
+    /// What a click on "Discard hunk…" asks for.
+    fn click_discard_hunk(untracked: bool) -> Vec<Action> {
         let ctx = themed();
-        let (nodes, _) = hunk_frame(&ctx, 800.0, Vec::new());
+        let (nodes, _) = hunk_frame_of(&ctx, untracked, 800.0, Vec::new());
         let (_, at) = nodes
             .iter()
             .find(|(l, _)| l == "Discard hunk…")
             .expect("Discard is offered");
         let pos = at.center();
-        hunk_frame(
-            &ctx,
-            800.0,
-            vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        let (_, pushed) = hunk_frame(
-            &ctx,
-            800.0,
-            vec![egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let press = vec![egui::Event::PointerMoved(pos), button(true)];
+        hunk_frame_of(&ctx, untracked, 800.0, press);
+        hunk_frame_of(&ctx, untracked, 800.0, vec![button(false)]).1
+    }
+
+    #[test]
+    fn discarding_a_hunk_asks_first() {
+        let pushed = click_discard_hunk(false);
         assert!(
             matches!(
                 pushed.as_slice(),
@@ -3616,6 +3637,28 @@ mod tests {
         assert_eq!(confirm, "Discard hunk");
     }
 
+    /// The one hunk of a file git does not track is the file: discarding it deletes the file, and
+    /// the question says so.
+    #[test]
+    fn discarding_the_hunk_of_an_untracked_file_says_it_is_deleted() {
+        let pushed = click_discard_hunk(true);
+        let [
+            Action::Confirm {
+                title,
+                body,
+                confirm,
+                danger: true,
+                ..
+            },
+        ] = pushed.as_slice()
+        else {
+            panic!("{pushed:?}")
+        };
+        assert_eq!(title, "Delete file.rs?");
+        assert_eq!(confirm, "Delete file");
+        assert!(body.contains("deletes it"), "{body}");
+    }
+
     #[test]
     fn ignoring_whitespace_keeps_the_hunk_coordinates_visible() {
         let ctx = egui::Context::default();
@@ -3626,6 +3669,7 @@ mod tests {
         };
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let cx = Ctx {
+                untracked: false,
                 p: palette(ui.ctx()),
                 source: &DiffSource::Unstaged,
                 path: "file.rs",

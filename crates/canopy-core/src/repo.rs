@@ -206,6 +206,15 @@ impl Repo {
         Ok(self.state() == RepoState::Clean && self.index_conflicted()?)
     }
 
+    /// The branch a rebase in progress is moving, or `None` for a detached `HEAD`.
+    fn rebased_branch(&self) -> Option<String> {
+        let read = |folder: &str| {
+            std::fs::read_to_string(self.git.path().join(folder).join("head-name")).ok()
+        };
+        let name = read("rebase-merge").or_else(|| read("rebase-apply"))?;
+        name.trim().strip_prefix("refs/heads/").map(str::to_owned)
+    }
+
     /// Whether git holds uncommitted changes aside for the merge or rebase in progress
     /// (`--autostash` stopped on conflicts): they are not in the stash list, and come back when
     /// the operation is finished or aborted.
@@ -236,7 +245,7 @@ impl Repo {
         Ok(index.has_conflicts())
     }
 
-    fn state(&self) -> RepoState {
+    pub(crate) fn state(&self) -> RepoState {
         use git2::RepositoryState as S;
         match self.git.state() {
             S::Clean => RepoState::Clean,
@@ -676,6 +685,7 @@ impl Repo {
             common_dir: self.git.commondir().to_path_buf(),
             name: self.name(),
             state: self.state(),
+            rebasing: self.rebased_branch(),
             bisect: None,
             bisect_reset: None,
             bisect_waiting_for_good: None,

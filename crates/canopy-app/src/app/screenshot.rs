@@ -668,6 +668,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
         "rename" => Dialog::Rename {
             old: "feature/search".into(),
             new: "feature/search-v2".into(),
+            upstream: Some("origin/feature/search".into()),
         },
         "git-missing" => Dialog::GitMissing,
         "add-submodule" => Dialog::AddSubmodule {

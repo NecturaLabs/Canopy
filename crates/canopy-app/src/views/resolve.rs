@@ -14,7 +14,7 @@ use canopy_core::{Choice, ConflictKind, ConflictRegion, Segment, Side};
 
 use crate::action::Action;
 use crate::highlight::{ConflictColours, LineSpans, Span};
-use crate::tab::{RepoTab, Resolver};
+use crate::tab::{RepoTab, RepoTrust, Resolver};
 use crate::ui::kit::field::CodeArea;
 use crate::ui::kit::git::ChangeBadge;
 use crate::ui::kit::overlay::TooltipExt;
@@ -24,6 +24,9 @@ use crate::ui::theme::{self, palette};
 use crate::ui::widgets;
 use crate::views::commit_detail;
 use crate::worker::Op;
+
+/// Why nothing can be chosen in a repository that is not trusted.
+const READ_ONLY: &str = "Trust this repository to resolve its conflicts";
 
 /// Unchanged stretches longer than this are folded.
 const FOLD: usize = 8;
@@ -49,10 +52,12 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         .as_ref()
         .is_some_and(|snap| snap.state == canopy_core::RepoState::Rebase);
     let current = tab.snap.as_ref().and_then(|snap| snap.head.branch.clone());
+    let read_only = tab.trust == RepoTrust::Untrusted;
     let Some(r) = tab.resolver.as_mut() else {
         return;
     };
     r.current = current;
+    r.read_only = read_only;
     let abs = tab.path.join(&r.path);
     if !by_line(r) || ui.available_height() < PINNED_MIN {
         // One page, so every button can be scrolled to whatever the window's size.
@@ -153,7 +158,11 @@ fn whole(ui: &mut Ui, r: &Resolver, actions: &mut Vec<Action>) {
                         .color(p.text_dim),
                 );
                 ui.add_space(theme::SM);
-                if Button::new("Mark resolved").primary().show(ui).clicked() {
+                let mark = Button::new("Mark resolved")
+                    .primary()
+                    .enabled(!r.read_only)
+                    .disabled_reason(READ_ONLY);
+                if mark.show(ui).clicked() {
                     actions.push(Action::Op(Op::Stage(vec![r.path.clone()])));
                 }
             });
@@ -378,6 +387,8 @@ fn whole_file(ui: &mut Ui, r: &Resolver, error: Option<&str>, actions: &mut Vec<
             for (side, label) in whole_file_sides(r.kind) {
                 let choice = Button::new(label)
                     .size(Size::Lg)
+                    .enabled(!r.read_only)
+                    .disabled_reason(READ_ONLY)
                     .id_salt(("whole-file", side_name(side)))
                     .show(ui);
                 used += choice.rect.width() + if used > 0.0 { theme::SM } else { 0.0 };
@@ -445,13 +456,19 @@ fn footer(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
 }
 
 fn footer_buttons(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
-    let Some(Ok(file)) = &r.file else { return };
+    let Some(Ok(file)) = r.file.clone() else {
+        return;
+    };
     let n = file.conflicts();
     let done = r.resolved();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::splat(theme::SM);
         let all = done == n;
-        let why = "Choose a resolution for every conflict first";
+        let why = if r.editing.is_some() {
+            "Use or cancel the text you are editing first"
+        } else {
+            "Choose a resolution for every conflict first"
+        };
         let save = Button::new("Save resolved file")
             .primary()
             .icon(icon::CHECK)
@@ -469,6 +486,7 @@ fn footer_buttons(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
         }
         // Of use only between the first resolution and the last.
         if (1..n).contains(&done)
+            && r.editing.is_none()
             && Button::new("Save progress")
                 .icon(icon::FLOPPY_DISK)
                 .tooltip(
@@ -491,8 +509,8 @@ fn footer_buttons(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
                 .show(ui)
                 .clicked()
         {
+            r.close_editor();
             r.choices.iter_mut().for_each(|c| *c = None);
-            r.editing = None;
         }
     });
 }
@@ -1344,7 +1362,9 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
     let p = palette(ui.ctx());
     let s = theme::surfaces(ui.ctx());
     let focused = r.focus == k;
-    let choice = r.choices.get(k).cloned().flatten();
+    // While its text is being written, no version is the chosen one.
+    let editing = r.editing.as_ref().is_some_and(|(open, _)| *open == k);
+    let choice = r.choices.get(k).cloned().flatten().filter(|_| !editing);
     let colours = r.colours.clone();
     let spans = |choice: &Choice| {
         let colours: Option<&ConflictColours> = colours.as_deref();
@@ -1431,6 +1451,8 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                     .show(ui, width, |ui| {
                         let accept = format!("Accept {}", title.to_lowercase());
                         if choice_button(&accept, on, ("keep", title))
+                            .enabled(!r.read_only)
+                            .disabled_reason(READ_ONLY)
                             .tooltip(accept.clone())
                             .shortcut(command)
                             .show_shortcut(width >= SIDE_SHORTCUT_WIDTH)
@@ -1463,6 +1485,8 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                 }
                 .show(ui, whole, |ui| {
                     if choice_button("Accept ancestor", on, "keep-ancestor")
+                        .enabled(!r.read_only)
+                        .disabled_reason(READ_ONLY)
                         .shortcut(crate::keymap::Command::TakeBase)
                         .show(ui)
                         .clicked()
@@ -1491,16 +1515,18 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                 .show(ui, whole, |_| {});
             }
             seam_above(ui);
-            other_ways(ui, r, k, region, count, &mut picked);
+            other_ways(ui, r, k, count, &mut picked);
         });
     });
     if let Some(picked) = picked {
+        if editing {
+            r.close_editor();
+        }
         if let Some(slot) = r.choices.get_mut(k) {
             // The choice that is already made is taken back.
-            *slot = Some(picked).filter(|picked| slot.as_ref() != Some(picked));
+            *slot = Some(picked).filter(|picked| editing || slot.as_ref() != Some(picked));
         }
         r.focus = k;
-        r.editing = None;
     }
     let response = block.response;
     ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -1537,17 +1563,11 @@ fn block_name(k: usize, count: usize, choice: Option<&Choice>) -> String {
 
 /// The strip along the bottom of a conflict: both versions, or a text of one's own, and which
 /// conflict this is where the file has several.
-fn other_ways(
-    ui: &mut Ui,
-    r: &mut Resolver,
-    k: usize,
-    region: &ConflictRegion,
-    count: usize,
-    picked: &mut Option<Choice>,
-) {
+fn other_ways(ui: &mut Ui, r: &mut Resolver, k: usize, count: usize, picked: &mut Option<Choice>) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
-    let choice = r.choices.get(k).cloned().flatten();
+    let editing = r.editing.as_ref().is_some_and(|(i, _)| *i == k);
+    let choice = r.choices.get(k).cloned().flatten().filter(|_| !editing);
     let (row, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), strip_height()), Sense::hover());
     // Ghost buttons have padding of their own: their text starts where the code does.
@@ -1566,6 +1586,8 @@ fn other_ways(
     let mut button = Button::new("Accept both")
         .ghost()
         .size(Size::Sm)
+        .enabled(!r.read_only)
+        .disabled_reason(READ_ONLY)
         .caret()
         .id_salt(("both", k));
     if both {
@@ -1595,7 +1617,6 @@ fn other_ways(
             }
         }
     });
-    let editing = r.editing.as_ref().is_some_and(|(i, _)| *i == k);
     let custom = matches!(choice, Some(Choice::Custom(_)));
     let edit = Button::new("Edit")
         .ghost()
@@ -1607,11 +1628,10 @@ fn other_ways(
         })
         .tooltip("Write the result by hand")
         .id_salt("edit")
-        .enabled(!editing)
-        .disabled_reason("Editing above");
+        .enabled(!editing && !r.read_only)
+        .disabled_reason(if editing { "Editing above" } else { READ_ONLY });
     if edit.show(ui).clicked() && !editing {
-        let start = region.resolve(choice.as_ref().unwrap_or(&Choice::OursThenTheirs));
-        r.editing = Some((k, start.join("\n")));
+        r.edit(k);
     }
     if count > 1 {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1624,9 +1644,11 @@ fn other_ways(
 
 /// The field for a text of one's own while conflict `k` is edited by hand.
 fn hand_edit(ui: &mut Ui, r: &mut Resolver, k: usize) {
+    let read_only = r.read_only;
     let Some((_, text)) = r.editing.as_mut().filter(|(i, _)| *i == k) else {
         return;
     };
+    let focus = std::mem::take(&mut r.focus_editor);
     seam_above(ui);
     let mut apply = false;
     let mut cancel = false;
@@ -1634,15 +1656,20 @@ fn hand_edit(ui: &mut Ui, r: &mut Resolver, k: usize) {
         .inner_margin(crate::ui::points_i8(BLOCK_PAD))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::splat(theme::SM);
-            apply = CodeArea::new(text)
+            let area = CodeArea::new(text)
                 .rows(3..=16)
                 .name("Resolved text")
                 .id_salt(("hand-edit", k))
-                .show(ui)
-                .value;
+                .show(ui);
+            if focus {
+                area.response.request_focus();
+            }
+            apply = area.value;
             ui.horizontal(|ui| {
                 apply |= Button::new("Use this text")
                     .primary()
+                    .enabled(!read_only)
+                    .disabled_reason(READ_ONLY)
                     .size(Size::Sm)
                     .show(ui)
                     .clicked();
@@ -1653,13 +1680,13 @@ fn hand_edit(ui: &mut Ui, r: &mut Resolver, k: usize) {
                     .clicked();
             });
         });
-    if apply {
+    if apply && !read_only {
         let text = text.clone();
         if let Some(slot) = r.choices.get_mut(k) {
             *slot = Some(Choice::Custom(text));
         }
     }
-    if apply || cancel {
+    if (apply && !read_only) || cancel {
         r.editing = None;
     }
 }
@@ -2448,6 +2475,44 @@ mod tests {
             let shown = texts.iter().filter(|(text, _)| text == "3").count();
             assert_eq!(shown, 1, "ancestor shown: {show_base}");
         }
+    }
+
+    /// While a text is written for a conflict, the version chosen before is not shown as chosen,
+    /// and a click on it chooses it instead of taking the choice back.
+    #[test]
+    fn no_version_is_chosen_while_a_text_is_written() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut r = resolver(&text(1, 1));
+        r.choices = vec![Some(Choice::Ours)];
+        r.edit(0);
+        r.focus_editor = false;
+        for choice in [Choice::Ours, Choice::OursThenTheirs, Choice::TheirsThenOurs] {
+            r.choices = vec![Some(choice.clone())];
+            drawn(&ctx, &mut r, Vec::new());
+            let texts = drawn(&ctx, &mut r, Vec::new());
+            let ticked = texts.iter().any(|(text, _)| text.contains(icon::CHECK));
+            assert!(!ticked, "{choice:?} shows as chosen: {texts:?}");
+        }
+        r.choices = vec![Some(Choice::Ours)];
+        let texts = drawn(&ctx, &mut r, Vec::new());
+        let accept = texts.iter().find(|(text, _)| text == "Accept current");
+        let pos = accept
+            .unwrap_or_else(|| panic!("offered: {texts:?}"))
+            .1
+            .center();
+        drawn(&ctx, &mut r, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let click = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            drawn(&ctx, &mut r, vec![click]);
+        }
+        assert!(r.editing.is_none());
+        assert_eq!(r.choices, [Some(Choice::Ours)]);
     }
 
     /// The keys act on the conflict whose code was clicked, and a conflict is no Tab stop of its

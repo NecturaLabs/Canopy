@@ -486,13 +486,19 @@ impl Repo {
             .map(drop)
     }
 
-    /// Stages every change, including untracked files (`git add -A`), but leaves out untracked
-    /// folders that hold a Git repository of their own and are not submodules: `git add` would
+    /// Stages every change, including untracked files (`git add -A`), but no conflicted file, and
+    /// leaves out untracked folders that hold a Git repository of their own and are not submodules: `git add` would
     /// record each as a gitlink with no `.gitmodules` entry, which nobody can clone. Returns those
     /// folders (relative, ending in `/`) so the caller can ask what to do with them; staging one
     /// on purpose is [`Self::stage`] with its path.
     pub fn stage_all_except_repositories(&self) -> Result<Vec<String>> {
-        let repositories: Vec<String> = crate::status::collect_with(self.git(), usize::MAX)?
+        let status = crate::status::collect_with(self.git(), usize::MAX)?;
+        if !status.conflicted.is_empty() {
+            self.stage_all_but_conflicts()?;
+            let folders = status.untracked_dirs.into_iter();
+            return Ok(folders.filter(|d| d.repository).map(|d| d.path).collect());
+        }
+        let repositories: Vec<String> = status
             .untracked_dirs
             .into_iter()
             .filter(|d| d.repository)
@@ -516,6 +522,51 @@ impl Repo {
         Ok(repositories)
     }
 
+    /// The paths `git ls-files` lists with `options`, but no conflicted file and no untracked
+    /// repository (a folder, with a slash at its end), each ending in NUL. They go from git to git
+    /// as bytes, so any name works.
+    fn paths_but_conflicts(&self, options: &[&str]) -> Result<Vec<u8>> {
+        let list = |options: &[&str]| {
+            let mut args = vec!["ls-files", "-z"];
+            args.extend(options);
+            let out = cli::run_unchecked(self.workdir(), &args)?;
+            if out.code == Some(0) {
+                Ok(out.stdout)
+            } else {
+                Err(out.error(&args))
+            }
+        };
+        let unmerged = list(&["--unmerged"])?;
+        let conflicted: std::collections::HashSet<&[u8]> = unmerged
+            .split(|b| *b == 0)
+            .filter_map(|entry| entry.get(entry.iter().position(|b| *b == b'\t')? + 1..))
+            .collect();
+        let mut paths = Vec::new();
+        for path in list(options)?.split(|b| *b == 0) {
+            if !path.is_empty() && !path.ends_with(b"/") && !conflicted.contains(path) {
+                paths.extend_from_slice(path);
+                paths.push(0);
+            }
+        }
+        Ok(paths)
+    }
+
+    /// Stages every change but the conflicted files: staging one records it as resolved, conflict
+    /// markers and all, and `git add` does so even when a pathspec excludes it.
+    fn stage_all_but_conflicts(&self) -> Result<()> {
+        let changed = ["--modified", "--deleted", "--others", "--exclude-standard"];
+        let paths = self.paths_but_conflicts(&changed)?;
+        let args = [
+            "update-index",
+            "-z",
+            "--add",
+            "--remove",
+            "--replace",
+            "--stdin",
+        ];
+        cli::run_with_input(self.workdir(), &args, &paths).map(drop)
+    }
+
     /// Removes files from the index, keeping the working tree. Paths are literal, never globs.
     pub fn unstage(&self, paths: &[String]) -> Result<()> {
         if paths.is_empty() {
@@ -536,13 +587,29 @@ impl Repo {
         }
     }
 
-    /// Unstages everything.
+    /// Unstages everything but the conflicted files. A merge, cherry-pick or revert goes on: a
+    /// reset without paths would end it.
     pub fn unstage_all(&self) -> Result<()> {
         if self.is_unborn() {
-            self.git_cmd(&["rm", "--cached", "-r", "-q", "."]).map(drop)
-        } else {
-            self.git_cmd(&["reset", "-q"]).map(drop)
+            let paths = self.paths_but_conflicts(&["--cached"])?;
+            let args = ["update-index", "-z", "--force-remove", "--stdin"];
+            return cli::run_with_input(self.workdir(), &args, &paths).map(drop);
         }
+        let conflicted = crate::status::collect_with(self.git(), usize::MAX)?.conflicted;
+        if let Some(bad) = conflicted.iter().find(|f| f.path.contains('\u{FFFD}')) {
+            return Err(Error::invalid(format!(
+                "{} has conflicts and its name is not UTF-8, so Unstage all cannot leave it out. \
+                 Resolve it first, or unstage files one by one.",
+                bad.path
+            )));
+        }
+        let excludes: Vec<String> = conflicted
+            .iter()
+            .map(|f| format!(":(top,exclude,literal){}", f.path))
+            .collect();
+        let mut args = vec!["reset", "-q", "HEAD", "--", ":/"];
+        args.extend(excludes.iter().map(String::as_str));
+        self.git_cmd(&args).map(drop)
     }
 
     /// Throws away working-tree changes to `files`: tracked files go back to their staged (or
@@ -1101,12 +1168,63 @@ impl Repo {
         let Some(cmd) = state.command() else {
             return Err(Error::invalid("Nothing to continue or abort."));
         };
-        let flag = if abort { "--abort" } else { "--continue" };
+        // Git refuses to continue a cherry-pick or revert that changes nothing: that is a skip,
+        // unless its resolution is there and only waits to be staged.
+        let flag = if abort {
+            "--abort"
+        } else if matches!(cmd, "cherry-pick" | "revert")
+            && self.nothing_staged()?
+            && self.nothing_unstaged()?
+        {
+            "--skip"
+        } else {
+            "--continue"
+        };
         if cmd == "rebase" {
             self.rebase_cmd(&[flag])
         } else {
             self.conflicting_cmd(&[cmd, flag])
         }
+    }
+
+    /// Whether the index, without conflicts, is what `HEAD` has.
+    fn nothing_staged(&self) -> Result<bool> {
+        if self.index_conflicted()? {
+            return Ok(false);
+        }
+        // A commit staged for a submodule counts, whatever `submodule.<name>.ignore` says.
+        let args = ["diff", "--cached", "--quiet", "--ignore-submodules=none"];
+        Ok(cli::run_unchecked(self.workdir(), &args)?.code == Some(0))
+    }
+
+    /// Whether tracked files, submodule commits included, are what the index has.
+    fn nothing_unstaged(&self) -> Result<bool> {
+        let args = ["diff", "--quiet", "--ignore-submodules=dirty"];
+        Ok(cli::run_unchecked(self.workdir(), &args)?.code == Some(0))
+    }
+
+    /// Runs the cherry-pick or revert in `args`. When git stopped only because the branch
+    /// already has that change, whatever it left in progress is ended and the error says so.
+    fn replay(&self, args: &[&str]) -> Result<String> {
+        /// Git ran the command and had nothing to commit, or conflicts; other failures are 128.
+        const STOPPED: Option<i32> = Some(1);
+        // A sequence whose stopped commit was made by hand is still there while no operation
+        // shows: a skip would go on with its other commits.
+        let fresh = matches!(self.state(), RepoState::Clean | RepoState::Bisect)
+            && !self.git().path().join("sequencer").exists();
+        let style = self.conflict_override();
+        let mut all: Vec<&str> = style.iter().map(String::as_str).collect();
+        all.extend_from_slice(args);
+        let (code, result) = cli::run_coded(self.workdir(), &all)?;
+        if !fresh || code != STOPPED || !self.nothing_staged()? {
+            return result;
+        }
+        let cmd = args.first().copied().unwrap_or_default();
+        // A cherry-pick stays in progress, a revert does not.
+        if matches!(self.state(), RepoState::CherryPick | RepoState::Revert) {
+            self.git_cmd(&[cmd, "--skip"])?;
+        }
+        Err(Error::invalid("This branch already has that change."))
     }
 
     fn mainline_args(&self, oid: Oid) -> Result<Vec<String>> {
@@ -1125,7 +1243,7 @@ impl Repo {
         let tail = self.mainline_args(oid)?;
         let mut args = vec!["cherry-pick"];
         args.extend(tail.iter().map(String::as_str));
-        self.conflicting_cmd(&args)
+        self.replay(&args)
     }
 
     /// Commits the inverse of `oid`.
@@ -1133,7 +1251,7 @@ impl Repo {
         let tail = self.mainline_args(oid)?;
         let mut args = vec!["revert", "--no-edit"];
         args.extend(tail.iter().map(String::as_str));
-        self.conflicting_cmd(&args)
+        self.replay(&args)
     }
 
     /// `oids` without repeats, ancestors before their descendants whatever their dates (a

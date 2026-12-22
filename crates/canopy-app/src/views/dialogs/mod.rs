@@ -226,6 +226,8 @@ pub enum Dialog {
     Rename {
         old: String,
         new: String,
+        /// The remote branch it tracks, which keeps its name.
+        upstream: Option<String>,
     },
     /// `git` was not found: what to install, for this system.
     GitMissing,
@@ -1037,15 +1039,18 @@ pub fn show(
                 _ => Outcome::Keep,
             })
         }
-        Dialog::Rename { old, new } => {
+        Dialog::Rename { old, new, upstream } => {
             let valid = |new: &str| valid_ref_name(new.trim()) && new.trim() != old;
             let ok = valid(new);
-            let result = KitDialog::new(salt)
+            let mut dialog = KitDialog::new(salt)
                 .title(format!("Rename {old}"))
                 .icon(icon::PENCIL_SIMPLE)
                 .width(DialogWidth::Form)
-                .initial_focus(InitialFocus::Body)
-                .description("The remote branch it tracks keeps its name.")
+                .initial_focus(InitialFocus::Body);
+            if let Some(upstream) = upstream {
+                dialog = dialog.description(format!("{upstream} keeps its name."));
+            }
+            let result = dialog
                 .body(|ui| {
                     let error = if new.trim().is_empty() {
                         None

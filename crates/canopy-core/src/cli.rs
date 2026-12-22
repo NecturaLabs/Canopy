@@ -542,16 +542,24 @@ fn diagnostic_tail(text: &str) -> String {
 
 /// Runs `git args…` in `workdir` and returns its standard output.
 pub fn run(workdir: &Path, args: &[&str]) -> Result<String> {
+    run_coded(workdir, args)?.1
+}
+
+/// [`run`] with the exit code beside the result, for a command whose code tells its failures
+/// apart. The outer error is git not starting.
+pub(crate) fn run_coded(workdir: &Path, args: &[&str]) -> Result<(Option<i32>, Result<String>)> {
     let started = Instant::now();
     let out = with_args(&mut command(Some(workdir)), args)
         .output()
         .map_err(Error::GitMissing)?;
-    record(args, started, out.status.code(), &out.stderr);
-    if out.status.success() {
+    let code = out.status.code();
+    record(args, started, code, &out.stderr);
+    let result = if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         Err(failure(args, &out.stdout, &out.stderr))
-    }
+    };
+    Ok((code, result))
 }
 
 /// Runs `git args… path` with a native, possibly non-UTF-8 final path argument. The path is
