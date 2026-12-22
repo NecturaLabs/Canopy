@@ -122,9 +122,9 @@ impl CanopyApp {
             C::Settings => actions.push(Action::Settings),
             C::ZoomIn | C::ZoomOut | C::ZoomReset => {
                 self.settings.zoom = match command {
-                    C::ZoomIn => (self.settings.zoom + 0.1).min(1.6),
-                    C::ZoomOut => (self.settings.zoom - 0.1).max(0.8),
-                    _ => 1.0,
+                    C::ZoomIn => (self.settings.zoom + 0.1).min(*settings::ZOOM_RANGE.end()),
+                    C::ZoomOut => (self.settings.zoom - 0.1).max(*settings::ZOOM_RANGE.start()),
+                    _ => Settings::default().zoom,
                 };
                 apply_zoom(ctx, self.settings.zoom);
             }
@@ -758,6 +758,7 @@ mod tests {
         for settings_open in [false, true] {
             let ctx = crate::ui::kit::testkit::ctx();
             let mut app = test_app();
+            app.settings.zoom = 1.9;
             app.tabs
                 .push(test_tab(canopy_core::RepoSnapshot::default()));
             if settings_open {
@@ -779,7 +780,7 @@ mod tests {
             let fetch = press(Key::F, shift);
             let quit = press(Key::Q, Modifiers::COMMAND);
             let zoomed = app.settings.zoom;
-            assert!(zoomed > 1.15, "Ctrl+= zoomed in: {zoomed}");
+            assert_eq!(zoomed, 2.0, "Ctrl+= must stop at 200%");
             assert!(fetch.is_empty(), "Fetch stays blocked: {fetch:?}");
             assert!(matches!(quit.as_slice(), [Action::Quit]), "{quit:?}");
             let mut press = |k: Key, modifiers: Modifiers| {

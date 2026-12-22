@@ -171,8 +171,10 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
     Some((rect, handle.id))
 }
 
-/// The smallest the composer gets: the commit button and a little of the fields, which scroll.
+/// The usual minimum for the composer: the commit button and a little of the scrolling fields.
 const PINNED_COMPOSER_MIN: f32 = 150.0;
+/// Space to show the file list header and first row in a short window.
+const FIRST_FILE_SPACE: f32 = 72.0;
 /// The share of the column the file lists keep, at most, above the composer.
 const LISTS_SHARE: f32 = 0.6;
 
@@ -182,8 +184,10 @@ const LISTS_SHARE: f32 = 0.6;
 /// the composer takes the rest up to `cap`, its fields scrolling when it is squeezed.
 fn pinned_composer_sizes(available: f32, lists: f32, cap: f32) -> (f32, f32, f32) {
     let kept = lists.min(available * LISTS_SHARE);
-    let max = (available - kept).clamp(PINNED_COMPOSER_MIN, cap);
-    let default = (available * 0.60).clamp(PINNED_COMPOSER_MIN, max);
+    // Below the usual height, keep the file list usable and let the extra composer fields scroll.
+    let minimum = (available - lists.min(FIRST_FILE_SPACE)).clamp(0.0, PINNED_COMPOSER_MIN);
+    let max = (available - kept).clamp(minimum, cap);
+    let default = (available * 0.60).clamp(minimum, max);
     (default, max.min(250.0), max)
 }
 
@@ -2759,6 +2763,15 @@ mod tests {
                 assert_eq!(label.0, "Commit 2 files to feature/dark-mode");
             }
         }
+    }
+
+    #[test]
+    fn a_short_changes_pane_keeps_room_for_the_first_file_and_commit_button() {
+        let available = 160.0;
+        let (default, minimum, maximum) = pinned_composer_sizes(available, 200.0, 198.0);
+        assert!(available - maximum >= FIRST_FILE_SPACE);
+        assert!(minimum <= default && default <= maximum);
+        assert!(minimum >= 70.0, "leave room for the commit action");
     }
 
     #[test]

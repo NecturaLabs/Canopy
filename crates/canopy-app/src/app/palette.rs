@@ -17,7 +17,10 @@ impl CanopyApp {
             AppearanceChoice::Style(v) => s.style = v,
             AppearanceChoice::Density(v) => s.density = v,
             AppearanceChoice::Translucent(on) => s.translucent = on,
-            AppearanceChoice::HighContrast(on) => s.high_contrast = on,
+            AppearanceChoice::HighContrast(pref) => {
+                s.contrast = pref;
+                self.refresh_system_contrast(ctx);
+            }
             AppearanceChoice::Motion(v) => {
                 s.motion = v;
                 if v == MotionPref::System {
@@ -72,11 +75,11 @@ impl CanopyApp {
                 AppearanceChoice::Translucent(on),
             ));
         }
-        for on in [true, false] {
+        for pref in settings::ContrastPref::ALL {
             v.push(e(
                 icon::CIRCLE_HALF,
-                format!("High contrast: {}", if on { "On" } else { "Off" }),
-                AppearanceChoice::HighContrast(on),
+                format!("High contrast: {}", pref.label()),
+                AppearanceChoice::HighContrast(pref),
             ));
         }
         for motion in MotionPref::ALL {

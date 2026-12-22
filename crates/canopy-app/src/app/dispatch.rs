@@ -1664,14 +1664,18 @@ mod tests {
         let mut app = test_app();
         app.apply(
             &ctx,
-            vec![Action::SetAppearance(AppearanceChoice::HighContrast(true))],
+            vec![Action::SetAppearance(AppearanceChoice::HighContrast(
+                settings::ContrastPref::On,
+            ))],
         );
-        assert!(app.settings.high_contrast);
+        assert_eq!(app.settings.contrast, settings::ContrastPref::On);
         assert!(theme::high_contrast());
         assert!(palette(&ctx).strict);
         app.apply(
             &ctx,
-            vec![Action::SetAppearance(AppearanceChoice::HighContrast(false))],
+            vec![Action::SetAppearance(AppearanceChoice::HighContrast(
+                settings::ContrastPref::Off,
+            ))],
         );
         assert!(!theme::high_contrast());
         assert!(!palette(&ctx).strict);

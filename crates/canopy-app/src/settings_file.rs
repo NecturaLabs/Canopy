@@ -449,7 +449,7 @@ mod tests {
         for light in [false, true] {
             let source = Settings {
                 theme: ThemeId::Custom,
-                high_contrast: true,
+                contrast: crate::settings::ContrastPref::On,
                 custom_theme: crate::ui::theme::CustomTheme {
                     light,
                     accent_hue: 60,
@@ -464,7 +464,7 @@ mod tests {
                 .expect("import the Custom theme")
                 .settings;
             assert_eq!(restored.theme, ThemeId::Custom);
-            assert!(restored.high_contrast);
+            assert_eq!(restored.contrast, crate::settings::ContrastPref::On);
             assert_eq!(restored.custom_theme, source.custom_theme);
         }
     }
@@ -867,7 +867,7 @@ mod tests {
         )
         .unwrap()
         .settings;
-        assert!(big.zoom <= 1.6);
+        assert_eq!(big.zoom, 2.0);
     }
 
     #[test]

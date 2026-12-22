@@ -2657,19 +2657,18 @@ fn appearance(ui: &mut Ui, s: &mut Settings, preview: &mut Option<f32>) {
         "Stronger text, lines and focus rings, with outlines instead of shadows.",
         "For low vision and bright light. It also turns off translucency.",
         |ui| {
+            let mut pref = s.contrast;
             revert(
                 ui,
-                &mut s.high_contrast,
-                &DEFAULTS.high_contrast,
+                &mut pref,
+                &crate::settings::ContrastPref::System,
                 "High contrast",
             );
-            let on = s.high_contrast;
-            switch_with(
-                Switch::new(&mut s.high_contrast, ""),
-                ui,
-                on,
-                "High contrast",
-            );
+            let options = crate::settings::ContrastPref::ALL.map(|v| (v, v.label()));
+            Segmented::new(&mut pref, &options)
+                .label("High contrast")
+                .show(ui);
+            s.contrast = pref;
         },
     );
     let blocked = theme::glass_blocked(
@@ -2985,7 +2984,6 @@ fn theme_cards(ui: &mut Ui, s: &mut Settings) {
 }
 
 /// The zoom range and step.
-const ZOOM: RangeInclusive<f32> = 0.8..=1.6;
 const ZOOM_STEP: f64 = 0.05;
 /// The zoom slider's rail and the typed percentage beside it.
 const ZOOM_RAIL_WIDTH: f32 = 150.0;
@@ -3002,7 +3000,7 @@ fn zoom_slider(ui: &mut Ui, s: &mut Settings, draft: &mut Option<f32>) -> Respon
         Layout::left_to_right(Align::Center),
         |ui| {
             let mut preview = draft.unwrap_or(s.zoom);
-            let response = Slider::new(&mut preview, ZOOM)
+            let response = Slider::new(&mut preview, crate::settings::ZOOM_RANGE)
                 .step(ZOOM_STEP)
                 .label("Zoom")
                 .value_text(|v| percent(f64::from(v)))
@@ -3021,7 +3019,8 @@ fn zoom_slider(ui: &mut Ui, s: &mut Settings, draft: &mut Option<f32>) -> Respon
             let mut typed = f64::from(draft.unwrap_or(s.zoom));
             let field = KitNumber::new(
                 &mut typed,
-                f64::from(*ZOOM.start())..=f64::from(*ZOOM.end()),
+                f64::from(*crate::settings::ZOOM_RANGE.start())
+                    ..=f64::from(*crate::settings::ZOOM_RANGE.end()),
             )
             .step(0.0)
             .format(percent, |text| {
@@ -7653,9 +7652,9 @@ mod tests {
             ctx.egui_wants_keyboard_input(),
             "zoom value must have editing focus"
         );
-        let (zoom, _) = draw(vec![egui::Event::Text("1".into())]);
+        let (zoom, _) = draw(vec![egui::Event::Text("2".into())]);
         assert_eq!(zoom, 1.0, "a partial percentage must not rescale the app");
-        draw(vec![egui::Event::Text("50".into())]);
+        draw(vec![egui::Event::Text("00".into())]);
         let (zoom, _) = draw(vec![egui::Event::Key {
             key: egui::Key::Enter,
             physical_key: None,
@@ -7663,7 +7662,7 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::default(),
         }]);
-        assert_eq!(zoom, 1.5, "Enter must apply the complete percentage");
+        assert_eq!(zoom, 2.0, "Enter must apply the complete percentage");
     }
 
     /// A11Y-12: Tab onto a control below the visible part of a page scrolls the page to it, so
@@ -7771,7 +7770,7 @@ mod tests {
                 prune_on_fetch: !DEFAULTS.prune_on_fetch,
                 autostash: !DEFAULTS.autostash,
                 syntax_highlight: !DEFAULTS.syntax_highlight,
-                high_contrast: !DEFAULTS.high_contrast,
+                contrast: crate::settings::ContrastPref::On,
                 show_avatars: !DEFAULTS.show_avatars,
                 ..Settings {
                     follow_git_config: false,
@@ -8026,7 +8025,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, ThemeId::Midnight, theme::Appearance::STILL);
-        let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(562.5, 350.0));
+        let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(450.0, 280.0));
         let mut settings = Settings::default();
         for section in Section::ALL {
             let mut screen = SettingsScreen::at(section);
