@@ -90,6 +90,11 @@ impl LfsState {
         self.pointer_only.len()
     }
 
+    /// Whether the repository worker found that Git LFS is not installed.
+    pub fn is_missing(&self) -> bool {
+        self.info.missing.is_some()
+    }
+
     /// Why Git LFS commands cannot run, with the steps that fix it; `None` when they can.
     pub fn unavailable(&self) -> Option<String> {
         self.info.missing.as_ref().map(|tool| {

@@ -19,6 +19,7 @@ in a document no longer exists.
 | Who Canopy is for, what it is for, its positioning and principles | [../PRODUCT.md](../PRODUCT.md) |
 | Which key does what | [keybindings.md](keybindings.md) (the table itself is `BINDINGS` in `crates/canopy-app/src/keymap.rs`) |
 | How to run the app live, test an update end to end, release, what the checks are | [playbook.md](playbook.md) |
+| How to check a single flow in the running app, and what the last check showed | [playbook/native-checks.md](playbook/native-checks.md) |
 | Rules that hold for every task, commands, product limits | [../AGENTS.md](../AGENTS.md) |
 | Setup and library notes for people writing code | [../CONTRIBUTING.md](../CONTRIBUTING.md) |
 | How to do a recurring job step by step | `.claude/skills/<name>/SKILL.md`: `add-git-operation`, `add-keybinding`, `add-theme`, `hosting-api`, `release`, `screenshot`, `fixture-repo`, and the process skills `testing`, `independent-review`, `project-docs`, `memory-hygiene`, `agent-instructions`, `agent-orchestration` |
