@@ -3375,7 +3375,14 @@ impl RepoTab {
                     self.missing_tools = tools;
                 }
                 Event::ToolsUnavailable => self.tools_checking = false,
-                Event::Lfs(info) => self.lfs.set(info),
+                Event::Lfs(info) => {
+                    let was_missing = self.lfs.is_missing();
+                    self.lfs.set(info);
+                    // Installed since the dialog opened: its lists were never asked for.
+                    if was_missing && !self.lfs.is_missing() && self.lfs.dialog_seen {
+                        self.read_lfs_lists();
+                    }
+                }
                 Event::LfsLocks { serial, result } => self.lfs.accept_locks(serial, result),
                 Event::LfsPatterns { serial, result } => self.lfs.accept_patterns(serial, result),
                 Event::PushTarget(result) => match result {
@@ -6974,6 +6981,37 @@ mod tests {
             jobs.try_recv(),
             Err(crossbeam_channel::TryRecvError::Empty)
         ));
+    }
+
+    /// git-lfs installed while its dialog is open: the lists that were never asked for load.
+    #[test]
+    fn lfs_lists_are_read_once_the_missing_tool_is_found() {
+        let (worker, events, jobs) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        let info = |missing: bool| {
+            Event::Lfs(Arc::new(crate::worker::LfsInfo {
+                in_use: true,
+                files: Vec::new(),
+                missing: missing.then(|| canopy_core::MissingTool {
+                    guide: Some(canopy_core::ToolGuide::GitLfs),
+                    program: "git-lfs".into(),
+                    needed_for: "Git LFS files",
+                    install: Vec::new(),
+                }),
+            }))
+        };
+        events.send(info(true)).expect("event");
+        tab.poll(&[]);
+        tab.read_lfs_lists();
+        assert!(jobs.try_recv().is_err(), "nothing to ask without git-lfs");
+        events.send(info(false)).expect("event");
+        tab.poll(&[]);
+        assert!(matches!(jobs.try_recv(), Ok(Job::LfsPatterns(_))));
+        assert!(matches!(jobs.try_recv(), Ok(Job::LfsLocks(_))));
+        events.send(info(false)).expect("event");
+        tab.poll(&[]);
+        assert!(jobs.try_recv().is_err(), "asked once, not at every answer");
     }
 
     #[test]
