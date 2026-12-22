@@ -474,7 +474,11 @@ impl CanopyApp {
                             settings_screen::notice_body(&lines),
                             Offer::GitReview(crate::ui::toast::GitReview::new(
                                 &path,
-                                settings_screen::recommendations_are_global(&facts),
+                                settings_screen::recommendations_are_global(
+                                    &facts,
+                                    &self.settings,
+                                    &path,
+                                ),
                                 &lines,
                             )),
                             &path,
@@ -577,6 +581,35 @@ impl CanopyApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The notice belongs to the repository whose own configuration it is about.
+    #[test]
+    fn a_repositorys_own_finding_raises_a_notice_for_that_repository() {
+        use crate::repo_config::{ConfigValue, GitFacts};
+        for (scope, global) in [("system", true), ("local", false)] {
+            let ctx = egui::Context::default();
+            let mut app = test_app();
+            let (send, reply) = crossbeam_channel::bounded(1);
+            send.send(GitFacts {
+                cleanup: Some(ConfigValue {
+                    key: "commit.cleanup".into(),
+                    value: "verbatim".into(),
+                    scope: scope.into(),
+                    origin: "file:config".into(),
+                    file: None,
+                }),
+                ..GitFacts::default()
+            })
+            .expect("facts");
+            app.config_reads = vec![("/work/fixture".into(), reply)];
+            app.poll_config_reads(&ctx);
+            let saved: String = app.toasts.to_json().split_whitespace().collect();
+            assert!(
+                saved.contains(&format!("\"global\":{global}")),
+                "{scope}: {saved}"
+            );
+        }
+    }
 
     #[test]
     fn creating_reftable_reports_initialized_and_skips_only_selected_template() {

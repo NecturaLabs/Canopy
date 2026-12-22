@@ -1001,6 +1001,20 @@ mod tests {
     }
 
     #[test]
+    fn check_again_asks_for_git_and_the_repositorys_programs() {
+        let mut app = app_with_tab();
+        let (worker, _events, jobs) = crate::worker::Worker::detached();
+        app.tabs[0].worker = worker;
+        let repo = app.tabs[0].path.clone();
+        app.apply(
+            &egui::Context::default(),
+            vec![Action::CheckPrograms(Some(repo))],
+        );
+        assert!(app.git_version_check.is_some());
+        assert!(jobs.try_iter().any(|job| matches!(job, Job::Tools)));
+    }
+
+    #[test]
     fn a_pending_host_mutation_cannot_move_to_another_tab_project_or_worker() {
         use crate::hosting::{HostJob, HostWorker};
         use crate::ui::legal::{PRIVACY_VERSION, TERMS_VERSION};

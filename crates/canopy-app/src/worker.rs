@@ -2770,13 +2770,15 @@ fn perform_op(
             base,
             strategy,
             tip,
-        } => repo.update_from_base(strategy, tip, progress).map(|out| {
-            if out.trim().is_empty() {
-                format!("Updated from {base}")
-            } else {
-                out
-            }
-        }),
+        } => repo
+            .update_from_base(&base, strategy, tip, progress)
+            .map(|out| {
+                if out.trim().is_empty() {
+                    format!("Updated from {base}")
+                } else {
+                    out
+                }
+            }),
         Op::CleanStale {
             candidates,
             older_than_days,
@@ -4449,6 +4451,17 @@ mod read_tests {
     }
 
     #[test]
+    fn a_tools_check_answers_even_when_the_repository_is_gone() {
+        let root = tempfile::tempdir().expect("root");
+        let worker = Worker::spawn(root.path().join("gone"), &egui::Context::default());
+        worker.send(Job::Tools);
+        let events = events_until(&worker, |event| {
+            matches!(event, Event::ToolsUnavailable | Event::ToolsMissing(_))
+        });
+        assert!(matches!(events.last(), Some(Event::ToolsUnavailable)));
+    }
+
+    #[test]
     fn approved_integration_uses_a_fresh_single_use_worker_ticket() {
         let root = tempfile::tempdir().expect("root");
         std::fs::create_dir(root.path().join("home")).expect("home");
@@ -4500,7 +4513,12 @@ mod read_tests {
         };
         assert!(ask(&worker, 1).is_err(), "untrusted preview");
         crate::trust::add_for_tests(root.path().to_path_buf());
-        let old_ticket = ask(&worker, 2).expect("first ticket");
+        let replaced_ticket = ask(&worker, 2).expect("first ticket");
+        let old_ticket = ask(&worker, 3).expect("second ticket");
+        assert!(
+            confirm(&worker, replaced_ticket).is_err(),
+            "a newer confirmation replaces an older one"
+        );
         let replacement = Worker::spawn(path.clone(), &ctx);
         confirm(&replacement, old_ticket).expect_err("ticket belongs to the original worker");
         assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
@@ -4513,7 +4531,12 @@ mod read_tests {
             "ticket consumed on refusal"
         );
         assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
-        let new_ticket = ask(&replacement, 3).expect("new ticket");
+        let untrusted_ticket = ask(&replacement, 4).expect("ticket before trust is withdrawn");
+        crate::trust::remove_for_tests(root.path());
+        confirm(&replacement, untrusted_ticket).expect_err("trust was withdrawn");
+        assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+        crate::trust::add_for_tests(root.path().to_path_buf());
+        let new_ticket = ask(&replacement, 5).expect("new ticket");
         confirm(&replacement, new_ticket).expect("merge the approved commit");
         assert_eq!(git(&path, &["rev-parse", "HEAD^2"]), topic);
         assert_eq!(

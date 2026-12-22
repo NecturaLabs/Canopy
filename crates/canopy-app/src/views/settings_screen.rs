@@ -7128,9 +7128,14 @@ fn reset_all_shortcuts(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Setting
     );
 }
 
-/// Includes can depend on the repository even when Git reports their scope as
-/// global. Only combine notices from the known main config files.
-pub(crate) fn recommendations_are_global(facts: &GitFacts) -> bool {
+/// Whether every finding of [`against_recommendation`] comes from a configuration file all
+/// repositories share, so one notice stands for them all. An include can depend on the repository
+/// even when git reports its scope as global: only the main global files count.
+pub(crate) fn recommendations_are_global(
+    facts: &GitFacts,
+    settings: &Settings,
+    repo: &Path,
+) -> bool {
     let home = crate::settings::home_dir();
     let xdg = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -7140,28 +7145,42 @@ pub(crate) fn recommendations_are_global(facts: &GitFacts) -> bool {
         || vec![home.join(".gitconfig"), xdg.join("git/config")],
         |path| vec![path.into()],
     );
-    let system = std::env::var_os("GIT_CONFIG_SYSTEM")
-        .map_or_else(|| PathBuf::from("/etc/gitconfig"), PathBuf::from);
-    recommendations_are_global_in(facts, &global, &system)
+    against_recommendation(&without_shared(facts, &global), settings, repo).is_empty()
 }
 
-fn recommendations_are_global_in(facts: &GitFacts, global: &[PathBuf], system: &Path) -> bool {
+/// `facts` without the values that the system file or one of the `global` files sets.
+fn without_shared(facts: &GitFacts, global: &[PathBuf]) -> GitFacts {
     let shared = |v: &ConfigValue| {
         !v.key.starts_with("branch.")
             && !v.key.starts_with("remote.")
-            && v.file.as_ref().is_some_and(|file| {
-                file.is_absolute()
-                    && match v.scope.as_str() {
-                        "global" => global.contains(file),
-                        "system" => file == system,
-                        _ => false,
-                    }
-            })
+            && match v.scope.as_str() {
+                "global" => v.file.as_ref().is_some_and(|file| global.contains(file)),
+                "system" => true,
+                _ => false,
+            }
     };
-    facts.values.iter().all(&shared)
-        && facts.remote_prune.is_empty()
-        && facts.prune_tags.iter().all(&shared)
-        && facts.pull.iter().flat_map(pull_values).all(|v| shared(&v))
+    let mut own = facts.clone();
+    for value in [
+        &mut own.fetch_prune,
+        &mut own.gpg_sign,
+        &mut own.gpg_format,
+        &mut own.follow_tags,
+        &mut own.submodule_recurse,
+        &mut own.push_default,
+        &mut own.conflict_style,
+        &mut own.cleanup,
+        &mut own.initial_branch,
+    ] {
+        value.take_if(|v| shared(v));
+    }
+    for values in [&mut own.prune_tags, &mut own.autostash, &mut own.values] {
+        values.retain(|v| !shared(v));
+    }
+    if let Some(pull) = &mut own.pull {
+        let mut own_values = pull_values(pull).into_iter().map(|v| !shared(&v));
+        pull.sources.retain(|_| own_values.next().unwrap_or(true));
+    }
+    own
 }
 
 /// What the repository's git configuration decides against Canopy's recommendation, one line per
@@ -7320,36 +7339,69 @@ mod tests {
     use crate::repo_config::Signing;
     use canopy_core::{cli, config};
 
+    /// One notice stands for every repository only when the findings all come from a file they
+    /// share; a repository's own value that is as recommended changes nothing.
     #[test]
-    fn global_notice_grouping_requires_direct_shared_values_without_remote_context() {
+    fn findings_are_global_only_when_shared_files_set_every_one_of_them() {
         let directory = tempfile::tempdir().unwrap();
         let global = [directory.path().join(".gitconfig")];
-        let system = directory.path().join("gitconfig");
-        let shared = |facts: &GitFacts| recommendations_are_global_in(facts, &global, &system);
-        let mut facts = GitFacts {
-            values: vec![ConfigValue {
-                key: "commit.cleanup".into(),
-                value: "verbatim".into(),
-                scope: "global".into(),
-                origin: "file:.gitconfig".into(),
-                file: Some(global[0].clone()),
-            }],
+        let settings = Settings::default();
+        let shared = |facts: &GitFacts| {
+            let found = |facts| against_recommendation(facts, &settings, Path::new("fixture"));
+            assert!(!found(facts).is_empty(), "the fixture has a finding");
+            found(&without_shared(facts, &global)).is_empty()
+        };
+        let value = |key: &str, value: &str, scope: &str, file: &str| ConfigValue {
+            key: key.into(),
+            value: value.into(),
+            scope: scope.into(),
+            origin: format!("file:{file}"),
+            file: Some(directory.path().join(file)),
+        };
+        let with = |cleanup| GitFacts {
+            cleanup: Some(cleanup),
             ..GitFacts::default()
         };
-        assert!(shared(&facts));
-        for scope in ["local", "worktree", "command", ""] {
-            facts.values[0].scope = scope.into();
-            assert!(!shared(&facts), "scope: {scope}");
+        let finding = with(value("commit.cleanup", "verbatim", "global", ".gitconfig"));
+        assert!(shared(&finding));
+        assert!(
+            shared(&with(value(
+                "commit.cleanup",
+                "verbatim",
+                "system",
+                "etc/gitconfig"
+            ))),
+            "wherever git keeps its system file"
+        );
+        for (scope, file) in [
+            ("local", ".gitconfig"),
+            ("worktree", ".gitconfig"),
+            ("command", ".gitconfig"),
+            ("", ".gitconfig"),
+            // An include can be conditional.
+            ("global", "team.inc"),
+        ] {
+            let own = with(value("commit.cleanup", "verbatim", scope, file));
+            assert!(!shared(&own), "{scope} {file}");
         }
-        facts.values[0].scope = "global".into();
-        facts.values[0].file = Some(directory.path().join("team.inc"));
-        assert!(!shared(&facts), "a global include can be conditional");
-        facts.values[0].file = Some(global[0].clone());
-        facts.prune_tags = vec![ConfigValue {
-            key: "remote.origin.pruneTags".into(),
-            ..facts.values[0].clone()
-        }];
-        assert!(!shared(&facts));
+        let local = |key: &str, set: &str| value(key, set, "local", "config");
+        assert!(shared(&GitFacts {
+            push_default: Some(local("push.default", "simple")),
+            ..finding.clone()
+        }));
+        assert!(!shared(&GitFacts {
+            push_default: Some(local("push.default", "matching")),
+            ..finding.clone()
+        }));
+        assert!(!shared(&GitFacts {
+            prune_tags: vec![value(
+                "remote.origin.pruneTags",
+                "true",
+                "global",
+                ".gitconfig"
+            )],
+            ..finding
+        }));
     }
 
     #[test]

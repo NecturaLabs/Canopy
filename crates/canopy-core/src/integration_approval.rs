@@ -171,6 +171,18 @@ mod tests {
             .verify(&Repo::open(&main)?)
             .expect_err("approval no longer matches");
 
+        let copy = dir.path().join("copy");
+        let copy_path = copy
+            .to_str()
+            .ok_or_else(|| Error::invalid("fixture path is not UTF-8"))?;
+        git(&linked, &["clone", "-q", ".", copy_path]);
+        git(&copy, &["branch", "other"]);
+        let twin = Repo::open(&copy)?;
+        assert_eq!(twin.git().refname_to_id("refs/heads/linked")?, start);
+        approval
+            .verify(&twin)
+            .expect_err("the same branches and tips in another folder");
+
         git(&linked, &["checkout", "-qb", "same-tip"]);
         assert_eq!(repo.git().refname_to_id("HEAD")?, start);
         approval

@@ -265,14 +265,10 @@ uses a remote-tracking ref. To check that case, fetch a local bare repository wi
 `git remote set-head origin main`. Open **Update from origin/main…** from an ordinary branch
 behind it. Do not use a git-flow branch for this case: its base is local.
 
-To check the optional finish push without a provider, add one more feature commit and use a new local bare repository as the fixture's only remote. Turn on
+To check the optional finish push without a provider, add one more feature commit and use a new
+local bare repository as the fixture's only remote. Turn on
 **Push afterwards**, leave remote branch deletion off, and verify that only `develop` was
 created in the bare repository at the feature tip.
-
-On Linux x86-64 with Git 2.47.3, build `8df64c7` passed Setup, Start and Finish in Midnight,
-and the local update and optional push to a bare repository in Daylight. A filesystem-only
-push does not verify an authenticated provider. Release and hotfix, macOS and Windows
-were not checked in this pass.
 
 ## Publishing to a local fixture
 

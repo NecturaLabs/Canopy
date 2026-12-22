@@ -1,6 +1,7 @@
 //! Operations that change a repository. All of them run the `git` executable (see [`crate::cli`])
 //! so hooks, signing, filters and credentials behave as they do in a terminal.
 
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -990,6 +991,7 @@ impl Repo {
     /// `git stash list`, so the edits vanish from the tree until the next commit restores them.
     /// A squash over files it changes is refused instead, as git refuses it without autostash.
     pub fn merge(&self, target: &str, mode: MergeMode) -> Result<String> {
+        let target = &self.branch_rev(target);
         let mut args = vec!["merge", "--no-edit", mode.flag()];
         if matches!(mode, MergeMode::Squash) {
             let known = cli::version_number().is_some_and(|v| v >= cli::MERGE_AUTOSTASH_SINCE);
@@ -1004,10 +1006,31 @@ impl Repo {
     /// Rebases the current branch onto `onto`, stashing uncommitted changes around it when
     /// [`crate::GitOptions::autostash`] says so.
     pub fn rebase(&self, onto: &str) -> Result<String> {
+        let onto = &self.branch_rev(onto);
         let mut args = Vec::new();
         args.extend(self.autostash_flag(true));
         args.extend(["--", onto]);
         self.rebase_cmd(&args)
+    }
+
+    /// How to name the branch `name` to git: as it is, so git's own messages read
+    /// "Merge branch 'topic'", or as its full ref when git would take the name for something else
+    /// (a tag of the same name). A name that is no branch stays as it is.
+    fn branch_rev<'a>(&self, name: &'a str) -> Cow<'a, str> {
+        let git = self.git();
+        let hidden = ["refs/heads/", "refs/remotes/"]
+            .iter()
+            .map(|prefix| format!("{prefix}{name}"))
+            .find_map(|full| {
+                let tip = git.find_reference(&full).ok()?.peel_to_commit().ok()?.id();
+                Some((full, tip))
+            })
+            .filter(|(_, tip)| {
+                git.revparse_single(name)
+                    .and_then(|object| object.peel_to_commit())
+                    .map_or(true, |commit| commit.id() != *tip)
+            });
+        hidden.map_or(Cow::Borrowed(name), |(full, _)| Cow::Owned(full))
     }
 
     /// Continues or aborts the operation in progress.
@@ -1516,13 +1539,25 @@ impl Repo {
     /// The user's `merge.ff` and `rebase.*` settings cannot change the outcome.
     pub fn update_from_base(
         &self,
+        base: &str,
         strategy: PullStrategy,
         tip: Oid,
         progress: impl FnMut(&str),
     ) -> Result<String> {
         let conflicts = self.conflict_override();
         let mut args: Vec<&str> = conflicts.iter().map(String::as_str).collect();
-        let tip = tip.to_string();
+        // While the base is still where the user saw it, git gets its name for the merge message.
+        let named = self.branch_rev(base);
+        let unmoved = self
+            .git()
+            .revparse_single(&named)
+            .and_then(|object| object.peel_to_commit())
+            .is_ok_and(|commit| commit.id() == tip);
+        let tip = if unmoved {
+            named.into_owned()
+        } else {
+            tip.to_string()
+        };
         match strategy {
             PullStrategy::Rebase | PullStrategy::RebaseMerges => {
                 args.push("rebase");

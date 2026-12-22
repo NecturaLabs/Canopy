@@ -2379,6 +2379,18 @@ mod tests {
             Action::BranchDrop { rebase: false, .. }
         ));
         let source = drag(topic);
+        for changed in [
+            BranchDrag {
+                head: Some(("main".into(), oid(9))),
+                ..drag(source.source.clone())
+            },
+            drag(DropBranch {
+                tip: oid(9),
+                ..source.source.clone()
+            }),
+        ] {
+            branch_drop(&tab, &snap, &changed, &main).expect_err("moved since the drag began");
+        }
         tab.running = Some("Busy".into());
         branch_drop(&tab, &snap, &source, &main).expect_err("invalid drop");
         tab.running = None;
@@ -2468,6 +2480,45 @@ mod tests {
         assert!(!egui::DragAndDrop::has_payload_of_type::<BranchDrag>(&ctx));
         let _ = sidebar_frame(&ctx, &mut tab, vec![up], &mut actions);
         assert!(matches!(actions.as_slice(), [Action::Reveal(oid)] if *oid == self::oid(2)));
+    }
+
+    #[test]
+    fn dragging_a_branch_onto_the_checked_out_one_asks_to_merge_it() {
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::ui::fonts::install(&ctx);
+        let mut tab = branch_tab();
+        tab.trust = crate::tab::RepoTrust::Trusted;
+        let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+        snap.head.branch = Some("main".into());
+        snap.head.oid = Some(oid(1));
+        let mut actions = Vec::new();
+        let _ = sidebar_frame(&ctx, &mut tab, Vec::new(), &mut actions);
+        let nodes = sidebar_frame(&ctx, &mut tab, Vec::new(), &mut actions);
+        let from = center(named(&nodes, "feature").expect("feature row"));
+        let to = center(named(&nodes, "main").expect("main row"));
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [
+            vec![Event::PointerMoved(from), button(from, true)],
+            vec![Event::PointerMoved(from.lerp(to, 0.5))],
+            vec![Event::PointerMoved(to)],
+            vec![button(to, false)],
+        ] {
+            let _ = sidebar_frame(&ctx, &mut tab, events, &mut actions);
+        }
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [Action::BranchDrop { rebase: false, other, .. }] if other == "feature"
+            ),
+            "{actions:?}"
+        );
     }
 
     /// A branch checked out in another worktree looks like any branch (its folder is under
