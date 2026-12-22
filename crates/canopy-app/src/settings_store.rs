@@ -201,6 +201,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn write_until(path: &Path, bytes: &[u8], until: Stage) -> io::Result<()> {
+    // A linked file (dotfiles) is replaced where it really is, so the link stays.
+    let linked = fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
+    let real = linked.then(|| fs::canonicalize(path).ok()).flatten();
+    let path = real.as_deref().unwrap_or(path);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temp = path.with_file_name(format!("{name}.{}.tmp", std::process::id()));
     let written = write_temp(&temp, bytes, until).and_then(|()| {
@@ -537,6 +541,22 @@ mod tests {
             };
             assert_eq!(loaded.zoom, 1.2);
         }
+
+        // Saving replaces the file the link points to, and keeps the link.
+        let settings = Settings {
+            zoom: 1.4,
+            ..Settings::default()
+        };
+        write_atomic(&store(&config), &encode(&settings).expect("encode")).expect("write");
+        assert!(
+            fs::symlink_metadata(store(&config))
+                .expect("the link")
+                .is_symlink()
+        );
+        let Loaded::Settings(loaded) = load(&store(&kept)) else {
+            panic!("the linked file was not read");
+        };
+        assert_eq!(loaded.zoom, 1.4);
     }
 
     #[test]

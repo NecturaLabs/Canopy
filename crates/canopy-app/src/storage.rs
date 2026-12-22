@@ -329,7 +329,7 @@ pub fn log_setup() {
         Ok(unmarked) => {
             for folder in unmarked {
                 tracing::warn!(
-                    "{} holds files that are not Canopy's; it is used but not marked",
+                    "{} is a link or holds files that are not Canopy's; it is used but not marked",
                     folder.display()
                 );
             }
@@ -620,8 +620,9 @@ enum Placed {
 
 /// Moves the file `from` to `to` without ever replacing something at `to`, whether it was there
 /// before or appeared while this ran: a hard link fails when its name exists, so it is both the
-/// check and the claim, and the old name goes only afterwards. Where a link cannot be made (another
-/// file system, a share without links) the file is copied instead.
+/// check and the claim, and the old name goes only afterwards. To another file system the file is
+/// copied, then linked into place there. Where the destination has no hard links the file stays
+/// where it was, and the error says so.
 fn place(from: &Path, to: &Path) -> io::Result<Placed> {
     place_with(from, to, &hard_link)
 }

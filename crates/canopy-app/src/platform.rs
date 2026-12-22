@@ -415,7 +415,7 @@ pub fn prefers_reduced_transparency() -> Option<bool> {
     }
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = Command::new("reg");
+        let mut cmd = Command::new(registry_tool()?);
         cmd.args([
             "query",
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
@@ -481,7 +481,7 @@ pub fn prefers_high_contrast() -> Option<bool> {
     }
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = Command::new("reg");
+        let mut cmd = Command::new(registry_tool()?);
         cmd.args([
             "query",
             r"HKCU\Control Panel\Accessibility\HighContrast",
@@ -503,6 +503,16 @@ fn parse_portal_contrast(out: &str) -> Option<bool> {
         "(<uint32 1>,)" => Some(true),
         _ => None,
     }
+}
+
+/// Windows' `reg.exe` by its full path: it starts without being asked, so no other program of that
+/// name may answer.
+#[cfg(target_os = "windows")]
+fn registry_tool() -> Option<std::path::PathBuf> {
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot")?);
+    system
+        .is_absolute()
+        .then(|| system.join("System32").join("reg.exe"))
 }
 
 /// The `Flags` of Windows' `HIGHCONTRAST` structure as `reg query` prints them:

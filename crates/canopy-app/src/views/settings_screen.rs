@@ -654,7 +654,12 @@ pub fn show(
             );
             child.set_clip_rect(body.intersect(ui.clip_rect()));
             let words = screen.search.words();
-            let scroll_salt = words.is_empty().then_some(screen.section);
+            // Each section keeps its place; the results of another search start at the top.
+            let scroll_salt = if words.is_empty() {
+                Ok(screen.section)
+            } else {
+                Err(words.clone())
+            };
             let page = overlay::scroll_body(
                 &mut child,
                 ("settings-content", scroll_salt),
@@ -770,7 +775,10 @@ const PAGE_FADE: f32 = theme::XL + theme::XS;
 /// Fades the page into `ground` at its top and bottom where more of it lies beyond, over the
 /// kit's own scroll fade.
 fn page_fade<R>(ui: &Ui, page: &egui::scroll_area::ScrollAreaOutput<R>, ground: Color32) {
-    let rect = page.inner_rect;
+    // Clear of the card's rounded corners, which a square fade would paint over.
+    let rect = page
+        .inner_rect
+        .shrink2(vec2(f32::from(theme::metrics().radius_lg), 0.0));
     let above = page.state.offset.y;
     let below = page.content_size.y - rect.height() - page.state.offset.y;
     let painter = ui.painter_at(rect);
@@ -2977,6 +2985,27 @@ fn tooltips(ui: &mut Ui, s: &mut Settings) {
 
 /// The notification cards: whether they show at all, and for which kinds of notification. The
 /// notification center lists every notification either way.
+/// Rows under one id, enabled or not together. A search that hides them all leaves no gap.
+fn searched_group(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    enabled: bool,
+    add: impl FnOnce(&mut Ui),
+) {
+    let gap = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
+    let shown = ui.push_id(id, |ui| {
+        ui.spacing_mut().item_spacing.y = gap;
+        if !enabled {
+            ui.disable();
+        }
+        add(ui);
+    });
+    ui.spacing_mut().item_spacing.y = gap;
+    if shown.response.rect.height() > 0.0 {
+        ui.add_space(gap);
+    }
+}
+
 fn notifications(ui: &mut Ui, n: &mut crate::settings::NotificationPrefs) {
     heading(ui, "Notifications");
     row(
@@ -2997,7 +3026,7 @@ fn notifications(ui: &mut Ui, n: &mut crate::settings::NotificationPrefs) {
     let reason = (!cards).then_some("Turn on Notification cards first.");
     // One scope for every topic row: a scope per row added a gap between scopes, so these rows
     // stood taller than the first.
-    ui.add_enabled_ui(cards, |ui| {
+    searched_group(ui, "notification-topics", cards, |ui| {
         if !cards {
             a11y::group(
                 ui,
@@ -5492,7 +5521,7 @@ fn programs(
                 "Check again"
             };
             if Button::new(label)
-                .ghost()
+                .secondary()
                 .size(Size::Sm)
                 .enabled(!checking)
                 .show(ui)
@@ -5515,7 +5544,11 @@ fn missing_program_row(
     let title = format!("{name} not found");
     row_more(ui, &title, why, steps, |ui| {
         if let Some((label, address)) = guide
-            && Button::new(label).ghost().size(Size::Sm).show(ui).clicked()
+            && Button::new(label)
+                .secondary()
+                .size(Size::Sm)
+                .show(ui)
+                .clicked()
         {
             actions.push(Action::OpenUrl(address.to_owned()));
         }
@@ -6913,7 +6946,7 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
             .iter()
             .filter(|b| b.section == section)
             .collect();
-        ui.push_id(("keyboard", section.title()), |ui| {
+        searched_group(ui, ("keyboard", section.title()), true, |ui| {
             heading(ui, section.title());
             for b in rows {
                 let id = keymap::binding_id(b);
@@ -8820,6 +8853,36 @@ mod tests {
                 .count(Section::Repository(RepositorySection::Git)),
             0
         );
+    }
+
+    /// Sections without a match leave no gap above the first result.
+    #[test]
+    fn a_section_the_search_hides_takes_no_room() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let mut settings = Settings::default();
+        let mut screen = SettingsScreen::searching("no such setting");
+        let mut moved = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for section in [Section::Notifications, Section::Keyboard] {
+                Filter::set(
+                    ui.ctx(),
+                    Filter {
+                        words: screen.search.words(),
+                        section: Some(section),
+                        header: true,
+                        ..Filter::default()
+                    },
+                );
+                let top = ui.cursor().top();
+                match section {
+                    Section::Keyboard => keyboard(ui, &mut screen, &mut settings),
+                    _ => notifications(ui, &mut settings.notifications),
+                }
+                moved.push(ui.cursor().top() - top);
+            }
+        });
+        output.textures_delta.clear();
+        assert_eq!(moved, [0.0, 0.0]);
     }
 
     #[test]
