@@ -283,6 +283,11 @@ pub struct HostTarget {
 }
 
 impl HostTarget {
+    /// The repository the action was offered in.
+    pub fn repo(&self) -> &std::path::Path {
+        &self.repo
+    }
+
     pub fn matches(&self, repo: &std::path::Path, forge: &Forge, host: &HostWorker) -> bool {
         self.repo == repo
             && &self.forge == forge

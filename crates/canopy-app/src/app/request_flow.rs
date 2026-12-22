@@ -60,16 +60,19 @@ impl CanopyApp {
                     .collect()
             })
             .unwrap_or_default();
+        let unsent = t.requests.unsent.clone();
         self.dialogs.open(Dialog::NewRequest {
             target: t.host_target(),
             kind: forge.kind,
-            request: NewRequest {
-                title,
-                body,
-                source,
-                target: target.unwrap_or_else(|| "main".into()),
-                draft: false,
-            },
+            request: unsent
+                .filter(|r| r.source == source)
+                .unwrap_or_else(|| NewRequest {
+                    title,
+                    body,
+                    source,
+                    target: target.unwrap_or_else(|| "main".into()),
+                    draft: false,
+                }),
             branches,
         });
     }
@@ -168,7 +171,21 @@ mod tests {
         app.apply(&ctx, vec![submit.clone()]);
         assert!(selected_jobs.try_recv().is_err(), "different active tab");
 
+        // Refused, but not lost: opening the form again brings the text back.
         app.tabs[0].path = original;
+        app.tabs[0].requests.cli = Some(Ok(crate::hosting::demo_account()));
+        let form_title = |app: &mut CanopyApp, source: &str| {
+            app.create_request(&ctx, source);
+            let Some(Dialog::NewRequest { request, .. }) = app.dialogs.current() else {
+                panic!("the new request form");
+            };
+            let title = request.title.clone();
+            app.dialogs.close();
+            title
+        };
+        assert_eq!(form_title(&mut app, "feature/topic"), "Changes");
+        assert_eq!(form_title(&mut app, "feature/other"), "");
+
         app.apply(&ctx, vec![submit]);
         assert!(matches!(
             selected_jobs.try_recv().expect("job for the matching forge"),

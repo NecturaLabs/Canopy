@@ -867,6 +867,9 @@ pub struct Requests {
     details_cache: Vec<CachedDetails>,
     /// An action in flight ("Merging PR #12").
     pub busy: Option<String>,
+    /// The new request last submitted, until the host has created it: its form opens with this
+    /// text again.
+    pub unsent: Option<canopy_hosting::NewRequest>,
     pub comment: String,
     /// Exact submitted body; a late result must not discard text edited since submission.
     pub pending_comment: Option<(u64, String)>,
@@ -925,6 +928,7 @@ impl Default for Requests {
             details_quiet_refresh: false,
             details_cache: Vec::new(),
             busy: None,
+            unsent: None,
             comment: String::new(),
             pending_comment: None,
             merge_method: MergeMethod::Merge,
@@ -3844,6 +3848,7 @@ impl RepoTab {
                     self.requests.busy = None;
                     match result {
                         Ok(r) => {
+                            self.requests.unsent = None;
                             notices.push(Notice {
                                 ok: true,
                                 delivery: Delivery::Card,
