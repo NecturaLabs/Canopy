@@ -1040,7 +1040,9 @@ Four pieces, all from theme tokens and text, never colour alone:
 The Git LFS dialog (`views/dialogs/lfs.rs`) is a Reading-width dialog with a segmented control
 (Files, Tracked patterns, Locks), lists of at most 240 points before they scroll, and a Close
 button only: each row's action is its own small button, and a force unlock opens the standard danger
-confirmation naming the file and the lock's owner.
+confirmation naming the file and the lock's owner. Without `git-lfs`, the Files tab still lists
+objects that are not downloaded. Tracked patterns and Locks explain why they cannot load, and
+Refresh is disabled and explains how to install Git LFS.
 
 ### Git identity
 
