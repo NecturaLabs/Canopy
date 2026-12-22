@@ -47,16 +47,10 @@ loopback mock via `CANOPY_HOSTING_API_BASE`. Do not use a real account or token.
    picture reappears without another profile lookup or image download. Record resident memory
    before and after the sweep and after revisiting; those samples do not measure the texture count.
 
-On Linux x86-64, `dev` at `8df64c7` rendered the selected pull request while the first author lookup
-was still held. The request details arrived 1.12 seconds after the hold began; the lookup was
-released at 2.04 seconds. The 31-day probe was removed and the one-day probe stayed. The anonymous
-run stopped at 30 lookups and showed the pause card. Advancing only the fixture app's wall clock by
-one hour let it load the remaining 15 authors; neither the system clock nor monotonic time was
-changed. The fake signed-in run stopped at 500 profile lookups; all 500 PNG requests carried no
-authorization header. Returning to the top restored the first author's picture without another
-profile lookup or image download. Resident memory was 126 MiB before the sweep, 133 MiB after it
-and 134 MiB after revisiting (rounded). The 256-texture limit is covered by the existing cache unit
-test; live macOS and Windows were not checked.
+On Linux x86-64 (`dev` at `8df64c7`) the request's details showed while a picture was still held.
+The 31-day probe was removed and the one-day probe stayed. The anonymous run stopped at 30 lookups
+and showed the pause card. The 500-lookup limit of a signed-in run, the
+256-texture limit, macOS and Windows were not checked.
 
 ## Saving a two-region merge conflict
 
@@ -75,15 +69,7 @@ current and incoming branch text.
    should be empty. Conclude the merge and confirm it has two parents and leaves a clean tree.
 
 On December 17, 2026, this passed in the Linux app on `main` (`c02ce269`, Midnight and Daylight)
-and `dev` (`8df64c7`, Midnight). Separate fixtures on the same `main` build also checked:
-
-- A full marker block in the result was refused without changing the file or staging it.
-  After a marker-free external edit, **Mark resolved** staged exactly what was on disk.
-- Both whole-file choices for each delete/modify direction and for a binary conflict
-  left the expected bytes or deletion in the working tree and index. An added-on-both-sides
-  text conflict resolved with the current region choice.
-- **Continue** finished a rebase and a cherry-pick on their expected branches after staging
-  the incoming choice. The resulting commits contained the expected bytes.
+and `dev` (`8df64c7`, Midnight).
 
 ## History click frames
 
@@ -91,6 +77,7 @@ Use a disposable repository checked out on `main`, with three commits that each 
 line of the same file, and a `beta` branch at the first commit. Open History on a private display. In Midnight and
 Daylight at 1440×900 with Full motion, move the pointer onto the second commit, capture the
 hover state, hold the primary button down, then release and capture through the settled state.
+Release within 0.8 seconds: a longer hold is not a click.
 Use separate `mousedown 1` and `mouseup 1` events so the held state is visible. Repeat on
 `beta`. Check the row fill, the commit shown in Details, and the top edge of the Details pane
 across the click. A single branch click should show its commit without checking out the branch.
@@ -129,7 +116,8 @@ copy in Canopy, select the same line in Changes, and choose **Stage 1 line**. Re
 with `git show :path` in each copy and compare the bytes. For a new file, the patch should create a file with just the
 selected line; for a deleted file, remove one line from the index rather than deleting the
 index entry. Include a CRLF file marked `-text` in `.gitattributes` and a file whose last line
-has no newline. Compare a changed file in Unified and Side by side on fresh copies.
+has no newline; there, select the last line's removed and added lines together, since Canopy
+refuses either alone. Compare a changed file in Unified and Side by side on fresh copies.
 
 On December 17, 2026, the Linux app on `dev` at `8df64c7` matched Git's index bytes for
 each case. The same selected deletion in Unified (Midnight) and Side by side (Daylight)
@@ -161,9 +149,10 @@ It did not measure contrast ratios.
 
 In a disposable development profile, use a GitHub-shaped fixture remote so Canopy selects GitHub.
 Point the app's API traffic at the loopback mock with `CANOPY_HOSTING_API_BASE`, as shown in
-[the tools guide](../../tools/README.md). Use a stand-in for the GitHub CLI that returns a dummy
-sign-in and token, never a real credential. Keep the mock REST routes available
-and have only its GraphQL endpoint return HTTP 503. Open Requests: a row that has not been
+[the tools guide](../../tools/README.md). Use a stand-in for the GitHub CLI with a dummy token,
+never a real credential: `auth status` prints `✓ Logged in to github.com account octocat (keyring)`
+and `auth token` prints any text. In a local copy of `tools/mock-hosting.py`, answer `POST /graphql`
+with HTTP 503 and keep the REST routes. Open Requests: a row that has not been
 opened should say **Checks and reviews not loaded** on hover. The selected request can still
 show its own checks and reviews from Details.
 
@@ -196,36 +185,23 @@ See [#158](https://github.com/NecturaLabs/Canopy/issues/158).
 
 ## Submodule recursion over HTTPS
 
-Checked in the Linux app built from `main` at `c02ce26` (build 1996, Git
-2.56.1), with the switch off in Daylight and on in Midnight. The disposable
-parent was the public
-[Canopy repository](https://github.com/NecturaLabs/Canopy), cloned over
-HTTPS. Its `dev` head was `8df64c7` and it recorded `ffba268` for
-`crates/nectura-ui`. No account or credential was used.
+Clone the public [Canopy repository](https://github.com/NecturaLabs/Canopy) with its submodules,
+then make a bare mirror of it whose `dev` is `8df64c7` and use the mirror as `origin`: the public
+`dev` has moved on. `8df64c7` records `ffba268` for `crates/nectura-ui`, and `26ca43a`, an ancestor,
+records `3d71b00`. No account is needed.
+
+Use a fresh copy for each action. Start it at `26ca43a` on a scratch branch tracking `origin/dev`,
+with a local `dev` at `8df64c7` and the child at `3d71b00`. Turn off **Follow my git config** so
+the app's **Update submodules** switch decides. For checkout, double-click `dev` in the sidebar.
+After each action compare the child's HEAD with the parent's recorded gitlink.
 
 | App action | Update submodules off | Update submodules on |
 | --- | --- | --- |
-| Clone | The parent opened; the child was not initialized. | The parent opened with the child at its recorded commit, `ffba268`. |
-| Checkout `dev` | The parent moved from `26ca43a` to `8df64c7`; the initialized child stayed at `3d71b00`. | The parent made the same move and the child updated to `ffba268`. |
-| Fast-forward pull | The parent moved to `8df64c7`; the child stayed at `3d71b00`. | The parent moved to `8df64c7` and the child to `ffba268`. |
-| Pull with Merge or Rebase | Each strategy integrated `8df64c7` and preserved the local change; the child stayed at `3d71b00`. | Each strategy integrated the same remote and local changes and moved the child to `ffba268`. |
+| Checkout `dev` | The parent moves to `8df64c7`; the child stays at `3d71b00`. | The child moves to `ffba268` too. |
+| Fast-forward pull | The parent moves to `8df64c7`; the child stays at `3d71b00`. | The child moves to `ffba268` too. |
 
-For checkout and Pull, use fresh copies of the recursive clone. Start each parent at
-`26ca43a` on a scratch branch tracking `origin/dev`, with the child at
-the earlier parent's recorded commit. Turn off **Follow my git config** so
-the app's **Update submodules** switch decides. To check checkout, double-click
-`dev` in the sidebar. For a divergent pull, make one unrelated local change
-and commit it, then select Merge or Rebase as the pull strategy. After each
-action check the parent HEAD, then compare the child HEAD with the parent's
-recorded gitlink. With **Follow my git config** on, checkout and all three
-pull strategies followed `submodule.recurse` in both directions when the app
-switch was set to the opposite value.
-
-All three pull strategies fetched from the public HTTPS origin. The newer
-child objects were already in the copies, so the checkout and pull checks
-do not establish a fresh child download. They also do not cover nested
-submodules, authenticated HTTPS, SSH, or other desktop platforms.
-See [#60](https://github.com/NecturaLabs/Canopy/issues/60).
+The newer child objects are already in the copies, so this does not show a fresh download, nested
+submodules, authenticated HTTPS or SSH. See [#60](https://github.com/NecturaLabs/Canopy/issues/60).
 
 ## External links through the Linux browser
 
@@ -234,19 +210,15 @@ origin, and a separate home and XDG profile. Register a real browser for
 `x-scheme-handler/https` in that profile. Do not replace `xdg-open` with a
 script that only records its arguments.
 
-With Canopy `main` at `c02ce26` (build 1996) and NetSurf 3.11 registered
-in the test profile, these actions opened visible GitHub pages:
+Each action should open the page in that browser:
 
-| Canopy action | Address verified in the browser |
+| Canopy action | Address |
 | --- | --- |
-| Command palette → **Open repository on GitHub** (Midnight) | `https://github.com/NecturaLabs/Canopy` |
-| Sidebar → **dev** branch context menu → **Open on GitHub** (Daylight) | `https://github.com/NecturaLabs/Canopy/tree/dev` |
-| History → commit context menu → **Open commit on GitHub** (Daylight) | `https://github.com/NecturaLabs/Canopy/commit/8df64c79550bced13e5f8c6d70cf07c02debc501` |
+| Command palette → **Open repository on GitHub** | `https://github.com/<owner>/<repository>` |
+| Sidebar → branch context menu → **Open on GitHub** | `https://github.com/<owner>/<repository>/tree/<branch>` |
+| History → commit context menu → **Open commit on GitHub** | `https://github.com/<owner>/<repository>/commit/<full hash>` |
 
-The browser had no signed-in account. This verifies the Linux X11 default
-handler and those destinations, not another browser, desktop or operating
-system. It does not verify the other environment checks in
-[#118](https://github.com/NecturaLabs/Canopy/issues/118).
+The other environment checks are in [#118](https://github.com/NecturaLabs/Canopy/issues/118).
 
 ## Credential prompts
 

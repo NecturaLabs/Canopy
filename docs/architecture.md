@@ -490,50 +490,10 @@ and `git rev-list --parents` omitted it. An unborn repository returned no rows. 
 nine-commit fixture with a detached tip, multiple roots, a merge and a tag matched in date order;
 topological order first differed at row three.
 
-The first probe checked order and parents. It did not enable gitoxide network
-clients, and its Linux binary linked neither OpenSSL nor libssh2.
-
-#### Same-output timings on Linux
-
-The follow-up compared full `CommitSummary` rows and the truncation flag against
-`Repo::commits` at `8df64c7` before timing. This includes the ordered IDs and
-parents, summary, author name and email, and authored time and offset. The
-gitoxide 0.91.0 probe built the same owned rows.
-
-| Fixture | Rows | First read, libgit2 / gix (ms) | Same-handle read, libgit2 / gix (ms) | Peak RSS, libgit2 / gix (MiB) |
-| --- | ---: | ---: | ---: | ---: |
-| Branched, graph present | 2,000 | 32.2 / 14.2 | 13.9 / 12.3 | 8.2 / 6.6 |
-| Branched, graph present | 5,300 | 38.9 / 29.4 | 31.9 / 27.7 | 10.5 / 7.6 |
-| Branched, no graph | 2,000 | 33.3 / 95.5 | 14.9 / 89.2 | 8.1 / 6.3 |
-| Branched, no graph | 5,300 | 46.7 / 133.3 | 31.5 / 129.2 | 10.6 / 7.3 |
-| Linear, graph present | 2,000 | 29.9 / 10.6 | 11.9 / 9.0 | 7.8 / 5.2 |
-| Linear, graph present | 5,300 | 34.1 / 26.7 | 26.6 / 22.9 | 10.1 / 7.3 |
-| Linear, no graph | 2,000 | 29.9 / 81.4 | 11.5 / 81.3 | 7.8 / 5.6 |
-| Linear, no graph | 5,300 | 33.7 / 121.3 | 29.7 / 123.8 | 10.0 / 6.8 |
-| Blobless, no graph | 2,000 | 34.2 / 90.9 | 12.8 / 81.8 | 7.7 / 5.6 |
-| Blobless, no graph | 5,300 | 40.4 / 121.5 | 29.1 / 115.0 | 10.0 / 6.5 |
-
-Each pair used 12 interleaved release-build trials on an AMD EPYC 9V74 x86-64
-cloud VM (Debian 13, Linux 6.18.64, Rust 1.100.0, Git 2.56.1). Both `big`
-and linear fixtures hold 5,300 commits; each graph/no-graph pair has the same
-objects and refs. The blobless clone had no commit graph. First read measures
-the walk and row materialization after a fresh repo open; its peak RSS is the
-whole single-query process. For repeated reads on one handle, the result is
-the median across processes of each process's last-six-query median. The
-filesystem cache was not cleared. These timings do not measure History paint
-or load times.
-
-On the branched fixture, a graph made gitoxide faster for the first page
-(14.2 ms versus 32.2 ms). With the graph removed, gitoxide took 95.5 ms
-versus 33.3 ms. Do not generalize the graph-present improvement to every
-repository. The ordering difference still rules out switching History.
-
-The skewed fixture reordered row three in gitoxide, and the full shallow walk
-returned a stored parent where Canopy exposes none. The table excludes both
-fixtures because their output differed. In a separate check of the unchanged
-Linux app, **Load more commits** added revision 3114 below revision 3115 on
-`big` and kept the selected commit. Disk-cold timings, other platforms and
-production dependency costs remain unmeasured.
+This was an order and parent check, not a speed, memory or platform comparison. The probe did not
+enable gitoxide network clients, and the Linux binary linked neither OpenSSL nor libssh2. If
+a future adapter preserves the same ordered rows and shallow behavior, compare equal metadata
+work and first-page time with and without a commit-graph file before revisiting the choice.
 
 ### Repository configuration that runs programs (audit, issue #28)
 
