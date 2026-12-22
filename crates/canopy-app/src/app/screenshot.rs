@@ -618,6 +618,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
                 message: "/home/ada/Downloads is not a Git repository".into(),
                 not_a_repository: true,
                 legacy_partial_clone: None,
+                initialized_reftable: false,
             }),
         },
         "clone" | "clone-running" | "clone-error" => {
@@ -711,6 +712,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
         }
         "new-request" => Dialog::NewRequest {
             kind: ForgeKind::GitHub,
+            destination: None,
             request: NewRequest {
                 title: "Add settings search".into(),
                 body: String::new(),
@@ -746,6 +748,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             everywhere: true,
             preview: canopy_core::PullPreview {
                 upstream: "origin/main".into(),
+                remote_tracking: true,
                 tip: None,
                 ahead: 2,
                 behind: 3,
@@ -759,6 +762,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             moved: false,
             preview: canopy_core::PullPreview {
                 upstream: "origin/main".into(),
+                remote_tracking: true,
                 tip: None,
                 ahead: 0,
                 behind: 2,
@@ -772,6 +776,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             moved: true,
             preview: canopy_core::PullPreview {
                 upstream: "origin/main".into(),
+                remote_tracking: true,
                 tip: None,
                 ahead: 0,
                 behind: 3,

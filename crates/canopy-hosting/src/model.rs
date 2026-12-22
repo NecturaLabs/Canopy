@@ -283,6 +283,8 @@ pub struct RequestDetails {
     pub deletions: Option<u32>,
     /// One verdict per reviewer, in order of first review.
     pub reviews: Vec<Review>,
+    /// Provider verdict for this head when GitHub review history hit the page cap.
+    pub current_review_decision: Option<ReviewDecision>,
     /// CI checks on the head commit.
     pub checks: Vec<Check>,
     /// Conversation comments, oldest first.

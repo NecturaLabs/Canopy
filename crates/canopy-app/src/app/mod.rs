@@ -1380,6 +1380,7 @@ impl eframe::App for CanopyApp {
                 &settings_screen::SettingsData {
                     tabs: &self.tabs,
                     update: &self.updater.state,
+                    install: &self.updater.install,
                     identity: settings_screen::IdentityView {
                         repo: active_tab.map(|t| t.path.as_path()),
                         identity: active_tab
