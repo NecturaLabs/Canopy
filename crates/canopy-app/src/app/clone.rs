@@ -138,6 +138,8 @@ mod tests {
             askpass: None,
             trust_seen: 0,
             applied: None,
+            system_high_contrast: None,
+            contrast_query: None,
             gallery: None,
             glass_soak: None,
             frame_stats: crate::frame_stats::FrameStats::default(),

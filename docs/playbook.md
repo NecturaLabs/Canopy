@@ -83,24 +83,29 @@ and ImageMagick's `import` do the rest, and `tools/screenshot.sh` already prefer
 Never `pkill -f` a pattern that appears in your own command line: it kills the shell. Use
 `pgrep -x canopy` to see whether the app is still running.
 
-### Legacy partial-clone confirmation
+Recipes for single flows in the running app, each with its last result, are in
+[playbook/native-checks.md](playbook/native-checks.md).
 
-Use a disposable copy of a real blobless clone. Put its promisor remote in
-`extensions.partialClone` instead of `remote.<name>.promisor` to simulate the older layout.
-Leave the copy outside every trusted folder, and point its origin at an unavailable local
-location so the check does not need the network.
+### Verify the merge request details cache
 
-Open the copy in the Linux app. Check that the conversion prompt names the two settings and
-leaves the Git configuration unchanged until you answer. Cancel, compare the file byte for
-byte, then reopen the clone. Confirm **Convert and open**. Compare the configuration again:
-the old key should be gone, the remote should be marked as a promisor, and the other settings
-should be unchanged. Decline the separate trust prompt and check that History opens read-only.
+Use a development build and a disposable Canopy profile and repository.
+Give the repository a `gitlab.com` remote, set `GIT_ALLOW_PROTOCOL=file`,
+and disable update checks and account pictures. Start a fresh loopback fixture
+with `tools/mock-hosting.py 8787 --gitlab`. Start Canopy with
+`CANOPY_HOSTING_API_BASE=http://127.0.0.1:8787` and a stub `glab` on its
+PATH that reports a fictional account. Do not use real credentials.
 
-On `dev` (`0f4c62da`, Git 2.56.1), this passed on a copy of the GitHub ripgrep fixture from
-[#117](https://github.com/NecturaLabs/Canopy/issues/117). Cancel left the config byte for byte
-unchanged. Approval changed only those two settings. History opened without trusting the
-folder, and the app log had no fetch. This checks conversion from the older settings layout,
-not an old Git executable.
+1. In Merge requests, open !42, then !41, then !42 again within a minute.
+   The description for !42 should still say **load 1**. The fixture log
+   should show only one GET for the !42 details endpoint.
+2. Click Refresh. !42 should say **load 2** and the mock should log one
+   additional details GET for it. An approvals or notes GET is not a
+   details load.
+3. Select !41, wait more than a minute after the last !42 details GET,
+   then reopen !42 without clicking Refresh. It should say **load 3**.
+
+This checks caching and refresh in the running app, not a real GitLab
+account, token switch, or remote write.
 
 ## User simulation review (before every release)
 
@@ -156,6 +161,35 @@ or how flows feel end to end.
    registered desktop entry and icons identical to the copies in the folder, `uninstall.sh` equal to
    the release's `install.sh`, no `.staging.*`, `.previous.*` or `.lock`), run its `uninstall.sh
    --uninstall`, and delete the test.
+
+On Linux, also drive **Settings → Updates** against the loopback feed. Check a signed
+manifest for the running build, then pair the newer manifest with the old signature; the
+second check must refuse it without requesting the archive. With the correctly signed
+manifest restored, serve a disposable damaged archive and verify the installed version and
+binary bytes stay unchanged. Put the original archive back and choose **Try again**. After
+the install, choose **Later**: Settings should name the installed build and ask for a restart,
+not say the running build is up to date. The palette’s **Check for updates** should return
+to that restart status without requesting another manifest. Use **Restart now** there and
+check that the new build opens with its embedded notes and retains the test repository and
+preferences.
+
+### Recovery from a partial swap on Linux
+
+Use both signed fixture builds from the check above, installed into separate disposable homes.
+Record hashes for the older installation's files and receipt. Leave an unrelated file in its
+install folder. Construct the interrupted state under that folder while neither build is running:
+put the old entries aside in `.previous.*` and list the new entry names in its `.staged` record,
+one per line. Put the new entries in `.staging.*/new`, then move only the new `bin` into the
+install folder. Put the PID of a fixture process that has exited in `.lock/pid`.
+
+Launch the newer binary from the install folder on the private display. After recovery, the
+old build and receipt should match their recorded hashes. The unrelated file should remain,
+and `.previous.*`, `.staging.*` and `.lock` should be gone.
+In Notifications, look for **Interrupted update undone** and its restart instruction. The
+running process can still be the newer build even though the old build is back on disk. Relaunch,
+confirm the older build is running, then retry the signed update from **Settings → Updates** and
+restart into the newer build. This exercises recovery from a constructed disk state, not an
+interruption during a live swap.
 
 ## Releasing, and the app-updates repository
 

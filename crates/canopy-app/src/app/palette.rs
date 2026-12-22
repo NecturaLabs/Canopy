@@ -17,7 +17,10 @@ impl CanopyApp {
             AppearanceChoice::Style(v) => s.style = v,
             AppearanceChoice::Density(v) => s.density = v,
             AppearanceChoice::Translucent(on) => s.translucent = on,
-            AppearanceChoice::HighContrast(on) => s.high_contrast = on,
+            AppearanceChoice::HighContrast(pref) => {
+                s.contrast = pref;
+                self.refresh_system_contrast(ctx);
+            }
             AppearanceChoice::Motion(v) => {
                 s.motion = v;
                 if v == MotionPref::System {
@@ -72,11 +75,11 @@ impl CanopyApp {
                 AppearanceChoice::Translucent(on),
             ));
         }
-        for on in [true, false] {
+        for pref in settings::ContrastPref::ALL {
             v.push(e(
                 icon::CIRCLE_HALF,
-                format!("High contrast: {}", if on { "On" } else { "Off" }),
-                AppearanceChoice::HighContrast(on),
+                format!("High contrast: {}", pref.label()),
+                AppearanceChoice::HighContrast(pref),
             ));
         }
         for motion in MotionPref::ALL {
@@ -97,6 +100,10 @@ impl CanopyApp {
         for t in &self.tabs {
             (&t.name, t.generation).hash(&mut h);
         }
+        self.tabs
+            .get(self.active)
+            .and_then(crate::views::diff::FocusChangedLine::input)
+            .hash(&mut h);
         self.settings.recent.hash(&mut h);
         h.finish()
     }
@@ -338,15 +345,50 @@ impl CanopyApp {
             }
             let local_only = tab.is_local_only();
             match tab.view {
-                View::Changes => v.push((
-                    e(
-                        icon::PENCIL_SIMPLE_LINE,
-                        "Write commit message",
-                        "Changes",
-                        Some(C::FocusCommit),
-                    ),
-                    Action::Command(C::FocusCommit),
-                )),
+                View::Changes => {
+                    v.push((
+                        e(
+                            icon::PENCIL_SIMPLE_LINE,
+                            "Write commit message",
+                            "Changes",
+                            Some(C::FocusCommit),
+                        ),
+                        Action::Command(C::FocusCommit),
+                    ));
+                    if let Some(target) = crate::views::diff::FocusChangedLine::for_tab(tab) {
+                        v.push((
+                            e(
+                                icon::CROSSHAIR,
+                                "Focus first changed line",
+                                "Changes",
+                                Some(C::FocusChangedLine),
+                            ),
+                            Action::FocusChangedLine(target),
+                        ));
+                    }
+                    if let Some(selected) = tab.file.as_ref().filter(|file| !file.conflicted) {
+                        let stage = match selected.source {
+                            canopy_core::DiffSource::Unstaged => Some((
+                                icon::PLUS,
+                                if tab.stage_targets().len() > 1 {
+                                    "Stage selected files"
+                                } else {
+                                    "Stage selected file"
+                                },
+                            )),
+                            canopy_core::DiffSource::Staged => {
+                                Some((icon::MINUS, "Unstage selected file"))
+                            }
+                            canopy_core::DiffSource::Commit(_) => None,
+                        };
+                        if let Some((glyph, label)) = stage {
+                            v.push((
+                                e(glyph, label, "Changes", Some(C::ToggleStage)),
+                                Action::Command(C::ToggleStage),
+                            ));
+                        }
+                    }
+                }
                 View::History => v.push((
                     e(
                         icon::FUNNEL_SIMPLE,
@@ -961,6 +1003,47 @@ mod tests {
         app.tabs
             .push(test_tab(canopy_core::RepoSnapshot::default()));
         assert!(app.palette_entries().iter().any(|(_, action)| matches!(action, Action::RepositoryInsights(path) if path == &app.tabs[0].path)));
+    }
+
+    #[test]
+    fn selected_file_stage_commands_remain_in_the_palette_when_unbound() {
+        use crate::tab::FileSelection;
+        use canopy_core::{ChangeKind, DiffSource, FileEntry};
+        let mut app = test_app();
+        app.tabs
+            .push(test_tab(canopy_core::RepoSnapshot::default()));
+        app.tabs[0].view = View::Changes;
+        keymap::apply_saved(&std::collections::BTreeMap::from([(
+            "ToggleStage.Changes".to_owned(),
+            keymap::UNBOUND.to_owned(),
+        )]));
+        for (source, label) in [
+            (DiffSource::Unstaged, "Stage selected file"),
+            (DiffSource::Staged, "Unstage selected file"),
+        ] {
+            app.tabs[0].file = Some(FileSelection {
+                source,
+                entry: FileEntry {
+                    path: "fixture.txt".to_owned(),
+                    old_path: None,
+                    kind: ChangeKind::Modified,
+                    additions: 1,
+                    deletions: 0,
+                    lfs: false,
+                    old_mode: None,
+                    new_mode: None,
+                },
+                conflicted: false,
+            });
+            assert!(
+                app.palette_entries()
+                    .iter()
+                    .any(|(entry, action)| entry.label == label
+                        && entry.shortcut.is_empty()
+                        && matches!(action, Action::Command(Command::ToggleStage)))
+            );
+        }
+        keymap::apply_saved(&std::collections::BTreeMap::new());
     }
 
     #[test]

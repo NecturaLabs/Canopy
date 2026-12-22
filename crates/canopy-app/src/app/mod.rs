@@ -288,6 +288,8 @@ pub struct CanopyApp {
     trust_seen: u64,
     /// The theme and appearance installed in egui, so they are re-applied only when they change.
     applied: Option<(ThemeId, bool, theme::CustomTheme, theme::Appearance)>,
+    system_high_contrast: Option<bool>,
+    contrast_query: Option<Receiver<Option<bool>>>,
     /// The gallery overlay (`--overlay gallery`) and the page it shows.
     gallery: Option<usize>,
     /// The translucent-surfaces soak run (`--glass-soak`), if one was asked for.
@@ -418,7 +420,11 @@ impl CanopyApp {
             settings.translucent = translucent;
         }
         if let Some(high_contrast) = launch.high_contrast {
-            settings.high_contrast = high_contrast;
+            settings.contrast = if high_contrast {
+                settings::ContrastPref::On
+            } else {
+                settings::ContrastPref::Off
+            };
         }
         if let Some(custom) = launch.custom_theme {
             settings.custom_theme = custom;
@@ -480,6 +486,8 @@ impl CanopyApp {
                 start_askpass(&cc.egui_ctx)
             },
             applied: None,
+            system_high_contrast: None,
+            contrast_query: None,
             gallery: (launch.overlay.as_deref() == Some("gallery")).then_some(launch.gallery_page),
             glass_soak: launch
                 .glass_soak
@@ -490,6 +498,7 @@ impl CanopyApp {
                 .filter(|_| !shooting && launch.glass_soak.is_none())
                 .map(|layout| crate::settings_store::Writer::spawn(layout.settings_file())),
         };
+        app.refresh_system_contrast(&cc.egui_ctx);
         app.apply_look(&cc.egui_ctx);
         if !shooting
             && let Some(kept) = cc
@@ -948,15 +957,53 @@ impl CanopyApp {
         )
     }
 
-    /// Installs the theme and appearance when either changed (a setting, or the system's motion
-    /// answer arriving).
+    fn refresh_system_contrast(&mut self, ctx: &egui::Context) {
+        if self.settings.contrast != settings::ContrastPref::System
+            || self.screenshot.is_some()
+            || self.contrast_query.is_some()
+        {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        if std::thread::Builder::new()
+            .name("system-contrast".into())
+            .spawn(move || {
+                let _ = tx.send(crate::platform::prefers_high_contrast());
+                ctx.request_repaint();
+            })
+            .is_ok()
+        {
+            self.contrast_query = Some(rx);
+        }
+    }
+
+    fn poll_system_contrast(&mut self) {
+        if let Some(rx) = &self.contrast_query {
+            match rx.try_recv() {
+                Ok(answer) => {
+                    self.system_high_contrast = answer.or(self.system_high_contrast);
+                    self.contrast_query = None;
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => self.contrast_query = None,
+                Err(crossbeam_channel::TryRecvError::Empty) => {}
+            }
+        }
+    }
+
+    fn high_contrast(&self) -> bool {
+        self.settings.contrast.enabled(self.system_high_contrast)
+    }
+
+    /// Installs the theme and appearance when a setting or system preference changes.
     fn apply_look(&mut self, ctx: &egui::Context) {
-        theme::set_high_contrast(self.settings.high_contrast);
+        let high_contrast = self.high_contrast();
+        theme::set_high_contrast(high_contrast);
         theme::set_custom(self.settings.custom_theme);
         let look = self.look();
         let wanted = (
             self.settings.theme,
-            self.settings.high_contrast,
+            high_contrast,
             self.settings.custom_theme,
             look,
         );
@@ -992,11 +1039,7 @@ impl CanopyApp {
         let _ = writeln!(
             t,
             "High contrast: {}",
-            if self.settings.high_contrast {
-                "on"
-            } else {
-                "off"
-            }
+            if self.high_contrast() { "on" } else { "off" }
         );
         let _ = writeln!(
             t,
@@ -1042,6 +1085,9 @@ impl CanopyApp {
             && before.motion != crate::ui::motion::MotionPref::System
         {
             crate::ui::motion::query_system(ctx);
+        }
+        if s.contrast != before.contrast {
+            self.refresh_system_contrast(ctx);
         }
         self.apply_look(ctx);
         let s = &self.settings;
@@ -1094,6 +1140,7 @@ fn name_window(ctx: &egui::Context, repository: Option<&str>) {
 #[derive(Debug, Clone, Copy)]
 struct Watched {
     motion: crate::ui::motion::MotionPref,
+    contrast: settings::ContrastPref,
     diff: settings::DiffPrefs,
     split_diff: bool,
     request_density: crate::request_view::RequestDensity,
@@ -1107,6 +1154,7 @@ impl Watched {
     fn of(s: &Settings) -> Self {
         Self {
             motion: s.motion,
+            contrast: s.contrast,
             diff: s.diff,
             split_diff: s.split_diff,
             request_density: s.request_density,
@@ -1193,6 +1241,7 @@ impl eframe::App for CanopyApp {
         let ctx = ui.ctx().clone();
         name_window(&ctx, self.tabs.get(self.active).map(|t| t.name.as_str()));
         update_window_minimum(&ctx);
+        self.poll_system_contrast();
         self.apply_look(&ctx);
         let p = palette(&ctx);
         let compact = ctx.content_rect().width() < theme::COMPACT_WIDTH;
@@ -1216,6 +1265,9 @@ impl eframe::App for CanopyApp {
                 focused,
             )
         });
+        if focused && !was {
+            self.refresh_system_contrast(&ctx);
+        }
         if focused
             && !was
             && let Some(t) = self.tabs.get(self.active)
@@ -1254,6 +1306,7 @@ impl eframe::App for CanopyApp {
                     &self.tabs,
                     self.active,
                     self.settings.theme,
+                    self.settings.contrast,
                     &mut actions,
                 );
             });
@@ -1389,6 +1442,7 @@ impl eframe::App for CanopyApp {
                 &settings_screen::SettingsData {
                     tabs: &self.tabs,
                     update: &self.updater.state,
+                    install: &self.updater.install,
                     identity: settings_screen::IdentityView {
                         repo: active_tab.map(|t| t.path.as_path()),
                         identity: active_tab
@@ -1966,6 +2020,8 @@ pub(super) fn test_app() -> CanopyApp {
         askpass: None,
         trust_seen: 0,
         applied: None,
+        system_high_contrast: None,
+        contrast_query: None,
         gallery: None,
         glass_soak: None,
         frame_stats: crate::frame_stats::FrameStats::default(),
@@ -2272,6 +2328,24 @@ mod tests {
     /// review-views-9: Settings is compared by the few values whose change needs work, not by a
     /// copy of every setting each frame; a changed GitLab host list still reaches the tabs.
     #[test]
+    fn a_system_contrast_answer_changes_the_look_without_overriding_a_choice() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        app.contrast_query = Some(rx);
+        tx.send(Some(true)).expect("system contrast answer");
+        app.poll_system_contrast();
+        app.apply_look(&ctx);
+        assert!(palette(&ctx).strict);
+        assert_eq!(app.settings.contrast, settings::ContrastPref::System);
+
+        app.settings.contrast = settings::ContrastPref::Off;
+        app.apply_look(&ctx);
+        assert!(!palette(&ctx).strict);
+        assert_eq!(app.system_high_contrast, Some(true));
+    }
+
+    #[test]
     fn a_settings_change_is_seen_without_copying_the_settings() {
         let ctx = egui::Context::default();
         let mut app = test_app();
@@ -2561,7 +2635,7 @@ mod tests {
     #[test]
     fn interface_zoom_keeps_the_native_window_minimum_constant() {
         let ctx = egui::Context::default();
-        for zoom in [0.8, 1.0, 1.6] {
+        for zoom in [0.8, 1.0, 1.6, 2.0] {
             apply_zoom(&ctx, zoom);
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 update_window_minimum(ui.ctx());

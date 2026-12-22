@@ -274,6 +274,7 @@ fn gh_pull(number: u64, state: &str, merged: bool, updated: &str) -> Value {
     json!({
         "number": number,
         "title": format!("PR {number}"),
+        "node_id": format!("mock-pull-node-{number}"),
         "user": { "login": "ann" },
         "state": state,
         "draft": number == 2,
@@ -330,9 +331,10 @@ fn assert_no_token_leak(client: &Client) {
 #[test]
 fn github_list_maps_fields() {
     let server = Server::start();
-    let page: Vec<Value> = (1..=3)
+    let mut page: Vec<Value> = (1..=3)
         .map(|n| gh_pull(n, "open", false, "2024-01-05T00:00:00Z"))
         .collect();
+    page[0]["labels"] = json!([{"name": "bug", "color": "d4214a"}, {"name": "ui", "color": 17}]);
     server.route(
         "GET",
         "/repos/octo/hello/pulls?state=all&sort=updated&direction=desc&per_page=3&page=1",
@@ -366,7 +368,16 @@ fn github_list_maps_fields() {
     assert_eq!(first.created_at, 1_704_067_200);
     assert_eq!(first.updated_at, 1_704_412_800);
     assert_eq!(first.web_url, "https://github.com/octo/hello/pull/1");
-    assert_eq!(first.labels, ["bug", "ui"]);
+    assert_eq!(
+        first.labels,
+        [
+            canopy_hosting::RequestLabel {
+                name: "bug".into(),
+                colour: Some([0xd4, 0x21, 0x4a])
+            },
+            canopy_hosting::RequestLabel::from("ui"),
+        ]
+    );
     assert_eq!(
         first.description, "Why: Fixes the bug.",
         "the list's own body is the preview"
@@ -847,6 +858,8 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
     commented["user_notes_count"] = json!(11);
     let mut no_comments = gl_mr(2, "locked", "2024-02-02T00:00:00Z");
     no_comments["user_notes_count"] = json!(0);
+    commented["labels"] =
+        json!([{"name": "backend", "color": "#112a68", "description_html": "<b>ignored</b>"}]);
     server.route(
         "GET",
         &format!("{GL}/merge_requests"),
@@ -865,7 +878,7 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
     assert_eq!(
         req.target,
         format!(
-            "{GL}/merge_requests?state=opened&order_by=updated_at&sort=desc&per_page=20&page=1"
+            "{GL}/merge_requests?state=opened&order_by=updated_at&sort=desc&per_page=20&page=1&with_labels_details=true"
         )
     );
     assert_eq!(
@@ -891,7 +904,13 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
     assert_eq!(mr.source_branch, "topic-1");
     assert_eq!(mr.target_branch, "main");
     assert_eq!(mr.created_at, 1_706_778_000);
-    assert_eq!(mr.labels, ["backend"]);
+    assert_eq!(
+        mr.labels,
+        [canopy_hosting::RequestLabel {
+            name: "backend".into(),
+            colour: Some([0x11, 0x2a, 0x68])
+        }]
+    );
     assert_eq!(mr.description, "Adds the backend hook.");
     assert_eq!(list[1].description, "");
 
@@ -900,7 +919,7 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
     server.route(
         "GET",
         &format!(
-            "{GL}/merge_requests?state=closed&order_by=updated_at&sort=desc&per_page=3&page=1"
+            "{GL}/merge_requests?state=closed&order_by=updated_at&sort=desc&per_page=3&page=1&with_labels_details=true"
         ),
         200,
         &json!([
@@ -912,7 +931,7 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
     server.route(
         "GET",
         &format!(
-            "{GL}/merge_requests?state=merged&order_by=updated_at&sort=desc&per_page=3&page=1"
+            "{GL}/merge_requests?state=merged&order_by=updated_at&sort=desc&per_page=3&page=1&with_labels_details=true"
         ),
         200,
         &json!([
@@ -936,6 +955,7 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
 fn gitlab_details_collects_parts_and_tolerates_failures() {
     let server = Server::start();
     let mut mr = gl_mr(4, "opened", "2024-02-03T00:00:00Z");
+    mr["labels"] = json!([{"name": "backend", "color": "#00add8"}]);
     mr["description"] = json!("Implements it.");
     mr["sha"] = json!("cafe01");
     mr["has_conflicts"] = json!(false);
@@ -945,7 +965,7 @@ fn gitlab_details_collects_parts_and_tolerates_failures() {
         json!({ "id": 55, "status": "running", "web_url": "https://gitlab.example.com/p/55" });
     server.route(
         "GET",
-        &format!("{GL}/merge_requests/4"),
+        &format!("{GL}/merge_requests/4?with_labels_details=true"),
         200,
         &mr.to_string(),
     );
@@ -975,6 +995,7 @@ fn gitlab_details_collects_parts_and_tolerates_failures() {
     );
     let d = gitlab(&server, Some(TOKEN)).details(4).expect("details");
     assert_eq!(d.summary.number, 4);
+    assert_eq!(d.summary.labels[0].colour, Some([0, 0xad, 0xd8]));
     assert_eq!(d.body, "Implements it.");
     assert_eq!(d.head_sha.as_deref(), Some("cafe01"));
     assert_eq!(d.mergeable, Some(true));
@@ -2540,7 +2561,7 @@ fn a_closed_gitlab_page_interleaves_closed_and_merged_by_update_time() {
     let server = Server::start();
     let page = |state: &str| {
         format!(
-            "{GL}/merge_requests?state={state}&order_by=updated_at&sort=desc&per_page=100&page=2"
+            "{GL}/merge_requests?state={state}&order_by=updated_at&sort=desc&per_page=100&page=2&with_labels_details=true"
         )
     };
     server.route(
@@ -2594,6 +2615,7 @@ fn a_github_search_runs_on_the_host_and_pages_by_cursor() {
     let server = Server::start();
     let mut commented = gh_search_node(7, "OPEN");
     commented["comments"] = json!({"totalCount": 2});
+    commented["labels"] = json!({"nodes": [{"name": "bug", "color": "FEF4BD"}]});
     server.route(
         "POST",
         "/graphql",
@@ -2622,7 +2644,14 @@ fn a_github_search_runs_on_the_host_and_pages_by_cursor() {
     assert_eq!(first.rows[0].description, "A long description");
     assert_eq!(first.rows[0].listed_comment_count(), Some(2));
     assert_eq!(first.rows[1].listed_comment_count(), None);
+    assert_eq!(first.rows[0].labels[0].colour, Some([0xfe, 0xf4, 0xbd]));
     let body = server.requests()[0].json();
+    assert!(
+        body["query"]
+            .as_str()
+            .expect("query")
+            .contains("nodes { name color }")
+    );
     assert!(
         body["query"]
             .as_str()
@@ -2738,7 +2767,7 @@ fn a_gitlab_search_uses_the_list_parameters_and_interleaves_closed_and_merged() 
     );
     let target = |state: &str| {
         format!(
-            "{GL}/merge_requests?state={state}&order_by=created_at&sort=asc&per_page=100&page=1\
+            "{GL}/merge_requests?state={state}&order_by=created_at&sort=asc&per_page=100&page=1&with_labels_details=true\
              &search=two%20words&in=title,description&author_username=bob&wip=no"
         )
     };
@@ -3058,7 +3087,7 @@ fn gitlab_details_fetches_another_page_of_notes_before_filtering_system_notes() 
     let mr = gl_mr(4, "opened", "2024-02-03T00:00:00Z");
     server.route(
         "GET",
-        &format!("{GL}/merge_requests/4"),
+        &format!("{GL}/merge_requests/4?with_labels_details=true"),
         200,
         &mr.to_string(),
     );
@@ -3081,9 +3110,7 @@ fn gitlab_details_fetches_another_page_of_notes_before_filtering_system_notes() 
     assert_eq!(d.comments[0].author, "eve");
 }
 
-#[test]
-fn github_long_review_lists_keep_a_bounded_recent_suffix_and_mark_it_incomplete() {
-    let server = Server::start();
+fn capped_github_review_history(server: &Server) {
     let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
     server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
     let reviews = "/repos/octo/hello/pulls/5/reviews";
@@ -3111,9 +3138,48 @@ fn github_long_review_lists_keep_a_bounded_recent_suffix_and_mark_it_incomplete(
         200,
         r#"[{"user":{"login":"cy"},"state":"APPROVED"}]"#,
     );
+}
+
+fn review_decision_reply(number: u64, head: &str, decision: Option<&str>) -> String {
+    json!({ "data": { "repository": { "pullRequest": {
+        "id": "mock-pull-node-5", "number": number, "headRefOid": head, "reviewDecision": decision,
+    } } } })
+    .to_string()
+}
+
+#[test]
+fn github_capped_history_uses_current_review_decision_without_relabeling_history() {
+    let server = Server::start();
+    capped_github_review_history(&server);
+    let mut pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+    pull["base"]["repo"]["full_name"] = json!("Octo/Hello");
+    server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+    server.route(
+        "POST",
+        "/graphql",
+        200,
+        &review_decision_reply(5, "abc123", Some("REVIEW_REQUIRED")),
+    );
     let d = github(&server, Some(TOKEN)).details(5).expect("details");
     assert!(d.incomplete.reviews);
     assert_eq!(d.reviews[0].state, "Approved");
+    assert_eq!(d.current_review_decision, Some(ReviewDecision::Required));
+    let requests = server.requests();
+    let verdict_calls: Vec<_> = requests.iter().filter(|r| r.target == "/graphql").collect();
+    assert_eq!(verdict_calls.len(), 1);
+    assert_eq!(
+        verdict_calls[0].header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+    let body = verdict_calls[0].json();
+    assert_eq!(
+        body["variables"],
+        json!({"owner":"octo","name":"hello","number":5})
+    );
+    let query = body["query"].as_str().expect("query");
+    assert!(query.contains("id number headRefOid reviewDecision"));
+    assert!(!query.contains("latestOpinionatedReviews"));
+    let reviews = "/repos/octo/hello/pulls/5/reviews";
     assert_eq!(
         server
             .requests()
@@ -3122,6 +3188,161 @@ fn github_long_review_lists_keep_a_bounded_recent_suffix_and_mark_it_incomplete(
             .count(),
         5
     );
+}
+
+#[test]
+fn github_capped_history_cannot_supply_an_unverified_verdict() {
+    for reply in [
+        review_decision_reply(5, "stale", Some("APPROVED")),
+        review_decision_reply(5, "abc123", Some("APPROVED"))
+            .replace("mock-pull-node-5", "other-pull-node"),
+        review_decision_reply(6, "abc123", Some("APPROVED")),
+        review_decision_reply(5, "abc123", None),
+        review_decision_reply(5, "abc123", Some("UNKNOWN")),
+    ] {
+        let server = Server::start();
+        capped_github_review_history(&server);
+        server.route("POST", "/graphql", 200, &reply);
+        let d = github(&server, Some(TOKEN)).details(5).expect("details");
+        assert!(d.incomplete.reviews);
+        assert_eq!(d.current_review_decision, None);
+    }
+    let server = Server::start();
+    capped_github_review_history(&server);
+    let d = github(&server, None).details(5).expect("anonymous details");
+    assert!(d.incomplete.reviews);
+    assert_eq!(d.current_review_decision, None);
+    assert!(server.requests().iter().all(|r| r.target != "/graphql"));
+    let server = Server::start();
+    capped_github_review_history(&server);
+    server.route("POST", "/graphql", 404, "{}");
+    let d = github(&server, Some(TOKEN))
+        .details(5)
+        .expect("REST details");
+    assert!(d.incomplete.reviews);
+    assert_eq!(d.current_review_decision, None);
+}
+
+#[test]
+fn github_capped_history_does_not_query_the_old_name_of_a_renamed_repo() {
+    for (repository, node_id) in [
+        (
+            json!({"full_name": "octo/renamed"}),
+            json!("mock-pull-node-5"),
+        ),
+        (Value::Null, json!("mock-pull-node-5")),
+        (json!({"full_name": "octo/hello"}), Value::Null),
+    ] {
+        let server = Server::start();
+        capped_github_review_history(&server);
+        let mut pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+        pull["base"]["repo"] = repository;
+        pull["node_id"] = node_id;
+        server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+        let d = github(&server, Some(TOKEN))
+            .details(5)
+            .expect("REST details");
+        assert!(d.incomplete.reviews);
+        assert_eq!(d.current_review_decision, None);
+        assert!(server.requests().iter().all(|r| r.target != "/graphql"));
+    }
+}
+
+#[test]
+fn disabling_the_host_during_rest_details_cancels_the_verdict_request() {
+    let server = Server::start();
+    capped_github_review_history(&server);
+    let on = Arc::new(AtomicBool::new(true));
+    let switch = Arc::clone(&on);
+    server.on(
+        "GET",
+        "/repos/octo/hello/commits/abc123/status",
+        move || {
+            switch.store(false, Ordering::SeqCst);
+        },
+    );
+    let error = github(&server, Some(TOKEN))
+        .with_switch(on)
+        .details(5)
+        .expect_err("disabled");
+    assert!(matches!(error, Error::Stopped));
+    assert!(server.requests().iter().all(|r| r.target != "/graphql"));
+}
+
+#[test]
+fn github_a_limited_verdict_keeps_rest_details_and_waits_before_retrying() {
+    let server = Server::start();
+    capped_github_review_history(&server);
+    server.route_with_headers("POST", "/graphql", 429, &[("Retry-After", "60")], "{}");
+    let client = github(&server, Some(TOKEN));
+    for _ in 0..2 {
+        let d = client.details(5).expect("REST details");
+        assert!(d.incomplete.reviews);
+        assert_eq!(d.reviews[0].state, "Approved");
+        assert_eq!(d.current_review_decision, None);
+    }
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.target == "/graphql")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_rate_limited_rollup_holds_the_capped_review_verdict_on_the_same_client() {
+    let server = Server::start();
+    capped_github_review_history(&server);
+    server.route_with_headers("POST", "/graphql", 429, &[("Retry-After", "60")], "{}");
+    let client = github(&server, Some(TOKEN));
+    assert!(matches!(
+        client.rollup(&[5]),
+        Err(Error::RateLimited { .. })
+    ));
+    let d = client.details(5).expect("REST details remain usable");
+    assert!(d.incomplete.reviews);
+    assert_eq!(d.current_review_decision, None);
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.target == "/graphql")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn github_review_verdict_does_not_run_for_an_early_failure_or_five_complete_pages() {
+    for fail in [true, false] {
+        let server = Server::start();
+        let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+        server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+        let reviews = "/repos/octo/hello/pulls/5/reviews";
+        for page in 1..=5 {
+            let target = if page == 1 {
+                reviews.to_owned()
+            } else {
+                format!("{reviews}?per_page=100&page={page}")
+            };
+            if page == 2 && fail {
+                server.route("GET", &target, 404, "{}");
+                break;
+            }
+            if page < 5 {
+                let next = format!("<{reviews}?page={}>; rel=\"next\"", page + 1);
+                server.route_with_headers("GET", &target, 200, &[("Link", &next)], "[]");
+            } else {
+                server.route("GET", &target, 200, "[]");
+            }
+        }
+        let d = github(&server, Some(TOKEN)).details(5).expect("details");
+        assert_eq!(d.incomplete.reviews, fail);
+        assert_eq!(d.current_review_decision, None);
+        assert!(server.requests().iter().all(|r| r.target != "/graphql"));
+    }
 }
 
 #[test]
