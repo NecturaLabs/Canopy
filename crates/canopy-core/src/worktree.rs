@@ -202,6 +202,7 @@ impl Repo {
                 return Ok(removal);
             }
         };
+        let _excludes = crate::follow_git_excludes(&repo);
         let head = repo.find_reference("HEAD")?;
         removal.branch = head
             .symbolic_target()

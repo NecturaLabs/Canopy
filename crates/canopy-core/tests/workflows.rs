@@ -2170,6 +2170,32 @@ fn discarding_a_submodule_refuses_to_delete_an_obstructing_ignored_path() {
     );
 }
 
+/// A path that only the global excludes file `GIT_CONFIG_GLOBAL` leads to ignores is as safe.
+#[test]
+fn discarding_a_submodule_refuses_an_obstruction_the_alternate_global_config_ignores() {
+    isolate_git!(discarding_a_submodule_refuses_an_obstruction_the_alternate_global_config_ignores);
+    let (dir, repo, sub) = submodule_fixture();
+    let excludes = dir.path().join("effective.ignore");
+    fs::write(&excludes, "notes\n").expect("rules");
+    let excludes = excludes.to_str().expect("UTF-8");
+    git(&sub, &["config", "--global", "core.excludesFile", excludes]);
+    fs::remove_file(sub.join("a.txt")).expect("remove tracked file");
+    fs::create_dir(sub.join("a.txt")).expect("make a directory");
+    fs::write(sub.join("a.txt").join("notes"), "precious\n").expect("write note");
+    repo.set_options(GitOptions {
+        discard_untracked_in_submodules: true,
+        ..GitOptions::default()
+    });
+
+    let err = repo.discard(&submodule_row(&repo)).expect_err("refused");
+
+    assert!(err.to_string().contains("ignored"), "{err}");
+    assert_eq!(
+        fs::read_to_string(sub.join("a.txt").join("notes")).expect("read note"),
+        "precious\n"
+    );
+}
+
 /// Different spellings are unrelated on a case-sensitive filesystem. They are allowed and kept;
 /// on a case-insensitive or normalizing one the canonical-path preflight sees the collision.
 #[test]

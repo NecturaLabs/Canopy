@@ -671,6 +671,7 @@ static_assertions 1.1.0 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2017 
 syn 3.0.6 (MIT OR Apache-2.0), used under MIT: Copyright (c) David Tolnay
 syntect 5.3.0 (MIT): Copyright (c) 2017 Tristan Hume, Keith Hall, Google Inc and other contributors
 tar 0.4.46 (MIT OR Apache-2.0), used under MIT: Copyright (c) The tar-rs Project Contributors
+tempfile 3.27.0 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2015 Steven Allen
 thiserror 1.0.69 (MIT OR Apache-2.0), used under MIT: Copyright (c) David Tolnay
 thiserror 2.0.21 (MIT OR Apache-2.0), used under MIT: Copyright (c) David Tolnay
 thread_local 1.1.10 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2016 The Rust Project Developers

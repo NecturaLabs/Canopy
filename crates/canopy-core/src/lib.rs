@@ -25,6 +25,7 @@ mod gone;
 pub mod graph;
 pub mod identity;
 pub mod ignore;
+mod ignore_overlay;
 pub mod image_diff;
 mod integration_approval;
 pub mod leftovers;
@@ -78,6 +79,7 @@ pub use ignore::{
     IgnoreDestination, IgnoreMatch, IgnoreOutcome, IgnorePreview, IgnoreRule, IgnoreTarget,
     IgnoreTemplate, IgnoredPaths,
 };
+pub use ignore_overlay::{ExcludesOverlay, follow_git_excludes};
 pub use integration_approval::IntegrationApproval;
 pub use lfs::{LfsDiff, LfsFile, LfsLock, LfsOmitted, LfsPattern, LfsPointer, LfsSide};
 pub use merged::{BranchBase, MergedBranch, MergedReason, MergedRemoval};

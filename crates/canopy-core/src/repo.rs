@@ -28,6 +28,9 @@ const INIT_CONFIG_LIMIT: std::time::Duration = std::time::Duration::from_secs(15
 pub struct Repo {
     git: Repository,
     workdir: PathBuf,
+    // libgit2 reads its config backend again when the file changes. Keep our per-handle
+    // override alive until the repository is dropped.
+    pub(crate) excludes_overlay: Option<crate::ignore_overlay::ExcludesOverlay>,
     /// How operations have git behave ([`Repo::set_options`]).
     options: std::cell::Cell<GitOptions>,
 }
@@ -65,9 +68,11 @@ impl Repo {
             },
         })?;
         let workdir = git.workdir().ok_or(Error::Bare)?.to_path_buf();
+        let excludes_overlay = crate::follow_git_excludes(&git);
         Ok(Self {
             git,
             workdir,
+            excludes_overlay,
             options: std::cell::Cell::default(),
         })
     }
