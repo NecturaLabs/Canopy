@@ -862,7 +862,11 @@ fn header(
             let stat = tab
                 .diff
                 .as_deref()
-                .filter(|d| !gitlink && !raster && !d.too_large)
+                .filter(|d| {
+                    // A file without a line diff (binary, or an LFS pointer card) has no counts.
+                    let no_lines = (d.binary || d.lfs.is_some()) && d.additions + d.deletions == 0;
+                    !gitlink && !raster && !d.too_large && !no_lines
+                })
                 .map(|d| {
                     (
                         d.additions,
@@ -2453,6 +2457,59 @@ mod tests {
                 .is_none_or(|value| { value != "0 additions, 0 deletions" })),
             "omitted lines do not mean zero changes: {nodes:?}"
         );
+    }
+
+    #[test]
+    fn a_file_without_a_line_diff_shows_no_counts() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+        let ctx = ctx();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            std::path::PathBuf::from("fixture"),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let sel = crate::tab::FileSelection {
+            source: DiffSource::Staged,
+            entry: canopy_core::FileEntry {
+                path: "model.bin".into(),
+                kind: ChangeKind::Modified,
+                old_path: None,
+                additions: 2,
+                deletions: 2,
+                lfs: false,
+                old_mode: None,
+                new_mode: None,
+            },
+            conflicted: false,
+        };
+        let pointers = canopy_core::LfsDiff {
+            old: None,
+            new: None,
+            omitted: None,
+        };
+        for (binary, lfs, counted) in [
+            (true, None, false),
+            (false, Some(pointers), false),
+            (false, None, true),
+        ] {
+            tab.diff = Some(Arc::new(FileDiff {
+                path: sel.entry.path.clone(),
+                kind: Some(ChangeKind::Modified),
+                binary,
+                lfs,
+                ..FileDiff::default()
+            }));
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes = spoken(&ctx, |ui| header(ui, &mut tab, &sel, &mut Vec::new()));
+            }
+            let shown = nodes
+                .iter()
+                .any(|n| n.value.as_deref() == Some("0 additions, 0 deletions"));
+            assert_eq!(shown, counted, "binary {binary}: {nodes:?}");
+        }
     }
 
     #[test]
