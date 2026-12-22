@@ -1686,6 +1686,16 @@ fn run_control(ui: &mut Ui, control: impl FnOnce(&mut Ui)) {
 /// the row's control (to its left) and so is drawn, and met by Tab and by a screen reader, before
 /// it: call it first in the row's control. Returns true when it was clicked.
 fn revert<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, default: &T, name: &str) -> bool {
+    revert_with_reason(ui, value, default, name, None)
+}
+
+fn revert_with_reason<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    value: &mut T,
+    default: &T,
+    name: &str,
+    reason: Option<&str>,
+) -> bool {
     if value == default {
         return false;
     }
@@ -1696,6 +1706,11 @@ fn revert<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, default: &T, name: &
     )
     .size(Size::Sm)
     .id_salt(("revert", name));
+    let button = if let Some(reason) = reason {
+        button.enabled(false).disabled_reason(reason)
+    } else {
+        button
+    };
     // The row draws right to left, so the control's place is known from last frame only: the
     // button is put where it ended, and drawn first. A row's first frame draws without it, and a
     // control that wraps lets the button flow with it.
@@ -2049,33 +2064,46 @@ fn fetch_interval_label(minutes: u32) -> String {
 
 /// A button that asks to be confirmed in place: the first click turns it into Cancel and a
 /// danger button labelled `confirm`; returns true once that is clicked.
-fn confirm_button(ui: &mut Ui, salt: &str, label: &str, confirm: &str) -> bool {
-    let id = ui.make_persistent_id(("settings-confirm", salt));
+fn confirm_button(
+    ui: &mut Ui,
+    row: &str,
+    label: &str,
+    confirm: &str,
+    reason: Option<&str>,
+) -> bool {
+    let availability = |button: Button| {
+        if let Some(reason) = reason {
+            button.enabled(false).disabled_reason(reason)
+        } else {
+            button
+        }
+    };
+    let id = ui.make_persistent_id(("settings-confirm", row));
     let armed = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     let mut confirmed = false;
     let mut next = armed;
     // Right to left: the confirming button is rightmost.
     if armed {
-        if Button::new(confirm)
+        if availability(Button::new(confirm))
             .danger()
-            .id_salt(("settings-confirm-yes", salt))
+            .id_salt(("settings-confirm-yes", row))
             .show(ui)
             .clicked()
         {
             confirmed = true;
             next = false;
         }
-        if Button::new("Cancel")
+        if availability(Button::new("Cancel"))
             .ghost()
-            .id_salt(("settings-confirm-no", salt))
+            .id_salt(("settings-confirm-no", row))
             .show(ui)
             .clicked()
         {
             next = false;
         }
-    } else if Button::new(format!("{label}…"))
+    } else if availability(Button::new(format!("{label}…")))
         .icon(icon::ARROW_COUNTER_CLOCKWISE)
-        .id_salt(("settings-confirm", salt))
+        .id_salt(("settings-confirm", row))
         .show(ui)
         .clicked()
     {
@@ -2863,6 +2891,7 @@ fn notifications(ui: &mut Ui, n: &mut crate::settings::NotificationPrefs) {
         },
     );
     let cards = n.cards;
+    let reason = (!cards).then_some("Turn on Notification cards first.");
     // One scope for every topic row: a scope per row added a gap between scopes, so these rows
     // stood taller than the first.
     ui.add_enabled_ui(cards, |ui| {
@@ -2877,12 +2906,12 @@ fn notifications(ui: &mut Ui, n: &mut crate::settings::NotificationPrefs) {
             let default = *DEFAULTS.notifications.clone().topic_mut(topic);
             let on = n.topic_mut(topic);
             row(ui, topic.label(), topic.help(), |ui| {
-                revert(ui, on, &default, topic.label());
+                revert_with_reason(ui, on, &default, topic.label(), reason);
                 let topic_switch = Switch::new(on, topic.label()).show_label(false);
-                let topic_switch = if cards {
-                    topic_switch
+                let topic_switch = if let Some(reason) = reason {
+                    topic_switch.disabled_reason(reason)
                 } else {
-                    topic_switch.disabled_reason("Turn on Notification cards first.")
+                    topic_switch
                 };
                 topic_switch.show(ui);
             });
@@ -3738,20 +3767,16 @@ fn git(
             "Writes the recommended values to your global git config. Signing and line endings stay.",
             |ui| {
                 let reason = git_config_disabled_reason(f.is_some(), screen.git_config_pending);
-                ui.add_enabled_ui(reason.is_none(), |ui| {
-                    if let Some(reason) = reason {
-                        a11y::group(ui, egui::accesskit::Role::Group, reason);
-                    }
-                    if confirm_button(
-                        ui,
-                        "use-recommended-git",
-                        "Use recommended",
-                        "Apply to global Git config",
-                    ) {
-                        screen.git_config_pending = true;
-                        actions.push(Action::UseRecommendedGitConfig);
-                    }
-                });
+                if confirm_button(
+                    ui,
+                    "use-recommended-git",
+                    "Use recommended",
+                    "Apply to global Git config",
+                    reason,
+                ) {
+                    screen.git_config_pending = true;
+                    actions.push(Action::UseRecommendedGitConfig);
+                }
             },
         );
     }
@@ -4183,6 +4208,7 @@ fn git(
                     "reset-repositories",
                     "Reset all",
                     "Reset every repository",
+                    None,
                 ) {
                     actions.push(Action::ResetRepoSettings);
                 }
@@ -6493,7 +6519,13 @@ fn backup(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings, actions: &
         "Reset all settings",
         "Restores every preference to its recommended value. Trusted folders, repositories and consent stay.",
         |ui| {
-            if confirm_button(ui, "reset-all-settings", "Reset all", "Reset every setting") {
+            if confirm_button(
+                ui,
+                "reset-all-settings",
+                "Reset all",
+                "Reset every setting",
+                None,
+            ) {
                 match crate::settings_file::reset(s) {
                     Ok(fresh) => {
                         *s = fresh;
@@ -6673,7 +6705,9 @@ fn reset_all_shortcuts(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Setting
             "Every key is the one Canopy ships with."
         },
         |ui| {
-            if changed && confirm_button(ui, "reset-keys", "Reset all", "Reset every shortcut") {
+            if changed
+                && confirm_button(ui, "reset-keys", "Reset all", "Reset every shortcut", None)
+            {
                 s.keybindings.clear();
                 screen.key_note = None;
             }
@@ -9833,6 +9867,119 @@ mod tests {
                         && node.description.as_deref() == Some("Turn on Notification cards first.")
                 }),
                 "{topic:?}: {nodes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn notification_topic_reset_has_the_same_reason_as_its_switch() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+        use crate::ui::toast::Topic;
+
+        for cards in [false, true] {
+            let ctx = ctx();
+            let mut prefs = crate::settings::NotificationPrefs {
+                cards,
+                ..Default::default()
+            };
+            let value = prefs.topic_mut(Topic::Error);
+            *value = !*value;
+
+            // The reset icon's slot is laid out after the switch's first frame.
+            let nodes = (0..3)
+                .flat_map(|_| spoken(&ctx, |ui| notifications(ui, &mut prefs)))
+                .collect::<Vec<_>>();
+            assert!(
+                nodes.iter().any(|node| {
+                    node.label
+                        .as_deref()
+                        .is_some_and(|name| name.starts_with("Reset Errors"))
+                        && node.disabled != cards
+                        && node.description.as_deref()
+                            == (!cards).then_some("Turn on Notification cards first.")
+                }),
+                "{cards}: {nodes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn recommended_git_actions_explain_why_they_are_unavailable() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        for (saving, armed, expected) in [
+            (false, false, &["Use recommended…"][..]),
+            (true, true, &["Apply to global Git config", "Cancel"][..]),
+        ] {
+            let ctx = ctx();
+            let reason = git_config_disabled_reason(saving, saving);
+            let nodes = spoken(&ctx, |ui| {
+                let id = ui.make_persistent_id(("settings-confirm", "use-recommended-git"));
+                ui.data_mut(|data| data.insert_temp(id, armed));
+                assert!(!confirm_button(
+                    ui,
+                    "use-recommended-git",
+                    "Use recommended",
+                    "Apply to global Git config",
+                    reason,
+                ));
+            });
+            for expected in expected {
+                assert!(
+                    nodes.iter().any(|node| {
+                        node.label
+                            .as_deref()
+                            .is_some_and(|name| name.starts_with(expected))
+                            && node.disabled
+                            && node.description.as_deref() == reason
+                    }),
+                    "{expected}: {nodes:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_git_page_passes_its_unavailable_reason_to_use_recommended() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        for (saving, reason) in [
+            (false, "Wait for the Git configuration to load."),
+            (true, "Wait for the Git configuration to finish saving."),
+        ] {
+            let ctx = ctx();
+            let mut screen = SettingsScreen {
+                git_config_pending: saving,
+                ..Default::default()
+            };
+            screen.facts.global.asked = true;
+            screen.facts.global.facts = saving.then(|| Arc::new(GitFacts::default()));
+            let mut settings = Settings {
+                edit_git_config: true,
+                ..Settings::default()
+            };
+            let nodes = spoken(&ctx, |ui| {
+                git(
+                    ui,
+                    &mut screen,
+                    &mut settings,
+                    &IdentityView {
+                        repo: None,
+                        identity: None,
+                        error: None,
+                    },
+                    &mut Vec::new(),
+                );
+            });
+            assert!(
+                nodes.iter().any(|node| {
+                    node.label
+                        .as_deref()
+                        .is_some_and(|name| name.starts_with("Use recommended…"))
+                        && node.disabled
+                        && node.description.as_deref() == Some(reason)
+                }),
+                "{reason}: {nodes:?}"
             );
         }
     }
