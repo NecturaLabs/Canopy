@@ -1021,12 +1021,19 @@ impl Toasts {
             canopy_core::ToolGuide::OpenSsh => Offer::InstallOpenSsh,
             canopy_core::ToolGuide::GnuPg => Offer::InstallGnuPg,
         });
-        if self.history.iter().any(|entry| {
+        let source = repo
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        if let Some(held) = self.history.iter_mut().find(|entry| {
             entry.kind == ToastKind::Attention
                 && entry.title == title
                 && entry.offer == offer
                 && (offer.is_some() || entry.body == body)
         }) {
+            // A program several repositories miss is about none of them in particular.
+            if held.source != source {
+                held.source = None;
+            }
             return;
         }
         self.notify(
@@ -1037,8 +1044,7 @@ impl Toasts {
             body,
             None,
             offer,
-            repo.file_name()
-                .map(|name| name.to_string_lossy().into_owned()),
+            source,
             true,
         );
     }
@@ -3270,6 +3276,10 @@ mod tests {
             );
             assert_eq!(after.history.len(), 1);
             assert_eq!(after.unread, 1);
+            assert_eq!(
+                after.history[0].source, None,
+                "two repositories need it, so it names neither"
+            );
         }
     }
 
