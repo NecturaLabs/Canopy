@@ -749,7 +749,7 @@ impl CanopyApp {
                         && let Some(target) = &target
                         && let Some(tab) = self.tab_at(target.repo())
                     {
-                        tab.requests.unsent = Some(request.clone());
+                        tab.unsent_request = Some((target.forge().clone(), request.clone()));
                     }
                     let enabled = self.settings.hosting_api
                         && crate::ui::legal::pending(&self.settings).is_none();

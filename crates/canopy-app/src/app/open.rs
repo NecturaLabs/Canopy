@@ -137,6 +137,7 @@ struct RepositoryDraft {
     resolution: Option<(Option<crate::tab::FileSelection>, crate::tab::Resolver)>,
     parked_resolvers: Vec<crate::tab::Resolver>,
     comments: Vec<crate::tab::RequestCommentDraft>,
+    request: Option<(canopy_core::forge::Forge, NewRequest)>,
 }
 
 fn draft_id(path: &std::path::Path) -> egui::Id {
@@ -161,6 +162,7 @@ pub(super) fn keep_draft(ctx: &egui::Context, tab: &RepoTab) {
         || resolution.is_some()
         || !tab.parked_resolvers.is_empty()
         || !comments.is_empty()
+        || tab.unsent_request.is_some()
     {
         let draft = RepositoryDraft {
             summary: tab.commit_summary.clone(),
@@ -170,13 +172,14 @@ pub(super) fn keep_draft(ctx: &egui::Context, tab: &RepoTab) {
             resolution,
             parked_resolvers: tab.parked_resolvers.clone(),
             comments,
+            request: tab.unsent_request.clone(),
         };
         ctx.data_mut(|d| d.insert_temp(draft_id(&tab.path), draft));
     }
 }
 
 /// Restores the draft; the next worker snapshot checks the file and reloads its conflicts.
-fn restore_draft(ctx: &egui::Context, tab: &mut RepoTab) {
+pub(super) fn restore_draft(ctx: &egui::Context, tab: &mut RepoTab) {
     let id = draft_id(&tab.path);
     if let Some(draft) = ctx.data_mut(|d| {
         let draft = d.get_temp::<RepositoryDraft>(id);
@@ -188,6 +191,7 @@ fn restore_draft(ctx: &egui::Context, tab: &mut RepoTab) {
         tab.merge_prefill = draft.merge_prefill;
         tab.template_prefill = draft.template_prefill;
         tab.request_comments = draft.comments;
+        tab.unsent_request = draft.request;
         tab.parked_resolvers = draft.parked_resolvers;
         if let Some((file, resolver)) = draft.resolution {
             tab.file = file;

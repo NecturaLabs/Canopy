@@ -868,9 +868,6 @@ pub struct Requests {
     details_cache: Vec<CachedDetails>,
     /// An action in flight ("Merging PR #12").
     pub busy: Option<String>,
-    /// The new request last submitted, until the host has created it: its form opens with this
-    /// text again.
-    pub unsent: Option<canopy_hosting::NewRequest>,
     pub comment: String,
     /// Exact submitted body; a late result must not discard text edited since submission.
     pub pending_comment: Option<(u64, String)>,
@@ -929,7 +926,6 @@ impl Default for Requests {
             details_quiet_refresh: false,
             details_cache: Vec::new(),
             busy: None,
-            unsent: None,
             comment: String::new(),
             pending_comment: None,
             merge_method: MergeMethod::Merge,
@@ -1340,6 +1336,9 @@ pub struct RepoTab {
     pub requests: Requests,
     /// Drafts survive hosting initialization and worktree tab replacement for this run.
     pub request_comments: Vec<RequestCommentDraft>,
+    /// The new request last submitted, with the project it was written for, until the host has
+    /// created it: its form opens with this text again. Survives like the comments.
+    pub unsent_request: Option<(Forge, canopy_hosting::NewRequest)>,
     /// The promisor remote a read needed but Canopy did not download from, because the
     /// repository is outside every trusted folder; the status bar offers to trust it.
     pub downloads_refused: Option<String>,
@@ -1550,6 +1549,7 @@ impl RepoTab {
             host: None,
             requests: Requests::default(),
             request_comments: Vec::new(),
+            unsent_request: None,
             downloads_refused: None,
             trust_folders: Vec::new(),
             trust: RepoTrust::Unknown,
@@ -3886,7 +3886,7 @@ impl RepoTab {
                     self.requests.busy = None;
                     match result {
                         Ok(r) => {
-                            self.requests.unsent = None;
+                            self.unsent_request = None;
                             notices.push(Notice {
                                 ok: true,
                                 delivery: Delivery::Card,

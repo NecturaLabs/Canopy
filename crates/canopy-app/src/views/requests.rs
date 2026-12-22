@@ -1448,6 +1448,15 @@ impl LabelTint {
         }
     }
 
+    /// A provider's colour can be close to the pane's own: a faint edge keeps the chip a chip.
+    fn outline(self, painter: &Painter, rect: Rect, rounding: CornerRadius, ink: Color32) {
+        const STRENGTH: f32 = 0.25;
+        if matches!(self, Self::Provider(_)) {
+            let edge = egui::Stroke::new(1.0, ink.gamma_multiply(STRENGTH));
+            painter.rect_stroke(rect, rounding, edge, egui::StrokeKind::Inside);
+        }
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "the host's validated RGB is request data, not a theme colour"
@@ -1517,7 +1526,9 @@ impl LabelChips {
             let (fill, ink) = tint.colours(p, ground);
             let height = galley.size().y + 2.0;
             let rect = Rect::from_min_size(pos2(x, y - height / 2.0), vec2(*width, height));
-            painter.rect_filled(rect, CornerRadius::same(theme::metrics().radius_sm), fill);
+            let rounding = CornerRadius::same(theme::metrics().radius_sm);
+            painter.rect_filled(rect, rounding, fill);
+            tint.outline(painter, rect, rounding, ink);
             painter.galley(
                 pos2(x + pad, y - galley.size().y / 2.0),
                 Arc::clone(galley),
@@ -1559,7 +1570,9 @@ fn request_label_badge(ui: &mut Ui, label: &RequestLabel, p: &Palette) {
         let font = FontId::new(theme::metrics().micro_size, theme::semibold());
         let galley = chip::layout(ui, label.name.clone(), font);
         let painter = ui.painter();
-        painter.rect_filled(rect, chip::radius_for(theme::FULL, rect.height()), fill);
+        let rounding = chip::radius_for(theme::FULL, rect.height());
+        painter.rect_filled(rect, rounding, fill);
+        tint.outline(painter, rect, rounding, ink);
         painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
     }
     chip::label_response(response, &label.name, None);

@@ -334,7 +334,8 @@ fn read_login(
 }
 
 /// The name that the account listing may ask `gh` for. Do not use a display name or the
-/// broader query-language login syntax here: it is a single named github.com account.
+/// broader query-language login syntax here: it is a single named github.com account. An
+/// Enterprise Managed User's login has the form `name_company`.
 pub(crate) fn github_account_login(login: &str) -> bool {
     const MAX_LOGIN_LEN: usize = 39;
     !login.is_empty()
@@ -344,7 +345,7 @@ pub(crate) fn github_account_login(login: &str) -> bool {
         && !login.contains("--")
         && login
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 /// Reads a single active github.com account, then fetches that exact account's stored token.
@@ -875,6 +876,16 @@ status) echo "github.com"; echo "  ✓ Logged in to github.com account octocat (
 token) echo "{TOKEN}";;
 esac"#
         )
+    }
+
+    #[test]
+    fn github_logins_include_managed_users() {
+        for login in ["octocat", "octo-cat", "octo_acme"] {
+            assert!(github_account_login(login), "{login}");
+        }
+        for login in ["", "-octo", "octo cat", "octo/cat", "octo\ncat"] {
+            assert!(!github_account_login(login), "{login:?}");
+        }
     }
 
     #[test]

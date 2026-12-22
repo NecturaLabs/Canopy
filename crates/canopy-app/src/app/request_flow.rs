@@ -60,19 +60,22 @@ impl CanopyApp {
                     .collect()
             })
             .unwrap_or_default();
-        let unsent = t.requests.unsent.clone();
+        let unsent = t.unsent_request.clone();
         self.dialogs.open(Dialog::NewRequest {
             target: t.host_target(),
             kind: forge.kind,
             request: unsent
-                .filter(|r| r.source == source)
-                .unwrap_or_else(|| NewRequest {
-                    title,
-                    body,
-                    source,
-                    target: target.unwrap_or_else(|| "main".into()),
-                    draft: false,
-                }),
+                .filter(|(project, r)| *project == forge && r.source == source)
+                .map_or_else(
+                    || NewRequest {
+                        title,
+                        body,
+                        source,
+                        target: target.unwrap_or_else(|| "main".into()),
+                        draft: false,
+                    },
+                    |(_, request)| request,
+                ),
             branches,
         });
     }
@@ -191,5 +194,14 @@ mod tests {
             selected_jobs.try_recv().expect("job for the matching forge"),
             HostJob::Create(request) if request.source == "feature/topic"
         ));
+
+        // Sent but not created yet, it also outlives signing in again, which starts a new
+        // session, and closing the tab.
+        app.tabs[0].restart_host(&ctx, false);
+        open::keep_draft(&ctx, &app.tabs[0]);
+        app.tabs[0].unsent_request = None;
+        open::restore_draft(&ctx, &mut app.tabs[0]);
+        app.tabs[0].requests.cli = Some(Ok(crate::hosting::demo_account()));
+        assert_eq!(form_title(&mut app, "feature/topic"), "Changes");
     }
 }
