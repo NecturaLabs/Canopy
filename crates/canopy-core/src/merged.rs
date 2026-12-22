@@ -296,16 +296,17 @@ impl Repo {
             return Err(Error::invalid(format!("'{base}' is not a valid base.")));
         }
         let git = self.git();
+        let branch = self.branch_ref(base);
         let base_commit = git
-            .revparse_single(base)
+            .revparse_single(branch.as_deref().unwrap_or(base))
             .and_then(|o| o.peel_to_commit())
             .map_err(|e| Error::invalid(format!("Could not resolve the base '{base}': {e}")))?;
         let base_id = base_commit.id();
         let base_tree = base_commit.tree_id();
-        let base_ref = git
-            .resolve_reference_from_short_name(base)
-            .ok()
-            .and_then(|r| r.name().ok().map(str::to_owned));
+        let base_ref = branch.or_else(|| {
+            let found = git.resolve_reference_from_short_name(base).ok()?;
+            found.name().ok().map(str::to_owned)
+        });
         let squash = squash && cli::has_merge_tree_write_tree();
 
         let mut out = Vec::new();

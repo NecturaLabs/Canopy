@@ -596,7 +596,7 @@ mod tests {
                     value: "verbatim".into(),
                     scope: scope.into(),
                     origin: "file:config".into(),
-                    file: None,
+                    file: Some("/etc/gitconfig".into()),
                 }),
                 ..GitFacts::default()
             })

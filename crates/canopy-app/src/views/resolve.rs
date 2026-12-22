@@ -43,8 +43,6 @@ fn choice_label(c: &Choice) -> &'static str {
 
 /// Draws the resolver for the selected conflicted file.
 pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
-    let p = palette(ui.ctx());
-    let m = theme::metrics();
     let rebasing = tab
         .snap
         .as_ref()
@@ -55,19 +53,80 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     };
     r.current = current;
     let abs = tab.path.join(&r.path);
+    if !by_line(r) || ui.available_height() < PINNED_MIN {
+        // One page, so every button can be scrolled to whatever the window's size.
+        page(ui, &r.path.clone(), |ui| {
+            header(ui, r, &abs, actions);
+            if rebasing {
+                rebase_note(ui);
+            }
+            if by_line(r) {
+                conflicts(ui, r, |ui, r| {
+                    ui.add_space(theme::SM);
+                    footer_buttons(ui, r, actions);
+                });
+            } else {
+                let margin = crate::ui::points_i8(theme::LG);
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(margin, 0))
+                    .show(ui, |ui| whole(ui, r, actions));
+            }
+        });
+        return;
+    }
     header(ui, r, &abs, actions);
     if rebasing {
-        ui.add(egui::Label::new(RichText::new("During a rebase, Current is the version being rebased onto; Incoming is the commit being replayed.").size(m.small_size).color(p.text_dim)).wrap());
+        rebase_note(ui);
     }
+    footer(ui, r, actions);
+    body(ui, r);
+}
+
+/// Whether the file is resolved conflict by conflict, not as a whole.
+fn by_line(r: &Resolver) -> bool {
+    matches!(
+        r.kind,
+        None | Some(ConflictKind::BothModified | ConflictKind::BothAdded)
+    ) && matches!(&r.file, Some(Ok(file)) if file.conflicts() > 0)
+}
+
+fn page(ui: &mut Ui, path: &str, content: impl FnOnce(&mut Ui)) {
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .min_scrolled_height(0.0)
+        .id_salt(("resolve", path))
+        .show(ui, content);
+}
+
+fn rebase_note(ui: &mut Ui) {
+    let p = palette(ui.ctx());
+    let note = "During a rebase, Current is the version being rebased onto; Incoming is the commit being replayed.";
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: crate::ui::points_i8(theme::LG),
+            right: crate::ui::points_i8(theme::LG),
+            top: crate::ui::points_i8(theme::SM),
+            bottom: 0,
+        })
+        .show(ui, |ui| {
+            let note = RichText::new(note).size(theme::metrics().small_size);
+            ui.add(egui::Label::new(note.color(p.text_dim)).wrap());
+        });
+}
+
+/// The page of a file that is not resolved conflict by conflict: still loading, a choice of a
+/// whole side, or nothing left to resolve.
+fn whole(ui: &mut Ui, r: &Resolver, actions: &mut Vec<Action>) {
+    let p = palette(ui.ctx());
+    let m = theme::metrics();
+    // In a short pane the message starts right under the header, where it is seen.
+    let short = ui.clip_rect().height() < PINNED_MIN;
+    ui.add_space(if short { theme::SM } else { theme::XXL });
     match &r.file {
         None => {
-            ui.add_space(30.0);
             ui.vertical_centered(|ui| Spinner::new().label("the conflicted file").show(ui));
         }
-        Some(Err(e)) => {
-            let e = e.clone();
-            whole_file(ui, r, Some(&e), actions);
-        }
+        Some(Err(e)) => whole_file(ui, r, Some(e), actions),
         Some(Ok(_))
             if !matches!(
                 r.kind,
@@ -76,8 +135,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         {
             whole_file(ui, r, None, actions);
         }
-        Some(Ok(f)) if f.conflicts() == 0 => {
-            ui.add_space(30.0);
+        Some(Ok(_)) => {
             ui.vertical_centered(|ui| {
                 commit_detail::without_icons(
                     ui.label(
@@ -96,18 +154,6 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                 ui.add_space(theme::SM);
                 if Button::new("Mark resolved").primary().show(ui).clicked() {
                     actions.push(Action::Op(Op::Stage(vec![r.path.clone()])));
-                }
-            });
-        }
-        Some(Ok(_)) => {
-            let pinned = ui.available_height() >= PINNED_FOOTER_MIN;
-            if pinned {
-                footer(ui, r, actions);
-            }
-            body(ui, r, |ui, r| {
-                if !pinned {
-                    ui.add_space(theme::SM);
-                    footer_buttons(ui, r, actions);
                 }
             });
         }
@@ -253,7 +299,6 @@ fn whole_file(ui: &mut Ui, r: &Resolver, error: Option<&str>, actions: &mut Vec<
     let path = r.path.clone();
     let (title, body) = whole_file_text(r.kind, error);
     ui.vertical_centered(|ui| {
-        ui.add_space(40.0);
         commit_detail::without_icons(
             ui.label(RichText::new(icon::GIT_DIFF).size(m.icon_hero).color(p.warning)),
         );
@@ -265,20 +310,20 @@ fn whole_file(ui: &mut Ui, r: &Resolver, error: Option<&str>, actions: &mut Vec<
             ui.label(RichText::new(e).size(m.small_size).color(p.text_faint));
         }
         ui.add_space(theme::MD);
-        // The two choices side by side, centred by the width they took last frame.
+        // The two choices side by side, centred by the width they took last frame, or under each
+        // other where they do not fit.
         let width_id = ui.id().with("whole-file-choices");
         let last: f32 = ui.ctx().data(|d| d.get_temp(width_id)).unwrap_or(0.0);
-        let row = ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::SM;
-            ui.add_space(((ui.available_width() - last) / 2.0).max(0.0));
-            let start = ui.cursor().left();
+        let room = ui.available_width();
+        let mut used = 0.0;
+        let mut choices = |ui: &mut Ui| {
             for (side, label) in whole_file_sides(r.kind) {
-                if Button::new(label)
+                let choice = Button::new(label)
                     .size(Size::Lg)
                     .id_salt(("whole-file", side_name(side)))
-                    .show(ui)
-                    .clicked()
-                {
+                    .show(ui);
+                used += choice.rect.width() + if used > 0.0 { theme::SM } else { 0.0 };
+                if choice.clicked() {
                     actions.push(Action::Confirm {
                         title: format!("{label}?"),
                         body: format!("This replaces {path} in the working tree with that version and marks it resolved. Edits you made to the file are lost."),
@@ -288,9 +333,17 @@ fn whole_file(ui: &mut Ui, r: &Resolver, error: Option<&str>, actions: &mut Vec<
                     });
                 }
             }
-            ui.min_rect().right() - start
-        });
-        let used = row.inner;
+        };
+        if last > room {
+            ui.spacing_mut().item_spacing.y = theme::SM;
+            choices(ui);
+        } else {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::SM;
+                ui.add_space(((room - last) / 2.0).max(0.0));
+                choices(ui);
+            });
+        }
         if (used - last).abs() > 0.5 {
             ui.ctx().data_mut(|d| d.insert_temp(width_id, used));
             ui.ctx().request_repaint();
@@ -306,9 +359,10 @@ fn side_name(side: Side) -> &'static str {
     }
 }
 
-/// The shortest pane whose save buttons stay pinned under the conflicts; in a shorter one they
-/// follow the last conflict.
-const PINNED_FOOTER_MIN: f32 = 120.0;
+/// The shortest pane whose header and save buttons stay in place around the conflicts. In a
+/// shorter one they would leave the conflicts no room: a narrow pane wraps each onto several
+/// lines.
+const PINNED_MIN: f32 = 360.0;
 
 fn footer(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
     let s = theme::surfaces(ui.ctx());
@@ -491,11 +545,20 @@ fn spoken_block(lines: &[String]) -> String {
     text
 }
 
+/// The line numbers beside a block of code.
+#[derive(Clone, Copy)]
+struct Numbers {
+    /// The block's first line.
+    first: usize,
+    /// The file's last line: its width is every block's, so their code lines up.
+    last: usize,
+}
+
 fn code_lines_at(
     ui: &mut Ui,
     lines: &[String],
     color: egui::Color32,
-    first_line: Option<usize>,
+    numbers: Option<Numbers>,
     name: &str,
 ) {
     if lines.is_empty() {
@@ -511,10 +574,10 @@ fn code_lines_at(
     let row_h = code_row_height(ui);
     let pitch = row_h + ui.spacing().item_spacing.y;
     let width = ui.available_width();
-    let gutter = first_line.map_or(0.0, |line| {
+    let gutter = numbers.map_or(0.0, |numbers| {
         ui.painter()
             .layout_no_wrap(
-                (line + lines.len()).to_string(),
+                numbers.last.to_string(),
                 number_font(),
                 palette(ui.ctx()).text_faint,
             )
@@ -544,7 +607,7 @@ fn code_lines_at(
     // A side's preview (no line numbers) drops shared indentation. Recompute it for the
     // current content: a pointer-based cache can reuse an old value after a reload and
     // retains one context-memory entry for every block ever displayed.
-    let indent = if first_line.is_none() {
+    let indent = if numbers.is_none() {
         common_indent(lines)
     } else {
         0
@@ -586,11 +649,11 @@ fn code_lines_at(
         {
             resp.clone().kit_tooltip(line.as_str()).show();
         }
-        if let Some(line) = first_line {
+        if let Some(Numbers { first, .. }) = numbers {
             ui.painter().text(
                 egui::pos2(rect.min.x + gutter - theme::SM, top + row_h / 2.0),
                 egui::Align2::RIGHT_CENTER,
-                (line + i).to_string(),
+                (first + i).to_string(),
                 number_font(),
                 palette(ui.ctx()).text_faint,
             );
@@ -705,106 +768,99 @@ fn estimate_card(layout: &Layout, blocks: &[usize], shape: (bool, bool), row_h: 
     lines + layout.overhead.get(&shape).copied().unwrap_or(default) + 2.0 * CARD_GAP
 }
 
+/// The conflicts in a scroll area of their own.
+fn body(ui: &mut Ui, r: &mut Resolver) {
+    page(ui, &r.path.clone(), |ui| conflicts(ui, r, |_, _| {}));
+}
+
 /// The conflicts among the common text, then whatever `after` adds under them.
-fn body(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Resolver)) {
+fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Resolver)) {
     let Some(Ok(file)) = r.file.clone() else {
         return;
     };
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .min_scrolled_height(0.0)
-        .id_salt(("resolve", &r.path))
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(16, 12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let width = ui.available_width();
-                    #[expect(
-                        clippy::float_cmp,
-                        reason = "the cached heights belong to this exact width"
-                    )]
-                    let resized = r.layout.width != width;
-                    if resized {
-                        r.layout.width = width;
-                        r.layout.heights.clear();
-                        r.layout.overhead.clear();
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let width = ui.available_width();
+            #[expect(
+                clippy::float_cmp,
+                reason = "the cached heights belong to this exact width"
+            )]
+            let resized = r.layout.width != width;
+            if resized {
+                r.layout.width = width;
+                r.layout.heights.clear();
+                r.layout.overhead.clear();
+            }
+            let row_h = code_row_height(ui);
+            let near = ui.clip_rect().expand2(vec2(0.0, OVERSCAN));
+            let mut k = 0;
+            let lines_of = |segment: &Segment| match segment {
+                Segment::Common(lines) => lines.len(),
+                Segment::Conflict(region) => {
+                    region.ours.len()
+                        + region.theirs.len()
+                        + 3
+                        + region.base.as_ref().map_or(0, |base| base.len() + 1)
+                }
+            };
+            let last = file.segments.iter().map(lines_of).sum();
+            let mut first = 1;
+            for (i, seg) in file.segments.iter().enumerate() {
+                let numbers = Numbers { first, last };
+                first += lines_of(seg);
+                match seg {
+                    Segment::Common(lines) => {
+                        // Its own id scope: ids inside must not depend on which cards
+                        // above were drawn this frame.
+                        ui.push_id(("common", i), |ui| {
+                            common(ui, r, i, lines, i + 1 == file.segments.len(), numbers);
+                        });
                     }
-                    let row_h = code_row_height(ui);
-                    let near = ui.clip_rect().expand2(vec2(0.0, OVERSCAN));
-                    let mut k = 0;
-                    let mut original_line = 1;
-                    for (i, seg) in file.segments.iter().enumerate() {
-                        match seg {
-                            Segment::Common(lines) => {
-                                // Its own id scope: ids inside must not depend on which cards
-                                // above were drawn this frame.
-                                ui.push_id(("common", i), |ui| {
-                                    common(
-                                        ui,
-                                        r,
-                                        i,
-                                        lines,
-                                        i + 1 == file.segments.len(),
-                                        original_line,
-                                    );
-                                });
-                                original_line += lines.len();
-                            }
-                            Segment::Conflict(region) => {
-                                original_line += region.ours.len()
-                                    + region.theirs.len()
-                                    + 3
-                                    + region.base.as_ref().map_or(0, |base| base.len() + 1);
-                                let signature = card_signature(r, k, region);
-                                let (blocks, shape) = card_lines(r, k, region);
-                                let known = r.layout.known(i, signature);
-                                let height = known.unwrap_or_else(|| {
-                                    estimate_card(&r.layout, &blocks, shape, row_h)
-                                });
-                                let top = ui.cursor().min.y;
-                                let reveal = r.reveal && r.focus == k;
-                                // A card being edited by hand is always drawn: egui drops the
-                                // focus of a text field that is not drawn in a frame.
-                                let editing = r.editing.as_ref().is_some_and(|(e, _)| *e == k);
-                                if !reveal
-                                    && !editing
-                                    && (top + height < near.min.y || top > near.max.y)
-                                {
-                                    ui.allocate_space(vec2(width, height));
-                                } else {
-                                    ui.push_id(("conflict", i), |ui| {
-                                        ui.add_space(CARD_GAP);
-                                        conflict_card(ui, r, k, region);
-                                        ui.add_space(CARD_GAP);
-                                    });
-                                    let measured = ui.cursor().min.y - top;
-                                    // A click inside the card can change its state while it is
-                                    // drawn; the height then belongs to neither state, so it is
-                                    // measured again next frame.
-                                    if card_signature(r, k, region) != signature {
-                                        k += 1;
-                                        continue;
-                                    }
-                                    r.layout.heights.insert(i, (signature, measured));
-                                    let editing = r.editing.as_ref().is_some_and(|(e, _)| *e == k);
-                                    if !editing {
-                                        let lines: f32 = blocks
-                                            .iter()
-                                            .map(|n| code_height(*n, row_h, 4.0))
-                                            .sum();
-                                        r.layout
-                                            .overhead
-                                            .insert(shape, measured - lines - 2.0 * CARD_GAP);
-                                    }
-                                }
+                    Segment::Conflict(region) => {
+                        let signature = card_signature(r, k, region);
+                        let (blocks, shape) = card_lines(r, k, region);
+                        let known = r.layout.known(i, signature);
+                        let height = known
+                            .unwrap_or_else(|| estimate_card(&r.layout, &blocks, shape, row_h));
+                        let top = ui.cursor().min.y;
+                        let reveal = r.reveal && r.focus == k;
+                        // A card being edited by hand is always drawn: egui drops the
+                        // focus of a text field that is not drawn in a frame.
+                        let editing = r.editing.as_ref().is_some_and(|(e, _)| *e == k);
+                        if !reveal && !editing && (top + height < near.min.y || top > near.max.y) {
+                            ui.allocate_space(vec2(width, height));
+                        } else {
+                            ui.push_id(("conflict", i), |ui| {
+                                ui.add_space(CARD_GAP);
+                                conflict_card(ui, r, k, region);
+                                ui.add_space(CARD_GAP);
+                            });
+                            let measured = ui.cursor().min.y - top;
+                            // A click inside the card can change its state while it is
+                            // drawn; the height then belongs to neither state, so it is
+                            // measured again next frame.
+                            if card_signature(r, k, region) != signature {
                                 k += 1;
+                                continue;
+                            }
+                            r.layout.heights.insert(i, (signature, measured));
+                            let editing = r.editing.as_ref().is_some_and(|(e, _)| *e == k);
+                            if !editing {
+                                let lines: f32 =
+                                    blocks.iter().map(|n| code_height(*n, row_h, 4.0)).sum();
+                                r.layout
+                                    .overhead
+                                    .insert(shape, measured - lines - 2.0 * CARD_GAP);
                             }
                         }
+                        k += 1;
                     }
-                    after(ui, r);
-                });
+                }
+            }
+            after(ui, r);
         });
 }
 
@@ -824,7 +880,7 @@ fn common(
     i: usize,
     lines: &[String],
     last_segment: bool,
-    first_line: usize,
+    numbers: Numbers,
 ) {
     let p = palette(ui.ctx());
     if lines.len() > FOLD && !r.expanded.contains(&i) {
@@ -839,8 +895,8 @@ fn common(
                 ui,
                 first,
                 p.text,
-                Some(first_line),
-                &unchanged_name(first_line, first.len()),
+                Some(numbers),
+                &unchanged_name(numbers.first, first.len()),
             );
         }
         let hidden = lines.len() - first.len() - last.len();
@@ -857,12 +913,15 @@ fn common(
         }
         ui.add_space(2.0);
         if !last.is_empty() {
-            let from = first_line + lines.len() - last.len();
+            let from = numbers.first + lines.len() - last.len();
             code_lines_at(
                 ui,
                 last,
                 p.text,
-                Some(from),
+                Some(Numbers {
+                    first: from,
+                    ..numbers
+                }),
                 &unchanged_name(from, last.len()),
             );
         }
@@ -871,8 +930,8 @@ fn common(
             ui,
             lines,
             p.text,
-            Some(first_line),
-            &unchanged_name(first_line, lines.len()),
+            Some(numbers),
+            &unchanged_name(numbers.first, lines.len()),
         );
     }
 }
@@ -1165,7 +1224,7 @@ mod tests {
             ..Default::default()
         };
         ctx.run_ui(input, |ui| {
-            egui::CentralPanel::default().show(ui, |ui| body(ui, r, |_, _| {}));
+            egui::CentralPanel::default().show(ui, |ui| body(ui, r));
         })
         .drop_without_applying_deltas();
     }
@@ -1189,7 +1248,7 @@ mod tests {
                         .show(ui, |ui| {
                             header(ui, &mut r, std::path::Path::new("f"), &mut Vec::new());
                             footer(ui, &mut r, &mut Vec::new());
-                            body(ui, &mut r, |_, _| {});
+                            body(ui, &mut r);
                         });
                 },
             );
@@ -1253,7 +1312,7 @@ mod tests {
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         footer(ui, &mut r, &mut Vec::new());
-                        body(ui, &mut r, |_, _| {});
+                        body(ui, &mut r);
                     });
                     toasts.show(ui.ctx());
                 },
@@ -1558,7 +1617,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| body(ui, &mut r, |_, _| {}));
+                    egui::CentralPanel::default().show(ui, |ui| body(ui, &mut r));
                 },
             );
             out.textures_delta.clear();
@@ -1608,6 +1667,37 @@ mod tests {
         frame(&ctx, &mut r);
         assert!(r.layout.heights.contains_key(&(2 * 250 + 1)));
         assert!(!r.reveal);
+    }
+
+    /// The code of every block starts at the same place, however many digits its numbers have.
+    #[test]
+    fn unchanged_lines_above_and_below_a_conflict_line_up() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let text = "above\nb\nc\n<<<<<<< a\n1\n2\n=======\n3\n4\n>>>>>>> b\nbelow\n";
+        let mut r = Resolver::new("f".into());
+        r.reload(None, Ok(Arc::new(ConflictFile::parse(text))));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1000.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| body(ui, &mut r));
+            },
+        );
+        output.textures_delta.clear();
+        let left = |name: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == name => Some(text.pos.x),
+                _ => None,
+            })
+        };
+        assert!(left("11").is_some(), "the block below is numbered from 11");
+        assert_eq!(left("above").expect("drawn"), left("below").expect("drawn"));
     }
 
     #[test]

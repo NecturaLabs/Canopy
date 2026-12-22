@@ -567,7 +567,11 @@ in the density's metrics:
 - Short clean panes use the kit’s compact icon instead of the illustration, keeping the sync
   and amend actions reachable. The primary action uses `EmptyState::action_min_width` to keep
   its button width even with a short label. The conflict resolver’s body can shrink below its
-  normal scroll minimum rather than painting code across its fixed Save footer.
+  normal scroll minimum rather than painting code across its fixed Save footer. In a
+  pane under 360 points tall (`resolve::PINNED_MIN`), and for a whole-file choice, the header, the
+  conflicts and the buttons scroll as one page instead. The commit composer does the same when its
+  column is too short to pin it. A page draws its buttons itself: a panel nested in a scroll area
+  paints and takes clicks past the area's edge.
 - Minimum window size is 900×560 desktop units (`app::update_window_minimum`); interface zoom does not increase it. At 200% interface zoom, a 960×600 window gives the layout 480×300 logical points.
 - Below `COMPACT_WIDTH` the view switcher names only the active view; the others keep their icon
   and count. In windows under 600 points tall the history inspector starts at 260 points and the

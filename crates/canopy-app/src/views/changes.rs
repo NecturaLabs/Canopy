@@ -125,11 +125,8 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
                                 let mut flip = list_motion(ui, tab);
                                 lists(ui, tab, &snap, actions, &mut flip);
                                 flip.end(ui, |key| listed(&snap.status, key));
-                                let size = vec2(ui.available_width(), composer_height(ui, tab));
                                 ui.add_space(theme::MD);
-                                ui.allocate_ui(size, |ui| {
-                                    composer(ui, tab, &snap, theme::MD, actions);
-                                });
+                                composer(ui, tab, &snap, ComposerPlace::InPage, actions);
                             });
                     });
                 return;
@@ -151,7 +148,10 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
                         .fill(s.pane)
                         .inner_margin(egui::Margin::same(crate::ui::points_i8(margin))),
                 )
-                .show(ui, |ui| composer(ui, tab, &snap, margin, actions));
+                .show(ui, |ui| {
+                    let place = ComposerPlace::Pinned { margin };
+                    composer(ui, tab, &snap, place, actions);
+                });
             egui::CentralPanel::default()
                 .frame(list_frame)
                 .show(ui, |ui| {
@@ -1211,13 +1211,22 @@ fn labelled_action_width(ui: &Ui, label: &str) -> f32 {
     text + 2.0 * m.button_pad_x_sm + theme::XS
 }
 
-/// The commit composer, pinned to the bottom of the column: the fields scroll above the commit
-/// button when the panel is short. `margin` is the padding around it, for the seam above.
+/// Where the composer is drawn.
+#[derive(Clone, Copy)]
+enum ComposerPlace {
+    /// At the bottom of the column, `margin` inside its panel: the button stays in place and the
+    /// fields scroll above it when the panel is short.
+    Pinned { margin: f32 },
+    /// Under the lists in one scrolling page.
+    InPage,
+}
+
+/// The commit composer: the message fields, then the identity notice and the commit button.
 fn composer(
     ui: &mut Ui,
     tab: &mut RepoTab,
     snap: &canopy_core::RepoSnapshot,
-    margin: f32,
+    place: ComposerPlace,
     actions: &mut Vec<Action>,
 ) {
     let p = palette(ui.ctx());
@@ -1307,6 +1316,19 @@ fn composer(
         }
         if commit_detail::say_unavailable(commit, blocker.unwrap_or_default()).clicked() && can {
             actions.push(Action::Commit);
+        }
+    };
+    let margin = match place {
+        ComposerPlace::Pinned { margin } => margin,
+        ComposerPlace::InPage => {
+            // A panel or a scroll area of its own would paint and take clicks past the page's edge.
+            let area = ui.available_rect_before_wrap();
+            paint::seam_h(ui.painter(), area.x_range(), area.min.y, s.border);
+            ui.add_space(theme::MD);
+            composer_fields(ui, tab, actions);
+            ui.add_space(theme::SM);
+            footer(ui, actions);
+            return;
         }
     };
     // The button and the identity warning sit at the bottom; the fields take the rest, so a
@@ -2245,7 +2267,13 @@ mod tests {
                     },
                     |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
-                            composer(ui, &mut tab, &snap, theme::MD, &mut Vec::new());
+                            composer(
+                                ui,
+                                &mut tab,
+                                &snap,
+                                ComposerPlace::Pinned { margin: theme::MD },
+                                &mut Vec::new(),
+                            );
                         });
                     },
                 );
@@ -2339,7 +2367,13 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        composer(ui, &mut tab, &snap, theme::MD, &mut Vec::new());
+                        composer(
+                            ui,
+                            &mut tab,
+                            &snap,
+                            ComposerPlace::Pinned { margin: theme::MD },
+                            &mut Vec::new(),
+                        );
                     });
                 },
             );
@@ -2566,19 +2600,20 @@ mod tests {
                 },
             );
             output.textures_delta.clear();
-            let warning_rect = output
-                .shapes
-                .iter()
-                .find_map(|shape| {
-                    if let egui::Shape::Text(text) = &shape.shape
-                        && text.galley.text().contains(warning)
-                    {
-                        Some(text.visual_bounding_rect())
-                    } else {
-                        None
-                    }
-                })
-                .expect("painted identity notice");
+            let warning_rect = output.shapes.iter().find_map(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.text().contains(warning)
+                {
+                    Some(text.visual_bounding_rect())
+                } else {
+                    None
+                }
+            });
+            // At 200% the notice is further down the page, which scrolls.
+            let Some(warning_rect) = warning_rect else {
+                assert!(size.y < 300.0, "painted identity notice at {size:?}");
+                continue;
+            };
             let summary = output
                 .shapes
                 .iter()
@@ -2688,10 +2723,12 @@ mod tests {
         assert_texts_apart(&mut tab, &["Commit", "Edit identity"]);
     }
 
-    #[test]
-    fn a_merge_with_conflicts_covers_nothing_in_a_small_window() {
-        const CONFLICT: &str =
-            "a\n<<<<<<< HEAD\nlet kept = 4;\n=======\nlet kept = 5;\n>>>>>>> topic\nb\n";
+    /// A tab with `kind` in src/retry.rs open in the resolver, during a merge or a rebase.
+    fn conflicted_tab(
+        state: canopy_core::RepoState,
+        kind: canopy_core::ConflictKind,
+        file: Result<&str, &str>,
+    ) -> RepoTab {
         let (worker, _, _) = crate::worker::Worker::detached();
         let mut tab = RepoTab::with_worker(
             "fixture".into(),
@@ -2699,27 +2736,192 @@ mod tests {
             crate::settings::DiffPrefs::default(),
             worker,
         );
-        let file = entry("src/retry.rs");
+        let changed = entry("src/retry.rs");
         let mut snap = canopy_core::RepoSnapshot {
-            state: canopy_core::RepoState::Merge,
+            state,
             ..Default::default()
         };
         snap.head.branch = Some("feature/a-long-branch-name".into());
-        snap.status.conflicted = vec![file.clone()];
+        snap.status.conflicted = vec![changed.clone()];
         tab.snap = Some(std::sync::Arc::new(snap));
         tab.file = Some(FileSelection {
             source: DiffSource::Unstaged,
-            entry: file,
+            entry: changed,
             conflicted: true,
         });
         let mut resolver = crate::tab::Resolver::new("src/retry.rs".into());
         resolver.reload(
-            Some(canopy_core::ConflictKind::BothModified),
-            Ok(std::sync::Arc::new(canopy_core::ConflictFile::parse(
-                CONFLICT,
-            ))),
+            Some(kind),
+            file.map(|text| std::sync::Arc::new(canopy_core::ConflictFile::parse(text)))
+                .map_err(str::to_owned),
         );
         tab.resolver = Some(resolver);
+        tab
+    }
+
+    const CONFLICT: &str =
+        "a\n<<<<<<< HEAD\nlet kept = 4;\n=======\nlet kept = 5;\n>>>>>>> topic\nb\n";
+
+    /// Draws the view at `size` and scrolls to the end with the pointer `across` the width.
+    /// `look` gets each frame's whole texts (not cut by the window or a pane) with their places,
+    /// and returns what the pointer clicks before the next step; all actions come back.
+    fn scroll_through(
+        tab: &mut RepoTab,
+        size: egui::Vec2,
+        across: f32,
+        mut look: impl FnMut(&[(String, Rect)]) -> Option<egui::Pos2>,
+    ) -> Vec<Action> {
+        const STEPS: usize = 100;
+        // A longer step would be animated over the next frames.
+        const STEP: f32 = 7.0;
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let over = pos2(size.x * across, f32::midpoint(size.y, 74.0));
+        let window = Rect::from_min_size(egui::Pos2::ZERO, size - vec2(0.0, 26.0));
+        let mut actions = Vec::new();
+        let mut draw = |events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Panel::top("test-actions")
+                        .exact_size(100.0)
+                        .show(ui, |_| {});
+                    egui::Panel::bottom("test-status")
+                        .exact_size(26.0)
+                        .show(ui, |_| {});
+                    show(ui, tab, &mut actions);
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else {
+                        return None;
+                    };
+                    let rect = text.galley.rect.translate(text.pos.to_vec2());
+                    let seen = shape.clip_rect.intersect(window).expand(0.5);
+                    seen.contains_rect(rect)
+                        .then(|| (text.galley.text().to_owned(), rect))
+                })
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..3 {
+            draw(Vec::new());
+        }
+        for _ in 0..STEPS {
+            let whole = draw(vec![
+                egui::Event::PointerMoved(over),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -STEP),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            let Some(pos) = look(&whole) else { continue };
+            draw(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                draw(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        }
+        actions
+    }
+
+    #[test]
+    fn every_way_to_resolve_a_conflict_can_be_reached_in_a_small_window() {
+        use canopy_core::{ConflictKind, RepoState};
+        let lines: &[&str] = &[
+            "Open in editor",
+            "Accept both (incoming first)",
+            "Save resolved file",
+            "Save progress",
+        ];
+        let sides: &[&str] = &["Keep current version", "Keep incoming version"];
+        let deleted: &[&str] = &["Keep current version", "Delete the file"];
+        let resolved: &[&str] = &["Mark resolved"];
+        for state in [RepoState::Merge, RepoState::Rebase] {
+            for (kind, file, buttons) in [
+                (ConflictKind::BothModified, Ok(CONFLICT), lines),
+                (ConflictKind::BothModified, Err("It is binary."), sides),
+                (ConflictKind::DeletedByThem, Ok("a\n"), deleted),
+                (ConflictKind::BothModified, Ok("a\n"), resolved),
+            ] {
+                for size in SMALL_PANES
+                    .into_iter()
+                    .chain([vec2(450.0, 300.0), vec2(480.0, 300.0)])
+                {
+                    let mut tab = conflicted_tab(state, kind, file);
+                    let mut seen = std::collections::HashSet::new();
+                    scroll_through(&mut tab, size, 0.8, |texts| {
+                        seen.extend(texts.iter().map(|(text, _)| text.trim().to_owned()));
+                        None
+                    });
+                    for button in buttons {
+                        assert!(
+                            seen.contains(*button),
+                            "{button:?} cannot be reached at {size:?} during {state:?}: {seen:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// However far the page is scrolled, the commit button takes no click outside the page.
+    #[test]
+    fn a_click_in_the_status_bar_never_commits() {
+        let staged = || {
+            let (worker, _, _) = crate::worker::Worker::detached();
+            let mut tab = RepoTab::with_worker(
+                "fixture".into(),
+                100,
+                crate::settings::DiffPrefs::default(),
+                worker,
+            );
+            tab.identity = Some(identity("", "", None, false));
+            tab.commit_summary = "Subject line".into();
+            let mut snap = unstaged_snapshot();
+            snap.status.staged = vec![entry("src/lib.rs")];
+            tab.snap = Some(std::sync::Arc::new(snap));
+            tab
+        };
+        let commits = |actions: &[Action]| actions.iter().any(|a| matches!(a, Action::Commit));
+        for size in SMALL_PANES {
+            for up in [6.0, 14.0, 22.0] {
+                let actions =
+                    scroll_through(&mut staged(), size, 0.1, |_| Some(pos2(60.0, size.y - up)));
+                assert!(!commits(&actions), "{up} from the bottom at {size:?}");
+            }
+            let mut warned = false;
+            let actions = scroll_through(&mut staged(), size, 0.1, |texts| {
+                warned |= texts.iter().any(|(text, _)| text == "Edit identity");
+                let button = texts.iter().rfind(|(text, _)| text.starts_with("Commit"));
+                button.map(|(_, rect)| rect.center())
+            });
+            assert!(commits(&actions), "the button is reached at {size:?}");
+            assert!(warned, "the identity notice is reached at {size:?}");
+        }
+    }
+
+    #[test]
+    fn a_merge_with_conflicts_covers_nothing_in_a_small_window() {
+        let mut tab = conflicted_tab(
+            canopy_core::RepoState::Merge,
+            canopy_core::ConflictKind::BothModified,
+            Ok(CONFLICT),
+        );
         assert_texts_apart(
             &mut tab,
             &[
@@ -2899,7 +3101,13 @@ mod tests {
                     },
                     |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
-                            composer(ui, &mut tab, &snap, theme::MD, &mut Vec::new());
+                            composer(
+                                ui,
+                                &mut tab,
+                                &snap,
+                                ComposerPlace::Pinned { margin: theme::MD },
+                                &mut Vec::new(),
+                            );
                         });
                     },
                 );
