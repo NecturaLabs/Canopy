@@ -65,6 +65,9 @@ python3 -B tools/test-stress-report.py
 step "Debian package builder regressions"
 python3 -B -m unittest discover -s packaging/linux/deb
 
+step "read benchmark report selftest"
+python3 -B tools/benchmark-core.py --selftest
+
 step "tools/notices.py --check"
 python3 tools/notices.py --check
 # LICENSES/ (REUSE layout, which licence scanners look for) holds the root licence texts unchanged.
