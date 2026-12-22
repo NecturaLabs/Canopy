@@ -451,8 +451,8 @@ pub enum Delivery {
     /// Something waits on the user (conflicts to resolve, a program to install), so it is an
     /// attention notice and not an error.
     Attention,
-    /// A stock tool is missing; offer its fixed installation page on a user click.
-    InstallGuide(canopy_core::ToolGuide),
+    /// A program is missing; stock tools may offer a fixed installation guide.
+    MissingTool(Option<canopy_core::ToolGuide>),
     /// Work the user did not start failed, or changed something: the center and the bell hold
     /// it, no card.
     Quiet,
@@ -1654,9 +1654,12 @@ impl RepoTab {
     }
 
     /// Asks for the Git LFS dialog's lists: the tracked patterns (needs git-lfs) and the locks
-    /// (the LFS server).
+    /// (the LFS server), unless the worker already found that git-lfs is missing.
     pub fn read_lfs_lists(&mut self) {
         self.lfs.dialog_seen = true;
+        if self.lfs.is_missing() {
+            return;
+        }
         let patterns = self.lfs.next_patterns_serial();
         self.worker.send(Job::LfsPatterns(patterns));
         let locks = self.lfs.next_locks_serial();
@@ -3223,9 +3226,7 @@ impl RepoTab {
                     for tool in tools.into_iter().filter(|t| first_report(&t.program)) {
                         notices.push(Notice {
                             ok: false,
-                            delivery: tool
-                                .guide
-                                .map_or(Delivery::Attention, Delivery::InstallGuide),
+                            delivery: Delivery::MissingTool(tool.guide),
                             title: format!("{} is not installed", tool.program),
                             body: format!("{}. {}", tool.needed_for, tool.install.join(" ")),
                         });
@@ -6782,6 +6783,31 @@ mod tests {
     }
 
     #[test]
+    fn opening_or_refreshing_lfs_does_not_queue_reads_when_the_tool_is_missing() {
+        let (worker, _events, jobs) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        tab.lfs.set(Arc::new(crate::worker::LfsInfo {
+            in_use: true,
+            files: Vec::new(),
+            missing: Some(canopy_core::MissingTool {
+                guide: Some(canopy_core::ToolGuide::GitLfs),
+                program: "git-lfs".into(),
+                needed_for: "Git LFS files",
+                install: vec!["Install git-lfs with your package manager.".into()],
+            }),
+        }));
+
+        tab.read_lfs_lists();
+        tab.read_lfs_lists();
+        assert!(tab.lfs.dialog_seen);
+        assert!(matches!(
+            jobs.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
     fn the_lfs_state_follows_the_workers_answers_and_lists_are_read_again_after_a_command()
     -> Result<(), Box<dyn std::error::Error>> {
         let (worker, events, jobs) = Worker::detached();
@@ -6898,7 +6924,7 @@ mod tests {
         assert_eq!(notices.len(), 1);
         assert_eq!(
             notices[0].delivery,
-            Delivery::InstallGuide(canopy_core::ToolGuide::GitLfs)
+            Delivery::MissingTool(Some(canopy_core::ToolGuide::GitLfs))
         );
         events.send(Event::ToolsMissing(vec![missing()]))?;
         assert!(tab.poll(&[]).is_empty(), "already reported");
@@ -6922,7 +6948,7 @@ mod tests {
         let notices = tab.poll(&[]);
         assert_eq!(notices.len(), 1);
         assert!(!notices[0].ok);
-        assert_eq!(notices[0].delivery, Delivery::Attention);
+        assert_eq!(notices[0].delivery, Delivery::MissingTool(None));
         assert_eq!(notices[0].title, "git-lfs-test-tool is not installed");
         assert!(notices[0].body.contains("Git LFS"), "{}", notices[0].body);
         assert!(
