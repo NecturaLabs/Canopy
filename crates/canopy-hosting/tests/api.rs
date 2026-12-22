@@ -274,6 +274,7 @@ fn gh_pull(number: u64, state: &str, merged: bool, updated: &str) -> Value {
     json!({
         "number": number,
         "title": format!("PR {number}"),
+        "node_id": format!("mock-pull-node-{number}"),
         "user": { "login": "ann" },
         "state": state,
         "draft": number == 2,
@@ -3081,9 +3082,7 @@ fn gitlab_details_fetches_another_page_of_notes_before_filtering_system_notes() 
     assert_eq!(d.comments[0].author, "eve");
 }
 
-#[test]
-fn github_long_review_lists_keep_a_bounded_recent_suffix_and_mark_it_incomplete() {
-    let server = Server::start();
+fn capped_github_review_history(server: &Server) {
     let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
     server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
     let reviews = "/repos/octo/hello/pulls/5/reviews";
@@ -3111,9 +3110,48 @@ fn github_long_review_lists_keep_a_bounded_recent_suffix_and_mark_it_incomplete(
         200,
         r#"[{"user":{"login":"cy"},"state":"APPROVED"}]"#,
     );
+}
+
+fn review_decision_reply(number: u64, head: &str, decision: Option<&str>) -> String {
+    json!({ "data": { "repository": { "pullRequest": {
+        "id": "mock-pull-node-5", "number": number, "headRefOid": head, "reviewDecision": decision,
+    } } } })
+    .to_string()
+}
+
+#[test]
+fn github_capped_history_uses_current_review_decision_without_relabeling_history() {
+    let server = Server::start();
+    capped_github_review_history(&server);
+    let mut pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+    pull["base"]["repo"]["full_name"] = json!("Octo/Hello");
+    server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+    server.route(
+        "POST",
+        "/graphql",
+        200,
+        &review_decision_reply(5, "abc123", Some("REVIEW_REQUIRED")),
+    );
     let d = github(&server, Some(TOKEN)).details(5).expect("details");
     assert!(d.incomplete.reviews);
     assert_eq!(d.reviews[0].state, "Approved");
+    assert_eq!(d.current_review_decision, Some(ReviewDecision::Required));
+    let requests = server.requests();
+    let verdict_calls: Vec<_> = requests.iter().filter(|r| r.target == "/graphql").collect();
+    assert_eq!(verdict_calls.len(), 1);
+    assert_eq!(
+        verdict_calls[0].header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+    let body = verdict_calls[0].json();
+    assert_eq!(
+        body["variables"],
+        json!({"owner":"octo","name":"hello","number":5})
+    );
+    let query = body["query"].as_str().expect("query");
+    assert!(query.contains("id number headRefOid reviewDecision"));
+    assert!(!query.contains("latestOpinionatedReviews"));
+    let reviews = "/repos/octo/hello/pulls/5/reviews";
     assert_eq!(
         server
             .requests()
@@ -3122,6 +3160,161 @@ fn github_long_review_lists_keep_a_bounded_recent_suffix_and_mark_it_incomplete(
             .count(),
         5
     );
+}
+
+#[test]
+fn github_capped_history_cannot_supply_an_unverified_verdict() {
+    for reply in [
+        review_decision_reply(5, "stale", Some("APPROVED")),
+        review_decision_reply(5, "abc123", Some("APPROVED"))
+            .replace("mock-pull-node-5", "other-pull-node"),
+        review_decision_reply(6, "abc123", Some("APPROVED")),
+        review_decision_reply(5, "abc123", None),
+        review_decision_reply(5, "abc123", Some("UNKNOWN")),
+    ] {
+        let server = Server::start();
+        capped_github_review_history(&server);
+        server.route("POST", "/graphql", 200, &reply);
+        let d = github(&server, Some(TOKEN)).details(5).expect("details");
+        assert!(d.incomplete.reviews);
+        assert_eq!(d.current_review_decision, None);
+    }
+    let server = Server::start();
+    capped_github_review_history(&server);
+    let d = github(&server, None).details(5).expect("anonymous details");
+    assert!(d.incomplete.reviews);
+    assert_eq!(d.current_review_decision, None);
+    assert!(server.requests().iter().all(|r| r.target != "/graphql"));
+    let server = Server::start();
+    capped_github_review_history(&server);
+    server.route("POST", "/graphql", 404, "{}");
+    let d = github(&server, Some(TOKEN))
+        .details(5)
+        .expect("REST details");
+    assert!(d.incomplete.reviews);
+    assert_eq!(d.current_review_decision, None);
+}
+
+#[test]
+fn github_capped_history_does_not_query_the_old_name_of_a_renamed_repo() {
+    for (repository, node_id) in [
+        (
+            json!({"full_name": "octo/renamed"}),
+            json!("mock-pull-node-5"),
+        ),
+        (Value::Null, json!("mock-pull-node-5")),
+        (json!({"full_name": "octo/hello"}), Value::Null),
+    ] {
+        let server = Server::start();
+        capped_github_review_history(&server);
+        let mut pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+        pull["base"]["repo"] = repository;
+        pull["node_id"] = node_id;
+        server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+        let d = github(&server, Some(TOKEN))
+            .details(5)
+            .expect("REST details");
+        assert!(d.incomplete.reviews);
+        assert_eq!(d.current_review_decision, None);
+        assert!(server.requests().iter().all(|r| r.target != "/graphql"));
+    }
+}
+
+#[test]
+fn disabling_the_host_during_rest_details_cancels_the_verdict_request() {
+    let server = Server::start();
+    capped_github_review_history(&server);
+    let on = Arc::new(AtomicBool::new(true));
+    let switch = Arc::clone(&on);
+    server.on(
+        "GET",
+        "/repos/octo/hello/commits/abc123/status",
+        move || {
+            switch.store(false, Ordering::SeqCst);
+        },
+    );
+    let error = github(&server, Some(TOKEN))
+        .with_switch(on)
+        .details(5)
+        .expect_err("disabled");
+    assert!(matches!(error, Error::Stopped));
+    assert!(server.requests().iter().all(|r| r.target != "/graphql"));
+}
+
+#[test]
+fn github_a_limited_verdict_keeps_rest_details_and_waits_before_retrying() {
+    let server = Server::start();
+    capped_github_review_history(&server);
+    server.route_with_headers("POST", "/graphql", 429, &[("Retry-After", "60")], "{}");
+    let client = github(&server, Some(TOKEN));
+    for _ in 0..2 {
+        let d = client.details(5).expect("REST details");
+        assert!(d.incomplete.reviews);
+        assert_eq!(d.reviews[0].state, "Approved");
+        assert_eq!(d.current_review_decision, None);
+    }
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.target == "/graphql")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_rate_limited_rollup_holds_the_capped_review_verdict_on_the_same_client() {
+    let server = Server::start();
+    capped_github_review_history(&server);
+    server.route_with_headers("POST", "/graphql", 429, &[("Retry-After", "60")], "{}");
+    let client = github(&server, Some(TOKEN));
+    assert!(matches!(
+        client.rollup(&[5]),
+        Err(Error::RateLimited { .. })
+    ));
+    let d = client.details(5).expect("REST details remain usable");
+    assert!(d.incomplete.reviews);
+    assert_eq!(d.current_review_decision, None);
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.target == "/graphql")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn github_review_verdict_does_not_run_for_an_early_failure_or_five_complete_pages() {
+    for fail in [true, false] {
+        let server = Server::start();
+        let pull = gh_pull(5, "open", false, "2024-01-05T00:00:00Z");
+        server.route("GET", "/repos/octo/hello/pulls/5", 200, &pull.to_string());
+        let reviews = "/repos/octo/hello/pulls/5/reviews";
+        for page in 1..=5 {
+            let target = if page == 1 {
+                reviews.to_owned()
+            } else {
+                format!("{reviews}?per_page=100&page={page}")
+            };
+            if page == 2 && fail {
+                server.route("GET", &target, 404, "{}");
+                break;
+            }
+            if page < 5 {
+                let next = format!("<{reviews}?page={}>; rel=\"next\"", page + 1);
+                server.route_with_headers("GET", &target, 200, &[("Link", &next)], "[]");
+            } else {
+                server.route("GET", &target, 200, "[]");
+            }
+        }
+        let d = github(&server, Some(TOKEN)).details(5).expect("details");
+        assert_eq!(d.incomplete.reviews, fail);
+        assert_eq!(d.current_review_decision, None);
+        assert!(server.requests().iter().all(|r| r.target != "/graphql"));
+    }
 }
 
 #[test]
