@@ -56,9 +56,25 @@ impl IntegrationApproval {
         Ok(approval)
     }
 
-    /// Rechecks a freshly opened worktree and returns the exact other commit to pass to
-    /// the existing merge or rebase operation. The worker also checks trust before acting.
-    /// This is a recheck, not a lock against Git running in another process.
+    /// What to pass to the merge or rebase that follows [`Self::verify`]: the branch's own name,
+    /// so Git writes "Merge branch 'topic'" rather than a commit ID or a full ref. The full ref
+    /// when that name means another commit here (a tag with the same name).
+    pub fn target(&self, repo: &Repo) -> String {
+        let short = ["refs/heads/", "refs/remotes/"]
+            .iter()
+            .find_map(|prefix| self.other_ref.strip_prefix(prefix))
+            .unwrap_or(&self.other_ref);
+        let same = repo
+            .git()
+            .revparse_single(short)
+            .and_then(|object| object.peel_to_commit())
+            .is_ok_and(|commit| commit.id() == self.other_tip);
+        if same { short } else { &self.other_ref }.to_owned()
+    }
+
+    /// Rechecks a freshly opened worktree and returns the other branch's commit. The worker
+    /// also checks trust before acting. This is a recheck, not a lock against Git running in
+    /// another process.
     pub fn verify(&self, repo: &Repo) -> Result<Oid> {
         if WorktreeIdentity::read(repo)? != self.worktree {
             return Err(Error::invalid(
@@ -152,6 +168,15 @@ mod tests {
             start,
         )?;
         assert_eq!(approval.verify(&repo)?, start);
+        assert_eq!(approval.target(&repo), "other");
+        git(&main, &["commit", "-qm", "tagged", "--allow-empty"]);
+        git(&main, &["tag", "other"]);
+        assert_eq!(
+            approval.target(&Repo::open(&linked)?),
+            "refs/heads/other",
+            "a tag with the branch's name is not the reviewed branch"
+        );
+        git(&main, &["tag", "-d", "other"]);
         approval
             .verify(&Repo::open(&main)?)
             .expect_err("approval no longer matches");

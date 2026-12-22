@@ -1983,7 +1983,7 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                     if let Op::ApprovedIntegration { ticket, choice, .. } = &op {
                         match consume_integration(&mut integration_approval, *ticket, &path, &repo)
                         {
-                            Ok(tip) => op = choice.ordinary_op(tip.to_string()),
+                            Ok(target) => op = choice.ordinary_op(target),
                             Err(error) => {
                                 emit(Event::OpFinished {
                                     label,
@@ -2584,7 +2584,7 @@ fn consume_integration(
     ticket: u64,
     path: &Path,
     batch_repo: &Repo,
-) -> canopy_core::Result<Oid> {
+) -> canopy_core::Result<String> {
     let expired =
         || canopy_core::Error::Invalid("The confirmation has expired. Open it again.".into());
     if pending.as_ref().is_none_or(|(asked, _)| *asked != ticket) {
@@ -2593,13 +2593,13 @@ fn consume_integration(
     let (_, approval) = pending.take().ok_or_else(expired)?;
     let latest = Repo::open(path)?;
     approval.verify(batch_repo)?;
-    let tip = approval.verify(&latest)?;
+    approval.verify(&latest)?;
     if !trusted_now(&latest) {
         return Err(canopy_core::Error::Invalid(read_only_message(
             &latest.programs(),
         )));
     }
-    Ok(tip)
+    Ok(approval.target(&latest))
 }
 
 #[cfg(test)]
@@ -4398,7 +4398,7 @@ mod read_tests {
         let confirm = |worker: &Worker, ticket| {
             worker.send(Job::Op(Op::ApprovedIntegration {
                 ticket,
-                choice: IntegrationChoice::Merge(canopy_core::MergeMode::FastForwardOnly),
+                choice: IntegrationChoice::Merge(canopy_core::MergeMode::NoFastForward),
                 display_target: "topic".into(),
             }));
             let events = events_until(worker, |event| matches!(event, Event::OpFinished { .. }));
@@ -4424,7 +4424,12 @@ mod read_tests {
         assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
         let new_ticket = ask(&replacement, 3).expect("new ticket");
         confirm(&replacement, new_ticket).expect("merge the approved commit");
-        assert_eq!(git(&path, &["rev-parse", "HEAD"]), topic);
+        assert_eq!(git(&path, &["rev-parse", "HEAD^2"]), topic);
+        assert_eq!(
+            git(&path, &["log", "-1", "--format=%s"]),
+            "Merge branch 'topic'",
+            "the merge message names the branch, not a commit ID"
+        );
         assert!(
             confirm(&replacement, new_ticket).is_err(),
             "ticket consumed after success"
