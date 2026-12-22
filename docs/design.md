@@ -552,11 +552,16 @@ in the density's metrics:
   design spec's Commit / Commit and push `SplitButton`, and Amend last commit is a plain
   `Checkbox` with no indeterminate state. Both kit components exist; the composer does not use
   them yet.
-- Conflict cards: each side is headed "Current (branch)" or "Incoming (branch)". Accept current
-  and Accept incoming are the card's main choices (Secondary); "Accept both (current first)",
-  "Accept both (incoming first)", "Accept ancestor" and "Edit" are Ghost until chosen. A chosen
-  option shows a check. The resolver footer holds only its buttons; "Save resolved file" is the
-  one Primary.
+- A conflict is one hairline block in the flow of the file, with no fill or card of its own. Each
+  version (Current, Incoming, and Ancestor when it is shown) has one strip with its name, its
+  branch and its Accept button, over its lines. The sides are next to each other when every line
+  fits in half the width, else under each other; a line too long for the whole width scrolls
+  sideways. Accept both (a menu with the order) and Edit are Ghost buttons along the bottom.
+- A chosen version's button has a check and the versions left out are dimmed. A Result strip
+  appears only for text that is not already on screen (both, or an edit). The block the keys act
+  on has an accent edge when the file has several.
+- "Save resolved file" is the resolver's one Primary; "Save progress" shows only while some
+  conflicts are resolved and others are not.
 - Without a GitHub or GitLab remote, Requests offers Publish… (no remote at all) or Add remote…
   (remotes elsewhere) under its empty-state illustration.
 - A clean working tree uses one kit `EmptyState` across the main pane, with the clean

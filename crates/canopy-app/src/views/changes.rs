@@ -2843,10 +2843,10 @@ mod tests {
     fn every_way_to_resolve_a_conflict_can_be_reached_in_a_small_window() {
         use canopy_core::{ConflictKind, RepoState};
         let lines: &[&str] = &[
-            "Open in editor",
-            "Accept both (incoming first)",
+            "Accept current",
+            "Accept incoming",
+            "Accept both",
             "Save resolved file",
-            "Save progress",
         ];
         let sides: &[&str] = &["Keep current version", "Keep incoming version"];
         let deleted: &[&str] = &["Keep current version", "Delete the file"];
@@ -2927,11 +2927,11 @@ mod tests {
             &[
                 "retry.rs",
                 "Continue",
-                "Open in editor",
                 "0 of 1 resolved",
                 "Save resolved file",
-                "Save progress",
-                "Accept both (incoming first)",
+                "Accept current",
+                "Accept incoming",
+                "Accept both",
             ],
         );
     }
