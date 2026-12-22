@@ -502,14 +502,14 @@ in the density's metrics:
   its lines keep the full added/removed tint only in the gutter, with a quiet wash over the code.
   A line wider than the pane fades out at the edge. A hunk header shows its title and actions
   only; how to pick lines is in the Stage hunk and Unstage hunk tooltips.
-- The diff header names the file with its folder and its +/− count on the left; the diff
+- The diff header names the file with its folder and its +/− count on the left (a binary or Git
+  LFS file without a line diff has no count); the diff
   options, layout switch, Blame and the file's action keep to the right edge. From 720 points it
   is one row, the name cut to leave the controls their room; narrower, it is one row when both
   parts fit whole (measured on the two-row layout for that file) and two rows otherwise.
-- Conflict side previews (no line numbers) drop the indentation their lines share, and a line
-  too long for the card is cut back to a word or number boundary before its ellipsis, so a number
-  is never cut in two, unless that would lose more than a quarter of what fits. A file both sides
-  deleted offers one "Delete it", not one per side.
+- The versions of a conflict (no line numbers) drop the indentation their lines share. Lines
+  wider than the conflict scroll sideways and fade out at its edge. A file both sides deleted
+  offers one "Delete it", not one per side.
 - A repository that is not trusted leads History, Changes and Requests with the kit warning
   `Banner` "Read-only: this repository is not trusted" and a Trust… ghost action at its right end
   (`views/state_banner.rs`); it stacks above the operation banner. Settings shows the kit `Callout`

@@ -5,6 +5,7 @@
 //! one side) get a whole-file choice instead.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use egui::{FontId, RichText, Sense, Ui, vec2};
 use egui_phosphor::regular as icon;
@@ -526,14 +527,6 @@ fn code_height(n: usize, row_h: f32, spacing: f32) -> f32 {
     n * row_h + (n - 1.0) * spacing
 }
 
-/// Code lines, one per row, truncated to the width. The block reserves its full height but only
-/// the lines inside the visible area are laid out and painted, so a side with thousands of lines
-/// costs no more than a short one. A side's preview drops the indentation all its lines share, so
-/// a nested snippet uses the box's width for its code; `name` is what a screen reader calls it.
-fn code_lines(ui: &mut Ui, lines: &[String], color: egui::Color32, name: &str) {
-    code_lines_at(ui, lines, color, None, name);
-}
-
 /// Columns of indentation every non-blank line of `lines` shares, tabs counted as four.
 fn common_indent(lines: &[String]) -> usize {
     lines
@@ -605,13 +598,26 @@ struct Numbers {
     last: usize,
 }
 
-fn code_lines_at(
+/// What is in front of the code of a block of lines.
+#[derive(Clone, Copy)]
+enum Margin {
+    Numbers(Numbers),
+    /// Nothing, and the first columns, which all the lines share, are dropped: a nested snippet
+    /// uses the box's width for its code.
+    Dropped(usize),
+}
+
+/// Code lines, one per row, truncated to the width. The block reserves its full height but only
+/// the lines inside the visible area are laid out and painted, so a side with thousands of lines
+/// costs no more than a short one. `name` is what a screen reader calls it. Whether the lines
+/// were clicked.
+fn code_lines(
     ui: &mut Ui,
     lines: &[String],
     color: egui::Color32,
-    numbers: Option<Numbers>,
+    margin: Margin,
     name: &str,
-) {
+) -> bool {
     if lines.is_empty() {
         ui.label(
             RichText::new("(nothing)")
@@ -619,8 +625,12 @@ fn code_lines_at(
                 .italics()
                 .color(palette(ui.ctx()).text_faint),
         );
-        return;
+        return false;
     }
+    let (numbers, indent) = match margin {
+        Margin::Numbers(numbers) => (Some(numbers), 0),
+        Margin::Dropped(indent) => (None, indent),
+    };
     let font = code_font();
     let row_h = code_row_height(ui);
     let pitch = row_h + ui.spacing().item_spacing.y;
@@ -655,19 +665,12 @@ fn code_lines_at(
             m.ui.ctx().copy_text(lines.join("\n"));
         }
     });
-    // A side's preview (no line numbers) drops shared indentation. Recompute it for the
-    // current content: a pointer-based cache can reuse an old value after a reload and
-    // retains one context-memory entry for every block ever displayed.
-    let indent = if numbers.is_none() {
-        common_indent(lines)
-    } else {
-        0
-    };
     let room = (width - gutter).max(0.0);
     let clip = ui.clip_rect();
     let hover = resp.hover_pos();
     for i in commit_detail::visible_rows(lines.len(), pitch, rect.min.y, clip.min.y, clip.max.y) {
-        let text = shown_line(&lines[i], indent);
+        let mut text = shown_line(&lines[i], indent);
+        text.truncate(text.trim_end().len());
         let full = ui
             .painter()
             .layout_no_wrap(text.clone(), font.clone(), color);
@@ -712,6 +715,72 @@ fn code_lines_at(
         ui.painter()
             .galley(egui::pos2(rect.min.x + gutter, top), galley, color);
     }
+    resp.clicked()
+}
+
+/// What drawing the lines of a version needs, found once for a text.
+#[derive(Debug, Clone, Default)]
+struct Measure {
+    indent: usize,
+    /// The lines that may be the widest: the one of the most characters and the one of the most
+    /// columns, a wide character taking two.
+    widest: [String; 2],
+}
+
+impl Measure {
+    fn of(lines: &[String]) -> Self {
+        /// Where the scripts start whose characters are wider than a code font's.
+        const WIDE: char = '\u{1100}';
+        let indent = common_indent(lines);
+        let shown = |line: &String| shown_line(line, indent).trim_end().to_owned();
+        let most = |size: fn(char) -> usize| {
+            let line = lines
+                .iter()
+                .max_by_key(|line| shown(line).chars().map(size).sum::<usize>());
+            line.map(shown).unwrap_or_default()
+        };
+        Self {
+            indent,
+            widest: [most(|_| 1), most(|c| if c < WIDE { 1 } else { 2 })],
+        }
+    }
+
+    /// The size of the lines in the current font.
+    fn extent(&self, ui: &Ui) -> Extent {
+        let width = |line: &String| {
+            ui.painter()
+                .layout_no_wrap(line.clone(), code_font(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        };
+        Extent {
+            indent: self.indent,
+            width: width(&self.widest[0]).max(width(&self.widest[1])),
+        }
+    }
+}
+
+/// The indentation a version's lines share, and the width of the widest without it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Extent {
+    indent: usize,
+    width: f32,
+}
+
+/// The [`Extent`] of each version of a conflict.
+#[derive(Clone, Copy)]
+struct Extents {
+    ours: Extent,
+    theirs: Extent,
+    base: Extent,
+}
+
+/// The lines a choice other than one version keeps.
+#[derive(Debug, Clone)]
+struct Outcome {
+    choice: Choice,
+    lines: Arc<[String]>,
+    measure: Measure,
 }
 
 /// What a card shows besides its lines: a result, the ancestor, its sides under each other.
@@ -722,14 +791,17 @@ type Shape = (bool, bool, bool);
 /// visible lines.
 #[derive(Debug, Clone, Default)]
 pub struct Layout {
-    /// Width the heights were measured at.
+    /// Width and code line height the heights were measured at.
     width: f32,
+    row: f32,
     /// Per segment index: the card's state signature and its measured height.
     heights: HashMap<usize, (u64, f32)>,
     /// Card height minus its code lines, learned per shape.
     overhead: HashMap<Shape, f32>,
-    /// Per segment index: the width its sides' longest line takes.
-    longest: HashMap<usize, f32>,
+    /// Per segment index: its current, incoming and ancestor lines.
+    measures: HashMap<usize, [Measure; 3]>,
+    /// Per segment index: the result of its choice.
+    outcomes: HashMap<usize, Outcome>,
 }
 
 impl Layout {
@@ -747,17 +819,36 @@ impl Layout {
         self.heights.is_empty() && self.overhead.is_empty()
     }
 
-    /// The width the longest line of the sides of the conflict in `segment` takes.
-    fn longest(&mut self, segment: usize, region: &ConflictRegion, char_width: f32) -> f32 {
-        *self.longest.entry(segment).or_insert_with(|| {
-            let chars = |lines: &[String]| {
-                let indent = common_indent(lines);
-                let shown = lines.iter().map(|line| shown_line(line, indent));
-                shown.map(|line| line.trim_end().chars().count()).max()
-            };
-            let most = chars(&region.ours).max(chars(&region.theirs));
-            crate::ui::count_f32(most.unwrap_or(0)) * char_width
-        })
+    fn extents(&mut self, ui: &Ui, segment: usize, region: &ConflictRegion) -> Extents {
+        let measures = self.measures.entry(segment).or_insert_with(|| {
+            let base = region.base.as_deref().unwrap_or_default();
+            [&region.ours, &region.theirs, base].map(Measure::of)
+        });
+        let [ours, theirs, base] = [0, 1, 2].map(|i| measures[i].extent(ui));
+        Extents { ours, theirs, base }
+    }
+
+    /// The lines of `choice` for the conflict in `segment`, built when the choice changes.
+    fn outcome(
+        &mut self,
+        ui: &Ui,
+        segment: usize,
+        region: &ConflictRegion,
+        choice: &Choice,
+    ) -> (Arc<[String]>, Extent) {
+        let build = || {
+            let lines = region.resolve(choice);
+            Outcome {
+                choice: choice.clone(),
+                measure: Measure::of(&lines),
+                lines: lines.into(),
+            }
+        };
+        let outcome = self.outcomes.entry(segment).or_insert_with(build);
+        if outcome.choice != *choice {
+            *outcome = build();
+        }
+        (Arc::clone(&outcome.lines), outcome.measure.extent(ui))
     }
 
     /// Whether sides whose longest line takes `longest` go under each other: where half the
@@ -830,7 +921,7 @@ fn card_lines(
     if base_shown {
         blocks.push(region.base.as_ref().map_or(0, Vec::len));
     }
-    let result = choice.as_ref().filter(|c| shows_result(c));
+    let result = choice.as_ref().filter(|c| shows_result(c, base_shown));
     if let Some(c) = result {
         blocks.push(result_len(region, c));
     }
@@ -863,19 +954,18 @@ fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Res
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
             let width = ui.available_width();
+            let row_h = code_row_height(ui);
             #[expect(
                 clippy::float_cmp,
-                reason = "the cached heights belong to this exact width"
+                reason = "the cached heights belong to this exact width and line height"
             )]
-            let resized = r.layout.width != width;
+            let resized = r.layout.width != width || r.layout.row != row_h;
             if resized {
                 r.layout.width = width;
+                r.layout.row = row_h;
                 r.layout.heights.clear();
                 r.layout.overhead.clear();
-                r.layout.longest.clear();
             }
-            let row_h = code_row_height(ui);
-            let char_width = ui.fonts_mut(|fonts| fonts.glyph_width(&code_font(), 'M'));
             let near = ui.clip_rect().expand2(vec2(0.0, OVERSCAN));
             let mut k = 0;
             let lines_of = |segment: &Segment| match segment {
@@ -903,7 +993,8 @@ fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Res
                     }
                     Segment::Conflict(region) => {
                         let signature = card_signature(r, k, region);
-                        let longest = r.layout.longest(i, region, char_width);
+                        let extents = r.layout.extents(ui, i, region);
+                        let longest = extents.ours.width.max(extents.theirs.width);
                         let stacked = r.layout.stacked(longest);
                         let (blocks, shape) = card_lines(r, k, region, stacked);
                         let known = r.layout.known(i, signature);
@@ -925,9 +1016,10 @@ fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Res
                                     k,
                                     region,
                                     Place {
+                                        segment: i,
                                         count,
                                         stacked,
-                                        longest,
+                                        extents,
                                     },
                                 );
                                 ui.add_space(CARD_GAP);
@@ -985,11 +1077,11 @@ fn common(
             &lines[lines.len() - KEEP..]
         };
         if !first.is_empty() {
-            code_lines_at(
+            code_lines(
                 ui,
                 first,
                 p.text,
-                Some(numbers),
+                Margin::Numbers(numbers),
                 &unchanged_name(numbers.first, first.len()),
             );
         }
@@ -1008,11 +1100,11 @@ fn common(
         ui.add_space(2.0);
         if !last.is_empty() {
             let from = numbers.first + lines.len() - last.len();
-            code_lines_at(
+            code_lines(
                 ui,
                 last,
                 p.text,
-                Some(Numbers {
+                Margin::Numbers(Numbers {
                     first: from,
                     ..numbers
                 }),
@@ -1020,11 +1112,11 @@ fn common(
             );
         }
     } else if !lines.is_empty() {
-        code_lines_at(
+        code_lines(
             ui,
             lines,
             p.text,
-            Some(numbers),
+            Margin::Numbers(numbers),
             &unchanged_name(numbers.first, lines.len()),
         );
     }
@@ -1052,8 +1144,7 @@ struct Version<'a> {
     detail: &'a str,
     lines: &'a [String],
     dimmed: bool,
-    /// The width of the longest line.
-    longest: f32,
+    extent: Extent,
     /// Another version is above it, so its strip has a line on top.
     below: bool,
     /// Rounded where the strip meets a corner of the block.
@@ -1063,8 +1154,9 @@ struct Version<'a> {
 }
 
 impl Version<'_> {
-    /// Draws the version `width` wide; `button` adds the strip's button.
-    fn show(&self, ui: &mut Ui, width: f32, button: impl FnOnce(&mut Ui)) {
+    /// Draws the version `width` wide; `button` adds the strip's button. Whether its lines were
+    /// clicked.
+    fn show(&self, ui: &mut Ui, width: f32, button: impl FnOnce(&mut Ui)) -> bool {
         let p = palette(ui.ctx());
         let s = theme::surfaces(ui.ctx());
         let m = theme::metrics();
@@ -1110,21 +1202,41 @@ impl Version<'_> {
                 .show(ui, |ui| {
                     let color = if self.dimmed { p.text_faint } else { p.text };
                     let room = ui.available_width();
-                    if self.longest <= room {
+                    let margin = Margin::Dropped(self.extent.indent);
+                    if self.extent.width <= room {
                         ui.set_width(room);
-                        code_lines(ui, self.lines, color, self.name);
-                        return;
+                        return code_lines(ui, self.lines, color, margin, self.name);
                     }
-                    // The end of a line may be all that differs: it can be scrolled to.
-                    egui::ScrollArea::horizontal()
+                    // The end of a line may be all that differs: it can be scrolled to. egui
+                    // keeps the bar of a block that goes on below the view at the view's
+                    // edge, so one that starts below it must have none.
+                    let below = ui.cursor().top() + code_row_height(ui) > ui.clip_rect().bottom();
+                    ui.spacing_mut().scroll = theme::solid_scroll();
+                    let area = egui::ScrollArea::horizontal()
                         .id_salt(self.name)
                         .auto_shrink([false, true])
+                        .scroll_bar_visibility(if below {
+                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+                        } else {
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                        })
                         .show(ui, |ui| {
-                            ui.set_width(self.longest.ceil() + 1.0);
-                            code_lines(ui, self.lines, color, self.name);
+                            ui.set_width(self.extent.width.ceil() + 1.0);
+                            code_lines(ui, self.lines, color, margin, self.name)
                         });
-                });
-        });
+                    if below {
+                        ui.add_space(ui.spacing().scroll.allocated_width());
+                    }
+                    // A line that goes on says so where it is cut.
+                    let seen = area.inner_rect;
+                    if area.state.offset.x + seen.width() < area.content_size.x - 1.0 {
+                        super::diff::fade_edge(ui.painter(), seen.y_range(), seen.right(), s.pane);
+                    }
+                    area.inner
+                })
+                .inner
+        })
+        .inner
     }
 }
 
@@ -1133,19 +1245,24 @@ const DETAIL_MIN_WIDTH: f32 = 40.0;
 
 /// Whether the result of `choice` is shown under the versions: one that is a version already on
 /// screen is not repeated.
-fn shows_result(choice: &Choice) -> bool {
-    !matches!(choice, Choice::Ours | Choice::Theirs)
+fn shows_result(choice: &Choice, base_shown: bool) -> bool {
+    match choice {
+        Choice::Ours | Choice::Theirs => false,
+        Choice::Base => !base_shown,
+        _ => true,
+    }
 }
 
 /// How a conflict is drawn among the file's others.
 #[derive(Clone, Copy)]
 struct Place {
+    /// Which segment of the file it is.
+    segment: usize,
     /// How many conflicts the file has.
     count: usize,
     /// Its sides are under each other.
     stacked: bool,
-    /// The width of its longest line.
-    longest: f32,
+    extents: Extents,
 }
 
 /// One conflict, in the flow of the file: its versions side by side, the ancestor and the result
@@ -1153,9 +1270,10 @@ struct Place {
 /// its button in one strip, so nothing is boxed twice.
 fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegion, place: Place) {
     let Place {
+        segment,
         count,
         stacked,
-        longest,
+        extents,
     } = place;
     let p = palette(ui.ctx());
     let s = theme::surfaces(ui.ctx());
@@ -1170,10 +1288,12 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
     let radius = theme::metrics().radius;
     let inner = radius.saturating_sub(1);
     let mut picked: Option<Choice> = None;
-    // The block takes a click anywhere its buttons and lines leave free.
+    // A click anywhere but on a button makes it the conflict the keys act on. It takes no Tab
+    // stop: the keys move between conflicts.
+    let mut clicked = false;
     let ground = egui::UiBuilder::new()
         .id_salt(("conflict-block", k))
-        .sense(Sense::click());
+        .sense(Sense::CLICK);
     let block = ui.scope_builder(ground, |ui| {
         let frame = egui::Frame::new()
             .stroke(egui::Stroke::new(1.0, edge))
@@ -1188,11 +1308,12 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                 (whole / 2.0, egui::Layout::left_to_right(egui::Align::Min))
             };
             let shown = ui.with_layout(sides, |ui| {
-                for (title, label, lines, side, command) in [
+                for (title, label, lines, extent, side, command) in [
                     (
                         "Current",
                         &region.ours_label,
                         &region.ours,
+                        extents.ours,
                         Choice::Ours,
                         crate::keymap::Command::TakeOurs,
                     ),
@@ -1200,6 +1321,7 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                         "Incoming",
                         &region.theirs_label,
                         &region.theirs,
+                        extents.theirs,
                         Choice::Theirs,
                         crate::keymap::Command::TakeTheirs,
                     ),
@@ -1210,12 +1332,12 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                         Some(Choice::Base | Choice::Custom(_)) => true,
                         _ => false,
                     };
-                    Version {
+                    clicked |= Version {
                         title,
                         detail: side_label(label, &side, r.current.as_deref()),
                         lines,
                         dimmed: left_out,
-                        longest,
+                        extent,
                         below: stacked && side == Choice::Theirs,
                         corners: if side == Choice::Ours {
                             egui::CornerRadius {
@@ -1254,12 +1376,12 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                 && let Some(base) = &region.base
             {
                 let on = matches!(choice, Some(Choice::Base));
-                Version {
+                clicked |= Version {
                     title: "Ancestor",
                     detail: &region.base_label,
                     lines: base,
                     dimmed: choice.is_some() && !on,
-                    longest,
+                    extent: extents.base,
                     below: true,
                     corners: egui::CornerRadius::ZERO,
                     name: "Ancestor",
@@ -1276,15 +1398,16 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
             }
             hand_edit(ui, r, k);
             if let Some(c) = r.choices.get(k).cloned().flatten()
-                && shows_result(&c)
+                && shows_result(&c, r.show_base && region.base.is_some())
                 && r.editing.as_ref().is_none_or(|(i, _)| *i != k)
             {
-                Version {
+                let (lines, extent) = r.layout.outcome(ui, segment, region, &c);
+                clicked |= Version {
                     title: "Result",
                     detail: choice_label(&c),
-                    lines: &region.resolve(&c),
+                    lines: &lines,
                     dimmed: false,
-                    longest,
+                    extent,
                     below: true,
                     corners: egui::CornerRadius::ZERO,
                     name: "Result",
@@ -1308,7 +1431,7 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
         node.set_role(egui::accesskit::Role::Group);
         node.set_label(block_name(k, count, choice.as_ref()));
     });
-    if response.clicked() {
+    if clicked || response.clicked() {
         r.focus = k;
     }
     if focused && r.reveal {
@@ -1469,7 +1592,6 @@ fn hand_edit(ui: &mut Ui, r: &mut Resolver, k: usize) {
 mod tests {
     use super::*;
     use std::fmt::Write as _;
-    use std::sync::Arc;
 
     use canopy_core::ConflictFile;
 
@@ -1822,7 +1944,8 @@ mod tests {
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         let color = palette(ui.ctx()).text;
-                        code_lines_at(ui, lines, color, None, "preview");
+                        let margin = Margin::Dropped(Measure::of(lines).indent);
+                        code_lines(ui, lines, color, margin, "preview");
                     });
                 },
             );
@@ -1986,6 +2109,182 @@ mod tests {
         assert_eq!(current, incoming);
         let [current, incoming] = tops(&format!("let tries = {}", "budget + ".repeat(8)));
         assert!(current < incoming);
+    }
+
+    /// The texts drawn for `r` in a 1000 by 800 window, with their places, after `events`.
+    fn drawn(
+        ctx: &egui::Context,
+        r: &mut Resolver,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1000.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| body(ui, r));
+            },
+        );
+        output.textures_delta.clear();
+        let texts = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some((
+                text.galley.text().to_owned(),
+                text.galley.rect.translate(text.pos.to_vec2()),
+            )),
+            _ => None,
+        });
+        texts.collect()
+    }
+
+    fn resolver(text: &str) -> Resolver {
+        let mut r = Resolver::new("f".into());
+        r.reload(None, Ok(Arc::new(ConflictFile::parse(text))));
+        r
+    }
+
+    /// The ancestor and a result can be wider than both sides: neither is cut.
+    #[test]
+    fn a_long_ancestor_and_a_long_result_are_drawn_whole() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let long = |word: &str| word.repeat(60).trim_end().to_owned();
+        let mut r = resolver(&format!(
+            "<<<<<<< a\n4\n||||||| base\n{}  \n=======\n5\n>>>>>>> b\n",
+            long("base ")
+        ));
+        r.show_base = true;
+        r.choices = vec![Some(Choice::Custom(long("mine ")))];
+        let texts = drawn(&ctx, &mut r, Vec::new());
+        for whole in [long("base "), long("mine ")] {
+            assert!(texts.iter().any(|(text, _)| *text == whole), "{texts:?}");
+        }
+        // A new choice draws its own lines, not the ones kept for the last.
+        r.choices = vec![Some(Choice::OursThenTheirs)];
+        let texts = drawn(&ctx, &mut r, Vec::new());
+        assert_eq!(texts.iter().filter(|(text, _)| text == "4").count(), 2);
+        assert!(!texts.iter().any(|(text, _)| *text == long("mine ")));
+    }
+
+    /// egui pins a sideways bar to the bottom of the view when its area ends below it: a conflict
+    /// that is not on screen yet shows none there, and takes the same height without it.
+    #[test]
+    fn a_wide_conflict_below_the_view_shows_no_scroll_bar() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let long = "word ".repeat(60);
+        let wide = format!("<<<<<<< a\n{long}4\n=======\n{long}5\n>>>>>>> b\n");
+        let bars = |above: usize| {
+            let mut r = resolver(&format!("{}{wide}", "line\n".repeat(above)));
+            r.expanded.insert(0);
+            for _ in 0..2 {
+                drawn(&ctx, &mut r, Vec::new());
+            }
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1000.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| body(ui, &mut r));
+                },
+            );
+            output.textures_delta.clear();
+            let handle = |shape: &&egui::epaint::ClippedShape| match &shape.shape {
+                egui::Shape::Rect(bar) => {
+                    let size = bar.rect.size();
+                    size.y < theme::SM && size.x > 200.0 && size.x < 900.0
+                }
+                _ => false,
+            };
+            let height = r.layout.heights.values().next().map(|(_, height)| *height);
+            (output.shapes.iter().filter(handle).count(), height)
+        };
+        let (on_screen, height) = bars(1);
+        assert!(on_screen > 0, "the bars of a conflict on screen");
+        // Just below the 800 points: near enough to be drawn, not to be seen.
+        assert_eq!(bars(54), (0, height));
+    }
+
+    /// Wide characters count for what they take, not one each.
+    #[test]
+    fn the_widest_line_may_be_the_one_of_fewer_characters() {
+        let lines = [
+            "  let a = 1; ",
+            "  \u{5e45}\u{5e45}\u{5e45}\u{5e45}\u{5e45}\u{5e45}",
+        ]
+        .map(str::to_owned);
+        let measure = Measure::of(&lines);
+        assert_eq!(measure.indent, 2);
+        assert_eq!(measure.widest[0], "let a = 1;");
+        assert_eq!(measure.widest[1], lines[1].trim_start());
+    }
+
+    #[test]
+    fn the_ancestor_is_shown_once() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut r = resolver("<<<<<<< a\n4\n||||||| base\n3\n=======\n5\n>>>>>>> b\n");
+        r.choices = vec![Some(Choice::Base)];
+        for show_base in [false, true] {
+            r.show_base = show_base;
+            let texts = drawn(&ctx, &mut r, Vec::new());
+            let shown = texts.iter().filter(|(text, _)| text == "3").count();
+            assert_eq!(shown, 1, "ancestor shown: {show_base}");
+        }
+    }
+
+    /// The keys act on the conflict whose code was clicked, and a conflict is no Tab stop of its
+    /// own.
+    #[test]
+    fn a_click_on_the_code_focuses_its_conflict() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut r = resolver(&text(2, 1));
+        drawn(&ctx, &mut r, Vec::new());
+        let texts = drawn(&ctx, &mut r, Vec::new());
+        let line = texts.iter().find(|(text, _)| text == "theirs 1.0");
+        let pos = line.expect("the second conflict is drawn").1.center();
+        assert_eq!(r.focus, 0);
+        drawn(&ctx, &mut r, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let modifiers = egui::Modifiers::NONE;
+            let click = egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers,
+            };
+            drawn(&ctx, &mut r, vec![click]);
+        }
+        assert_eq!(r.focus, 1);
+    }
+
+    /// Heights and widths follow the density, which changes the code font but not the window.
+    #[test]
+    fn a_change_of_density_measures_the_conflicts_again() {
+        let ctx = context();
+        let mut r = resolver(&text(1, 40));
+        let mut heights = Vec::new();
+        for density in [theme::Density::Comfortable, theme::Density::Dense] {
+            let look = theme::Appearance {
+                density,
+                ..theme::Appearance::STILL
+            };
+            theme::apply(&ctx, theme::ThemeId::Midnight, look);
+            frame(&ctx, &mut r);
+            heights.push(r.layout.known(1, card_signature(&r, 0, first_region(&r))));
+            r.layout.heights.retain(|_, (_, height)| *height > 0.0);
+        }
+        assert!(heights[0].expect("measured") > heights[1].expect("measured again"));
     }
 
     /// The code of every block starts at the same place, however many digits its numbers have.

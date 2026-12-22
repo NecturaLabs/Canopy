@@ -1305,7 +1305,7 @@ const PICK_HINT: &str = "Click lines to pick part of the hunk.";
 const PICKED_MARK: f32 = 4.0;
 
 /// Fades from clear to `under` over the last pixels left of `edge`.
-fn fade_edge(painter: &egui::Painter, y: egui::Rangef, edge: f32, under: Color32) {
+pub(super) fn fade_edge(painter: &egui::Painter, y: egui::Rangef, edge: f32, under: Color32) {
     const FADE_W: f32 = 28.0;
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(pos2(edge - FADE_W, y.min), Color32::TRANSPARENT);
