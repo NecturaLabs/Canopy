@@ -28,7 +28,6 @@ in a document no longer exists.
 | What Canopy protects, what it trusts, and where those limits are enforced | [security.md](security.md) |
 | What leaves the machine, and under which terms | [legal/privacy-policy.md](legal/privacy-policy.md), [legal/terms-of-service.md](legal/terms-of-service.md) |
 | How to check performance with 30 repositories open | [stress-test.md](stress-test.md) |
-| Verify HTTPS and OpenSSH prompts with disposable credentials | [playbook/credential-prompts.md](playbook/credential-prompts.md) |
 | Which sources each area of the work is audited against, and when it last was | [playbook/practices-audit.md](playbook/practices-audit.md) |
 | How the illustrations and the app icon are made | [art-prompts.md](art-prompts.md) |
 | What changed in a release | [../CHANGELOG.md](../CHANGELOG.md) |

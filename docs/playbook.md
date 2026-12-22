@@ -70,8 +70,7 @@ and ImageMagick's `import` do the rest, and `tools/screenshot.sh` already prefer
 4. Look: `import -window root out.png`, then read the PNG (1440x900, scale 1). For the
    pull and merge requests view use `tools/screenshot.sh FIXTURE out.png --demo-requests SCENARIO`
    (it implies `--view requests`): invented requests, no network, only under `--screenshot`, in a
-   repository without a GitHub or GitLab remote. Scenarios are in `tools/README.md`. See the
-   [credential-prompt checks](playbook/credential-prompts.md) for isolated HTTPS and OpenSSH prompts.
+   repository without a GitHub or GitLab remote. Scenarios are in `tools/README.md`.
 5. Settings are `$XDG_CONFIG_HOME/canopy/settings.json`, written atomically on a graceful close
    (`xdotool key ctrl+q`) and by the periodic autosave. A fresh scratch folder starts at the real
    first-launch path: terms ("I agree"), crash reports ("Don't send"), then the Git identity
