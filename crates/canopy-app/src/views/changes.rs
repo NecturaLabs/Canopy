@@ -2853,10 +2853,10 @@ mod tests {
     fn every_way_to_resolve_a_conflict_can_be_reached_in_a_small_window() {
         use canopy_core::{ConflictKind, RepoState};
         let lines: &[&str] = &[
-            "Open in editor",
-            "Accept both (incoming first)",
+            "Accept current",
+            "Accept incoming",
+            "Accept both",
             "Save resolved file",
-            "Save progress",
         ];
         let sides: &[&str] = &["Keep current version", "Keep incoming version"];
         let deleted: &[&str] = &["Keep current version", "Delete the file"];
@@ -2886,6 +2886,35 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Between the first resolution and the last, progress can be saved in a small window too.
+    #[test]
+    fn half_resolved_conflicts_can_be_saved_in_a_small_window() {
+        for size in SMALL_PANES {
+            let mut tab = conflicted_tab(
+                canopy_core::RepoState::Merge,
+                canopy_core::ConflictKind::BothModified,
+                Ok(&CONFLICT.repeat(2)),
+            );
+            let resolver = tab.resolver.as_mut().expect("a resolver");
+            resolver.choose(canopy_core::Choice::Ours);
+            // From the top, not from the next conflict.
+            resolver.reveal = false;
+            let mut seen = std::collections::HashSet::new();
+            scroll_through(&mut tab, size, 0.8, |texts| {
+                seen.extend(texts.iter().map(|(text, _)| text.trim().to_owned()));
+                None
+            });
+            for button in ["Save progress", "Save resolved file", "Undo all choices"] {
+                assert!(seen.contains(button), "{button:?} at {size:?}: {seen:?}");
+            }
+            // Its icon alone where the header is narrow.
+            assert!(
+                seen.contains("Open in editor") || seen.contains(icon::ARROW_SQUARE_OUT),
+                "Open in editor at {size:?}: {seen:?}"
+            );
         }
     }
 
@@ -2937,11 +2966,11 @@ mod tests {
             &[
                 "retry.rs",
                 "Continue",
-                "Open in editor",
                 "0 of 1 resolved",
                 "Save resolved file",
-                "Save progress",
-                "Accept both (incoming first)",
+                "Accept current",
+                "Accept incoming",
+                "Accept both",
             ],
         );
     }

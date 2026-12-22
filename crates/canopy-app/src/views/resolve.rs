@@ -5,6 +5,7 @@
 //! one side) get a whole-file choice instead.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use egui::{FontId, RichText, Sense, Ui, vec2};
 use egui_phosphor::regular as icon;
@@ -13,13 +14,11 @@ use canopy_core::{Choice, ConflictKind, ConflictRegion, Segment, Side};
 
 use crate::action::Action;
 use crate::tab::{RepoTab, Resolver};
-use crate::ui::kit::chip::Badge;
 use crate::ui::kit::field::CodeArea;
+use crate::ui::kit::git::ChangeBadge;
 use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::progress::Spinner;
-use crate::ui::kit::surface::{Card, InsetBox};
-use crate::ui::kit::toggle::Switch;
-use crate::ui::kit::{Button, Size, Tone, menu, paint};
+use crate::ui::kit::{Button, IconButton, Size, menu, paint};
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets;
 use crate::views::commit_detail;
@@ -165,69 +164,122 @@ fn header(ui: &mut Ui, r: &mut Resolver, abs: &std::path::Path, actions: &mut Ve
     let s = theme::surfaces(ui.ctx());
     let m = theme::metrics();
     let width = ui.available_width();
-    egui::Frame::new()
+    let bar = egui::Frame::new()
         .fill(s.pane_header)
         .inner_margin(egui::Margin::symmetric(
-            crate::ui::points_i8(theme::LG),
-            crate::ui::points_i8(theme::SM),
+            crate::ui::points_i8(theme::MD),
+            crate::ui::points_i8(((m.file_header_height - m.control_sm) / 2.0).max(theme::XS)),
         ))
         .show(ui, |ui| {
-            ui.set_min_width((width - theme::LG * 2.0).max(0.0));
-            ui.horizontal_wrapped(|ui| {
-                commit_detail::without_icons(
-                    ui.label(
-                        RichText::new(icon::GIT_DIFF)
-                            .size(m.icon_md)
-                            .color(p.warning),
-                    ),
-                );
-                let (name, dir) = widgets::split_path(&r.path);
-                ui.label(
-                    RichText::new(name)
-                        .font(FontId::new(m.body_size, theme::semibold()))
-                        .color(p.text),
-                );
+            ui.set_width((width - theme::MD * 2.0).max(0.0));
+            let path = r.path.clone();
+            let name = |ui: &mut Ui| {
+                ui.spacing_mut().item_spacing.x = theme::SM;
+                ChangeBadge::new(canopy_core::ChangeKind::Conflicted).show(ui);
+                let (name, dir) = widgets::split_path(&path);
+                let name = RichText::new(name).font(FontId::new(m.lead_size, theme::semibold()));
+                ui.add(egui::Label::new(name.color(p.text)).truncate())
+                    .kit_tooltip(&path)
+                    .show();
                 if !dir.is_empty() {
-                    ui.label(RichText::new(dir).size(m.meta_size).color(p.text_faint));
+                    let dir = RichText::new(dir).size(m.meta_size).color(p.text_faint);
+                    ui.add(egui::Label::new(dir).truncate());
                 }
-                if let Some(kind) = r.kind {
-                    Badge::new(kind.label()).tone(Tone::Warning).show(ui);
-                }
-                if Button::new("Open in editor")
-                    .icon(icon::ARROW_SQUARE_OUT)
-                    .size(Size::Sm)
-                    .tooltip("Open the file in your editor (Settings → Integrations)")
-                    .show(ui)
-                    .clicked()
-                {
-                    actions.push(Action::OpenInEditor(abs.to_path_buf()));
-                }
-                let n = r.conflicts();
-                if n > 0 {
-                    if r.file.as_ref().is_some_and(|f| {
-                        f.as_ref()
-                            .is_ok_and(|f| f.regions().any(|c| c.base.is_some()))
-                    }) {
-                        Switch::new(&mut r.show_base, "Show ancestor")
-                            .tooltip("Show the common ancestor's version of each conflict")
-                            .show(ui);
-                    }
-                    let done = r.resolved();
-                    let color = if done == n { p.success } else { p.text_dim };
-                    let count = RichText::new(format!("{done} of {n} resolved"))
-                        .size(m.meta_size)
-                        .color(color);
-                    // One piece: it moves to the next line whole.
-                    ui.add(egui::Label::new(count).extend());
-                }
-            });
+            };
+            if width >= HEADER_ONE_ROW {
+                ui.horizontal(|ui| {
+                    ui.set_height(m.control_sm);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = theme::SM;
+                        open_in_editor(ui, abs, actions);
+                        ancestor_toggle(ui, r);
+                        progress(ui, r);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), name);
+                    });
+                });
+            } else {
+                ui.spacing_mut().item_spacing.y = theme::XS;
+                ui.horizontal(name);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::SM;
+                    progress(ui, r);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = theme::XS;
+                        if IconButton::new(icon::ARROW_SQUARE_OUT, OPEN_IN_EDITOR)
+                            .size(Size::Sm)
+                            .show(ui)
+                            .clicked()
+                        {
+                            actions.push(Action::OpenInEditor(abs.to_path_buf()));
+                        }
+                        ancestor_toggle(ui, r);
+                    });
+                });
+            }
         });
+    let bar = bar.response.rect;
     paint::seam_h(
         ui.painter(),
-        ui.min_rect().x_range(),
-        ui.min_rect().max.y - 0.5,
+        bar.x_range(),
+        bar.max.y - 0.5,
         s.pane_header_seam,
     );
+}
+
+/// The narrowest header that has the name and the controls in one row.
+const HEADER_ONE_ROW: f32 = 480.0;
+
+/// How many of the file's conflicts have a resolution.
+fn progress(ui: &mut Ui, r: &Resolver) {
+    let p = palette(ui.ctx());
+    let count = r.conflicts();
+    if count == 0 {
+        return;
+    }
+    let done = r.resolved();
+    let color = if done == count { p.success } else { p.text_dim };
+    let text = RichText::new(format!("{done} of {count} resolved"));
+    let text = text.size(theme::metrics().meta_size).color(color);
+    ui.add(egui::Label::new(text).extend());
+}
+
+/// Shows or hides the ancestor, for a file whose markers have one.
+fn ancestor_toggle(ui: &mut Ui, r: &mut Resolver) {
+    let has = |f: &canopy_core::ConflictFile| f.regions().any(|c| c.base.is_some());
+    if !matches!(&r.file, Some(Ok(f)) if has(f)) {
+        return;
+    }
+    let mut toggle = Button::new("Ancestor")
+        .ghost()
+        .size(Size::Sm)
+        .tooltip("Show the common ancestor's version of each conflict")
+        .id_salt("show-ancestor");
+    if r.show_base {
+        toggle = toggle.icon(icon::CHECK);
+    }
+    let shown = toggle.show(ui);
+    let on = r.show_base;
+    ui.ctx().accesskit_node_builder(shown.id, |node| {
+        node.set_toggled(egui::accesskit::Toggled::from(on));
+    });
+    if shown.clicked() {
+        r.show_base = !r.show_base;
+    }
+}
+
+const OPEN_IN_EDITOR: &str = "Open in editor";
+
+fn open_in_editor(ui: &mut Ui, abs: &std::path::Path, actions: &mut Vec<Action>) {
+    if Button::new(OPEN_IN_EDITOR)
+        .ghost()
+        .icon(icon::ARROW_SQUARE_OUT)
+        .size(Size::Sm)
+        .tooltip("Open the file in your editor (Settings → Integrations)")
+        .show(ui)
+        .clicked()
+    {
+        actions.push(Action::OpenInEditor(abs.to_path_buf()));
+    }
 }
 
 /// What a whole-file choice says for a conflict of `kind` (`error`: the file cannot be parsed):
@@ -409,16 +461,16 @@ fn footer_buttons(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
                 expected: file.fingerprint(),
             }));
         }
-        let why = "Choose a resolution for a conflict first";
-        let progress = Button::new("Save progress")
-            .icon(icon::FLOPPY_DISK)
-            .enabled(done > 0)
-            .tooltip(
-                "Write the chosen resolutions to the file; unresolved conflicts keep their markers",
-            )
-            .disabled_reason(why)
-            .show(ui);
-        if commit_detail::say_unavailable(progress, why).clicked() {
+        // Of use only between the first resolution and the last.
+        if (1..n).contains(&done)
+            && Button::new("Save progress")
+                .icon(icon::FLOPPY_DISK)
+                .tooltip(
+                    "Write the chosen resolutions to the file; unresolved conflicts keep their markers",
+                )
+                .show(ui)
+                .clicked()
+        {
             actions.push(Action::Op(Op::Resolve {
                 path: r.path.clone(),
                 content: file.render(&r.choices),
@@ -473,14 +525,6 @@ fn code_row_height(ui: &Ui) -> f32 {
 fn code_height(n: usize, row_h: f32, spacing: f32) -> f32 {
     let n = crate::ui::count_f32(n.max(1));
     n * row_h + (n - 1.0) * spacing
-}
-
-/// Code lines, one per row, truncated to the width. The block reserves its full height but only
-/// the lines inside the visible area are laid out and painted, so a side with thousands of lines
-/// costs no more than a short one. A side's preview drops the indentation all its lines share, so
-/// a nested snippet uses the box's width for its code; `name` is what a screen reader calls it.
-fn code_lines(ui: &mut Ui, lines: &[String], color: egui::Color32, name: &str) {
-    code_lines_at(ui, lines, color, None, name);
 }
 
 /// Columns of indentation every non-blank line of `lines` shares, tabs counted as four.
@@ -554,13 +598,26 @@ struct Numbers {
     last: usize,
 }
 
-fn code_lines_at(
+/// What is in front of the code of a block of lines.
+#[derive(Clone, Copy)]
+enum Margin {
+    Numbers(Numbers),
+    /// Nothing, and the first columns, which all the lines share, are dropped: a nested snippet
+    /// uses the box's width for its code.
+    Dropped(usize),
+}
+
+/// Code lines, one per row, truncated to the width. The block reserves its full height but only
+/// the lines inside the visible area are laid out and painted, so a side with thousands of lines
+/// costs no more than a short one. `name` is what a screen reader calls it. Whether the lines
+/// were clicked.
+fn code_lines(
     ui: &mut Ui,
     lines: &[String],
     color: egui::Color32,
-    numbers: Option<Numbers>,
+    margin: Margin,
     name: &str,
-) {
+) -> bool {
     if lines.is_empty() {
         ui.label(
             RichText::new("(nothing)")
@@ -568,8 +625,12 @@ fn code_lines_at(
                 .italics()
                 .color(palette(ui.ctx()).text_faint),
         );
-        return;
+        return false;
     }
+    let (numbers, indent) = match margin {
+        Margin::Numbers(numbers) => (Some(numbers), 0),
+        Margin::Dropped(indent) => (None, indent),
+    };
     let font = code_font();
     let row_h = code_row_height(ui);
     let pitch = row_h + ui.spacing().item_spacing.y;
@@ -604,19 +665,12 @@ fn code_lines_at(
             m.ui.ctx().copy_text(lines.join("\n"));
         }
     });
-    // A side's preview (no line numbers) drops shared indentation. Recompute it for the
-    // current content: a pointer-based cache can reuse an old value after a reload and
-    // retains one context-memory entry for every block ever displayed.
-    let indent = if numbers.is_none() {
-        common_indent(lines)
-    } else {
-        0
-    };
     let room = (width - gutter).max(0.0);
     let clip = ui.clip_rect();
     let hover = resp.hover_pos();
     for i in commit_detail::visible_rows(lines.len(), pitch, rect.min.y, clip.min.y, clip.max.y) {
-        let text = shown_line(&lines[i], indent);
+        let mut text = shown_line(&lines[i], indent);
+        text.truncate(text.trim_end().len());
         let full = ui
             .painter()
             .layout_no_wrap(text.clone(), font.clone(), color);
@@ -661,19 +715,93 @@ fn code_lines_at(
         ui.painter()
             .galley(egui::pos2(rect.min.x + gutter, top), galley, color);
     }
+    resp.clicked()
 }
+
+/// What drawing the lines of a version needs, found once for a text.
+#[derive(Debug, Clone, Default)]
+struct Measure {
+    indent: usize,
+    /// The lines that may be the widest: the one of the most characters and the one of the most
+    /// columns, a wide character taking two.
+    widest: [String; 2],
+}
+
+impl Measure {
+    fn of(lines: &[String]) -> Self {
+        /// Where the scripts start whose characters are wider than a code font's.
+        const WIDE: char = '\u{1100}';
+        let indent = common_indent(lines);
+        let shown = |line: &String| shown_line(line, indent).trim_end().to_owned();
+        let most = |size: fn(char) -> usize| {
+            let line = lines
+                .iter()
+                .max_by_key(|line| shown(line).chars().map(size).sum::<usize>());
+            line.map(shown).unwrap_or_default()
+        };
+        Self {
+            indent,
+            widest: [most(|_| 1), most(|c| if c < WIDE { 1 } else { 2 })],
+        }
+    }
+
+    /// The size of the lines in the current font.
+    fn extent(&self, ui: &Ui) -> Extent {
+        let width = |line: &String| {
+            ui.painter()
+                .layout_no_wrap(line.clone(), code_font(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        };
+        Extent {
+            indent: self.indent,
+            width: width(&self.widest[0]).max(width(&self.widest[1])),
+        }
+    }
+}
+
+/// The indentation a version's lines share, and the width of the widest without it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Extent {
+    indent: usize,
+    width: f32,
+}
+
+/// The [`Extent`] of each version of a conflict.
+#[derive(Clone, Copy)]
+struct Extents {
+    ours: Extent,
+    theirs: Extent,
+    base: Extent,
+}
+
+/// The lines a choice other than one version keeps.
+#[derive(Debug, Clone)]
+struct Outcome {
+    choice: Choice,
+    lines: Arc<[String]>,
+    measure: Measure,
+}
+
+/// What a card shows besides its lines: a result, the ancestor, its sides under each other.
+type Shape = (bool, bool, bool);
 
 /// Measured heights of the resolver's conflict cards, so cards out of view are skipped instead
 /// of laid out every frame. Common text between cards is always drawn: it only paints its
 /// visible lines.
 #[derive(Debug, Clone, Default)]
 pub struct Layout {
-    /// Width the heights were measured at.
+    /// Width and code line height the heights were measured at.
     width: f32,
+    row: f32,
     /// Per segment index: the card's state signature and its measured height.
     heights: HashMap<usize, (u64, f32)>,
-    /// Card height minus its code lines, learned per shape (has a result, shows the ancestor).
-    overhead: HashMap<(bool, bool), f32>,
+    /// Card height minus its code lines, learned per shape.
+    overhead: HashMap<Shape, f32>,
+    /// Per segment index: its current, incoming and ancestor lines.
+    measures: HashMap<usize, [Measure; 3]>,
+    /// Per segment index: the result of its choice.
+    outcomes: HashMap<usize, Outcome>,
 }
 
 impl Layout {
@@ -691,9 +819,42 @@ impl Layout {
         self.heights.is_empty() && self.overhead.is_empty()
     }
 
-    /// Whether a card shows its sides under each other.
-    fn stacked(&self) -> bool {
-        self.width < SIDES_MIN_WIDTH
+    fn extents(&mut self, ui: &Ui, segment: usize, region: &ConflictRegion) -> Extents {
+        let measures = self.measures.entry(segment).or_insert_with(|| {
+            let base = region.base.as_deref().unwrap_or_default();
+            [&region.ours, &region.theirs, base].map(Measure::of)
+        });
+        let [ours, theirs, base] = [0, 1, 2].map(|i| measures[i].extent(ui));
+        Extents { ours, theirs, base }
+    }
+
+    /// The lines of `choice` for the conflict in `segment`, built when the choice changes.
+    fn outcome(
+        &mut self,
+        ui: &Ui,
+        segment: usize,
+        region: &ConflictRegion,
+        choice: &Choice,
+    ) -> (Arc<[String]>, Extent) {
+        let build = || {
+            let lines = region.resolve(choice);
+            Outcome {
+                choice: choice.clone(),
+                measure: Measure::of(&lines),
+                lines: lines.into(),
+            }
+        };
+        let outcome = self.outcomes.entry(segment).or_insert_with(build);
+        if outcome.choice != *choice {
+            *outcome = build();
+        }
+        (Arc::clone(&outcome.lines), outcome.measure.extent(ui))
+    }
+
+    /// Whether sides whose longest line takes `longest` go under each other: where half the
+    /// width is little, or would cut a line, which is where the sides differ as often as not.
+    fn stacked(&self, longest: f32) -> bool {
+        self.width < SIDES_MIN_WIDTH || longest > self.width / 2.0 - 2.0 * BLOCK_PAD
     }
 
     /// The height a card is known to have, if it was measured in the same state.
@@ -744,10 +905,15 @@ fn card_signature(r: &Resolver, k: usize, region: &ConflictRegion) -> u64 {
 }
 
 /// The code lines of a card: (lines inside the card, card shape).
-fn card_lines(r: &Resolver, k: usize, region: &ConflictRegion) -> (Vec<usize>, (bool, bool)) {
+fn card_lines(
+    r: &Resolver,
+    k: usize,
+    region: &ConflictRegion,
+    stacked: bool,
+) -> (Vec<usize>, Shape) {
     let choice = r.choices.get(k).cloned().flatten();
     let base_shown = r.show_base && region.base.is_some();
-    let mut blocks = if r.layout.stacked() {
+    let mut blocks = if stacked {
         vec![region.ours.len(), region.theirs.len()]
     } else {
         vec![region.ours.len().max(region.theirs.len())]
@@ -755,16 +921,20 @@ fn card_lines(r: &Resolver, k: usize, region: &ConflictRegion) -> (Vec<usize>, (
     if base_shown {
         blocks.push(region.base.as_ref().map_or(0, Vec::len));
     }
-    if let Some(c) = &choice {
+    let result = choice.as_ref().filter(|c| shows_result(c, base_shown));
+    if let Some(c) = result {
         blocks.push(result_len(region, c));
     }
-    (blocks, (choice.is_some(), base_shown))
+    (blocks, (result.is_some(), base_shown, stacked))
 }
 
 /// A card's height from its code lines and the learned overhead of its shape.
-fn estimate_card(layout: &Layout, blocks: &[usize], shape: (bool, bool), row_h: f32) -> f32 {
-    let lines: f32 = blocks.iter().map(|n| code_height(*n, row_h, 4.0)).sum();
-    let default = 110.0 + if shape.0 { 26.0 } else { 0.0 } + if shape.1 { 26.0 } else { 0.0 };
+fn estimate_card(layout: &Layout, blocks: &[usize], shape: Shape, row_h: f32) -> f32 {
+    let lines: f32 = blocks.iter().map(|n| code_height(*n, row_h, 0.0)).sum();
+    // Each version has a strip and room around its lines; the other ways are one strip more.
+    let version = strip_height() + 2.0 * theme::SM;
+    let versions = crate::ui::count_f32(blocks.len());
+    let default = strip_height() + version * versions;
     lines + layout.overhead.get(&shape).copied().unwrap_or(default) + 2.0 * CARD_GAP
 }
 
@@ -784,17 +954,18 @@ fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Res
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
             let width = ui.available_width();
+            let row_h = code_row_height(ui);
             #[expect(
                 clippy::float_cmp,
-                reason = "the cached heights belong to this exact width"
+                reason = "the cached heights belong to this exact width and line height"
             )]
-            let resized = r.layout.width != width;
+            let resized = r.layout.width != width || r.layout.row != row_h;
             if resized {
                 r.layout.width = width;
+                r.layout.row = row_h;
                 r.layout.heights.clear();
                 r.layout.overhead.clear();
             }
-            let row_h = code_row_height(ui);
             let near = ui.clip_rect().expand2(vec2(0.0, OVERSCAN));
             let mut k = 0;
             let lines_of = |segment: &Segment| match segment {
@@ -807,6 +978,7 @@ fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Res
                 }
             };
             let last = file.segments.iter().map(lines_of).sum();
+            let count = file.conflicts();
             let mut first = 1;
             for (i, seg) in file.segments.iter().enumerate() {
                 let numbers = Numbers { first, last };
@@ -821,7 +993,10 @@ fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Res
                     }
                     Segment::Conflict(region) => {
                         let signature = card_signature(r, k, region);
-                        let (blocks, shape) = card_lines(r, k, region);
+                        let extents = r.layout.extents(ui, i, region);
+                        let longest = extents.ours.width.max(extents.theirs.width);
+                        let stacked = r.layout.stacked(longest);
+                        let (blocks, shape) = card_lines(r, k, region, stacked);
                         let known = r.layout.known(i, signature);
                         let height = known
                             .unwrap_or_else(|| estimate_card(&r.layout, &blocks, shape, row_h));
@@ -835,7 +1010,18 @@ fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Res
                         } else {
                             ui.push_id(("conflict", i), |ui| {
                                 ui.add_space(CARD_GAP);
-                                conflict_card(ui, r, k, region);
+                                conflict_block(
+                                    ui,
+                                    r,
+                                    k,
+                                    region,
+                                    Place {
+                                        segment: i,
+                                        count,
+                                        stacked,
+                                        extents,
+                                    },
+                                );
                                 ui.add_space(CARD_GAP);
                             });
                             let measured = ui.cursor().min.y - top;
@@ -850,7 +1036,7 @@ fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Res
                             let editing = r.editing.as_ref().is_some_and(|(e, _)| *e == k);
                             if !editing {
                                 let lines: f32 =
-                                    blocks.iter().map(|n| code_height(*n, row_h, 4.0)).sum();
+                                    blocks.iter().map(|n| code_height(*n, row_h, 0.0)).sum();
                                 r.layout
                                     .overhead
                                     .insert(shape, measured - lines - 2.0 * CARD_GAP);
@@ -891,11 +1077,11 @@ fn common(
             &lines[lines.len() - KEEP..]
         };
         if !first.is_empty() {
-            code_lines_at(
+            code_lines(
                 ui,
                 first,
                 p.text,
-                Some(numbers),
+                Margin::Numbers(numbers),
                 &unchanged_name(numbers.first, first.len()),
             );
         }
@@ -914,11 +1100,11 @@ fn common(
         ui.add_space(2.0);
         if !last.is_empty() {
             let from = numbers.first + lines.len() - last.len();
-            code_lines_at(
+            code_lines(
                 ui,
                 last,
                 p.text,
-                Some(Numbers {
+                Margin::Numbers(Numbers {
                     first: from,
                     ..numbers
                 }),
@@ -926,90 +1112,208 @@ fn common(
             );
         }
     } else if !lines.is_empty() {
-        code_lines_at(
+        code_lines(
             ui,
             lines,
             p.text,
-            Some(numbers),
+            Margin::Numbers(numbers),
             &unchanged_name(numbers.first, lines.len()),
         );
     }
 }
 
 /// The button that picks (or, when it is already picked, clears) one choice: a check in front of
-/// the chosen one. The two sides are the main choices (Secondary); the others are `quiet`
-/// (Ghost) until chosen, so a card reads as "keep one side" first.
-fn choice_button(
-    label: &str,
-    on: bool,
-    quiet: bool,
-    salt: impl std::hash::Hash + std::fmt::Debug,
-) -> Button {
+/// the chosen one.
+fn choice_button(label: &str, on: bool, salt: impl std::hash::Hash + std::fmt::Debug) -> Button {
     let b = Button::new(label).size(Size::Sm).id_salt(salt);
-    if on {
-        b.icon(icon::CHECK)
-    } else if quiet {
-        b.ghost()
-    } else {
-        b
+    if on { b.icon(icon::CHECK) } else { b }
+}
+
+/// Room between a block's edge and what is in it.
+const BLOCK_PAD: f32 = theme::MD;
+
+/// Height of the strip that names a version of the conflict.
+fn strip_height() -> f32 {
+    theme::metrics().control_sm + theme::SM
+}
+
+/// One version of a conflict: a strip with its name, what it is (`detail`, a branch or a
+/// commit) and its button at the right, then its lines, dimmed when another version was chosen.
+struct Version<'a> {
+    title: &'a str,
+    detail: &'a str,
+    lines: &'a [String],
+    dimmed: bool,
+    extent: Extent,
+    /// Another version is above it, so its strip has a line on top.
+    below: bool,
+    /// Rounded where the strip meets a corner of the block.
+    corners: egui::CornerRadius,
+    /// What a screen reader calls the lines.
+    name: &'a str,
+}
+
+impl Version<'_> {
+    /// Draws the version `width` wide; `button` adds the strip's button. Whether its lines were
+    /// clicked.
+    fn show(&self, ui: &mut Ui, width: f32, button: impl FnOnce(&mut Ui)) -> bool {
+        let p = palette(ui.ctx());
+        let s = theme::surfaces(ui.ctx());
+        let m = theme::metrics();
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            let (strip, _) = ui.allocate_exact_size(vec2(width, strip_height()), Sense::hover());
+            ui.painter().rect_filled(strip, self.corners, s.pane_header);
+            if self.below {
+                paint::seam_h(ui.painter(), strip.x_range(), strip.top() + 0.5, s.border);
+            }
+            paint::seam_h(
+                ui.painter(),
+                strip.x_range(),
+                strip.bottom() - 0.5,
+                s.border,
+            );
+            let mut row = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(strip.shrink2(vec2(BLOCK_PAD, 0.0)))
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            button(&mut row);
+            row.add_space(theme::SM);
+            row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = theme::SM;
+                ui.label(
+                    RichText::new(self.title)
+                        .font(FontId::new(m.meta_size, theme::semibold()))
+                        .color(p.text),
+                );
+                if !self.detail.is_empty() && ui.available_width() >= DETAIL_MIN_WIDTH {
+                    let detail = RichText::new(self.detail).size(m.meta_size);
+                    ui.add(egui::Label::new(detail.color(p.text_dim)).truncate())
+                        .kit_tooltip(self.detail)
+                        .show();
+                }
+            });
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(
+                    crate::ui::points_i8(BLOCK_PAD),
+                    crate::ui::points_i8(theme::SM),
+                ))
+                .show(ui, |ui| {
+                    let color = if self.dimmed { p.text_faint } else { p.text };
+                    let room = ui.available_width();
+                    let margin = Margin::Dropped(self.extent.indent);
+                    if self.extent.width <= room {
+                        ui.set_width(room);
+                        return code_lines(ui, self.lines, color, margin, self.name);
+                    }
+                    // The end of a line may be all that differs: it can be scrolled to. egui
+                    // keeps the bar of a block that goes on below the view at the view's
+                    // edge, so one that starts below it must have none.
+                    let below = ui.cursor().top() + code_row_height(ui) > ui.clip_rect().bottom();
+                    ui.spacing_mut().scroll = theme::solid_scroll();
+                    let area = egui::ScrollArea::horizontal()
+                        .id_salt(self.name)
+                        .auto_shrink([false, true])
+                        .scroll_bar_visibility(if below {
+                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+                        } else {
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                        })
+                        .show(ui, |ui| {
+                            ui.set_width(self.extent.width.ceil() + 1.0);
+                            code_lines(ui, self.lines, color, margin, self.name)
+                        });
+                    if below {
+                        ui.add_space(ui.spacing().scroll.allocated_width());
+                    }
+                    // A line that goes on says so where it is cut.
+                    let seen = area.inner_rect;
+                    if area.state.offset.x + seen.width() < area.content_size.x - 1.0 {
+                        super::diff::fade_edge(ui.painter(), seen.y_range(), seen.right(), s.pane);
+                    }
+                    area.inner
+                })
+                .inner
+        })
+        .inner
     }
 }
 
-fn conflict_card(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegion) {
+/// Less room than this shows no more of a branch's name than the mark that it is cut.
+const DETAIL_MIN_WIDTH: f32 = 40.0;
+
+/// Whether the result of `choice` is shown under the versions: one that is a version already on
+/// screen is not repeated.
+fn shows_result(choice: &Choice, base_shown: bool) -> bool {
+    match choice {
+        Choice::Ours | Choice::Theirs => false,
+        Choice::Base => !base_shown,
+        _ => true,
+    }
+}
+
+/// How a conflict is drawn among the file's others.
+#[derive(Clone, Copy)]
+struct Place {
+    /// Which segment of the file it is.
+    segment: usize,
+    /// How many conflicts the file has.
+    count: usize,
+    /// Its sides are under each other.
+    stacked: bool,
+    extents: Extents,
+}
+
+/// One conflict, in the flow of the file: its versions side by side, the ancestor and the result
+/// under them, and the other ways to resolve it along the bottom. Every version has its name and
+/// its button in one strip, so nothing is boxed twice.
+fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegion, place: Place) {
+    let Place {
+        segment,
+        count,
+        stacked,
+        extents,
+    } = place;
     let p = palette(ui.ctx());
-    let m = theme::metrics();
+    let s = theme::surfaces(ui.ctx());
     let focused = r.focus == k;
     let choice = r.choices.get(k).cloned().flatten();
-    let tone = if choice.is_some() {
-        Tone::Success
+    // Where the keys act; with one conflict there is nothing to tell apart.
+    let edge = if focused && count > 1 {
+        p.accent
     } else {
-        Tone::Warning
+        s.edge
     };
-    let small =
-        |text: String, color: egui::Color32| RichText::new(text).size(m.small_size).color(color);
-    let resp = Card::new()
-        .ring(tone)
-        .selected(focused)
-        .id_salt(("conflict-card", k))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = theme::XS;
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("Conflict {}", k + 1))
-                        .font(FontId::new(m.body_size, theme::semibold())),
-                );
-                commit_detail::without_icons(match &choice {
-                    Some(c) => ui.label(small(
-                        format!("{}  {}", icon::CHECK, choice_label(c)),
-                        p.success,
-                    )),
-                    None => ui.label(small(format!("{}  Unresolved", icon::WARNING), p.warning)),
-                });
-            });
-            ui.add_space(theme::XS);
-            let mut picked: Option<Option<Choice>> = None;
-            // Both sides next to each other, or under each other where half the card shows too
-            // little of a line.
+    let radius = theme::metrics().radius;
+    let inner = radius.saturating_sub(1);
+    let mut picked: Option<Choice> = None;
+    // A click anywhere but on a button makes it the conflict the keys act on. It takes no Tab
+    // stop: the keys move between conflicts.
+    let mut clicked = false;
+    let ground = egui::UiBuilder::new()
+        .id_salt(("conflict-block", k))
+        .sense(Sense::CLICK);
+    let block = ui.scope_builder(ground, |ui| {
+        let frame = egui::Frame::new()
+            .stroke(egui::Stroke::new(1.0, edge))
+            .corner_radius(radius);
+        frame.show(ui, |ui| {
             let whole = ui.available_width();
-            let stacked = r.layout.stacked();
-            let (w, sides) = if stacked {
+            ui.set_width(whole);
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            let (width, sides) = if stacked {
                 (whole, egui::Layout::top_down(egui::Align::Min))
             } else {
-                let half = (whole - theme::MD) / 2.0;
-                (half, egui::Layout::left_to_right(egui::Align::Min))
+                (whole / 2.0, egui::Layout::left_to_right(egui::Align::Min))
             };
-            ui.with_layout(sides, |ui| {
-                ui.spacing_mut().item_spacing.x = theme::MD;
-                if stacked {
-                    ui.spacing_mut().item_spacing.y = theme::SM;
-                }
-                for (title, label, lines, color, side, command) in [
+            let shown = ui.with_layout(sides, |ui| {
+                for (title, label, lines, extent, side, command) in [
                     (
                         "Current",
                         &region.ours_label,
                         &region.ours,
-                        p.accent,
+                        extents.ours,
                         Choice::Ours,
                         crate::keymap::Command::TakeOurs,
                     ),
@@ -1017,169 +1321,270 @@ fn conflict_card(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegio
                         "Incoming",
                         &region.theirs_label,
                         &region.theirs,
-                        p.accent2,
+                        extents.theirs,
                         Choice::Theirs,
                         crate::keymap::Command::TakeTheirs,
                     ),
                 ] {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = theme::XS;
-                        ui.set_width(w);
-                        let name = side_label(label, &side, r.current.as_deref());
-                        ui.label(
-                            small(
-                                if name.is_empty() {
-                                    title.to_owned()
-                                } else {
-                                    format!("{title} ({name})")
-                                },
-                                color,
-                            )
-                            .strong(),
-                        );
-                        InsetBox::new().show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            code_lines(ui, lines, p.text, &format!("{title} version"));
-                        });
-                        let on = choice.as_ref() == Some(&side);
+                    let on = choice.as_ref() == Some(&side);
+                    let left_out = match &choice {
+                        Some(Choice::Ours | Choice::Theirs) => !on,
+                        Some(Choice::Base | Choice::Custom(_)) => true,
+                        _ => false,
+                    };
+                    clicked |= Version {
+                        title,
+                        detail: side_label(label, &side, r.current.as_deref()),
+                        lines,
+                        dimmed: left_out,
+                        extent,
+                        below: stacked && side == Choice::Theirs,
+                        corners: if side == Choice::Ours {
+                            egui::CornerRadius {
+                                nw: inner,
+                                ne: if stacked { inner } else { 0 },
+                                sw: 0,
+                                se: 0,
+                            }
+                        } else {
+                            egui::CornerRadius {
+                                ne: if stacked { 0 } else { inner },
+                                ..egui::CornerRadius::ZERO
+                            }
+                        },
+                        name: &format!("{title} version"),
+                    }
+                    .show(ui, width, |ui| {
                         let accept = format!("Accept {}", title.to_lowercase());
-                        if choice_button(&accept, on, false, ("keep", title))
+                        if choice_button(&accept, on, ("keep", title))
                             .tooltip(accept.clone())
                             .shortcut(command)
-                            .show_shortcut(true)
+                            .show_shortcut(width >= SIDE_SHORTCUT_WIDTH)
                             .show(ui)
                             .clicked()
                         {
-                            picked = Some(if on { None } else { Some(side) });
+                            picked = Some(side);
                         }
                     });
                 }
             });
+            if !stacked {
+                let sides = shown.response.rect;
+                paint::seam_v(ui.painter(), sides.center().x, sides.y_range(), s.border);
+            }
             if r.show_base
                 && let Some(base) = &region.base
             {
-                ui.label(small(
-                    if region.base_label.is_empty() {
-                        "Ancestor".to_owned()
-                    } else {
-                        format!("Ancestor ({})", region.base_label)
-                    },
-                    p.text_dim,
-                ));
-                InsetBox::new().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    code_lines(ui, base, p.text_dim, "Ancestor");
-                });
-            }
-            ui.add_space(theme::XS);
-            // Combined and custom choices.
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = theme::SM;
-                let mut options = vec![
-                    (Choice::OursThenTheirs, "Accept both (current first)"),
-                    (Choice::TheirsThenOurs, "Accept both (incoming first)"),
-                ];
-                if region.base.is_some() {
-                    options.push((Choice::Base, "Accept ancestor"));
+                let on = matches!(choice, Some(Choice::Base));
+                clicked |= Version {
+                    title: "Ancestor",
+                    detail: &region.base_label,
+                    lines: base,
+                    dimmed: choice.is_some() && !on,
+                    extent: extents.base,
+                    below: true,
+                    corners: egui::CornerRadius::ZERO,
+                    name: "Ancestor",
                 }
-                for (c, label) in options {
-                    let on = choice.as_ref() == Some(&c);
-                    if choice_button(label, on, true, ("combine", label))
+                .show(ui, whole, |ui| {
+                    if choice_button("Accept ancestor", on, "keep-ancestor")
+                        .shortcut(crate::keymap::Command::TakeBase)
                         .show(ui)
                         .clicked()
                     {
-                        picked = Some(if on { None } else { Some(c) });
-                    }
-                }
-                let editing = r.editing.as_ref().is_some_and(|(i, _)| *i == k);
-                let custom = matches!(choice, Some(Choice::Custom(_)));
-                let edit = Button::new("Edit").size(Size::Sm);
-                let edit = if custom { edit } else { edit.ghost() };
-                let edit = edit
-                    .icon(if custom {
-                        icon::CHECK
-                    } else {
-                        icon::PENCIL_SIMPLE
-                    })
-                    .tooltip("Write the result by hand")
-                    .id_salt("edit")
-                    .enabled(!editing)
-                    .disabled_reason("Editing below");
-                if edit.show(ui).clicked() && !editing {
-                    let start = match &choice {
-                        Some(c) => region.resolve(c),
-                        None => region.resolve(&Choice::OursThenTheirs),
-                    };
-                    r.editing = Some((k, start.join("\n")));
-                }
-            });
-            if let Some(c) = picked {
-                if let Some(slot) = r.choices.get_mut(k) {
-                    *slot = c;
-                }
-                r.focus = k;
-                r.editing = None;
-            }
-            // Hand edit.
-            let mut apply = None;
-            let mut cancel = false;
-            if let Some((i, text)) = r.editing.as_mut()
-                && *i == k
-            {
-                ui.add_space(theme::XS);
-                let submitted = CodeArea::new(text)
-                    .rows(3..=16)
-                    .name("Resolved text")
-                    .id_salt(("hand-edit", k))
-                    .show(ui)
-                    .value;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::SM;
-                    if Button::new("Use this text")
-                        .primary()
-                        .size(Size::Sm)
-                        .show(ui)
-                        .clicked()
-                        || submitted
-                    {
-                        apply = Some(text.clone());
-                    }
-                    if Button::new("Cancel")
-                        .ghost()
-                        .size(Size::Sm)
-                        .show(ui)
-                        .clicked()
-                    {
-                        cancel = true;
+                        picked = Some(Choice::Base);
                     }
                 });
             }
-            if let Some(text) = apply {
-                if let Some(slot) = r.choices.get_mut(k) {
-                    *slot = Some(Choice::Custom(text));
-                }
-                r.editing = None;
-            } else if cancel {
-                r.editing = None;
-            }
-            // Result.
+            hand_edit(ui, r, k);
             if let Some(c) = r.choices.get(k).cloned().flatten()
+                && shows_result(&c, r.show_base && region.base.is_some())
                 && r.editing.as_ref().is_none_or(|(i, _)| *i != k)
             {
-                ui.add_space(theme::XS);
-                ui.label(small("Result".to_owned(), p.success));
-                InsetBox::new().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    code_lines(ui, &region.resolve(&c), p.text, "Result");
-                });
+                let (lines, extent) = r.layout.outcome(ui, segment, region, &c);
+                clicked |= Version {
+                    title: "Result",
+                    detail: choice_label(&c),
+                    lines: &lines,
+                    dimmed: false,
+                    extent,
+                    below: true,
+                    corners: egui::CornerRadius::ZERO,
+                    name: "Result",
+                }
+                .show(ui, whole, |_| {});
             }
+            seam_above(ui);
+            other_ways(ui, r, k, region, count, &mut picked);
         });
-    if resp.response.clicked() {
+    });
+    if let Some(picked) = picked {
+        if let Some(slot) = r.choices.get_mut(k) {
+            // The choice that is already made is taken back.
+            *slot = Some(picked).filter(|picked| slot.as_ref() != Some(picked));
+        }
+        r.focus = k;
+        r.editing = None;
+    }
+    let response = block.response;
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Group);
+        node.set_label(block_name(k, count, choice.as_ref()));
+    });
+    if clicked || response.clicked() {
         r.focus = k;
     }
     if focused && r.reveal {
-        resp.response.scroll_to_me(Some(egui::Align::Center));
+        response.scroll_to_me(Some(egui::Align::Center));
         r.reveal = false;
+    }
+}
+
+/// The narrowest side whose button shows its key.
+const SIDE_SHORTCUT_WIDTH: f32 = 260.0;
+
+fn seam_above(ui: &Ui) {
+    let line = theme::surfaces(ui.ctx()).border;
+    paint::seam_h(
+        ui.painter(),
+        ui.max_rect().x_range(),
+        ui.cursor().top() + 0.5,
+        line,
+    );
+}
+
+/// What a screen reader calls a conflict.
+fn block_name(k: usize, count: usize, choice: Option<&Choice>) -> String {
+    let state = choice.map_or("unresolved", choice_label);
+    format!("Conflict {} of {count}, {state}", k + 1)
+}
+
+/// The strip along the bottom of a conflict: both versions, or a text of one's own, and which
+/// conflict this is where the file has several.
+fn other_ways(
+    ui: &mut Ui,
+    r: &mut Resolver,
+    k: usize,
+    region: &ConflictRegion,
+    count: usize,
+    picked: &mut Option<Choice>,
+) {
+    let p = palette(ui.ctx());
+    let m = theme::metrics();
+    let choice = r.choices.get(k).cloned().flatten();
+    let (row, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), strip_height()), Sense::hover());
+    // Ghost buttons have padding of their own: their text starts where the code does.
+    let inset = (BLOCK_PAD - m.button_pad_x_sm).max(0.0);
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(row.shrink2(vec2(inset, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let ui = &mut ui;
+    ui.spacing_mut().item_spacing.x = theme::XS;
+    let both = matches!(
+        choice,
+        Some(Choice::OursThenTheirs | Choice::TheirsThenOurs)
+    );
+    let mut button = Button::new("Accept both")
+        .ghost()
+        .size(Size::Sm)
+        .caret()
+        .id_salt(("both", k));
+    if both {
+        button = button.icon(icon::CHECK);
+    }
+    menu::menu(&button.show(ui), |m| {
+        for (label, order, command) in [
+            (
+                "Current first",
+                Choice::OursThenTheirs,
+                crate::keymap::Command::TakeBoth,
+            ),
+            (
+                "Incoming first",
+                Choice::TheirsThenOurs,
+                crate::keymap::Command::TakeBothTheirsFirst,
+            ),
+        ] {
+            let on = choice.as_ref() == Some(&order);
+            if m.item("", label)
+                .shortcut(command)
+                .checked(on)
+                .show(m.ui)
+                .clicked()
+            {
+                *picked = Some(order);
+            }
+        }
+    });
+    let editing = r.editing.as_ref().is_some_and(|(i, _)| *i == k);
+    let custom = matches!(choice, Some(Choice::Custom(_)));
+    let edit = Button::new("Edit")
+        .ghost()
+        .size(Size::Sm)
+        .icon(if custom {
+            icon::CHECK
+        } else {
+            icon::PENCIL_SIMPLE
+        })
+        .tooltip("Write the result by hand")
+        .id_salt("edit")
+        .enabled(!editing)
+        .disabled_reason("Editing above");
+    if edit.show(ui).clicked() && !editing {
+        let start = region.resolve(choice.as_ref().unwrap_or(&Choice::OursThenTheirs));
+        r.editing = Some((k, start.join("\n")));
+    }
+    if count > 1 {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(BLOCK_PAD - inset);
+            let place = RichText::new(format!("{} of {count}", k + 1)).size(m.meta_size);
+            ui.label(place.color(p.text_faint));
+        });
+    }
+}
+
+/// The field for a text of one's own while conflict `k` is edited by hand.
+fn hand_edit(ui: &mut Ui, r: &mut Resolver, k: usize) {
+    let Some((_, text)) = r.editing.as_mut().filter(|(i, _)| *i == k) else {
+        return;
+    };
+    seam_above(ui);
+    let mut apply = false;
+    let mut cancel = false;
+    egui::Frame::new()
+        .inner_margin(crate::ui::points_i8(BLOCK_PAD))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::splat(theme::SM);
+            apply = CodeArea::new(text)
+                .rows(3..=16)
+                .name("Resolved text")
+                .id_salt(("hand-edit", k))
+                .show(ui)
+                .value;
+            ui.horizontal(|ui| {
+                apply |= Button::new("Use this text")
+                    .primary()
+                    .size(Size::Sm)
+                    .show(ui)
+                    .clicked();
+                cancel = Button::new("Cancel")
+                    .ghost()
+                    .size(Size::Sm)
+                    .show(ui)
+                    .clicked();
+            });
+        });
+    if apply {
+        let text = text.clone();
+        if let Some(slot) = r.choices.get_mut(k) {
+            *slot = Some(Choice::Custom(text));
+        }
+    }
+    if apply || cancel {
+        r.editing = None;
     }
 }
 
@@ -1187,7 +1592,6 @@ fn conflict_card(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegio
 mod tests {
     use super::*;
     use std::fmt::Write as _;
-    use std::sync::Arc;
 
     use canopy_core::ConflictFile;
 
@@ -1410,7 +1814,7 @@ mod tests {
                     })
                     .count()
             };
-            assert_eq!(painted(icon::GIT_DIFF), if markers_removed { 1 } else { 2 });
+            assert_eq!(painted(icon::GIT_DIFF), usize::from(!markers_removed));
             assert_eq!(painted(icon::CHECK_CIRCLE), usize::from(markers_removed));
             let tree = output
                 .platform_output
@@ -1540,7 +1944,8 @@ mod tests {
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         let color = palette(ui.ctx()).text;
-                        code_lines_at(ui, lines, color, None, "preview");
+                        let margin = Margin::Dropped(Measure::of(lines).indent);
+                        code_lines(ui, lines, color, margin, "preview");
                     });
                 },
             );
@@ -1669,6 +2074,219 @@ mod tests {
         assert!(!r.reveal);
     }
 
+    /// Sides are next to each other only where no line of either is cut.
+    #[test]
+    fn sides_go_under_each_other_when_half_the_width_would_cut_a_line() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let tops = |line: &str| {
+            let text = format!("<<<<<<< a\n{line}4\n=======\n{line}5\n>>>>>>> b\n");
+            let mut r = Resolver::new("f".into());
+            r.reload(None, Ok(Arc::new(ConflictFile::parse(&text))));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1000.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| body(ui, &mut r));
+                },
+            );
+            output.textures_delta.clear();
+            ["4", "5"].map(|end| {
+                let whole = format!("{line}{end}");
+                let drawn = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == whole => Some(text.pos.y),
+                    _ => None,
+                });
+                drawn.expect("the whole line is drawn")
+            })
+        };
+        let [current, incoming] = tops("let tries = ");
+        assert_eq!(current, incoming);
+        let [current, incoming] = tops(&format!("let tries = {}", "budget + ".repeat(8)));
+        assert!(current < incoming);
+    }
+
+    /// The texts drawn for `r` in a 1000 by 800 window, with their places, after `events`.
+    fn drawn(
+        ctx: &egui::Context,
+        r: &mut Resolver,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1000.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| body(ui, r));
+            },
+        );
+        output.textures_delta.clear();
+        let texts = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some((
+                text.galley.text().to_owned(),
+                text.galley.rect.translate(text.pos.to_vec2()),
+            )),
+            _ => None,
+        });
+        texts.collect()
+    }
+
+    fn resolver(text: &str) -> Resolver {
+        let mut r = Resolver::new("f".into());
+        r.reload(None, Ok(Arc::new(ConflictFile::parse(text))));
+        r
+    }
+
+    /// The ancestor and a result can be wider than both sides: neither is cut.
+    #[test]
+    fn a_long_ancestor_and_a_long_result_are_drawn_whole() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let long = |word: &str| word.repeat(60).trim_end().to_owned();
+        let mut r = resolver(&format!(
+            "<<<<<<< a\n4\n||||||| base\n{}  \n=======\n5\n>>>>>>> b\n",
+            long("base ")
+        ));
+        r.show_base = true;
+        r.choices = vec![Some(Choice::Custom(long("mine ")))];
+        let texts = drawn(&ctx, &mut r, Vec::new());
+        for whole in [long("base "), long("mine ")] {
+            assert!(texts.iter().any(|(text, _)| *text == whole), "{texts:?}");
+        }
+        // A new choice draws its own lines, not the ones kept for the last.
+        r.choices = vec![Some(Choice::OursThenTheirs)];
+        let texts = drawn(&ctx, &mut r, Vec::new());
+        assert_eq!(texts.iter().filter(|(text, _)| text == "4").count(), 2);
+        assert!(!texts.iter().any(|(text, _)| *text == long("mine ")));
+    }
+
+    /// egui pins a sideways bar to the bottom of the view when its area ends below it: a conflict
+    /// that is not on screen yet shows none there, and takes the same height without it.
+    #[test]
+    fn a_wide_conflict_below_the_view_shows_no_scroll_bar() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let long = "word ".repeat(60);
+        let wide = format!("<<<<<<< a\n{long}4\n=======\n{long}5\n>>>>>>> b\n");
+        let bars = |above: usize| {
+            let mut r = resolver(&format!("{}{wide}", "line\n".repeat(above)));
+            r.expanded.insert(0);
+            for _ in 0..2 {
+                drawn(&ctx, &mut r, Vec::new());
+            }
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1000.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| body(ui, &mut r));
+                },
+            );
+            output.textures_delta.clear();
+            let handle = |shape: &&egui::epaint::ClippedShape| match &shape.shape {
+                egui::Shape::Rect(bar) => {
+                    let size = bar.rect.size();
+                    size.y < theme::SM && size.x > 200.0 && size.x < 900.0
+                }
+                _ => false,
+            };
+            let height = r.layout.heights.values().next().map(|(_, height)| *height);
+            (output.shapes.iter().filter(handle).count(), height)
+        };
+        let (on_screen, height) = bars(1);
+        assert!(on_screen > 0, "the bars of a conflict on screen");
+        // Just below the 800 points: near enough to be drawn, not to be seen.
+        assert_eq!(bars(54), (0, height));
+    }
+
+    /// Wide characters count for what they take, not one each.
+    #[test]
+    fn the_widest_line_may_be_the_one_of_fewer_characters() {
+        let lines = [
+            "  let a = 1; ",
+            "  \u{5e45}\u{5e45}\u{5e45}\u{5e45}\u{5e45}\u{5e45}",
+        ]
+        .map(str::to_owned);
+        let measure = Measure::of(&lines);
+        assert_eq!(measure.indent, 2);
+        assert_eq!(measure.widest[0], "let a = 1;");
+        assert_eq!(measure.widest[1], lines[1].trim_start());
+    }
+
+    #[test]
+    fn the_ancestor_is_shown_once() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut r = resolver("<<<<<<< a\n4\n||||||| base\n3\n=======\n5\n>>>>>>> b\n");
+        r.choices = vec![Some(Choice::Base)];
+        for show_base in [false, true] {
+            r.show_base = show_base;
+            let texts = drawn(&ctx, &mut r, Vec::new());
+            let shown = texts.iter().filter(|(text, _)| text == "3").count();
+            assert_eq!(shown, 1, "ancestor shown: {show_base}");
+        }
+    }
+
+    /// The keys act on the conflict whose code was clicked, and a conflict is no Tab stop of its
+    /// own.
+    #[test]
+    fn a_click_on_the_code_focuses_its_conflict() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut r = resolver(&text(2, 1));
+        drawn(&ctx, &mut r, Vec::new());
+        let texts = drawn(&ctx, &mut r, Vec::new());
+        let line = texts.iter().find(|(text, _)| text == "theirs 1.0");
+        let pos = line.expect("the second conflict is drawn").1.center();
+        assert_eq!(r.focus, 0);
+        drawn(&ctx, &mut r, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let modifiers = egui::Modifiers::NONE;
+            let click = egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers,
+            };
+            drawn(&ctx, &mut r, vec![click]);
+        }
+        assert_eq!(r.focus, 1);
+    }
+
+    /// Heights and widths follow the density, which changes the code font but not the window.
+    #[test]
+    fn a_change_of_density_measures_the_conflicts_again() {
+        let ctx = context();
+        let mut r = resolver(&text(1, 40));
+        let mut heights = Vec::new();
+        for density in [theme::Density::Comfortable, theme::Density::Dense] {
+            let look = theme::Appearance {
+                density,
+                ..theme::Appearance::STILL
+            };
+            theme::apply(&ctx, theme::ThemeId::Midnight, look);
+            frame(&ctx, &mut r);
+            heights.push(r.layout.known(1, card_signature(&r, 0, first_region(&r))));
+            r.layout.heights.retain(|_, (_, height)| *height > 0.0);
+        }
+        assert!(heights[0].expect("measured") > heights[1].expect("measured again"));
+    }
+
     /// The code of every block starts at the same place, however many digits its numbers have.
     #[test]
     fn unchanged_lines_above_and_below_a_conflict_line_up() {
@@ -1735,24 +2353,23 @@ mod tests {
         assert_eq!(result_len(region, &Choice::Custom("a\nb".into())), 2);
         let mut r = Resolver::new("f".into());
         r.reload(None, Ok(Arc::new(f.clone())));
-        let (blocks, _) = card_lines(&r, 0, region);
-        assert_eq!(blocks, [3, 3], "a narrow card stacks its sides");
-        r.layout.width = SIDES_MIN_WIDTH;
+        let (blocks, _) = card_lines(&r, 0, region, true);
+        assert_eq!(blocks, [3, 3], "the sides under each other");
         let before = card_signature(&r, 0, region);
-        let (blocks, shape) = card_lines(&r, 0, region);
-        assert_eq!((blocks, shape), (vec![3], (false, false)));
+        let (blocks, shape) = card_lines(&r, 0, region, false);
+        assert_eq!((blocks, shape), (vec![3], (false, false, false)));
         r.choices[0] = Some(Choice::OursThenTheirs);
         assert_ne!(
             card_signature(&r, 0, region),
             before,
             "a choice changes the height"
         );
-        let (blocks, shape) = card_lines(&r, 0, region);
-        assert_eq!((blocks, shape), (vec![3, 6], (true, false)));
+        let (blocks, shape) = card_lines(&r, 0, region, false);
+        assert_eq!((blocks, shape), (vec![3, 6], (true, false, false)));
         let layout = Layout::default();
         assert!(
             estimate_card(&layout, &[3, 6], shape, 15.0)
-                > estimate_card(&layout, &[3], (false, false), 15.0)
+                > estimate_card(&layout, &[3], (false, false, false), 15.0)
         );
     }
 }

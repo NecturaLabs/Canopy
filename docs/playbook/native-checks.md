@@ -57,7 +57,7 @@ and showed the pause card. The 500-lookup limit of a signed-in run, the
 In a disposable repository, make a base file with a first line, 12 distinct numbered
 middle lines, and a last line. On each of two branches, edit the first and last lines
 differently. Set `merge.conflictStyle=zdiff3`, merge the second branch into the first, and
-open Changes in Canopy. **Show ancestor** should show the base text with the correct
+open Changes in Canopy. **Ancestor** should show the base text with the correct
 current and incoming branch text.
 
 1. Save `git ls-files -u -- <file>` before resolving anything. Choose **Accept current** in
