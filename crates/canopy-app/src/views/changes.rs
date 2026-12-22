@@ -200,13 +200,22 @@ const PINNED_COMPOSER_MIN: f32 = 150.0;
 const FIRST_FILE_SPACE: f32 = 72.0;
 /// The share of the column the file lists keep, at most, above the composer.
 const LISTS_SHARE: f32 = 0.6;
+/// The same in a column shorter than [`SHORT_COLUMN`], where the larger share would hide the
+/// Amend checkbox.
+const LISTS_SHARE_SHORT: f32 = 0.5;
+const SHORT_COLUMN: f32 = 420.0;
 
 /// The default, smallest and largest height of the composer under the lists, in a column
 /// `available` points tall whose lists would take `lists` to show whole: the lists keep what
-/// they need up to [`LISTS_SHARE`] of the column, so every section shows its first files, and
+/// they need up to their share of the column, so every section shows its first files, and
 /// the composer takes the rest up to `cap`, its fields scrolling when it is squeezed.
 fn pinned_composer_sizes(available: f32, lists: f32, cap: f32) -> (f32, f32, f32) {
-    let kept = lists.min(available * LISTS_SHARE);
+    let share = if available < SHORT_COLUMN {
+        LISTS_SHARE_SHORT
+    } else {
+        LISTS_SHARE
+    };
+    let kept = lists.min(available * share);
     // Below the usual height, keep the file list usable and let the extra composer fields scroll.
     let minimum = (available - lists.min(FIRST_FILE_SPACE)).clamp(0.0, PINNED_COMPOSER_MIN);
     let max = (available - kept).clamp(minimum, cap);
@@ -565,7 +574,15 @@ fn clean_home(
                 ),
             }
         }
-        (Some(_), false) => ("Not pushed yet".to_owned(), "Push", Action::Push),
+        (Some(b), false) => (
+            match super::statusbar::untracked_remote(snap, b) {
+                Some((there, true)) => format!("Same as {there}"),
+                Some((there, false)) => format!("Not tracking {there}"),
+                None => "Not pushed yet".to_owned(),
+            },
+            "Push",
+            Action::Push,
+        ),
         (None, false) => (snap.head.label(), "Fetch", Action::Fetch),
     };
     let mut state = EmptyState::new("Working tree clean")
@@ -1442,6 +1459,8 @@ fn composer_fields(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         .show(ui);
     if tab.amend && !was && tab.message_is_unwritten() {
         actions.push(Action::PrefillAmend);
+    } else if was && !tab.amend {
+        tab.restore_message();
     }
     ui.add_space(theme::SM);
 }

@@ -82,8 +82,8 @@ ground, periwinkle signature, selection bar, zenith lift and constellation art
 
 | Theme | Idea | Ground and signature |
 |---|---|---|
-| Midnight (default) | Concept 1 | neutral blue-black `#0F1012` under `#151619` chrome, `#24262B` seams, an indigo `#5E6AD2` primary and `#7C86FF` focus |
-| Daylight | Concept 1 by day | white canvas `#FFFFFF` under `#F7F7F8` chrome, `#E6E6EA` seams, the same indigo primary |
+| Midnight (default) | Concept 1 | neutral blue-black `#0F1012` under `#151619` chrome, `#303338` seams, an indigo `#5E6AD2` primary and `#7C86FF` focus |
+| Daylight | Concept 1 by day | white canvas `#FFFFFF` under `#F7F7F8` chrome, `#D1D1D5` seams, the same indigo primary |
 | Observatory | Build 690's Midnight | navy-ink `#0B0F19` under `#111723` chrome, a periwinkle `#646CD6` primary, starlight links |
 
 Custom is a fourth choice, not a palette in the table: Midnight or Daylight recoloured from the
@@ -383,7 +383,7 @@ in the density's metrics:
   instead of at the far window edge. Narrow views omit lower-priority columns; long messages
   elide, and busy graphs compress their lane spacing. Measurements stay bounded to the viewport.
 - History details sit below the graph, initially 40% of its available height, growing with
-  a tall window. The resizable pane can shrink to 260 points; its maximum leaves
+  a tall window. The pane starts at 260 points or more and can be dragged down to 160; its maximum leaves
   history controls and six complete rows. Expand opens the details in the content area, with Back
   to history to restore the split. Both controls sit beside the commit summary and remain
   available while files load or no file is selected. When that readable split cannot fit, History and Commit details
@@ -750,8 +750,8 @@ The rest of the kit, each with the states `--overlay gallery` shows:
 
 `kit::field` draws every text input (single-line, search, secret, numeric and the commit composer);
 no view uses egui's `TextEdit` directly. The placeholder reads at 4.5:1 on every surface. At rest
-the edge is a hairline as quiet as the buttons' and selects' edges, just enough to trace the well
-(1.5:1); High contrast restores an input outline of 4.5:1. Both are tested per theme, style and
+the edge is a hairline like the buttons' and selects' edges, clear enough that the well never fades
+into its ground (1.9:1); High contrast restores an input outline of 4.5:1. Both are tested per theme, style and
 contrast, and the look is cached per palette, so a high contrast or custom theme never reuses its
 base theme's. In a dark theme the well is a faint lift of the surface; in a light theme it is a
 plate as light as the lightest surface, so a field never reads as a disabled control. The commit

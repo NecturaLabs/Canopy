@@ -495,11 +495,16 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     let m = theme::metrics();
     let Some(sel) = tab.file.clone() else {
         // A clean tree has nothing to select: the list beside this already says so.
-        if !tab.snap.as_ref().is_some_and(|s| s.status.is_clean()) {
-            ui.centered_and_justified(|ui| {
-                ui.label(RichText::new("Select a file to see its diff").color(p.text_faint))
-            });
-        }
+        let empty_commit = tab.view == crate::tab::View::History
+            && tab.details.as_ref().is_some_and(|d| d.files.is_empty());
+        let text = if empty_commit {
+            "No files changed"
+        } else if tab.snap.as_ref().is_some_and(|s| s.status.is_clean()) {
+            return;
+        } else {
+            "Select a file to see its diff"
+        };
+        ui.centered_and_justified(|ui| ui.label(RichText::new(text).color(p.text_faint)));
         return;
     };
     if super::blame::shown(tab, &sel).is_some() {

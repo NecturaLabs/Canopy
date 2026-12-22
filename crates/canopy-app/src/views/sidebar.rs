@@ -676,7 +676,7 @@ pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground
                         actions.push(Action::OpenDialog(Dialog::new_branch_at(crate::views::dialogs::Start::Branch(name.clone()))));
                     }
                     if m.item(icon::PENCIL_SIMPLE, "Rename…").show(m.ui).clicked() {
-                        actions.push(Action::OpenDialog(Dialog::Rename { old: name.clone(), new: name.clone() }));
+                        actions.push(Action::OpenDialog(Dialog::Rename { old: name.clone(), new: name.clone(), upstream: b.upstream.clone() }));
                     }
                     if is_head && m.item(icon::ARROW_FAT_LINE_UP, "Push").shortcut(Command::Push).show(m.ui).clicked() {
                         actions.push(Action::Op(Op::Push));
