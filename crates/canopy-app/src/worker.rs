@@ -1394,7 +1394,8 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
     // The last (trusted, version of the list) this thread told the tab.
     let mut told_trust: Option<(bool, u64)> = None;
     while let Ok(first) = jobs.recv() {
-        // Coalesce queued refreshes: only the latest matters.
+        // Coalesce queued refreshes without losing the latest explicitly requested history limit.
+        // A zero asks for a refresh without changing that limit.
         let mut batch = vec![first];
         batch.extend(jobs.try_iter());
         let mut want_full = None;
@@ -1402,10 +1403,14 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
         let mut rest = Vec::new();
         for job in batch {
             match job {
-                Job::Refresh(n) => want_full = Some(n),
+                Job::Refresh(n) => {
+                    if n > 0 || want_full.is_none() {
+                        want_full = Some(n);
+                    }
+                }
                 Job::RetryDownloads => {
                     status_failure = None;
-                    want_full = Some(0);
+                    want_full = want_full.or(Some(0));
                 }
                 Job::RefreshStatus => want_status = true,
                 Job::WatchFailed(error) => emit(Event::WatchFailed(error)),
@@ -3016,6 +3021,88 @@ mod tests {
             &["commit", "-q", "--allow-empty", "-m", "first"],
         );
         dir
+    }
+
+    #[test]
+    fn history_page_requests_survive_no_limit_refreshes_in_the_same_batch() {
+        if !in_isolated_git_env(
+            "worker::tests::history_page_requests_survive_no_limit_refreshes_in_the_same_batch",
+        ) {
+            return;
+        }
+        let repo = committed_repo();
+        for _ in 1..6 {
+            git(
+                repo.path(),
+                &["commit", "-q", "--allow-empty", "-m", "next"],
+            );
+        }
+        for (case, jobs, expected) in [
+            (
+                "watch after page",
+                vec![Job::Refresh(4), Job::Refresh(0)],
+                4,
+            ),
+            (
+                "watch before page",
+                vec![Job::Refresh(0), Job::Refresh(4)],
+                4,
+            ),
+            (
+                "retry after page",
+                vec![Job::Refresh(4), Job::RetryDownloads],
+                4,
+            ),
+            (
+                "retry before page",
+                vec![Job::RetryDownloads, Job::Refresh(4)],
+                4,
+            ),
+            (
+                "later explicit decrease",
+                vec![
+                    Job::Refresh(4),
+                    Job::Refresh(0),
+                    Job::Refresh(2),
+                    Job::RetryDownloads,
+                ],
+                2,
+            ),
+            (
+                "no explicit limit",
+                vec![Job::Refresh(0), Job::RetryDownloads],
+                6,
+            ),
+        ] {
+            // Queue the entire batch before the worker starts, independent of watcher timing.
+            let (send, job_rx) = crossbeam_channel::unbounded();
+            for job in jobs {
+                send.send(job).expect("queued work");
+            }
+            drop(send);
+            let (events, receive) = crossbeam_channel::unbounded();
+            let lane = crate::read_limit::Lane::new(Arc::new(crate::read_limit::Limiter::new(1)));
+            super::run(
+                repo.path().to_path_buf(),
+                job_rx,
+                events,
+                egui::Context::default(),
+                &lane,
+            );
+            let counts: Vec<_> = receive
+                .try_iter()
+                .filter_map(|event| match event {
+                    super::Event::Snapshot(snap) => Some(snap.commits.len()),
+                    super::Event::Failed(error) => panic!("{case}: {error}"),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                counts,
+                [expected],
+                "{case}: keep the requested cutoff in one snapshot"
+            );
+        }
     }
 
     /// Whether a read (a snapshot or a status) arrives within `within`.
