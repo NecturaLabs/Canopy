@@ -4,6 +4,110 @@ use super::*;
 use crate::tab::RepoTrust;
 use crate::views::diff::FocusChangedLine;
 
+/// What [`InputFixes::apply`] remembers between frames.
+#[derive(Default)]
+pub(super) struct InputFixes {
+    /// The logical key each held physical key was pressed as.
+    held: std::collections::HashMap<egui::Key, egui::Key>,
+    /// The dialog on screen: its kind, and what the start-up one asks.
+    dialog: Option<(
+        std::mem::Discriminant<Dialog>,
+        Option<crate::ui::legal::Pending>,
+    )>,
+    /// Where and when a click closed a dialog, or brought the next one.
+    closed_by_click: Option<(Instant, egui::Pos2)>,
+    /// The press of a dropped click is gone; its release goes too.
+    dropping: bool,
+}
+
+impl InputFixes {
+    /// Corrects the window's input before egui sees it.
+    ///
+    /// - A key is released as what it was pressed as. With Shift let go first, `?` is released as
+    ///   `/`; egui then takes `?` as still held, and its next press as a repeat.
+    /// - The second click of a double click on a dialog's button does not land on what the closed
+    ///   dialog covered, nor answer the next dialog.
+    pub(super) fn apply(
+        &mut self,
+        ctx: &egui::Context,
+        dialog: Option<&Dialog>,
+        raw: &mut egui::RawInput,
+    ) {
+        let dialog = dialog.map(|dialog| {
+            let step = match dialog {
+                Dialog::Consent { step, .. } => Some(*step),
+                _ => None,
+            };
+            (std::mem::discriminant(dialog), step)
+        });
+        let before = std::mem::replace(&mut self.dialog, dialog);
+        if before.is_some() && before != dialog {
+            self.closed_by_click = ctx.input(|i| {
+                let released = i.pointer.primary_released();
+                i.pointer
+                    .latest_pos()
+                    .filter(|_| released)
+                    .map(|at| (Instant::now(), at))
+            });
+        }
+        let double_click =
+            Duration::from_secs_f64(ctx.options(|o| o.input_options.max_double_click_delay));
+        let near = ctx.options(|o| o.input_options.max_click_dist);
+        let mut events = Vec::with_capacity(raw.events.len());
+        for mut event in raw.events.drain(..) {
+            match &mut event {
+                egui::Event::WindowFocused(false) => self.held.clear(),
+                egui::Event::Key {
+                    key,
+                    physical_key: Some(physical),
+                    pressed,
+                    modifiers,
+                    ..
+                } => {
+                    let before = if *pressed {
+                        self.held.insert(*physical, *key)
+                    } else {
+                        self.held.remove(physical)
+                    };
+                    if let Some(before) = before.filter(|before| before != key) {
+                        if *pressed {
+                            events.push(egui::Event::Key {
+                                key: before,
+                                physical_key: Some(*physical),
+                                pressed: false,
+                                repeat: false,
+                                modifiers: *modifiers,
+                            });
+                        } else {
+                            *key = before;
+                        }
+                    }
+                }
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    ..
+                } => {
+                    if *pressed {
+                        self.dropping = self.closed_by_click.take().is_some_and(|(at, place)| {
+                            at.elapsed() < double_click && place.distance(*pos) <= near
+                        });
+                        if self.dropping {
+                            continue;
+                        }
+                    } else if std::mem::take(&mut self.dropping) {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            events.push(event);
+        }
+        raw.events = events;
+    }
+}
+
 impl CanopyApp {
     /// Runs the keyboard table for this frame.
     pub(super) fn keyboard(&mut self, ui: &egui::Ui, actions: &mut Vec<Action>) {
@@ -387,6 +491,19 @@ impl CanopyApp {
                     // Every file picked with Ctrl-click or Shift-click, else the open one.
                     let mut paths = t.stage_targets();
                     if paths.is_empty() {
+                        // Staging a conflicted file calls it resolved, conflict markers and all.
+                        let unresolved =
+                            |r: &crate::tab::Resolver| r.path != path || r.is_unresolved();
+                        if sel.conflicted && t.resolver.as_ref().is_none_or(unresolved) {
+                            self.toasts.push(
+                                ctx,
+                                ToastKind::Info,
+                                Topic::Attention,
+                                format!("{path} still has conflicts"),
+                                "Choose a version for each one, then save the resolved file.",
+                            );
+                            return;
+                        }
                         paths.push(path);
                     }
                     actions.push(Action::Op(Op::Stage(paths)));
@@ -692,6 +809,146 @@ mod tests {
         let resolver = app.tabs[0].resolver.as_ref().expect("visible resolver");
         assert_eq!(resolver.choices, vec![None]);
         assert_eq!(resolver.editing, None);
+    }
+
+    /// The stage key on a conflicted file stages it only once no conflict marker is left.
+    #[test]
+    fn the_stage_key_leaves_an_unresolved_file_alone() {
+        use crate::tab::{FileSelection, Resolver};
+        use crate::worker::Worker;
+        use canopy_core::{ChangeKind, ConflictFile, ConflictKind, DiffSource, FileEntry};
+        let mut app = test_app();
+        let (worker, _, _) = Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            PathBuf::from("fixture"),
+            100,
+            settings::DiffPrefs::default(),
+            worker,
+        );
+        tab.view = View::Changes;
+        tab.file = Some(FileSelection {
+            source: DiffSource::Unstaged,
+            entry: FileEntry {
+                path: "conflict.txt".into(),
+                old_path: None,
+                kind: ChangeKind::Conflicted,
+                additions: 0,
+                deletions: 0,
+                lfs: false,
+                old_mode: None,
+                new_mode: None,
+            },
+            conflicted: true,
+        });
+        app.tabs.push(tab);
+        let mut stages = |kind, text: Option<&str>| {
+            let mut resolver = Resolver::new("conflict.txt".into());
+            if let Some(text) = text {
+                let file = std::sync::Arc::new(ConflictFile::parse(text));
+                resolver.reload(Some(kind), Ok(file));
+            }
+            app.tabs[0].resolver = Some(resolver);
+            !run(&mut app, Command::ToggleStage).is_empty()
+        };
+        let marked = "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
+        assert!(!stages(ConflictKind::BothModified, None), "still loading");
+        assert!(!stages(ConflictKind::BothModified, Some(marked)));
+        assert!(!stages(ConflictKind::DeletedByThem, Some("a\n")));
+        assert!(stages(ConflictKind::BothModified, Some("a\n")));
+    }
+
+    fn key(key: egui::Key, physical: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(physical),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// `?` typed with Shift let go before the key is released: every press is a new one.
+    #[test]
+    fn a_key_is_released_as_what_it_was_pressed_as() {
+        use egui::Key;
+        let ctx = egui::Context::default();
+        let mut fixes = InputFixes::default();
+        for _ in 0..3 {
+            let mut fresh = false;
+            for event in [
+                key(Key::Questionmark, Key::Slash, true),
+                key(Key::Slash, Key::Slash, false),
+            ] {
+                let mut raw = egui::RawInput {
+                    events: vec![event],
+                    ..Default::default()
+                };
+                fixes.apply(&ctx, None, &mut raw);
+                let mut output = ctx.run_ui(raw, |ui| {
+                    fresh |= ui.input(|i| {
+                        i.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                egui::Event::Key {
+                                    key: Key::Questionmark,
+                                    pressed: true,
+                                    repeat: false,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                });
+                output.textures_delta.clear();
+            }
+            assert!(fresh);
+            assert!(ctx.input(|i| i.keys_down.is_empty()));
+        }
+    }
+
+    /// The second click of a double click on a dialog's button ends with the dialog; the next
+    /// click, or one elsewhere, counts.
+    #[test]
+    fn a_double_click_does_not_reach_what_a_dialog_covered() {
+        use crate::ui::legal::Pending;
+        let at = egui::pos2(40.0, 40.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let away = egui::pos2(200.0, 40.0);
+        let consent = |step| Dialog::Consent {
+            step,
+            updated: false,
+            reading: None,
+        };
+        for (next, second, passes) in [
+            (None, at, 0),
+            (Some(consent(Pending::CrashReports)), at, 0),
+            (Some(consent(Pending::Terms)), at, 2),
+            (None, away, 2),
+        ] {
+            let ctx = egui::Context::default();
+            let mut fixes = InputFixes::default();
+            let mut feed = |dialog: Option<&Dialog>, events: Vec<egui::Event>| {
+                let mut raw = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                fixes.apply(&ctx, dialog, &mut raw);
+                let passed = raw.events.len();
+                ctx.run_ui(raw, |_| {}).textures_delta.clear();
+                passed
+            };
+            let first = consent(Pending::Terms);
+            assert_eq!(feed(Some(&first), vec![button(at, true)]), 1);
+            assert_eq!(feed(Some(&first), vec![button(at, false)]), 1);
+            let click = |pos| vec![button(pos, true), button(pos, false)];
+            assert_eq!(feed(next.as_ref(), click(second)), passes);
+            assert_eq!(feed(next.as_ref(), click(at)), 2);
+        }
     }
 
     #[test]

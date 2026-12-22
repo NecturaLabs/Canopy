@@ -299,6 +299,7 @@ pub struct CanopyApp {
     gallery: Option<usize>,
     /// The translucent-surfaces soak run (`--glass-soak`), if one was asked for.
     glass_soak: Option<crate::ui::kit::glass::Soak>,
+    input_fixes: input::InputFixes,
     /// Frame times for the `frame stats` and `first frame` log events.
     frame_stats: crate::frame_stats::FrameStats,
     /// Writes the settings file off the UI thread; `None` in a screenshot run and where the
@@ -500,6 +501,7 @@ impl CanopyApp {
             system_high_contrast: None,
             contrast_query: None,
             gallery: (launch.overlay.as_deref() == Some("gallery")).then_some(launch.gallery_page),
+            input_fixes: input::InputFixes::default(),
             glass_soak: launch
                 .glass_soak
                 .map(|n| crate::ui::kit::glass::Soak::new(n, crate::ui::kit::glass::Soak::CYCLE)),
@@ -1692,7 +1694,9 @@ impl eframe::App for CanopyApp {
         }
     }
 
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.input_fixes
+            .apply(ctx, self.dialogs.current(), raw_input);
         self.screenshot_input(raw_input);
     }
 
@@ -2122,6 +2126,7 @@ pub(super) fn test_app() -> CanopyApp {
         contrast_query: None,
         gallery: None,
         glass_soak: None,
+        input_fixes: input::InputFixes::default(),
         frame_stats: crate::frame_stats::FrameStats::default(),
         fetch_waiting: 0,
         settings_writer: None,
