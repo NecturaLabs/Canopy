@@ -30,7 +30,8 @@ pub(super) struct Screenshot {
 }
 
 /// The `--overlay` names of the dialogs that open from the repository's own state.
-const REPOSITORY_DIALOGS: [&str; 10] = [
+const REPOSITORY_DIALOGS: [&str; 11] = [
+    "merge",
     "remove-worktree",
     "remove-worktree-dirty",
     "remove-worktree-delete",
@@ -250,7 +251,16 @@ impl CanopyApp {
             if let Some(shot) = &mut self.screenshot {
                 shot.pending_dialog = None;
             }
-            if name == "force-delete" {
+            if name == "merge" {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    self.dialogs.open(Dialog::Merge {
+                        repo: tab.path.clone(),
+                        target: "feature/search".into(),
+                        rebase: false,
+                        mode: canopy_core::MergeMode::Squash,
+                    });
+                }
+            } else if name == "force-delete" {
                 // Git refused a safe delete of a branch with unmerged commits: the app asks to
                 // force it.
                 if let Some(tab) = self.tabs.get_mut(self.active) {

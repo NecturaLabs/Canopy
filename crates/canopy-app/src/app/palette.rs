@@ -458,6 +458,7 @@ impl CanopyApp {
                 (
                     e(icon::GIT_MERGE, "Merge…", "Branch", Some(C::MergeDialog)),
                     Action::OpenDialog(Dialog::Merge {
+                        repo: tab.path.clone(),
                         target: String::new(),
                         rebase: false,
                         mode: canopy_core::MergeMode::Default,
@@ -466,6 +467,7 @@ impl CanopyApp {
                 (
                     e(icon::GIT_PULL_REQUEST, "Rebase…", "Branch", None),
                     Action::OpenDialog(Dialog::Merge {
+                        repo: tab.path.clone(),
                         target: String::new(),
                         rebase: true,
                         mode: canopy_core::MergeMode::Default,
