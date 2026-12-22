@@ -1318,6 +1318,72 @@ impl Repo {
         self.git_cmd(&["remote", "add", "--", name, url]).map(drop)
     }
 
+    /// Publishes a local-only repository to a new remote and sets the branch's upstream.
+    /// A failed push leaves the new remote in place so the user can retry Push.
+    pub fn publish_repository(
+        &self,
+        branch: &str,
+        name: &str,
+        url: &str,
+        progress: impl FnMut(&str),
+        allowed: &impl Fn() -> bool,
+    ) -> Result<String> {
+        let head = self.head()?;
+        if head.oid.is_none() {
+            return Err(Error::invalid("Create the first commit before publishing."));
+        }
+        if head.branch.is_none() {
+            return Err(Error::invalid("Check out a branch before publishing."));
+        }
+        if head.branch.as_deref() != Some(branch) {
+            return Err(Error::invalid(
+                "The checked-out branch changed. Open Publish again.",
+            ));
+        }
+        if !self.git().remotes()?.is_empty() {
+            return Err(Error::invalid(
+                "This repository already has a remote. Nothing was pushed.",
+            ));
+        }
+        if !allowed() {
+            return Err(Error::invalid("Trust this repository before publishing."));
+        }
+        self.add_remote(name, url)?;
+        if !allowed() {
+            return Err(Error::invalid(format!(
+                "Added remote {name}, but nothing was pushed because trust was removed."
+            )));
+        }
+        let url_key = format!("remote.{name}.url");
+        let push_url_key = format!("remote.{name}.pushurl");
+        let remote_urls = cli::run_unchecked(
+            self.workdir(),
+            &["config", "--null", "--get-all", "--", &url_key],
+        )?;
+        let push_urls = cli::run_unchecked(
+            self.workdir(),
+            &["config", "--null", "--get-all", "--", &push_url_key],
+        )?;
+        let expected_url = format!("{}\0", url.trim());
+        if remote_urls.code != Some(0)
+            || remote_urls.stdout != expected_url.as_bytes()
+            || push_urls.code != Some(1)
+        {
+            return Err(Error::invalid(format!(
+                "Remote {name} changed before push. Nothing was pushed."
+            )));
+        }
+        if !allowed() {
+            return Err(Error::invalid(format!(
+                "Added remote {name}, but nothing was pushed because trust was removed."
+            )));
+        }
+        self.publish_branch(branch, name, progress)
+            .map_err(|error| {
+                Error::invalid(format!("Added remote {name}, but push failed: {error}"))
+            })
+    }
+
     /// Removes a remote and its remote-tracking branches.
     pub fn remove_remote(&self, name: &str) -> Result<()> {
         self.git_cmd(&["remote", "remove", "--", name]).map(drop)
@@ -1758,7 +1824,7 @@ impl Repo {
         let mut args = vec!["push", "--progress"];
         args.extend(self.follow_tags_flag());
         args.extend(self.push_submodules_flag());
-        args.extend(["--set-upstream", remote, &refspec]);
+        args.extend(["--set-upstream", "--", remote, &refspec]);
         cli::run_streaming(Some(self.workdir()), &args, progress)
     }
 

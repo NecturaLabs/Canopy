@@ -1375,19 +1375,26 @@ pub fn show(
             publish,
             fetch,
         } => {
-            let remotes: Vec<&str> = tab
-                .and_then(|t| t.snap.as_ref())
+            let snapshot = tab.and_then(|t| t.snap.as_ref());
+            let remotes: Vec<&str> = snapshot
                 .map(|s| s.remotes.iter().map(|r| r.name.as_str()).collect())
                 .unwrap_or_default();
             let problem = remote_name_problem(name.trim(), &remotes);
-            let needs_commit = *publish
-                && tab
-                    .and_then(|t| t.snap.as_ref())
-                    .is_none_or(|s| s.head.oid.is_none());
-            let first_commit = "Create the first commit before publishing.";
-            let ok = !needs_commit && problem.is_none() && builder.resolve().is_some();
-            let reason = if needs_commit {
-                first_commit
+            let branch = snapshot.and_then(|s| s.head.branch.as_deref());
+            let publish_problem = if !*publish {
+                None
+            } else if snapshot.is_none_or(|s| s.head.oid.is_none()) {
+                Some("Create the first commit before publishing.")
+            } else if branch.is_none() {
+                Some("Check out a branch before publishing.")
+            } else if !remotes.is_empty() {
+                Some("This repository already has a remote.")
+            } else {
+                None
+            };
+            let ok = publish_problem.is_none() && problem.is_none() && builder.resolve().is_some();
+            let reason = if let Some(problem) = publish_problem {
+                problem
             } else if problem.is_some() {
                 "Choose a remote name that is free and valid"
             } else {
@@ -1400,7 +1407,9 @@ pub fn show(
                 dialog
                     .title("Publish repository")
                     .icon(icon::CLOUD_ARROW_UP)
-                    .description("This repository is local only. Create an empty repository on GitHub or GitLab, enter it here, and Canopy adds it as a remote and pushes the current branch.")
+                    .description(
+                        "Create an empty repository on your host first. Canopy adds it as a remote and pushes the current branch.",
+                    )
             } else {
                 dialog
                     .title("Add remote")
@@ -1418,8 +1427,8 @@ pub fn show(
                     let shown = problem.as_deref().filter(|_| !name.is_empty());
                     field_with_error(ui, "Name", name, "origin", false, shown);
                     builder.ui(ui, true);
-                    if needs_commit {
-                        ui.label(RichText::new(first_commit).color(p.text_dim));
+                    if let Some(problem) = publish_problem {
+                        ui.label(RichText::new(problem).color(p.text_dim));
                     }
                     if !*publish {
                         Checkbox::new(fetch, "Fetch its branches after adding").show(ui);
@@ -1427,22 +1436,32 @@ pub fn show(
                 })
                 .footer(|f| confirm(f, label, ok, reason))
                 .show(ctx);
-            answer(result, || match builder.resolve() {
-                Some(url)
-                    if !needs_commit && remote_name_problem(name.trim(), &remotes).is_none() =>
-                {
-                    let mut run = vec![Action::Op(Op::AddRemote {
-                        name: name.trim().to_owned(),
-                        url,
-                    })];
-                    if *publish {
-                        run.push(Action::Op(Op::Push));
-                    } else if *fetch {
-                        run.push(Action::Fetch);
-                    }
-                    Outcome::Run(run)
+            answer(result, || {
+                let Some(url) = builder.resolve().filter(|_| {
+                    publish_problem.is_none()
+                        && remote_name_problem(name.trim(), &remotes).is_none()
+                }) else {
+                    return Outcome::Keep;
+                };
+                let name = name.trim().to_owned();
+                if *publish {
+                    let (Some(tab), Some(branch)) = (tab, branch) else {
+                        return Outcome::Keep;
+                    };
+                    return Outcome::Run(vec![Action::OpIn {
+                        repo: tab.path.clone(),
+                        op: Op::PublishRepository {
+                            branch: branch.to_owned(),
+                            name,
+                            url,
+                        },
+                    }]);
                 }
-                _ => Outcome::Keep,
+                let mut run = vec![Action::Op(Op::AddRemote { name, url })];
+                if *fetch {
+                    run.push(Action::Fetch);
+                }
+                Outcome::Run(run)
             })
         }
         Dialog::NewRequest {
@@ -3271,13 +3290,19 @@ mod tests {
     fn publish_needs_a_first_commit_but_adding_a_remote_does_not() {
         use crate::ui::kit::testkit::{ctx, spoken};
 
-        for (publish, snapshot_has_commit, disabled) in [
-            (true, Some(false), true),
-            (true, Some(true), false),
-            (true, None, true),
-            (false, Some(false), false),
-            (false, None, false),
+        let first = "Create the first commit before publishing.";
+        let checkout = "Check out a branch before publishing.";
+        let existing = "This repository already has a remote.";
+        for (publish, snapshot_has_commit, detached, remote, hint) in [
+            (true, Some(false), false, false, Some(first)),
+            (true, Some(true), false, false, None),
+            (true, Some(true), true, false, Some(checkout)),
+            (true, Some(true), false, true, Some(existing)),
+            (true, None, false, false, Some(first)),
+            (false, Some(false), false, false, None),
+            (false, None, false, false, None),
         ] {
+            let disabled = hint.is_some();
             let ctx = ctx();
             let (worker, _, _) = crate::worker::Worker::detached();
             let mut tab = crate::tab::RepoTab::with_worker(
@@ -3288,8 +3313,15 @@ mod tests {
             );
             tab.snap = snapshot_has_commit.map(|has_commit| {
                 let mut snap = canopy_core::RepoSnapshot::default();
-                snap.head.branch = Some("main".into());
+                snap.head.branch = (!detached).then(|| "main".into());
                 snap.head.oid = has_commit.then_some(Oid::ZERO_SHA1);
+                if remote {
+                    snap.remotes.push(canopy_core::RemoteInfo {
+                        name: "another".into(),
+                        url: None,
+                        default_branch: None,
+                    });
+                }
                 std::sync::Arc::new(snap)
             });
             let mut dialog = Dialog::add_remote(&crate::settings::Settings::default());
@@ -3332,14 +3364,12 @@ mod tests {
                 confirm.disabled, disabled,
                 "publish={publish}, snapshot_has_commit={snapshot_has_commit:?}"
             );
-            let hint = "Create the first commit before publishing.";
-            assert_eq!(
-                nodes.iter().any(|node| {
+            if let Some(hint) = hint {
+                assert!(nodes.iter().any(|node| {
                     node.role == egui::accesskit::Role::Label && node.value.as_deref() == Some(hint)
-                }),
-                disabled
-            );
-            assert_eq!(confirm.description.as_deref() == Some(hint), disabled);
+                }));
+                assert_eq!(confirm.description.as_deref(), Some(hint));
+            }
         }
     }
 

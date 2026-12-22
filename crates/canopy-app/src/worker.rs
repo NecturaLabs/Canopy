@@ -271,6 +271,11 @@ pub enum Op {
         name: String,
         url: String,
     },
+    PublishRepository {
+        branch: String,
+        name: String,
+        url: String,
+    },
     RemoveRemote(String),
     /// Point a remote at another URL (never one carrying credentials).
     SetRemoteUrl {
@@ -334,7 +339,7 @@ impl Op {
             }
             Self::CreateBranch { .. } => OpKind::Branch,
             Self::AddWorktree { .. } => OpKind::Worktree,
-            Self::AddRemote { .. } => OpKind::Publish,
+            Self::AddRemote { .. } | Self::PublishRepository { .. } => OpKind::Publish,
             Self::LfsPull
             | Self::LfsFetch
             | Self::LfsTrack { .. }
@@ -466,6 +471,7 @@ impl Op {
             Self::ForcePush(_) => "Force pushing".into(),
             Self::Push => "Pushing".into(),
             Self::AddRemote { name, .. } => format!("Adding remote {name}"),
+            Self::PublishRepository { branch, .. } => format!("Publishing {branch}"),
             Self::RemoveRemote(r) => format!("Removing remote {r}"),
             Self::SetRemoteUrl { name, .. } => format!("Changing the URL of {name}"),
             Self::DeleteRemoteBranch { remote, branch } => format!("Deleting {remote}/{branch}"),
@@ -2739,6 +2745,9 @@ fn perform_op(
         Op::Push => repo.push(progress),
         Op::ForcePush(asked) => repo.force_push(&asked, progress),
         Op::AddRemote { name, url } => done(repo.add_remote(&name, &url)),
+        Op::PublishRepository { branch, name, url } => {
+            repo.publish_repository(&branch, &name, &url, progress, allowed)
+        }
         Op::RemoveRemote(r) => done(repo.remove_remote(&r)),
         Op::SetRemoteUrl { name, url } => done(repo.set_remote_url(&name, &url)),
         Op::DeleteRemoteBranch { remote, branch } => {
