@@ -2550,7 +2550,15 @@ impl RepoTab {
         self.worker.send(Job::Diff(key));
     }
 
-    /// Reloads the open diff, keeping the old one on screen until the new one arrives.
+    /// Whether the current context and whitespace match the open diff's request.
+    pub fn diff_patch_options_match(&self) -> bool {
+        self.pending_diff.as_ref().is_none_or(|key| {
+            key.context == self.diff_prefs.context
+                && key.whitespace == self.diff_prefs.whitespace.core()
+        })
+    }
+
+    /// Reloads the open diff, retaining rows only when their patch options still match.
     pub fn reload_diff(&mut self) {
         // A blame of the working tree goes stale with the file; the old one stays until the new
         // one arrives.
@@ -2566,7 +2574,14 @@ impl RepoTab {
                 self.worker.send(Job::Conflict(sel.entry.path.clone()));
             }
             let key = self.diff_key(&sel);
-            if self.failed_diff.as_ref() == Some(&key) {
+            if !self.diff_patch_options_match() {
+                self.diff = None;
+                self.diff_layout = None;
+                self.highlights = None;
+                self.line_sel = None;
+                // Choosing new options is a new request, not a watcher retry.
+                self.failed_diff = None;
+            } else if self.failed_diff.as_ref() == Some(&key) {
                 return;
             }
             self.diff_error = None;
@@ -4939,6 +4954,90 @@ mod tests {
             assert!(tab.diff.as_ref().is_some_and(|d| Arc::ptr_eq(d, &new)));
             assert!(!tab.awaiting_diff);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn changing_patch_options_waits_for_the_matching_diff() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (mut tab, events) = tab_with_detached_worker();
+        let selection = open_unstaged_file();
+        tab.diff_prefs.whitespace = crate::settings::WhitespaceMode::IgnoreAll;
+        tab.select_file(selection.clone());
+        let old_key = tab.diff_key(&selection);
+        let ignored = Arc::new(FileDiff::default());
+        events.send(Event::Diff(old_key.clone(), Ok(Arc::clone(&ignored))))?;
+        tab.poll(&[]);
+        assert!(tab.diff.is_some());
+
+        tab.diff_prefs.whitespace = crate::settings::WhitespaceMode::Show;
+        assert!(
+            !tab.diff_patch_options_match(),
+            "the options may change during the frame"
+        );
+        tab.reload_diff();
+        assert!(
+            tab.diff.is_none(),
+            "ignored hunks cannot offer patch actions"
+        );
+        events.send(Event::Diff(old_key, Ok(ignored)))?;
+        tab.poll(&[]);
+        assert!(
+            tab.diff.is_none(),
+            "a late reply cannot restore ignored hunks"
+        );
+
+        let show_key = tab.diff_key(&selection);
+        let full = Arc::new(FileDiff::default());
+        events.send(Event::Diff(show_key, Ok(Arc::clone(&full))))?;
+        tab.poll(&[]);
+        assert!(tab.diff.as_ref().is_some_and(|d| Arc::ptr_eq(d, &full)));
+        assert!(tab.diff_patch_options_match());
+
+        tab.set_highlight(!tab.highlight_diff);
+        assert!(
+            tab.diff.is_some(),
+            "syntax preferences do not change the patch"
+        );
+        tab.diff_prefs.context += 1;
+        tab.reload_diff();
+        assert!(
+            tab.diff.is_none(),
+            "hunks with obsolete context cannot offer patch actions"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn returning_to_previously_unavailable_diff_options_loads_them_again()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut tab, events) = tab_with_detached_worker();
+        let selection = open_unstaged_file();
+        tab.diff_prefs.whitespace = crate::settings::WhitespaceMode::IgnoreEol;
+        tab.select_file(selection.clone());
+        let ignored_key = tab.diff_key(&selection);
+        events.send(Event::Diff(
+            ignored_key.clone(),
+            Err("not downloaded".into()),
+        ))?;
+        events.send(Event::DiffNotDownloaded(ignored_key.clone()))?;
+        tab.poll(&[]);
+        assert_eq!(tab.failed_diff.as_ref(), Some(&ignored_key));
+
+        tab.diff_prefs.whitespace = crate::settings::WhitespaceMode::Show;
+        tab.reload_diff();
+        events.send(Event::Diff(
+            tab.diff_key(&selection),
+            Ok(Arc::new(FileDiff::default())),
+        ))?;
+        tab.poll(&[]);
+        assert!(tab.diff.is_some());
+
+        tab.diff_prefs.whitespace = crate::settings::WhitespaceMode::IgnoreEol;
+        tab.reload_diff();
+        assert!(tab.diff.is_none());
+        assert_eq!(tab.pending_diff.as_ref(), Some(&ignored_key));
+        assert!(tab.awaiting_diff);
         Ok(())
     }
 
