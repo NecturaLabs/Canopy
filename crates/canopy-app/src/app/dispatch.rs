@@ -661,9 +661,14 @@ impl CanopyApp {
                     self.apply(ctx, more);
                 }
                 Action::CheckUpdates => {
-                    self.settings.last_update_check = jiff::Timestamp::now().as_second();
-                    self.updater
-                        .start(ctx, self.settings.include_prereleases, true);
+                    if matches!(self.updater.install, updater::InstallState::Done { .. }) {
+                        self.settings_screen =
+                            Some(SettingsScreen::at(settings_screen::Section::Updates));
+                    } else {
+                        self.settings.last_update_check = jiff::Timestamp::now().as_second();
+                        self.updater
+                            .start(ctx, self.settings.include_prereleases, true);
+                    }
                 }
                 Action::InstallUpdate(available) => self.updater.install(ctx, &available),
                 Action::RestartInto(exe) => {

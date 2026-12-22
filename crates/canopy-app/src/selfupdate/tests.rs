@@ -1785,6 +1785,39 @@ fn work_directory_names_never_repeat_within_the_process() {
 // ---------------------------------------------------------------------------------------------
 // Any other installation
 
+#[cfg(windows)]
+#[test]
+fn the_windows_installer_fallback_pins_the_build_and_archive_checksum() {
+    let archive_sha = updates::sha256_hex(b"disposable archive checksum fixture");
+    // This stand-in validates parameter binding without installing or writing anything.
+    let script = format!(
+        r#"# Disposable Windows update fixture
+# canopy-installer (test)
+param([int]$Version, [string]$Sha256)
+if ($Version -ne 413 -or $Sha256 -cne '{archive_sha}') {{
+    [Console]::Error.WriteLine('Unexpected build or archive checksum.')
+    exit 1
+}}
+[Console]::Error.WriteLine('warning: fixture received the pinned build and checksum')
+exit 0
+"#
+    );
+    let script_sha = updates::sha256_hex(script.as_bytes());
+    let base = serve(vec![("/install.ps1".to_owned(), script.into_bytes())], 1);
+    let mut plan = installer_plan(&base, Some(script_sha));
+    plan.sha256 = archive_sha;
+    let mut phases = Vec::new();
+
+    let installed = install_with_installer(&plan, &mut |phase| phases.push(phase))
+        .expect("Windows fixture installer");
+    assert_eq!(
+        installed.notes,
+        vec!["fixture received the pinned build and checksum".to_owned()]
+    );
+    assert!(phases.contains(&Phase::Installing));
+    assert!(phases.contains(&Phase::Finishing));
+}
+
 #[cfg(unix)]
 #[test]
 fn the_installer_fallback_runs_the_feeds_installer_pinned_to_the_build() {
