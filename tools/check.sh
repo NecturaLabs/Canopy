@@ -65,6 +65,9 @@ python3 -B tools/test-stress-report.py
 step "Debian package builder regressions"
 python3 -B -m unittest discover -s packaging/linux/deb
 
+step "mock hosting server regressions (loopback only)"
+python3 -B tools/test-mock-hosting.py
+
 step "read benchmark report selftest"
 python3 -B tools/benchmark-core.py --selftest
 

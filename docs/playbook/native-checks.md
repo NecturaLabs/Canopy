@@ -31,11 +31,10 @@ disable update checks and automatic fetching, and enable Hosting and author pict
 fixture. Use a GitHub-shaped remote only to select the provider; all API traffic goes to a
 loopback mock via `CANOPY_HOSTING_API_BASE`. Do not use a real account or token.
 
-1. Create 45 empty commits with distinct synthetic author addresses. Adjust the commit lookup
-   route in a local copy of `tools/mock-hosting.py` to return the fixture author matching each
-   requested commit and the bundled PNG. Hold the first author lookup until you open Requests,
-   select another pull request and see its details. Log both requests and when you release the
-   lookup. Age two probe files in the profile's avatar cache by 31 days and one day respectively
+1. Create 45 empty commits with distinct synthetic author addresses. Write their commit IDs and
+   addresses to a JSON file and pass it to `tools/mock-hosting.py` with `--avatar-authors`; add
+   `--avatar-delay 5` to hold each picture while you open Requests, select another pull request
+   and see its details. Age two probe files in the profile's avatar cache by 31 days and one day respectively
    before starting. The older one should be gone after the first picture load; the newer stays.
 2. Scroll through History in small steps so adjacent viewports overlap. With no `gh` on the
    fixture PATH, count the profile lookups separately from PNG downloads. Select an uncached
