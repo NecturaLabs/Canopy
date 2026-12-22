@@ -1484,7 +1484,8 @@ impl Repo {
             .map(drop)
     }
 
-    /// Fetches `remote`, or every remote when `None`, with tags. `prune` also deletes
+    /// Fetches `remote`, or every remote when `None`, with its tags unless the followed git
+    /// configuration says otherwise for it ([`Repo::tag_args`]). `prune` also deletes
     /// remote-tracking branches whose branch no longer exists on the remote; local tags are
     /// pruned only as [`crate::GitOptions::prune_tags`] says (by default never: that would delete
     /// tags not pushed yet). Where Canopy follows the git configuration and it sets either for a
@@ -1496,8 +1497,11 @@ impl Repo {
         progress: impl FnMut(&str),
     ) -> Result<String> {
         let (config, flags) = self.prune_args(prune);
-        let mut args: Vec<&str> = config.iter().map(String::as_str).collect();
-        args.extend(["fetch", "--progress", "--tags"]);
+        let (tag_config, tags) = self.tag_args(remote)?;
+        let config = config.iter().chain(&tag_config);
+        let mut args: Vec<&str> = config.map(String::as_str).collect();
+        args.extend(["fetch", "--progress"]);
+        args.extend(tags);
         args.extend(flags);
         match remote {
             Some(r) => args.extend(["--", r]),

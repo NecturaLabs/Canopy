@@ -9,12 +9,12 @@ use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader};
 
 use crate::ui::theme::{self, palette};
 
-/// Strict decoded dimensions, total pixels and allocation bounds for each side.
+/// Strict decoded dimensions and allocation bounds for each side: a square of the longest side at
+/// four bytes a pixel.
 const DECODE_SIDE: u32 = 8192;
-const DECODE_PIXELS: u64 = 12 * 1024 * 1024;
-const DECODE_BYTES: u64 = 96 * 1024 * 1024;
+const DECODE_BYTES: u64 = 256 * 1024 * 1024;
 /// A small upload regardless of the size of the original or the window.
-const TEXTURE_SIDE: u32 = 1024;
+const TEXTURE_SIDE: u32 = 2048;
 
 pub(crate) fn candidate(path: &str) -> bool {
     Path::new(path)
@@ -73,7 +73,7 @@ fn decode(bytes: &[u8]) -> Result<Picture, &'static str> {
     reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(|e| decode_error(&e))?;
     let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > DECODE_PIXELS {
+    if width == 0 || height == 0 {
         return Err("This image is larger than the preview limit.");
     }
     // A camera saves a turned photo as it was read and says how to show it.

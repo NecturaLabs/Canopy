@@ -51,6 +51,7 @@ use crate::ui::theme::{
     self, Curve, Density, Elevation, Fill, GlassBlocked, NodeShape, Palette, Style, Surfaces,
     ThemeId, palette,
 };
+use crate::ui::toast;
 use crate::ui::widgets::{elide_middle, field_placeholder, forge_icon};
 use crate::updater::{self, InstallState, UpdateState, Updater};
 use crate::views::dialogs::Dialog;
@@ -1511,7 +1512,7 @@ fn header_title(ui: &mut Ui, screen: &SettingsScreen, searching: bool) {
         match screen.search.total() {
             0 => "No results".to_owned(),
             1 => "1 result".to_owned(),
-            n => format!("{n} results"),
+            n => format!("{} results", crate::number_format::count(ui, n)),
         }
     } else {
         screen.section.label().1.to_owned()
@@ -1802,7 +1803,10 @@ fn revert_to<T: PartialEq + Clone>(
     kind: &str,
     reason: Option<&str>,
 ) -> bool {
+    // With or without the button the control after it keeps its identity, and so its keyboard
+    // focus: every way below takes one automatic id.
     if value == target {
+        ui.skip_ahead_auto_ids(1);
         return false;
     }
     let side = crate::ui::kit::button::icon_button_side(Size::Sm);
@@ -1822,7 +1826,10 @@ fn revert_to<T: PartialEq + Clone>(
     // control that wraps lets the button flow with it.
     let row = ui.ctx().data(|d| d.get_temp::<RowRoom>(row_room_id()));
     let clicked = match row {
-        Some(RowRoom { last: None, .. }) => false,
+        Some(RowRoom { last: None, .. }) => {
+            ui.skip_ahead_auto_ids(1);
+            false
+        }
         Some(RowRoom {
             last:
                 Some(ControlRoom {
@@ -1842,7 +1849,7 @@ fn revert_to<T: PartialEq + Clone>(
             );
             button.show(&mut slot).clicked()
         }
-        _ => button.show(ui).clicked(),
+        _ => ui.scope(|ui| button.show(ui).clicked()).inner,
     };
     if clicked {
         value.clone_from(target);
@@ -3048,7 +3055,7 @@ fn notifications(ui: &mut Ui, n: &mut crate::settings::NotificationPrefs) {
                 "Notification cards are off.",
             );
         }
-        for topic in crate::ui::toast::Topic::ALL {
+        for topic in toast::Topic::ALL {
             let default = *DEFAULTS.notifications.clone().topic_mut(topic);
             let on = n.topic_mut(topic);
             row(ui, topic.label(), topic.help(), |ui| {
@@ -7344,18 +7351,23 @@ fn against_line(setting: Setting, value: &ConfigValue, git: Option<(u32, u32)>) 
 const NOTICE_FINDINGS: usize = 4;
 
 /// The notice's text from the findings of [`against_recommendation`]: one paragraph each, so
-/// the card reads as a list, and past [`NOTICE_FINDINGS`] the first few and how many more
-/// the settings screen shows.
+/// the card reads as a list. Past [`NOTICE_FINDINGS`], or what a card shows, it has the first few
+/// and how many more the settings screen shows.
 pub(crate) fn notice_body(findings: &[String]) -> String {
-    let mut paragraphs = findings.to_vec();
-    if findings.len() > NOTICE_FINDINGS {
-        paragraphs.truncate(NOTICE_FINDINGS - 1);
-        paragraphs.push(format!(
-            "And {} more.",
-            findings.len() - (NOTICE_FINDINGS - 1)
-        ));
+    let all = findings.join("\n\n");
+    if findings.len() <= NOTICE_FINDINGS && toast::fits_card(&all) {
+        return all;
     }
-    paragraphs.join("\n\n")
+    let first = |shown: usize| {
+        let more = format!("And {} more.", findings.len() - shown);
+        format!("{}\n\n{more}", findings[..shown].join("\n\n"))
+    };
+    let most = findings.len().min(NOTICE_FINDINGS).saturating_sub(1);
+    let fitting = (1..=most)
+        .rev()
+        .map(first)
+        .find(|text| toast::fits_card(text));
+    fitting.unwrap_or(all)
 }
 
 #[cfg(test)]
@@ -8843,6 +8855,79 @@ mod tests {
             Some(crate::ui::kit::field::edit_id(search_id())),
             "Settings must take keyboard focus when opened"
         );
+    }
+
+    /// The arrows change an option and keep the keyboard on it, though the change brings the row's
+    /// reset button.
+    #[test]
+    fn changing_an_option_with_the_arrows_keeps_the_focus() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, ThemeId::Midnight, theme::Appearance::STILL);
+        let mut screen = SettingsScreen::default();
+        let mut settings = Settings::default();
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let data = SettingsData {
+                        tabs: &[],
+                        update: &UpdateState::Idle,
+                        install: &InstallState::Idle,
+                        identity: IdentityView {
+                            repo: None,
+                            identity: None,
+                            error: None,
+                        },
+                    };
+                    show(ui.ctx(), &mut screen, &mut settings, &data, &mut Vec::new());
+                },
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update
+        };
+        ctx.enable_accesskit();
+        let update = (0..3)
+            .map(|_| frame(Vec::new()))
+            .last()
+            .flatten()
+            .expect("a tree");
+        let close = |node: &egui::accesskit::Node| node.label() == Some("Close settings (Esc)");
+        let found = update
+            .nodes
+            .iter()
+            .find(|(_, node)| close(node))
+            .expect("the close button");
+        let request = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Focus,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: found.0,
+            data: None,
+        };
+        frame(vec![egui::Event::AccessKitActionRequest(request)]);
+        for (key, label) in [
+            (egui::Key::ArrowDown, "Standard"),
+            (egui::Key::ArrowRight, "Deeper"),
+            (egui::Key::ArrowLeft, "Standard"),
+        ] {
+            frame(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            // One more frame draws the row as it is after the change.
+            frame(Vec::new());
+            let update = frame(Vec::new()).expect("a tree");
+            let node = update.nodes.iter().find(|(id, _)| *id == update.focus);
+            let focused = node.and_then(|(_, node)| node.label());
+            assert_eq!(focused, Some(label), "after {key:?}");
+        }
     }
 
     /// The section list and the theme cards are each one Tab stop, however many entries they
@@ -10769,7 +10854,7 @@ mod tests {
             ..Default::default()
         };
         let nodes = spoken(&ctx, |ui| notifications(ui, &mut prefs));
-        for topic in crate::ui::toast::Topic::ALL {
+        for topic in toast::Topic::ALL {
             assert!(
                 nodes.iter().any(|node| {
                     node.disabled
@@ -12166,6 +12251,13 @@ mod tests {
             "Finding 1.\n\nFinding 2.\n\nFinding 3.\n\nAnd 3 more.",
             "more than four: the first three and the count of the rest"
         );
+        // A card shows only so many characters: what does not fit is counted, not cut.
+        let long: Vec<_> = findings(4).iter().map(|line| line.repeat(9)).collect();
+        assert_eq!(
+            notice_body(&long),
+            format!("{}\n\n{}\n\nAnd 2 more.", long[0], long[1])
+        );
+        assert!(toast::fits_card(&notice_body(&long)));
     }
 
     /// #42: the notification center lists what the git configuration decides against the

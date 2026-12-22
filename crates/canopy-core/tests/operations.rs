@@ -2746,6 +2746,49 @@ fn fetch_without_prune_keeps_branches_even_when_the_config_prunes() {
     assert!(!has("refs/remotes/origin/doomed"), "pruned when asked");
 }
 
+/// `remote.<name>.tagOpt` decides for its remote while Canopy follows the configuration; every
+/// other remote still brings its tags.
+#[test]
+fn fetch_leaves_a_remotes_own_tag_setting_alone() {
+    isolate_git!(fetch_leaves_a_remotes_own_tag_setting_alone);
+    let (up_dir, _up, _c, copy) = upstream_and_clone();
+    let (other_dir, _other, _d, _) = upstream_and_clone();
+    let p = copy.workdir().to_path_buf();
+    let other = other_dir.path().to_string_lossy().into_owned();
+    git(&p, &["remote", "add", "other", &other]);
+    git(&p, &["config", "remote.origin.tagOpt", "--no-tags"]);
+    // On its own line of history, where git's own default would not follow the tag either.
+    let tagged = |dir: &Path, tag: &str| {
+        git(dir, &["commit", "-q", "--allow-empty", "-m", tag]);
+        git(dir, &["tag", tag]);
+        git(dir, &["reset", "-q", "--hard", "HEAD^"]);
+    };
+    tagged(up_dir.path(), "v-origin");
+    tagged(other_dir.path(), "v-other");
+    let has = |copy: &Repo, tag: &str| {
+        let name = format!("refs/tags/{tag}");
+        copy.git().find_reference(&name).is_ok()
+    };
+    copy.set_options(GitOptions {
+        follow_config: true,
+        ..GitOptions::default()
+    });
+    copy.fetch(Some("origin"), false, |_| {}).expect("fetch");
+    copy.fetch(None, false, |_| {}).expect("fetch --all");
+    assert!(!has(&copy, "v-origin"), "origin asks for no tags");
+    assert!(has(&copy, "v-other"), "the other remote's tags");
+
+    copy.set_options(GitOptions {
+        follow_config: false,
+        ..GitOptions::default()
+    });
+    copy.fetch(Some("origin"), false, |_| {}).expect("fetch");
+    assert!(
+        has(&copy, "v-origin"),
+        "Canopy decides when it does not follow"
+    );
+}
+
 /// A remote name that looks like an option stays a name: it cannot turn pruning back on.
 #[test]
 fn fetch_takes_the_remote_as_a_name_never_an_option() {

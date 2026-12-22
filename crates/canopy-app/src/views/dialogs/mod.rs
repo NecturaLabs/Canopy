@@ -119,12 +119,13 @@ fn patch_plan(commits: &[canopy_core::CommitSummary], oid: Oid, count: usize) ->
 
 impl PatchPlan {
     /// The files this will write, by name pattern.
-    fn writes(&self) -> String {
+    fn writes(&self, ui: &Ui) -> String {
         match self.files {
             0 => "Writes nothing.".into(),
             1 => "Writes 0001-<subject>.patch.".into(),
             n => format!(
-                "Writes {n} files, 0001-<subject>.patch to {n:04}-<subject>.patch, oldest first."
+                "Writes {} files, 0001-<subject>.patch to {n:04}-<subject>.patch, oldest first.",
+                crate::number_format::count(ui, n)
             ),
         }
     }
@@ -1268,7 +1269,7 @@ pub fn show(
                             *count = typed.round() as usize;
                         }
                     }
-                    note(ui, plan.writes(), p.text_dim);
+                    note(ui, plan.writes(ui), p.text_dim);
                     if plan.files == 0 {
                         note(ui, plan.merge_note(), p.warning);
                     } else if plan.merges > 0 {
@@ -1774,7 +1775,7 @@ pub fn show(
             let (title, description, confirm) = if *moved {
                 let incoming = match preview.behind {
                     1 => "1 new commit".to_owned(),
-                    n => format!("{n} new commits"),
+                    n => format!("{} new commits", crate::number_format::count_in(ctx, n)),
                 };
                 (
                     "The remote changed while you decided",
@@ -1787,7 +1788,7 @@ pub fn show(
             } else {
                 (
                     "This pull will likely conflict",
-                    likely_conflict_description(&preview.upstream, preview.behind),
+                    likely_conflict_description(ctx, &preview.upstream, preview.behind),
                     "Pull anyway",
                 )
             };
@@ -2185,10 +2186,13 @@ fn moved_pull_confirm(strategy: canopy_core::PullStrategy) -> &'static str {
 }
 
 /// The likely-conflict dialog's text: what the upstream has and what happens on "Pull anyway".
-fn likely_conflict_description(upstream: &str, behind: usize) -> String {
+fn likely_conflict_description(ctx: &egui::Context, upstream: &str, behind: usize) -> String {
     let (incoming, verb) = match behind {
         1 => ("1 new commit".to_owned(), "touches"),
-        n => (format!("{n} new commits"), "touch"),
+        n => (
+            format!("{} new commits", crate::number_format::count_in(ctx, n)),
+            "touch",
+        ),
     };
     format!(
         "{upstream} has {incoming} that {verb} what you are working on. If you pull anyway, Canopy takes you to Changes to resolve the conflicts."
@@ -2227,7 +2231,10 @@ fn predicted_conflicts(ui: &mut Ui, preview: &canopy_core::PullPreview) {
             if files.len() > PREDICTED_SHOWN {
                 note(
                     ui,
-                    format!("and {} more", files.len() - PREDICTED_SHOWN),
+                    format!(
+                        "and {} more",
+                        crate::number_format::count(ui, files.len() - PREDICTED_SHOWN)
+                    ),
                     p.text_faint,
                 );
             }
@@ -2642,6 +2649,14 @@ mod tests {
     /// one on the very next frame. It opens with Cancel focused, as a destructive question
     /// always does, so Return cancels: neither the focus the first question's confirm button had
     /// (Tab, Return) nor no focus at all (a mouse click) carries over to Force delete.
+    fn with_ui<T>(make: impl Fn(&egui::Ui) -> T) -> T {
+        let mut made = None;
+        egui::Context::default()
+            .run_ui(egui::RawInput::default(), |ui| made = Some(make(ui)))
+            .drop_without_applying_deltas();
+        made.expect("a frame")
+    }
+
     #[test]
     fn a_force_delete_question_that_replaces_another_opens_on_cancel() {
         use crate::ui::kit::overlay::DialogResult;
@@ -2771,12 +2786,12 @@ mod tests {
 
         let one = plan(4, 1);
         assert_eq!((one.count, one.max, one.files, one.merges), (1, 3, 1, 0));
-        assert_eq!(one.writes(), "Writes 0001-<subject>.patch.");
+        assert_eq!(with_ui(|ui| one.writes(ui)), "Writes 0001-<subject>.patch.");
         // 4, 3, 1: the root ends the range, so a larger count falls back to it.
         let all = plan(4, 40);
         assert_eq!((all.count, all.max, all.files), (3, 3, 3));
         assert_eq!(
-            all.writes(),
+            with_ui(|ui| all.writes(ui)),
             "Writes 3 files, 0001-<subject>.patch to 0003-<subject>.patch, oldest first."
         );
         // 6, 5 (merge), 4, 3, 1: the merge has no file.
@@ -2786,7 +2801,7 @@ mod tests {
         // A merge alone writes nothing and says so.
         let alone = plan(5, 1);
         assert_eq!((alone.files, alone.merges), (0, 1));
-        assert_eq!(alone.writes(), "Writes nothing.");
+        assert_eq!(with_ui(|ui| alone.writes(ui)), "Writes nothing.");
         assert!(alone.merge_note().contains("Raise How many commits"));
         // Zero is read as one; a commit not loaded offers the cap.
         assert_eq!(plan(4, 0).count, 1);
@@ -2838,8 +2853,10 @@ mod tests {
         for (behind, says) in [
             (1, "origin/main has 1 new commit that touches what you are"),
             (2, "origin/main has 2 new commits that touch what you are"),
+            (1234, "origin/main has 1,234 new commits that touch what"),
         ] {
-            let text = likely_conflict_description("origin/main", behind);
+            let text =
+                likely_conflict_description(&egui::Context::default(), "origin/main", behind);
             assert!(text.starts_with(says), "{behind}: {text}");
         }
     }

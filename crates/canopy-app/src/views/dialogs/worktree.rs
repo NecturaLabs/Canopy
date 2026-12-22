@@ -63,7 +63,10 @@ fn loss(ui: &mut Ui, heading: &str, loss: &WorktreeLoss, color: egui::Color32) {
     if loss.count > loss.first.len() {
         note(
             ui,
-            format!("    and {} more", loss.count - loss.first.len()),
+            format!(
+                "    and {} more",
+                crate::number_format::count(ui, loss.count - loss.first.len())
+            ),
             p.text_dim,
         );
     }
