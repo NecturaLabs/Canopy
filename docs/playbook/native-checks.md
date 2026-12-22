@@ -227,3 +227,24 @@ child objects were already in the copies, so the checkout and pull checks
 do not establish a fresh child download. They also do not cover nested
 submodules, authenticated HTTPS, SSH, or other desktop platforms.
 See [#60](https://github.com/NecturaLabs/Canopy/issues/60).
+
+## External links through the Linux browser
+
+Use an isolated Linux X11 session, a disposable repository with a GitHub
+origin, and a separate home and XDG profile. Register a real browser for
+`x-scheme-handler/https` in that profile. Do not replace `xdg-open` with a
+script that only records its arguments.
+
+With Canopy `main` at `c02ce26` (build 1996) and NetSurf 3.11 registered
+in the test profile, these actions opened visible GitHub pages:
+
+| Canopy action | Address verified in the browser |
+| --- | --- |
+| Command palette → **Open repository on GitHub** (Midnight) | `https://github.com/NecturaLabs/Canopy` |
+| Sidebar → **dev** branch context menu → **Open on GitHub** (Daylight) | `https://github.com/NecturaLabs/Canopy/tree/dev` |
+| History → commit context menu → **Open commit on GitHub** (Daylight) | `https://github.com/NecturaLabs/Canopy/commit/8df64c79550bced13e5f8c6d70cf07c02debc501` |
+
+The browser had no signed-in account. This verifies the Linux X11 default
+handler and those destinations, not another browser, desktop or operating
+system. It does not verify the other environment checks in
+[#118](https://github.com/NecturaLabs/Canopy/issues/118).
