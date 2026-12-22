@@ -309,8 +309,9 @@ request's header and the row's tooltip.
 A button in the list's toolbar (or Settings, Appearance, Request list) switches the items to dense:
 one line per request with the number, title, labels, checks and comments, and no author line or preview. The
 choice is remembered across restarts, defaults to Comfortable and is separate from the whole-app
-density. The number, author, age and labels each have a colour of their own in the list and in the
-request's header. A chat badge in either density shows positive comment counts when there is
+density. The number, author and age each have a distinct colour. A label's name sets its fallback
+colour in both the list and the request header; the count of hidden labels stays neutral.
+A chat badge in either density shows positive comment counts when there is
 room; the tooltip and screen reader still give the count in narrow rows. Zero and unavailable
 counts are hidden. GitLab supplies its user-note count in the list; GitHub supplies conversation
 comments (not inline review comments) in the existing signed-in queries. No extra request is sent

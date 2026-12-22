@@ -331,9 +331,10 @@ fn assert_no_token_leak(client: &Client) {
 #[test]
 fn github_list_maps_fields() {
     let server = Server::start();
-    let page: Vec<Value> = (1..=3)
+    let mut page: Vec<Value> = (1..=3)
         .map(|n| gh_pull(n, "open", false, "2024-01-05T00:00:00Z"))
         .collect();
+    page[0]["labels"] = json!([{"name": "bug", "color": "d4214a"}, {"name": "ui", "color": 17}]);
     server.route(
         "GET",
         "/repos/octo/hello/pulls?state=all&sort=updated&direction=desc&per_page=3&page=1",
@@ -367,7 +368,16 @@ fn github_list_maps_fields() {
     assert_eq!(first.created_at, 1_704_067_200);
     assert_eq!(first.updated_at, 1_704_412_800);
     assert_eq!(first.web_url, "https://github.com/octo/hello/pull/1");
-    assert_eq!(first.labels, ["bug", "ui"]);
+    assert_eq!(
+        first.labels,
+        [
+            canopy_hosting::RequestLabel {
+                name: "bug".into(),
+                colour: Some([0xd4, 0x21, 0x4a])
+            },
+            canopy_hosting::RequestLabel::from("ui"),
+        ]
+    );
     assert_eq!(
         first.description, "Why: Fixes the bug.",
         "the list's own body is the preview"
@@ -848,6 +858,8 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
     commented["user_notes_count"] = json!(11);
     let mut no_comments = gl_mr(2, "locked", "2024-02-02T00:00:00Z");
     no_comments["user_notes_count"] = json!(0);
+    commented["labels"] =
+        json!([{"name": "backend", "color": "#112a68", "description_html": "<b>ignored</b>"}]);
     server.route(
         "GET",
         &format!("{GL}/merge_requests"),
@@ -866,7 +878,7 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
     assert_eq!(
         req.target,
         format!(
-            "{GL}/merge_requests?state=opened&order_by=updated_at&sort=desc&per_page=20&page=1"
+            "{GL}/merge_requests?state=opened&order_by=updated_at&sort=desc&per_page=20&page=1&with_labels_details=true"
         )
     );
     assert_eq!(
@@ -892,7 +904,13 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
     assert_eq!(mr.source_branch, "topic-1");
     assert_eq!(mr.target_branch, "main");
     assert_eq!(mr.created_at, 1_706_778_000);
-    assert_eq!(mr.labels, ["backend"]);
+    assert_eq!(
+        mr.labels,
+        [canopy_hosting::RequestLabel {
+            name: "backend".into(),
+            colour: Some([0x11, 0x2a, 0x68])
+        }]
+    );
     assert_eq!(mr.description, "Adds the backend hook.");
     assert_eq!(list[1].description, "");
 
@@ -901,7 +919,7 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
     server.route(
         "GET",
         &format!(
-            "{GL}/merge_requests?state=closed&order_by=updated_at&sort=desc&per_page=3&page=1"
+            "{GL}/merge_requests?state=closed&order_by=updated_at&sort=desc&per_page=3&page=1&with_labels_details=true"
         ),
         200,
         &json!([
@@ -913,7 +931,7 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
     server.route(
         "GET",
         &format!(
-            "{GL}/merge_requests?state=merged&order_by=updated_at&sort=desc&per_page=3&page=1"
+            "{GL}/merge_requests?state=merged&order_by=updated_at&sort=desc&per_page=3&page=1&with_labels_details=true"
         ),
         200,
         &json!([
@@ -937,6 +955,7 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
 fn gitlab_details_collects_parts_and_tolerates_failures() {
     let server = Server::start();
     let mut mr = gl_mr(4, "opened", "2024-02-03T00:00:00Z");
+    mr["labels"] = json!([{"name": "backend", "color": "#00add8"}]);
     mr["description"] = json!("Implements it.");
     mr["sha"] = json!("cafe01");
     mr["has_conflicts"] = json!(false);
@@ -946,7 +965,7 @@ fn gitlab_details_collects_parts_and_tolerates_failures() {
         json!({ "id": 55, "status": "running", "web_url": "https://gitlab.example.com/p/55" });
     server.route(
         "GET",
-        &format!("{GL}/merge_requests/4"),
+        &format!("{GL}/merge_requests/4?with_labels_details=true"),
         200,
         &mr.to_string(),
     );
@@ -976,6 +995,7 @@ fn gitlab_details_collects_parts_and_tolerates_failures() {
     );
     let d = gitlab(&server, Some(TOKEN)).details(4).expect("details");
     assert_eq!(d.summary.number, 4);
+    assert_eq!(d.summary.labels[0].colour, Some([0, 0xad, 0xd8]));
     assert_eq!(d.body, "Implements it.");
     assert_eq!(d.head_sha.as_deref(), Some("cafe01"));
     assert_eq!(d.mergeable, Some(true));
@@ -2541,7 +2561,7 @@ fn a_closed_gitlab_page_interleaves_closed_and_merged_by_update_time() {
     let server = Server::start();
     let page = |state: &str| {
         format!(
-            "{GL}/merge_requests?state={state}&order_by=updated_at&sort=desc&per_page=100&page=2"
+            "{GL}/merge_requests?state={state}&order_by=updated_at&sort=desc&per_page=100&page=2&with_labels_details=true"
         )
     };
     server.route(
@@ -2595,6 +2615,7 @@ fn a_github_search_runs_on_the_host_and_pages_by_cursor() {
     let server = Server::start();
     let mut commented = gh_search_node(7, "OPEN");
     commented["comments"] = json!({"totalCount": 2});
+    commented["labels"] = json!({"nodes": [{"name": "bug", "color": "FEF4BD"}]});
     server.route(
         "POST",
         "/graphql",
@@ -2623,7 +2644,14 @@ fn a_github_search_runs_on_the_host_and_pages_by_cursor() {
     assert_eq!(first.rows[0].description, "A long description");
     assert_eq!(first.rows[0].listed_comment_count(), Some(2));
     assert_eq!(first.rows[1].listed_comment_count(), None);
+    assert_eq!(first.rows[0].labels[0].colour, Some([0xfe, 0xf4, 0xbd]));
     let body = server.requests()[0].json();
+    assert!(
+        body["query"]
+            .as_str()
+            .expect("query")
+            .contains("nodes { name color }")
+    );
     assert!(
         body["query"]
             .as_str()
@@ -2739,7 +2767,7 @@ fn a_gitlab_search_uses_the_list_parameters_and_interleaves_closed_and_merged() 
     );
     let target = |state: &str| {
         format!(
-            "{GL}/merge_requests?state={state}&order_by=created_at&sort=asc&per_page=100&page=1\
+            "{GL}/merge_requests?state={state}&order_by=created_at&sort=asc&per_page=100&page=1&with_labels_details=true\
              &search=two%20words&in=title,description&author_username=bob&wip=no"
         )
     };
@@ -3059,7 +3087,7 @@ fn gitlab_details_fetches_another_page_of_notes_before_filtering_system_notes() 
     let mr = gl_mr(4, "opened", "2024-02-03T00:00:00Z");
     server.route(
         "GET",
-        &format!("{GL}/merge_requests/4"),
+        &format!("{GL}/merge_requests/4?with_labels_details=true"),
         200,
         &mr.to_string(),
     );

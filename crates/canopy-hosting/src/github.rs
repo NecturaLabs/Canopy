@@ -11,8 +11,8 @@ use crate::error::{Error, Result, map_head_conflict};
 use crate::http::{DetailPageOrder, Http, Method, encode, visible_name};
 use crate::model::{
     Check, CheckState, Comment, DetailsIncomplete, ListPage, MergeMethod, NewRequest,
-    RequestDetails, RequestQuery, RequestState, RequestSummary, Review, ReviewDecision, Rollup,
-    SearchOrder, StateFilter,
+    RequestDetails, RequestLabel, RequestQuery, RequestState, RequestSummary, Review,
+    ReviewDecision, Rollup, SearchOrder, StateFilter, label_rgb,
 };
 use crate::preview::description_preview;
 
@@ -47,6 +47,7 @@ struct Branch {
 #[serde(default)]
 struct Label {
     name: String,
+    color: Value,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -83,9 +84,13 @@ fn login(user: Option<&User>) -> String {
         .unwrap_or_else(|| "ghost".to_owned())
 }
 
-/// A label's name as shown; `None` when nothing of it is visible.
-fn label_name(label: &Label) -> Option<String> {
-    Some(visible_name(&label.name)).filter(|name| !name.is_empty())
+/// Keep the visible label even if the provider's optional colour cannot be read.
+fn request_label(label: &Label) -> Option<RequestLabel> {
+    let name = visible_name(&label.name);
+    (!name.is_empty()).then(|| RequestLabel {
+        name,
+        colour: label.color.as_str().and_then(label_rgb),
+    })
 }
 
 impl Pull {
@@ -115,7 +120,7 @@ impl Pull {
             created_at: unix(self.created_at.as_deref()),
             updated_at: unix(self.updated_at.as_deref()),
             web_url: self.html_url.clone(),
-            labels: self.labels.iter().filter_map(label_name).collect(),
+            labels: self.labels.iter().filter_map(request_label).collect(),
             description: description_preview(self.body.as_deref().unwrap_or_default()),
             comment_count: None,
             rollup: None,
@@ -290,7 +295,7 @@ const SEARCH_QUERY: &str = "query($q: String!, $first: Int!, $after: String) { \
      search(query: $q, type: ISSUE, first: $first, after: $after) { \
      pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number title isDraft state \
      createdAt updatedAt url body headRefName baseRefName isCrossRepository \
-     author { login } labels(first: 20) { nodes { name } } comments(first: 1) { totalCount } } } } }";
+     author { login } labels(first: 20) { nodes { name color } } comments(first: 1) { totalCount } } } } }";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -363,7 +368,7 @@ impl SearchPull {
             created_at: unix(self.created_at.as_deref()),
             updated_at: unix(self.updated_at.as_deref()),
             web_url: self.url.clone(),
-            labels: self.labels.nodes.iter().filter_map(label_name).collect(),
+            labels: self.labels.nodes.iter().filter_map(request_label).collect(),
             description: description_preview(self.body.as_deref().unwrap_or_default()),
             comment_count: self.comments.as_ref().and_then(|c| c.total_count),
             rollup: None,
@@ -823,26 +828,59 @@ mod tests {
     }
 
     #[test]
+    fn pull_and_search_label_colours_are_optional_rgb() {
+        let labels = json!([
+            {"name": "dark", "color": "14325a"},
+            {"name": "pale", "color": "FFFADA"},
+            {"name": "bad", "color": 42},
+            {"name": "other", "color": "beige"},
+            {"name": "absent"}
+        ]);
+        let pull: Pull = serde_json::from_value(json!({"labels": labels})).unwrap();
+        let search: SearchPull =
+            serde_json::from_value(json!({"number": 1, "labels": {"nodes": labels}})).unwrap();
+        let got = pull.summary().labels;
+        assert_eq!(
+            got.iter().map(|l| l.colour).collect::<Vec<_>>(),
+            [
+                Some([0x14, 0x32, 0x5a]),
+                Some([0xff, 0xfa, 0xda]),
+                None,
+                None,
+                None
+            ]
+        );
+        assert_eq!(got, search.summary().unwrap().labels);
+    }
+
+    #[test]
     fn labels_are_cleaned_and_blank_ones_dropped() {
         let pull = Pull {
             labels: ["\u{2800}", "good\u{2800}first\u{200B} issue", "\u{202E}"]
-                .map(|name| Label { name: name.into() })
+                .map(|name| Label {
+                    name: name.into(),
+                    ..Label::default()
+                })
                 .into(),
             ..Pull::default()
         };
-        assert_eq!(pull.summary().labels, ["good first issue"]);
+        assert_eq!(
+            pull.summary().labels,
+            [RequestLabel::from("good first issue")]
+        );
         let search = SearchPull {
             number: 1,
             labels: LabelNodes {
                 nodes: vec![Label {
                     name: "\u{2800}".into(),
+                    ..Label::default()
                 }],
             },
             ..SearchPull::default()
         };
         assert_eq!(
             search.summary().expect("a pull").labels,
-            Vec::<String>::new()
+            Vec::<RequestLabel>::new()
         );
     }
 
