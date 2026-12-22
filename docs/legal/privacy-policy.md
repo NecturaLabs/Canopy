@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 15 December 2026
+Last updated: 22 December 2026
 
 This policy explains what Canopy sends over the internet, who receives it and what you can do about it.
 
