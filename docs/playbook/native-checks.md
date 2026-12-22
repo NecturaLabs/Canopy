@@ -176,3 +176,21 @@ one on refresh, not one per row.
 On Linux, this passed on `dev` (`8df64c79`) in Midnight and Daylight. Fixture #41 showed
 passing checks and review required; #37 showed failing checks and changes requested.
 This verifies recovery with a loopback fixture, not a signed-in GitHub or GitLab account.
+
+## Apply recommended Git settings with signing on
+
+In a disposable profile (not your own Git config), enable commit signing, pick SSH
+as the signing format, and set a fixture signing key. Set global `pull.rebase=true`,
+`pull.ff=false`, and `push.default=upstream`, with `push.default=current` in the
+fixture repository. Open **Settings → Git**. Check that **Use recommended** is
+hidden until **Edit my git config** is on. Open the confirmation, cancel, and
+compare the Git config files before opening it again and applying the changes.
+
+On Linux in Midnight and Daylight at `8df64c7` (Git 2.56.1), Cancel left the
+global config byte for byte unchanged. Applying set `pull.ff=only` and
+`pull.rebase=false` globally, with `push.default=simple` there and the
+repository's effective `push.default` still `current`. The repository config
+did not change. Signing, its format and key, line endings and hooks stayed as
+set; Canopy's auto-fetch interval and stale-branch threshold also stayed set.
+This checked configuration, not creating or verifying a signed commit.
+See [#158](https://github.com/NecturaLabs/Canopy/issues/158).
