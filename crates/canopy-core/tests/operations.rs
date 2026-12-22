@@ -2755,7 +2755,11 @@ fn fetch_leaves_a_remotes_own_tag_setting_alone() {
     let (other_dir, _other, _d, _) = upstream_and_clone();
     let p = copy.workdir().to_path_buf();
     let other = other_dir.path().to_string_lossy().into_owned();
-    git(&p, &["remote", "add", "other", &other]);
+    // `=` is allowed in a remote's name.
+    git(&p, &["remote", "add", "other=one", &other]);
+    let (third_dir, _third, _e, _) = upstream_and_clone();
+    let third = third_dir.path().to_string_lossy().into_owned();
+    git(&p, &["remote", "add", "third", &third]);
     git(&p, &["config", "remote.origin.tagOpt", "--no-tags"]);
     // On its own line of history, where git's own default would not follow the tag either.
     let tagged = |dir: &Path, tag: &str| {
@@ -2765,6 +2769,7 @@ fn fetch_leaves_a_remotes_own_tag_setting_alone() {
     };
     tagged(up_dir.path(), "v-origin");
     tagged(other_dir.path(), "v-other");
+    tagged(third_dir.path(), "v-third");
     let has = |copy: &Repo, tag: &str| {
         let name = format!("refs/tags/{tag}");
         copy.git().find_reference(&name).is_ok()
@@ -2777,6 +2782,7 @@ fn fetch_leaves_a_remotes_own_tag_setting_alone() {
     copy.fetch(None, false, |_| {}).expect("fetch --all");
     assert!(!has(&copy, "v-origin"), "origin asks for no tags");
     assert!(has(&copy, "v-other"), "the other remote's tags");
+    assert!(has(&copy, "v-third"), "and the third's");
 
     copy.set_options(GitOptions {
         follow_config: false,
