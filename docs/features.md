@@ -53,7 +53,8 @@ in Changes.
 When `GIT_CONFIG_GLOBAL` selects a different Git config, Canopy uses Git's effective global
 excludes file for Changes, the ignored-file list, and ignore-rule previews and saves. A
 repository-local `core.excludesFile` still takes precedence. The override is private to the
-opened repository; it does not change your Git configuration.
+opened repository; it does not change your Git configuration. A submodule still shows as changed
+when only that file ignores what is new inside it.
 
 Partial clones differ from a full clone in what the views can show without the network. Commit
 details list the changed files at once and fetch the line counts afterwards (a commit with more

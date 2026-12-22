@@ -114,3 +114,32 @@ fn an_alternate_global_config_agrees_across_status_preview_and_writing() {
         ""
     );
 }
+
+/// `core.excludesFile` set to nothing turns the global file off; it does not mean the default one.
+#[test]
+fn an_empty_excludes_file_ignores_nothing() {
+    isolate_git!(an_empty_excludes_file_ignores_nothing);
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("isolated HOME"));
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), Into::into);
+    fs::create_dir_all(xdg.join("git")).expect("folder");
+    fs::write(xdg.join("git/ignore"), "*.log\n").expect("default rules");
+    let path = home.join("fixture");
+    fs::create_dir(&path).expect("fixture");
+    cli::run(&path, &["init", "-q", "-b", "main"]).expect("new repo");
+    fs::write(path.join("n.log"), "fixture\n").expect("file");
+    for (value, shown) in [(None, 0), (Some(""), 1)] {
+        if let Some(value) = value {
+            cli::run(&path, &["config", "--global", "core.excludesFile", value]).expect("config");
+        }
+        let git = cli::run(&path, &["status", "--porcelain=v1"]).expect("Git status");
+        assert_eq!(git.lines().count(), shown, "{git}");
+        let repo = Repo::open(&path).expect("repo");
+        let status = repo.status(MissingObjects::Fail).expect("status");
+        assert_eq!(status.unstaged.len(), shown, "{value:?}");
+    }
+    let rule = IgnoreRule::File("n.log".to_owned());
+    let repo = Repo::open(&path).expect("repo");
+    let error = repo.add_ignore_rule(&rule, IgnoreTarget::Global);
+    let error = error.expect_err("there is no global file").to_string();
+    assert!(error.contains("core.excludesFile"), "{error}");
+}

@@ -354,26 +354,24 @@ fn trim_newline(mut bytes: &[u8]) -> &[u8] {
 
 const EXCLUDES_CONFIG_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-pub(crate) fn effective_global_excludes(workdir: &Path) -> Result<PathBuf> {
+/// The global excludes file git uses in `workdir`; `None` when `core.excludesFile` is set to
+/// nothing, which turns it off.
+pub(crate) fn effective_global_excludes(workdir: &Path) -> Result<Option<PathBuf>> {
     let args = ["config", "--null", "--path", "--get", "core.excludesFile"];
     let out = cli::output_within(cli::command(Some(workdir)), &args, EXCLUDES_CONFIG_LIMIT)?;
     let file = match out.code {
         Some(0) => {
             let value = out.stdout.strip_suffix(&[0]).unwrap_or(&out.stdout);
             if value.is_empty() {
-                default_global_excludes()?
-            } else {
-                os_path(value)
+                return Ok(None);
             }
+            os_path(value)
         }
         Some(1) => default_global_excludes()?,
         _ => return Err(out.error(&args)),
     };
-    Ok(if file.is_relative() {
-        workdir.join(file)
-    } else {
-        file
-    })
+    // `join` keeps an absolute path as it is.
+    Ok(Some(workdir.join(file)))
 }
 
 /// The user's global excludes file when `core.excludesFile` is not set, as git finds it.
@@ -528,7 +526,11 @@ impl Repo {
                 })
             }
             IgnoreTarget::Global => Ok(IgnoreDestination {
-                file: effective_global_excludes(self.workdir())?,
+                file: effective_global_excludes(self.workdir())?.ok_or_else(|| {
+                    Error::invalid(
+                        "Your git configuration turns the global ignore file off: core.excludesFile is empty.",
+                    )
+                })?,
                 base: String::new(),
             }),
         }
