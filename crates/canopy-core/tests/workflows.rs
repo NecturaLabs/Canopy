@@ -954,6 +954,20 @@ fn a_branch_updates_from_the_base_its_kind_or_remote_names() {
 }
 
 #[test]
+fn base_comparison_reports_the_resolved_ref_namespace() {
+    isolate_git!(base_comparison_reports_the_resolved_ref_namespace);
+    let (dir, repo, _remote) = cleanup_fixture();
+    let p = dir.path();
+    git(p, &["branch", "topic/base", "main"]);
+    let local = repo.compare_base("topic/base").expect("local branch");
+    let remote = repo
+        .compare_base("origin/main")
+        .expect("remote-tracking branch");
+    assert!(!local.remote_tracking);
+    assert!(remote.remote_tracking);
+}
+
+#[test]
 fn updating_from_the_base_merges_or_rebases_what_the_base_gained() {
     isolate_git!(updating_from_the_base_merges_or_rebases_what_the_base_gained);
     for strategy in [PullStrategy::Merge, PullStrategy::Rebase] {

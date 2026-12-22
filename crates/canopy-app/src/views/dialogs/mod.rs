@@ -202,6 +202,11 @@ pub enum Dialog {
         /// Why it could not be created, in git's words.
         error: Option<String>,
     },
+    /// Git initialized the folder, but it cannot be opened in Canopy.
+    RepositoryInitialized {
+        folder: std::path::PathBuf,
+        message: String,
+    },
     NewBranch {
         name: String,
         start: Start,
@@ -366,14 +371,15 @@ pub enum Dialog {
     },
 }
 
-/// Why a folder did not open: the message as git or libgit2 gave it, and whether the folder is
-/// simply not in a repository (the dialog then offers to create one there).
+/// Why a folder did not open, including whether Git initialization already succeeded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenFailure {
     pub message: String,
     pub not_a_repository: bool,
     /// The folder is a partial clone made by Git before 2.24, which Canopy offers to convert.
     pub legacy_partial_clone: Option<String>,
+    /// Git initialized the folder, but Canopy cannot open its ref format.
+    pub initialized_reftable: bool,
 }
 
 /// What a dialog wants after this frame.
@@ -825,6 +831,21 @@ pub fn show(
                     Outcome::RunKeep(vec![Action::Init(folder, *ignore_template)])
                 }
             })
+        }
+        Dialog::RepositoryInitialized { folder, message } => {
+            let result = KitDialog::new(salt)
+                .title("New repository")
+                .icon(icon::PLANT)
+                .width(DialogWidth::Form)
+                .description(tilde(folder))
+                .body(|ui| {
+                    Callout::new(Tone::Accent, message.as_str()).show(ui);
+                })
+                .footer(|f| {
+                    f.confirm("Done");
+                })
+                .show(ctx);
+            answer(result, || Outcome::Close)
         }
         Dialog::NewBranch {
             name,
@@ -3158,6 +3179,7 @@ mod tests {
             message: "/tmp/x is not a Git repository".into(),
             not_a_repository: true,
             legacy_partial_clone: None,
+            initialized_reftable: false,
         };
         let mut s = DialogStack::default();
         let mut open = Dialog::open();
@@ -3190,6 +3212,28 @@ mod tests {
             s.current(),
             Some(Dialog::NewRepository { pending: None, error: Some(e), .. }) if e == &failure.message
         ));
+
+        let folder = PathBuf::from("/home/ada/new");
+        if let Some(Dialog::NewRepository { pending, .. }) = s.current_mut() {
+            *pending = Some(folder.clone());
+        }
+        let receipt = OpenFailure {
+            message: "Git initialized the repository, but Canopy cannot open its reftable format."
+                .into(),
+            not_a_repository: false,
+            legacy_partial_clone: None,
+            initialized_reftable: true,
+        };
+        assert!(s.finish_open(&folder, true, Err(&receipt)));
+        assert!(matches!(
+            s.current(),
+            Some(Dialog::RepositoryInitialized { folder: reported, message })
+                if reported == &folder && message == &receipt.message
+        ));
+        assert!(
+            !s.finish_open(&folder, true, Err(&receipt)),
+            "a receipt is not waiting"
+        );
     }
 
     #[test]
