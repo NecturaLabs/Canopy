@@ -282,10 +282,10 @@ fn search_trigger(ui: &mut Ui) -> egui::Response {
 
 // ---------------------------------------------------------------------------------- action bar
 
-/// The action bar of the active repository: the view switcher, then the tool groups.
 /// Below this width, remote tools can move into More so the view switcher stays visible.
 const REMOTE_OVERFLOW_WIDTH: f32 = 480.0;
 
+/// The action bar of the active repository: the view switcher, then the tool groups.
 pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     let m = theme::metrics();
     let snap = tab.snap.as_ref();

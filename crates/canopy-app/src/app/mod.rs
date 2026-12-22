@@ -2468,8 +2468,6 @@ mod tests {
         assert_eq!(root(Some("showcase")).as_deref(), Some("showcase — Canopy"));
     }
 
-    /// review-views-9: Settings is compared by the few values whose change needs work, not by a
-    /// copy of every setting each frame; a changed GitLab host list still reaches the tabs.
     #[test]
     fn a_system_contrast_answer_changes_the_look_without_overriding_a_choice() {
         let ctx = egui::Context::default();
@@ -2488,6 +2486,8 @@ mod tests {
         assert_eq!(app.system_high_contrast, Some(true));
     }
 
+    /// review-views-9: Settings is compared by the few values whose change needs work, not by a
+    /// copy of every setting each frame; a changed GitLab host list still reaches the tabs.
     #[test]
     fn a_settings_change_is_seen_without_copying_the_settings() {
         let ctx = egui::Context::default();

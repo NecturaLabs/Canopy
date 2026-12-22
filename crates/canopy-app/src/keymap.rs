@@ -936,8 +936,6 @@ pub fn consume(input: &mut egui::InputState, command: Command) -> bool {
     found
 }
 
-/// What the user changed in Settings → Keyboard, for the UI thread (the only one that draws or
-/// dispatches keys): the saved text as the settings hold it, and the chords it came to.
 /// A kept settings entry that explicitly removes the shortcut instead of resetting it.
 pub const UNBOUND: &str = "unbound";
 
@@ -958,6 +956,8 @@ impl Assignment {
 
 type Remap = (Command, Section, Assignment);
 
+/// What the user changed in Settings → Keyboard, for the UI thread (the only one that draws or
+/// dispatches keys): the saved text as the settings hold it, and the chords it came to.
 #[derive(Debug, Default)]
 struct Custom {
     saved: BTreeMap<String, String>,
