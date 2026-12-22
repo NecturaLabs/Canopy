@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::tab::RepoTrust;
+use crate::views::diff::FocusChangedLine;
 
 impl CanopyApp {
     /// Runs the keyboard table for this frame.
@@ -42,6 +43,17 @@ impl CanopyApp {
                 return false;
             }
             if b.command.is_bisect() && (overlay || menu_open) {
+                return false;
+            }
+            if b.command == Command::FocusChangedLine
+                && (overlay
+                    || menu_open
+                    || self
+                        .tabs
+                        .get(self.active)
+                        .and_then(FocusChangedLine::input)
+                        .is_none())
+            {
                 return false;
             }
             if b.command == Command::ContextMenu {
@@ -122,9 +134,9 @@ impl CanopyApp {
             C::Settings => actions.push(Action::Settings),
             C::ZoomIn | C::ZoomOut | C::ZoomReset => {
                 self.settings.zoom = match command {
-                    C::ZoomIn => (self.settings.zoom + 0.1).min(1.6),
-                    C::ZoomOut => (self.settings.zoom - 0.1).max(0.8),
-                    _ => 1.0,
+                    C::ZoomIn => (self.settings.zoom + 0.1).min(*settings::ZOOM_RANGE.end()),
+                    C::ZoomOut => (self.settings.zoom - 0.1).max(*settings::ZOOM_RANGE.start()),
+                    _ => Settings::default().zoom,
                 };
                 apply_zoom(ctx, self.settings.zoom);
             }
@@ -160,11 +172,16 @@ impl CanopyApp {
                     actions.push(Action::Op(op));
                 }
             }
-            C::MergeDialog => actions.push(Action::OpenDialog(Dialog::Merge {
-                target: String::new(),
-                rebase: false,
-                mode: canopy_core::MergeMode::Default,
-            })),
+            C::MergeDialog => {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    actions.push(Action::OpenDialog(Dialog::Merge {
+                        repo: tab.path.clone(),
+                        target: String::new(),
+                        rebase: false,
+                        mode: canopy_core::MergeMode::Default,
+                    }));
+                }
+            }
             C::Commit => {
                 if view == Some(View::Changes) {
                     actions.push(Action::Commit);
@@ -335,6 +352,15 @@ impl CanopyApp {
                 if let Some(t) = self.tab() {
                     t.view = View::Changes;
                     t.focus_summary = true;
+                }
+            }
+            C::FocusChangedLine => {
+                if let Some(target) = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(FocusChangedLine::for_tab)
+                {
+                    actions.push(Action::FocusChangedLine(target));
                 }
             }
             C::ToggleStage | C::Discard => {
@@ -758,6 +784,7 @@ mod tests {
         for settings_open in [false, true] {
             let ctx = crate::ui::kit::testkit::ctx();
             let mut app = test_app();
+            app.settings.zoom = 1.9;
             app.tabs
                 .push(test_tab(canopy_core::RepoSnapshot::default()));
             if settings_open {
@@ -779,7 +806,7 @@ mod tests {
             let fetch = press(Key::F, shift);
             let quit = press(Key::Q, Modifiers::COMMAND);
             let zoomed = app.settings.zoom;
-            assert!(zoomed > 1.15, "Ctrl+= zoomed in: {zoomed}");
+            assert_eq!(zoomed, 2.0, "Ctrl+= must stop at 200%");
             assert!(fetch.is_empty(), "Fetch stays blocked: {fetch:?}");
             assert!(matches!(quit.as_slice(), [Action::Quit]), "{quit:?}");
             let mut press = |k: Key, modifiers: Modifiers| {
@@ -967,6 +994,124 @@ mod tests {
             app.keyboard(ui, &mut actions);
         });
         actions
+    }
+
+    #[test]
+    fn the_configured_diff_focus_key_uses_the_contextual_palette_action() {
+        use canopy_core::{
+            ChangeKind, DiffLine, DiffSource, FileDiff, FileEntry, Hunk, LineKind, WorkingStatus,
+        };
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        keymap::apply_saved(&BTreeMap::new());
+        let mut app = test_app();
+        let entry = FileEntry {
+            path: "changed.txt".into(),
+            old_path: None,
+            kind: ChangeKind::Modified,
+            additions: 1,
+            deletions: 0,
+            lfs: false,
+            old_mode: None,
+            new_mode: None,
+        };
+        let mut tab = test_tab(canopy_core::RepoSnapshot {
+            status: WorkingStatus {
+                unstaged: vec![entry.clone()],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        tab.view = View::Changes;
+        tab.file = Some(crate::tab::FileSelection {
+            source: DiffSource::Unstaged,
+            entry,
+            conflicted: false,
+        });
+        let diff = Arc::new(FileDiff {
+            path: "changed.txt".into(),
+            kind: Some(ChangeKind::Modified),
+            hunks: vec![Hunk {
+                header: "@@ -0,0 +1 @@".into(),
+                old_start: 0,
+                old_lines: 0,
+                new_start: 1,
+                new_lines: 1,
+                lines: vec![DiffLine {
+                    kind: LineKind::Added,
+                    old_no: None,
+                    new_no: Some(1),
+                    text: "new line".into(),
+                }],
+            }],
+            ..Default::default()
+        });
+        tab.diff = Some(Arc::clone(&diff));
+        tab.diff_layout = Some(crate::views::diff::DiffLayout::new(diff, false));
+        app.tabs.push(tab);
+
+        let id = "FocusChangedLine.Changes";
+        let row = keymap::binding_by_id(id).expect("Settings keyboard row");
+        assert!(keymap::is_remappable(row));
+        assert!(keymap::listed_here(row), "one cheatsheet row");
+        assert!(row.current_chords().is_empty(), "no shipped key");
+        let palette_hint = |app: &CanopyApp| {
+            app.palette_entries()
+                .into_iter()
+                .find_map(|(entry, action)| {
+                    (entry.label == "Focus first changed line"
+                        && matches!(action, Action::FocusChangedLine(_)))
+                    .then_some(entry.shortcut)
+                })
+        };
+        assert_eq!(palette_hint(&app).as_deref(), Some(""));
+        let press = |app: &mut CanopyApp| {
+            let ctx = egui::Context::default();
+            let events = crate::ui::kit::testkit::key(egui::Key::V);
+            let mut actions = Vec::new();
+            let mut retained = false;
+            frame(&ctx, events.clone(), |ui| {
+                app.keyboard(ui, &mut actions);
+                retained = ui.input(|i| i.events.contains(&events[0]));
+            });
+            (actions, retained)
+        };
+        assert!(matches!(press(&mut app), (actions, true) if actions.is_empty()));
+
+        keymap::apply_saved(&BTreeMap::from([(id.to_owned(), "V".to_owned())]));
+        assert_eq!(palette_hint(&app).as_deref(), Some("v"));
+        assert!(matches!(press(&mut app), (actions, false)
+            if matches!(actions.as_slice(), [Action::FocusChangedLine(_)])));
+        assert!(
+            app.tabs[0].line_sel.is_none(),
+            "the key only requests focus"
+        );
+        assert!(
+            keyboard_with_focus(&mut app, egui::Key::V, |ui| {
+                ui.text_edit_singleline(&mut String::new()).id
+            })
+            .is_empty(),
+            "typing the configured letter does not run the command"
+        );
+        app.palette.open = true;
+        assert!(matches!(press(&mut app), (actions, true) if actions.is_empty()));
+        app.palette.open = false;
+        app.tabs[0].view = View::History;
+        assert!(matches!(press(&mut app), (actions, true) if actions.is_empty()));
+        app.tabs[0].view = View::Changes;
+
+        keymap::apply_saved(&BTreeMap::from([(
+            id.to_owned(),
+            keymap::UNBOUND.to_owned(),
+        )]));
+        assert_eq!(palette_hint(&app).as_deref(), Some(""));
+        assert!(matches!(press(&mut app), (actions, true) if actions.is_empty()));
+        keymap::apply_saved(&BTreeMap::from([(id.to_owned(), "V".to_owned())]));
+        app.tabs[0].reload_diff();
+        assert!(palette_hint(&app).is_none());
+        assert!(matches!(press(&mut app), (actions, true) if actions.is_empty()));
+        keymap::apply_saved(&BTreeMap::new());
     }
 
     /// usersim F2: a button left focused (the bell after Esc closes the center) keeps Space, Enter

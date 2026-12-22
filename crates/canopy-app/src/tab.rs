@@ -11,10 +11,10 @@ use canopy_hosting::{MergeMethod, RequestDetails, RequestQuery, RequestSummary, 
 
 use crate::highlight::Highlights;
 use crate::hosting::{
-    CliState, HostAction, HostEvent, HostJob, HostWorker, ListKey, rate_limit_pause,
+    CliState, HostAction, HostEvent, HostJob, HostTarget, HostWorker, ListKey, rate_limit_pause,
 };
 use crate::request_view::{RequestDensity, RequestView};
-use crate::settings::{DiffPrefs, PullChoice};
+use crate::settings::{DiffPrefs, HostingRemote, PullChoice};
 use crate::views::requests::row_standing;
 use crate::worker::{DiffKey, Event, FlowFinishRequest, Job, Op, OpKind, Pin, Worker};
 
@@ -451,8 +451,8 @@ pub enum Delivery {
     /// Something waits on the user (conflicts to resolve, a program to install), so it is an
     /// attention notice and not an error.
     Attention,
-    /// A stock tool is missing; offer its fixed installation page on a user click.
-    InstallGuide(canopy_core::ToolGuide),
+    /// A program is missing; stock tools may offer a fixed installation guide.
+    MissingTool(Option<canopy_core::ToolGuide>),
     /// Work the user did not start failed, or changed something: the center and the bell hold
     /// it, no card.
     Quiet,
@@ -643,13 +643,11 @@ fn is_transfer_chatter(line: &str) -> bool {
     PROGRESS.iter().any(|p| line.starts_with(p))
 }
 
-/// What a successfully finished operation says in words, for its notification. Git's own text is
-/// kept only for failures; a success is told from the ref lines and results in `out`, never as
-/// the transfer chatter around them. `subject` is the message the commit composer held and
-/// `branch` the checked-out branch, both from before the operation.
+/// Formats a success notice from Git's ref lines and non-chatter output, then removes recognized
+/// credentials from the result. `subject` and `branch` are from before the operation.
 fn success_body(kind: &OpKind, out: &str, subject: &str, branch: Option<&str>) -> String {
     let changes = RefChanges::parse(out);
-    match kind {
+    let body = match kind {
         OpKind::Commit => match (subject.is_empty(), out.trim()) {
             (false, id) if !id.is_empty() => format!("{subject} ({id})"),
             (false, _) => subject.to_owned(),
@@ -698,7 +696,8 @@ fn success_body(kind: &OpKind, out: &str, subject: &str, branch: Option<&str>) -
                 kept.join("\n").trim().to_owned()
             }
         }
-    }
+    };
+    canopy_core::cli::redact_diagnostic(&body)
 }
 
 /// How the last announced operation ended, for the action bar to show on its tool for a moment.
@@ -1135,6 +1134,8 @@ pub struct RepoTab {
     pub base_serial: u64,
     /// Its answer, `None` while it is on its way.
     pub base_result: Option<Result<canopy_core::PullPreview, String>>,
+    pub integration_serial: Option<u64>,
+    pub integration_result: Option<Result<u64, String>>,
     /// Git LFS: the files stored with it, whether it works here, and the dialog's lists.
     pub lfs: crate::lfs::LfsState,
     pub stale_serial: u64,
@@ -1197,6 +1198,7 @@ pub struct RepoTab {
     /// "Stage selected" (see [`Self::stage_targets`]).
     pub marked: BTreeSet<String>,
     pub diff: Option<Arc<FileDiff>>,
+    pub(crate) image_diff: Option<(crate::image_diff::Preview, crate::image_diff::Textures)>,
     /// Row layout of `diff` for the diff view, rebuilt only when the diff or layout changes.
     pub diff_layout: Option<crate::views::diff::DiffLayout>,
     pub diff_error: Option<String>,
@@ -1267,6 +1269,10 @@ pub struct RepoTab {
     /// The branch `pull_config` was last asked for (`None`: detached or unborn), once asked.
     pull_config_asked: bool,
     tools_asked: bool,
+    /// Wait for the previous program check before asking the worker again.
+    pub tools_checking: bool,
+    /// Missing programs from this tab's background check, separate from the one-time notices.
+    pub missing_tools: Vec<canopy_core::MissingTool>,
     /// The commit template was asked for; a skipped read may retry after trust changes.
     template_asked: bool,
     /// A template was received, even if an existing draft prevented it from being applied.
@@ -1305,6 +1311,9 @@ pub struct RepoTab {
     pub sidebar_pick: Option<SidebarItem>,
     /// GitHub and GitLab remotes: (remote name, forge).
     pub forges: Vec<(String, Forge)>,
+    hosting_remote: Option<HostingRemote>,
+    /// The in-memory search's destination. Used even when hosting has no running worker.
+    request_view_forge: Option<Forge>,
     /// The API thread for the main forge remote.
     pub host: Option<HostWorker>,
     /// Pull/merge request state for the main forge remote.
@@ -1426,6 +1435,8 @@ impl RepoTab {
             merged_for: None,
             base_serial: 0,
             base_result: None,
+            integration_serial: None,
+            integration_result: None,
             stale_serial: 0,
             stale_result: None,
             worktree_removal_serial: 0,
@@ -1454,6 +1465,7 @@ impl RepoTab {
             details_error: None,
             file: None,
             diff: None,
+            image_diff: None,
             diff_layout: None,
             diff_error: None,
             failed_diff: None,
@@ -1492,6 +1504,8 @@ impl RepoTab {
             pull_config: None,
             pull_config_asked: false,
             tools_asked: false,
+            tools_checking: false,
+            missing_tools: Vec::new(),
             template_asked: false,
             template_loaded: false,
             pull_config_branch: None,
@@ -1511,6 +1525,8 @@ impl RepoTab {
             request_view_restored: false,
             sidebar_pick: None,
             forges: Vec::new(),
+            hosting_remote: None,
+            request_view_forge: None,
             host: None,
             requests: Requests::default(),
             request_comments: Vec::new(),
@@ -1550,6 +1566,18 @@ impl RepoTab {
                 && snap.status.conflicted.is_empty()
                 && (!self.amend || snap.state == canopy_core::RepoState::Clean)
         })
+    }
+
+    /// Asks this tab's worker to prepare a branch integration confirmation.
+    pub fn prepare_integration(&mut self, request: crate::worker::IntegrationRequest) -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_SERIAL: AtomicU64 = AtomicU64::new(1);
+        let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
+        self.integration_serial = Some(serial);
+        self.integration_result = None;
+        self.worker
+            .send(Job::PrepareIntegration { serial, request });
+        serial
     }
 
     pub fn flow_finish_pending(&self) -> bool {
@@ -1654,9 +1682,12 @@ impl RepoTab {
     }
 
     /// Asks for the Git LFS dialog's lists: the tracked patterns (needs git-lfs) and the locks
-    /// (the LFS server).
+    /// (the LFS server), unless the worker already found that git-lfs is missing.
     pub fn read_lfs_lists(&mut self) {
         self.lfs.dialog_seen = true;
+        if self.lfs.is_missing() {
+            return;
+        }
         let patterns = self.lfs.next_patterns_serial();
         self.worker.send(Job::LfsPatterns(patterns));
         let locks = self.lfs.next_locks_serial();
@@ -1935,6 +1966,57 @@ impl RepoTab {
                     .collect()
             })
             .unwrap_or_default();
+        self.reconcile_request_view_forge();
+        if self.hosting_remote.is_some() {
+            self.drop_mismatched_host();
+        }
+    }
+
+    /// A branch/remote change in Automatic mode can change the destination too. Never reuse a
+    /// live text or author filter from another project, even if there was no worker at the time.
+    pub fn reconcile_request_view_forge(&mut self) {
+        let selected = self.forge().map(|(_, forge)| forge);
+        if self.request_view_forge.as_ref() != selected {
+            self.request_view_forge = selected.cloned();
+            if self.request_view_restored {
+                self.request_view.text.clear();
+                self.request_view.author = None;
+            }
+        }
+    }
+
+    /// Adopt the local preference before a hosting worker can start or emit replies.
+    pub fn set_hosting_remote(&mut self, pin: Option<&HostingRemote>) {
+        if self.hosting_remote.as_ref() == pin {
+            return;
+        }
+        let previous = self.forge().map(|(_, forge)| forge.clone());
+        self.hosting_remote = pin.cloned();
+        self.reconcile_request_view_forge();
+        self.drop_mismatched_host();
+        let changed =
+            self.request_view_restored && previous.as_ref() != self.forge().map(|(_, forge)| forge);
+        if changed {
+            self.request_view = RequestView::default();
+        }
+    }
+
+    pub fn hosting_remote_is_pinned(&self) -> bool {
+        self.hosting_remote.is_some()
+    }
+
+    pub fn hosting_remote_unavailable(&self) -> bool {
+        self.hosting_remote_is_pinned() && self.forge().is_none()
+    }
+
+    fn drop_mismatched_host(&mut self) {
+        if self
+            .host
+            .as_ref()
+            .is_some_and(|host| self.forge().is_none_or(|(_, forge)| *forge != host.forge))
+        {
+            self.clear_host();
+        }
     }
 
     /// The forge of `remote`.
@@ -1945,9 +2027,15 @@ impl RepoTab {
             .map(|(_, f)| f)
     }
 
-    /// The main forge remote: the current branch's upstream remote, else `origin`, else the
-    /// first GitHub or GitLab remote.
+    /// The selected forge remote, or in Automatic mode the current branch's upstream,
+    /// `origin`, or the first eligible remote. A missing or repointed pin selects nothing.
     pub fn forge(&self) -> Option<&(String, Forge)> {
+        if let Some(pin) = &self.hosting_remote {
+            return self
+                .forges
+                .iter()
+                .find(|(name, forge)| pin.matches(name, forge));
+        }
         let upstream_remote = self
             .snap
             .as_ref()
@@ -1974,6 +2062,11 @@ impl RepoTab {
 
     /// Starts (or restarts, when the forge changed) the API thread.
     pub fn ensure_host(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.ensure_host_with(enabled, |forge| HostWorker::spawn(forge, ctx.clone()));
+    }
+
+    fn ensure_host_with(&mut self, enabled: bool, spawn: impl FnOnce(Forge) -> HostWorker) {
+        self.reconcile_request_view_forge();
         let want = if enabled {
             self.forge().map(|(_, f)| f.clone())
         } else {
@@ -1982,11 +2075,16 @@ impl RepoTab {
         if self.host.as_ref().map(|h| &h.forge) == want.as_ref() {
             return;
         }
+        self.clear_host();
+        self.host = want.map(spawn);
+        self.load_requests();
+    }
+
+    fn clear_host(&mut self) {
         self.request_comments = self.request_comment_drafts();
+        self.host = None;
         self.requests = Requests::default();
         self.avatars = crate::avatars::Avatars::default();
-        self.host = want.map(|f| HostWorker::spawn(f, ctx.clone()));
-        self.load_requests();
     }
 
     /// Requests one visible author picture, without I/O on the UI thread.
@@ -2274,6 +2372,18 @@ impl RepoTab {
         }
     }
 
+    /// Bind a mutation to the same project and worker that supplied the displayed request.
+    pub fn host_target(&self) -> Option<Box<HostTarget>> {
+        let (_, forge) = self.forge()?;
+        self.host.as_ref()?.target(&self.path, forge)
+    }
+
+    pub fn matches_host_target(&self, target: &HostTarget) -> bool {
+        self.forge()
+            .zip(self.host.as_ref())
+            .is_some_and(|((_, forge), host)| target.matches(&self.path, forge, host))
+    }
+
     /// Starts a user action and records the comment whose completion may clear its draft.
     pub fn host_action(&mut self, job: HostJob) {
         let Some(host) = &self.host else { return };
@@ -2344,6 +2454,7 @@ impl RepoTab {
         self.close_blame();
         self.marked.clear();
         self.diff = None;
+        self.image_diff = None;
         self.diff_error = None;
         self.pending_diff = None;
         self.awaiting_diff = false;
@@ -2437,6 +2548,10 @@ impl RepoTab {
         }
     }
 
+    pub(crate) fn diff_is_pending(&self) -> bool {
+        self.awaiting_diff
+    }
+
     fn diff_key(&self, sel: &FileSelection) -> DiffKey {
         DiffKey {
             source: sel.source,
@@ -2500,6 +2615,9 @@ impl RepoTab {
         }
         if self.file.as_ref() != Some(&sel) {
             self.line_sel = None;
+            if self.image_diff.take().is_some() || key.image_candidate() {
+                self.diff = None;
+            }
             self.close_blame();
         }
         let previous = self.file.as_ref().filter(|f| {
@@ -2547,7 +2665,15 @@ impl RepoTab {
         self.worker.send(Job::Diff(key));
     }
 
-    /// Reloads the open diff, keeping the old one on screen until the new one arrives.
+    /// Whether the current context and whitespace match the open diff's request.
+    pub fn diff_patch_options_match(&self) -> bool {
+        self.pending_diff.as_ref().is_none_or(|key| {
+            key.context == self.diff_prefs.context
+                && key.whitespace == self.diff_prefs.whitespace.core()
+        })
+    }
+
+    /// Reloads the open diff, retaining rows only when their patch options still match.
     pub fn reload_diff(&mut self) {
         // A blame of the working tree goes stale with the file; the old one stays until the new
         // one arrives.
@@ -2563,7 +2689,14 @@ impl RepoTab {
                 self.worker.send(Job::Conflict(sel.entry.path.clone()));
             }
             let key = self.diff_key(&sel);
-            if self.failed_diff.as_ref() == Some(&key) {
+            if !self.diff_patch_options_match() {
+                self.diff = None;
+                self.diff_layout = None;
+                self.highlights = None;
+                self.line_sel = None;
+                // Choosing new options is a new request, not a watcher retry.
+                self.failed_diff = None;
+            } else if self.failed_diff.as_ref() == Some(&key) {
                 return;
             }
             self.diff_error = None;
@@ -2575,8 +2708,16 @@ impl RepoTab {
 
     /// Asks again for the diff that could not be downloaded (the Retry button of the diff pane).
     pub fn retry_diff(&mut self) {
-        self.failed_diff = None;
-        self.reload_diff();
+        if let Some(key) = self.failed_diff.take()
+            && key.image_candidate()
+            && self.pending_diff.as_ref() == Some(&key)
+        {
+            self.diff_error = None;
+            self.awaiting_diff = true;
+            self.worker.send(Job::RetryImageDiff(key));
+        } else {
+            self.reload_diff();
+        }
     }
 
     /// Commits in display order (filtered or all).
@@ -2794,6 +2935,18 @@ impl RepoTab {
         self.scroll_to_selected = true;
     }
 
+    /// Ask the repository worker to refresh the missing-program results shown in Settings.
+    pub fn check_tools(&mut self) {
+        if self.tools_checking {
+            return;
+        }
+        self.tools_checking = self.worker.send_tool_check();
+        self.tools_asked |= self.tools_checking;
+        if self.tools_checking && self.lfs.in_use() {
+            self.worker.send(Job::Lfs { known: true });
+        }
+    }
+
     /// Applies events from the workers. Returns notices for the app to show.
     pub fn poll(&mut self, gitlab_hosts: &[String]) -> Vec<Notice> {
         let mut notices = Vec::new();
@@ -2807,6 +2960,11 @@ impl RepoTab {
                     if serial == self.merged_serial {
                         self.merged_applied = serial;
                         self.merged = Some(result.map(|rows| MergedMarks::new(bases, rows)));
+                    }
+                }
+                Event::IntegrationPrepared { serial, result } => {
+                    if Some(serial) == self.integration_serial {
+                        self.integration_result = Some(result);
                     }
                 }
                 Event::BaseCompare { serial, result } => {
@@ -2860,8 +3018,7 @@ impl RepoTab {
                     // The pull settings depend on the current branch: read them again when it
                     // changes (and for the first snapshot).
                     if !self.tools_asked {
-                        self.tools_asked = true;
-                        self.worker.send(Job::Tools);
+                        self.check_tools();
                     }
                     let lfs_seen = s
                         .status
@@ -3012,6 +3169,7 @@ impl RepoTab {
                 Event::Diff(key, result) => {
                     if self.pending_diff.as_ref() == Some(&key) {
                         self.awaiting_diff = false;
+                        self.image_diff = None;
                         match result {
                             Ok(d) => {
                                 self.not_downloaded.remove(&(key.source, key.path));
@@ -3033,6 +3191,23 @@ impl RepoTab {
                     }
                     // The refusal that came with this result, if any, explains it only while it
                     // is on screen.
+                    self.clear_obsolete_refusal();
+                }
+                Event::ImageDiff(key, preview) => {
+                    if self.pending_diff.as_ref() == Some(&key) {
+                        self.awaiting_diff = false;
+                        self.not_downloaded.remove(&(key.source, key.path.clone()));
+                        self.diff = Some(Arc::new(FileDiff {
+                            path: key.path,
+                            old_path: key.old_path,
+                            binary: true,
+                            ..FileDiff::default()
+                        }));
+                        self.diff_error = None;
+                        self.line_sel = None;
+                        self.highlights = None;
+                        self.image_diff = Some((*preview, crate::image_diff::Textures::default()));
+                    }
                     self.clear_obsolete_refusal();
                 }
                 Event::DiffNotDownloaded(key) => {
@@ -3205,17 +3380,18 @@ impl RepoTab {
                     self.insights = Some(result);
                 }
                 Event::ToolsMissing(tools) => {
-                    for tool in tools.into_iter().filter(|t| first_report(&t.program)) {
+                    self.tools_checking = false;
+                    for tool in tools.iter().filter(|t| first_report(&t.program)) {
                         notices.push(Notice {
                             ok: false,
-                            delivery: tool
-                                .guide
-                                .map_or(Delivery::Attention, Delivery::InstallGuide),
+                            delivery: Delivery::MissingTool(tool.guide),
                             title: format!("{} is not installed", tool.program),
                             body: format!("{}. {}", tool.needed_for, tool.install.join(" ")),
                         });
                     }
+                    self.missing_tools = tools;
                 }
+                Event::ToolsUnavailable => self.tools_checking = false,
                 Event::Lfs(info) => self.lfs.set(info),
                 Event::LfsLocks { serial, result } => self.lfs.accept_locks(serial, result),
                 Event::LfsPatterns { serial, result } => self.lfs.accept_patterns(serial, result),
@@ -3919,6 +4095,22 @@ mod tests {
         }
         // A verb counts only as a whole word.
         assert_eq!(outcome_title("Pushingly", true), "Pushingly — done");
+    }
+
+    #[test]
+    fn a_success_notice_hides_credentials_after_interpreting_output() {
+        let diagnostics =
+            "Note GH_TOKEN=fixture-only-value at https://fixture:private@example.invalid/repo";
+        assert_eq!(
+            success_body(&OpKind::Other, diagnostics, "", None),
+            "Note GH_TOKEN=<token> at https://<redacted>@example.invalid/repo"
+        );
+
+        let refs = " * [new branch] fixture -> origin/GH_TOKEN=fixture-only-value";
+        assert_eq!(
+            success_body(&OpKind::Fetch, refs, "", None),
+            "New branch: origin/GH_TOKEN=<token>"
+        );
     }
 
     #[test]
@@ -4878,6 +5070,57 @@ mod tests {
     }
 
     #[test]
+    fn stale_image_diff_does_not_replace_a_new_selection() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use canopy_core::image_diff::{ImageSide, ImageSides};
+
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir()?;
+        let mut tab = RepoTab::new(dir.path().to_path_buf(), &ctx, 100, DiffPrefs::default());
+        let (worker, events, _jobs) = Worker::detached();
+        tab.worker = worker;
+        let old = DiffKey {
+            source: DiffSource::Unstaged,
+            path: "old.png".into(),
+            old_path: None,
+            conflicted: false,
+            context: 3,
+            whitespace: canopy_core::Whitespace::default(),
+            highlight: false,
+        };
+        let new = DiffKey {
+            path: "new.png".into(),
+            ..old.clone()
+        };
+        let preview = || {
+            Box::new(crate::image_diff::Preview::from_sides(ImageSides {
+                old: ImageSide::Absent,
+                new: ImageSide::Bytes(include_bytes!("../../../assets/icon-64.png").to_vec()),
+            }))
+        };
+        tab.pending_diff = Some(new.clone());
+        events.send(Event::ImageDiff(old, preview()))?;
+        tab.poll(&[]);
+        assert!(tab.image_diff.is_none());
+        events.send(Event::ImageDiff(new.clone(), preview()))?;
+        tab.poll(&[]);
+        assert_eq!(
+            tab.diff.as_deref().map(|d| d.path.as_str()),
+            Some("new.png")
+        );
+        assert!(tab.image_diff.is_some());
+
+        tab.deselect_file();
+        events.send(Event::ImageDiff(new, preview()))?;
+        tab.poll(&[]);
+        assert!(
+            tab.image_diff.is_none(),
+            "closing a file discards its image"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_different_file_or_source_hides_the_old_diff_until_its_own_reply()
     -> Result<(), Box<dyn std::error::Error>> {
         let first = open_unstaged_file();
@@ -4938,6 +5181,90 @@ mod tests {
             assert!(tab.diff.as_ref().is_some_and(|d| Arc::ptr_eq(d, &new)));
             assert!(!tab.awaiting_diff);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn changing_patch_options_waits_for_the_matching_diff() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (mut tab, events) = tab_with_detached_worker();
+        let selection = open_unstaged_file();
+        tab.diff_prefs.whitespace = crate::settings::WhitespaceMode::IgnoreAll;
+        tab.select_file(selection.clone());
+        let old_key = tab.diff_key(&selection);
+        let ignored = Arc::new(FileDiff::default());
+        events.send(Event::Diff(old_key.clone(), Ok(Arc::clone(&ignored))))?;
+        tab.poll(&[]);
+        assert!(tab.diff.is_some());
+
+        tab.diff_prefs.whitespace = crate::settings::WhitespaceMode::Show;
+        assert!(
+            !tab.diff_patch_options_match(),
+            "the options may change during the frame"
+        );
+        tab.reload_diff();
+        assert!(
+            tab.diff.is_none(),
+            "ignored hunks cannot offer patch actions"
+        );
+        events.send(Event::Diff(old_key, Ok(ignored)))?;
+        tab.poll(&[]);
+        assert!(
+            tab.diff.is_none(),
+            "a late reply cannot restore ignored hunks"
+        );
+
+        let show_key = tab.diff_key(&selection);
+        let full = Arc::new(FileDiff::default());
+        events.send(Event::Diff(show_key, Ok(Arc::clone(&full))))?;
+        tab.poll(&[]);
+        assert!(tab.diff.as_ref().is_some_and(|d| Arc::ptr_eq(d, &full)));
+        assert!(tab.diff_patch_options_match());
+
+        tab.set_highlight(!tab.highlight_diff);
+        assert!(
+            tab.diff.is_some(),
+            "syntax preferences do not change the patch"
+        );
+        tab.diff_prefs.context += 1;
+        tab.reload_diff();
+        assert!(
+            tab.diff.is_none(),
+            "hunks with obsolete context cannot offer patch actions"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn returning_to_previously_unavailable_diff_options_loads_them_again()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut tab, events) = tab_with_detached_worker();
+        let selection = open_unstaged_file();
+        tab.diff_prefs.whitespace = crate::settings::WhitespaceMode::IgnoreEol;
+        tab.select_file(selection.clone());
+        let ignored_key = tab.diff_key(&selection);
+        events.send(Event::Diff(
+            ignored_key.clone(),
+            Err("not downloaded".into()),
+        ))?;
+        events.send(Event::DiffNotDownloaded(ignored_key.clone()))?;
+        tab.poll(&[]);
+        assert_eq!(tab.failed_diff.as_ref(), Some(&ignored_key));
+
+        tab.diff_prefs.whitespace = crate::settings::WhitespaceMode::Show;
+        tab.reload_diff();
+        events.send(Event::Diff(
+            tab.diff_key(&selection),
+            Ok(Arc::new(FileDiff::default())),
+        ))?;
+        tab.poll(&[]);
+        assert!(tab.diff.is_some());
+
+        tab.diff_prefs.whitespace = crate::settings::WhitespaceMode::IgnoreEol;
+        tab.reload_diff();
+        assert!(tab.diff.is_none());
+        assert_eq!(tab.pending_diff.as_ref(), Some(&ignored_key));
+        assert!(tab.awaiting_diff);
         Ok(())
     }
 
@@ -6683,6 +7010,31 @@ mod tests {
     }
 
     #[test]
+    fn opening_or_refreshing_lfs_does_not_queue_reads_when_the_tool_is_missing() {
+        let (worker, _events, jobs) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        tab.lfs.set(Arc::new(crate::worker::LfsInfo {
+            in_use: true,
+            files: Vec::new(),
+            missing: Some(canopy_core::MissingTool {
+                guide: Some(canopy_core::ToolGuide::GitLfs),
+                program: "git-lfs".into(),
+                needed_for: "Git LFS files",
+                install: vec!["Install git-lfs with your package manager.".into()],
+            }),
+        }));
+
+        tab.read_lfs_lists();
+        tab.read_lfs_lists();
+        assert!(tab.lfs.dialog_seen);
+        assert!(matches!(
+            jobs.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
     fn the_lfs_state_follows_the_workers_answers_and_lists_are_read_again_after_a_command()
     -> Result<(), Box<dyn std::error::Error>> {
         let (worker, events, jobs) = Worker::detached();
@@ -6786,7 +7138,7 @@ mod tests {
         let ctx = egui::Context::default();
         let dir = tempfile::tempdir()?;
         let mut tab = RepoTab::new(dir.path().to_path_buf(), &ctx, 100, DiffPrefs::default());
-        let (worker, events, _jobs) = Worker::detached();
+        let (worker, events, jobs) = Worker::detached();
         tab.worker = worker;
         let missing = || canopy_core::MissingTool {
             program: "git-lfs".into(),
@@ -6799,10 +7151,34 @@ mod tests {
         assert_eq!(notices.len(), 1);
         assert_eq!(
             notices[0].delivery,
-            Delivery::InstallGuide(canopy_core::ToolGuide::GitLfs)
+            Delivery::MissingTool(Some(canopy_core::ToolGuide::GitLfs))
         );
         events.send(Event::ToolsMissing(vec![missing()]))?;
         assert!(tab.poll(&[]).is_empty(), "already reported");
+        assert_eq!(
+            tab.missing_tools,
+            [missing()],
+            "Settings still needs the result"
+        );
+        tab.check_tools();
+        tab.check_tools();
+        assert!(matches!(jobs.try_recv()?, Job::Tools));
+        assert!(jobs.is_empty(), "one check at a time");
+        events.send(Event::ToolsMissing(Vec::new()))?;
+        assert!(tab.poll(&[]).is_empty());
+        assert!(!tab.tools_checking);
+        assert!(
+            tab.missing_tools.is_empty(),
+            "a newer result replaces the old one"
+        );
+        tab.check_tools();
+        assert!(matches!(jobs.try_recv()?, Job::Tools));
+        events.send(Event::ToolsUnavailable)?;
+        assert!(tab.poll(&[]).is_empty());
+        assert!(
+            !tab.tools_checking,
+            "a failed check leaves Check again available"
+        );
         Ok(())
     }
 
@@ -6823,7 +7199,7 @@ mod tests {
         let notices = tab.poll(&[]);
         assert_eq!(notices.len(), 1);
         assert!(!notices[0].ok);
-        assert_eq!(notices[0].delivery, Delivery::Attention);
+        assert_eq!(notices[0].delivery, Delivery::MissingTool(None));
         assert_eq!(notices[0].title, "git-lfs-test-tool is not installed");
         assert!(notices[0].body.contains("Git LFS"), "{}", notices[0].body);
         assert!(
@@ -6867,6 +7243,141 @@ mod tests {
         r.layout = crate::views::resolve::Layout::with_height(1, 0, 99.0);
         r.reload(None, Ok(Arc::new(ConflictFile::parse(TWO))));
         assert!(r.layout.is_empty());
+    }
+
+    #[test]
+    fn hosting_remote_pin_resolves_before_start_and_pauses_without_falling_back() {
+        use canopy_core::model::{BranchInfo, RemoteInfo};
+
+        let (worker, events, _jobs) = Worker::detached();
+        let mut tab = RepoTab::with_worker("fixture".into(), 100, DiffPrefs::default(), worker);
+        let make = |name: &str, url: &str| RemoteInfo {
+            name: name.into(),
+            url: Some(url.into()),
+            default_branch: Some("main".into()),
+        };
+        let primary = make("origin", "https://github.com/example/default.git");
+        let review = make("review", "https://gitlab.com/example/chosen.git");
+        let audit = make("audit", "https://gitlab.com/example/upstream.git");
+        let snapshot = |remotes, upstream| RepoSnapshot {
+            remotes,
+            branches: vec![BranchInfo {
+                name: "topic".into(),
+                is_head: true,
+                upstream,
+                target: None,
+                ahead: 0,
+                behind: 0,
+                worktree: None,
+            }],
+            ..RepoSnapshot::default()
+        };
+        tab.snap = Some(Arc::new(snapshot(
+            vec![review.clone(), primary.clone(), audit.clone()],
+            Some("audit/topic".into()),
+        )));
+        tab.update_forges(&[]);
+        assert_eq!(tab.forge().map(|(name, _)| name.as_str()), Some("audit"));
+        tab.snap = Some(Arc::new(snapshot(
+            vec![review, primary.clone(), audit.clone()],
+            None,
+        )));
+        tab.update_forges(&[]);
+        assert_eq!(tab.forge().map(|(name, _)| name.as_str()), Some("origin"));
+
+        let chosen = tab.forge_of("review").expect("eligible project").clone();
+        let pin = HostingRemote::new("review", &chosen);
+        tab.set_hosting_remote(Some(&pin));
+        tab.ensure_host_with(false, |_| {
+            panic!("disabled hosting must not spawn a worker")
+        });
+        let (host, old_events, jobs) = HostWorker::detached(chosen.clone());
+        tab.ensure_host_with(true, |actual| {
+            assert_eq!(actual, chosen, "never start the default project first");
+            host
+        });
+        assert!(matches!(jobs.try_recv(), Ok(HostJob::List(_))));
+        assert!(jobs.is_empty());
+        tab.requests.selected = Some(7);
+        tab.requests.comment = "Draft for the original project".into();
+        tab.request_view_restored = true;
+        tab.request_view.text = "do not send this search elsewhere".into();
+
+        let moved = make("review", "https://gitlab.com/example/different.git");
+        for remotes in [
+            vec![moved, primary.clone(), audit.clone()],
+            vec![primary, audit.clone()],
+        ] {
+            events
+                .send(Event::Snapshot(Arc::new(snapshot(remotes, None))))
+                .expect("snapshot");
+            tab.poll(&[]);
+            assert!(tab.hosting_remote_unavailable());
+            assert!(
+                tab.host.is_none()
+                    && tab.requests.selected.is_none()
+                    && tab.requests.list.is_none()
+            );
+            assert!(
+                old_events
+                    .send(HostEvent::List(StateFilter::Open.into(), Ok(Vec::new())))
+                    .is_err()
+            );
+            assert!(jobs.is_empty());
+            tab.ensure_host_with(true, |_| panic!("an unavailable pin must not fall back"));
+        }
+        assert!(
+            tab.request_comment_drafts()
+                .iter()
+                .any(|draft| draft.forge == chosen)
+        );
+        tab.set_hosting_remote(None);
+        assert_eq!(tab.forge().map(|(name, _)| name.as_str()), Some("origin"));
+        assert!(
+            tab.request_view.text.is_empty(),
+            "a search from the old project is not reused"
+        );
+        tab.snap = Some(Arc::new(snapshot(vec![audit], None)));
+        tab.update_forges(&[]);
+        assert_eq!(
+            tab.forge().map(|(name, _)| name.as_str()),
+            Some("audit"),
+            "first eligible fallback"
+        );
+    }
+
+    #[test]
+    fn automatic_hosting_target_change_clears_text_and_author_before_reusing_the_view() {
+        let (worker, _events, _jobs) = Worker::detached();
+        let mut tab = RepoTab::with_worker("fixture".into(), 100, DiffPrefs::default(), worker);
+        let github = Forge::parse("https://github.com/example/main.git", &[]).expect("eligible");
+        let gitlab = Forge::parse("https://gitlab.com/example/changed.git", &[]).expect("eligible");
+        tab.forges = vec![("origin".into(), github)];
+        tab.reconcile_request_view_forge();
+        tab.request_view_restored = true;
+        tab.request_view.text = "private text".into();
+        tab.request_view.author = Some("private author".into());
+        tab.request_view.sort = crate::request_view::RequestSort::Oldest;
+        tab.ensure_host_with(false, |_| panic!("hosting off"));
+        assert_eq!(
+            tab.request_view.text, "private text",
+            "same target, same search"
+        );
+        tab.forges[0].1 = gitlab.clone();
+        let (worker, _events, jobs) = HostWorker::detached(gitlab.clone());
+        tab.ensure_host_with(true, |target| {
+            assert_eq!(target, gitlab);
+            worker
+        });
+        assert!(matches!(jobs.try_recv(), Ok(HostJob::List(_))));
+        tab.requests.truncated = Some(StateFilter::Open);
+        assert!(tab.request_view.text.is_empty() && tab.request_view.author.is_none());
+        assert_eq!(
+            tab.request_view.sort,
+            crate::request_view::RequestSort::Oldest
+        );
+        assert_eq!(tab.wanted_query().text, "");
+        assert!(jobs.is_empty(), "there is no extra lookup for the old text");
     }
 
     /// A tab on a forge whose request list is on screen, with request 7 open: the channels to
@@ -7165,6 +7676,7 @@ mod tests {
             additions: None,
             deletions: None,
             reviews: Vec::new(),
+            current_review_decision: None,
             checks: Vec::new(),
             comments: Vec::new(),
             incomplete: canopy_hosting::DetailsIncomplete::default(),
@@ -7556,6 +8068,7 @@ mod tests {
             additions: None,
             deletions: None,
             reviews: Vec::new(),
+            current_review_decision: None,
             checks: vec![canopy_hosting::Check {
                 name: "build".into(),
                 state: canopy_hosting::CheckState::Failure,
@@ -8096,6 +8609,7 @@ mod tests {
             additions: None,
             deletions: None,
             reviews: Vec::new(),
+            current_review_decision: None,
             checks: Vec::new(),
             comments: Vec::new(),
             incomplete: canopy_hosting::DetailsIncomplete::default(),
@@ -8547,16 +9061,16 @@ mod perf {
         s
     }
 
-    /// Mean milliseconds per frame over `frames` frames, scrolling at `pointer`.
-    #[expect(clippy::cast_precision_loss, reason = "a frame count far below 2^52")]
+    /// Report one first frame and the median and nearest-rank p95 of warm scroll frames.
     fn measure(
+        name: &str,
         ctx: &egui::Context,
-        frames: usize,
         pointer: egui::Pos2,
         mut frame: impl FnMut(&mut egui::Ui),
-    ) -> f64 {
+    ) {
+        const SCROLL_SAMPLES: usize = 121;
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
-        let mut t = 0.0;
+        let mut t = ctx.input(|input| input.time);
         let mut run = |events: Vec<egui::Event>| {
             t += 1.0 / 60.0;
             let input = egui::RawInput {
@@ -8566,14 +9080,17 @@ mod perf {
                 events,
                 ..Default::default()
             };
+            let started = Instant::now();
             ctx.run_ui(input, &mut frame).drop_without_applying_deltas();
+            started.elapsed().as_nanos()
         };
-        for _ in 0..5 {
-            run(vec![egui::Event::PointerMoved(pointer)]);
+        let first = run(vec![egui::Event::PointerMoved(pointer)]);
+        for _ in 0..4 {
+            let _ = run(vec![egui::Event::PointerMoved(pointer)]);
         }
-        let started = Instant::now();
-        for _ in 0..frames {
-            run(vec![
+        let mut samples = [0; SCROLL_SAMPLES];
+        for sample in &mut samples {
+            *sample = run(vec![
                 egui::Event::PointerMoved(pointer),
                 egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
@@ -8583,7 +9100,10 @@ mod perf {
                 },
             ]);
         }
-        started.elapsed().as_secs_f64() * 1000.0 / frames as f64
+        samples.sort_unstable();
+        let median = samples[SCROLL_SAMPLES / 2];
+        let p95 = samples[(SCROLL_SAMPLES * 95).div_ceil(100) - 1];
+        println!("CANOPY_PERF {name} {first} {median} {p95}");
     }
 
     fn layout(ui: &mut egui::Ui, tab: &mut RepoTab, settings: &crate::settings::Settings) {
@@ -8613,12 +9133,14 @@ mod perf {
         );
         let settings = crate::settings::Settings::default();
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut tab = RepoTab::new(dir.path().to_path_buf(), &ctx, 2000, DiffPrefs::default());
+        let (worker, _events, _jobs) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(dir.path().to_path_buf(), 2000, DiffPrefs::default(), worker);
         let snap = snapshot();
         let file = snap.status.unstaged[0].clone();
+        tab.snap_index = SnapIndex::new(&snap);
         tab.snap = Some(snap.into());
         let diff = big_diff();
-        let frames = 120;
 
         // History: the graph table, sidebar and a commit with 3000 files and the big diff.
         tab.view = View::History;
@@ -8643,10 +9165,10 @@ mod perf {
             conflicted: false,
         });
         tab.diff = Some(diff.into());
-        let history = measure(&ctx, frames, egui::pos2(900.0, 200.0), |ui| {
+        measure("history", &ctx, egui::pos2(900.0, 200.0), |ui| {
             layout(ui, &mut tab, &settings);
         });
-        let history_diff = measure(&ctx, frames, egui::pos2(1100.0, 700.0), |ui| {
+        measure("history-diff", &ctx, egui::pos2(1100.0, 700.0), |ui| {
             layout(ui, &mut tab, &settings);
         });
 
@@ -8657,11 +9179,11 @@ mod perf {
             entry: file.clone(),
             conflicted: false,
         });
-        let unified = measure(&ctx, frames, egui::pos2(1100.0, 500.0), |ui| {
+        measure("changes-unified", &ctx, egui::pos2(1100.0, 500.0), |ui| {
             layout(ui, &mut tab, &settings);
         });
         tab.split_diff = true;
-        let split = measure(&ctx, frames, egui::pos2(1100.0, 500.0), |ui| {
+        measure("changes-split", &ctx, egui::pos2(1100.0, 500.0), |ui| {
             layout(ui, &mut tab, &settings);
         });
         tab.split_diff = false;
@@ -8677,14 +9199,8 @@ mod perf {
             entry: file,
             conflicted: true,
         });
-        let resolver = measure(&ctx, frames, egui::pos2(1100.0, 500.0), |ui| {
+        measure("resolver", &ctx, egui::pos2(1100.0, 500.0), |ui| {
             layout(ui, &mut tab, &settings);
         });
-
-        println!(
-            "frame cost (ms/frame, mean of {frames}): history {history:.2} | history+diff \
-             {history_diff:.2} | changes unified {unified:.2} | changes split {split:.2} | \
-             resolver {resolver:.2}"
-        );
     }
 }

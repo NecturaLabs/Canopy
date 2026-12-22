@@ -9,7 +9,7 @@ use canopy_hosting::NewRequest;
 
 use crate::action::Action;
 use crate::askpass::{Prompt, PromptKind};
-use crate::hosting::HostJob;
+use crate::hosting::{HostJob, HostTarget};
 use crate::settings::{CloneProtocol, Settings};
 use crate::tab::RepoTab;
 use crate::ui::art;
@@ -141,6 +141,8 @@ impl PatchPlan {
 /// Every dialog Canopy shows.
 #[derive(Debug, Clone)]
 pub enum Dialog {
+    /// The on-demand GitHub account browser; the app owns its gated worker.
+    AccountRepositories,
     CleanStale(Box<StaleForm>),
     /// Remove a linked working folder, after listing what that deletes.
     RemoveWorktree(Box<RemoveWorktreeForm>),
@@ -202,6 +204,11 @@ pub enum Dialog {
         /// Why it could not be created, in git's words.
         error: Option<String>,
     },
+    /// Git initialized the folder, but it cannot be opened in Canopy.
+    RepositoryInitialized {
+        folder: std::path::PathBuf,
+        message: String,
+    },
     NewBranch {
         name: String,
         start: Start,
@@ -252,7 +259,17 @@ pub enum Dialog {
     ApplyPatches {
         path: String,
     },
+    BranchDrop {
+        repo: std::path::PathBuf,
+        serial: u64,
+        head: String,
+        other: String,
+        rebase: bool,
+        rebase_only: bool,
+        mode: canopy_core::MergeMode,
+    },
     Merge {
+        repo: std::path::PathBuf,
         target: String,
         rebase: bool,
         mode: canopy_core::MergeMode,
@@ -266,6 +283,7 @@ pub enum Dialog {
         fetch: bool,
     },
     NewRequest {
+        target: Option<Box<HostTarget>>,
         kind: ForgeKind,
         request: NewRequest,
         /// Branches on the remote, for the target picker.
@@ -350,6 +368,7 @@ pub enum Dialog {
     },
     /// Confirm a pull/merge request action (merge, close).
     ConfirmHost {
+        target: Option<Box<HostTarget>>,
         title: String,
         body: String,
         confirm: String,
@@ -366,14 +385,15 @@ pub enum Dialog {
     },
 }
 
-/// Why a folder did not open: the message as git or libgit2 gave it, and whether the folder is
-/// simply not in a repository (the dialog then offers to create one there).
+/// Why a folder did not open, including whether Git initialization already succeeded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenFailure {
     pub message: String,
     pub not_a_repository: bool,
     /// The folder is a partial clone made by Git before 2.24, which Canopy offers to convert.
     pub legacy_partial_clone: Option<String>,
+    /// Git initialized the folder, but Canopy cannot open its ref format.
+    pub initialized_reftable: bool,
 }
 
 /// What a dialog wants after this frame.
@@ -384,7 +404,15 @@ pub enum Outcome {
     RunKeep(Vec<Action>),
 }
 
-const GIT_DOWNLOADS: &str = "https://git-scm.com/downloads";
+pub(crate) const GIT_DOWNLOADS: &str = if cfg!(target_os = "macos") {
+    "https://git-scm.com/downloads/mac"
+} else if cfg!(windows) {
+    "https://git-scm.com/downloads/win"
+} else {
+    "https://git-scm.com/downloads/linux"
+};
+
+pub(crate) const INSTALL_GIT: &str = "Download and install Git";
 
 /// How the diverged-pull dialog names a way of combining, marking the recommended one.
 pub(crate) fn diverged_label(mode: crate::settings::PullMode) -> &'static str {
@@ -398,7 +426,7 @@ pub(crate) fn diverged_label(mode: crate::settings::PullMode) -> &'static str {
 }
 
 /// How to install git on this system, one line each.
-fn git_install_steps() -> [&'static str; 2] {
+pub(crate) fn git_install_steps() -> [&'static str; 2] {
     if cfg!(target_os = "macos") {
         [
             "Run xcode-select --install in a terminal, or brew install git.",
@@ -540,6 +568,7 @@ pub fn show(
     // footer.
     let mut extra: Option<Outcome> = None;
     let outcome = match dialog {
+        Dialog::AccountRepositories => return Outcome::Close,
         Dialog::CleanStale(form) => return stale::show(ctx, salt, form, tab),
         Dialog::RemoveWorktree(form) => return worktree::show(ctx, salt, form, tab),
         Dialog::ForgetWorktrees(form) => return worktree::show_forget(ctx, salt, form, tab),
@@ -825,6 +854,21 @@ pub fn show(
                     Outcome::RunKeep(vec![Action::Init(folder, *ignore_template)])
                 }
             })
+        }
+        Dialog::RepositoryInitialized { folder, message } => {
+            let result = KitDialog::new(salt)
+                .title("New repository")
+                .icon(icon::PLANT)
+                .width(DialogWidth::Form)
+                .description(tilde(folder))
+                .body(|ui| {
+                    Callout::new(Tone::Accent, message.as_str()).show(ui);
+                })
+                .footer(|f| {
+                    f.confirm("Done");
+                })
+                .show(ctx);
+            answer(result, || Outcome::Close)
         }
         Dialog::NewBranch {
             name,
@@ -1313,11 +1357,98 @@ pub fn show(
                 })])
             })
         }
+        Dialog::BranchDrop {
+            repo,
+            serial,
+            head,
+            other,
+            rebase,
+            rebase_only,
+            mode,
+        } => {
+            use crate::worker::IntegrationChoice;
+            use canopy_core::MergeMode as M;
+            let tab = tab.filter(|t| t.path == *repo && t.integration_serial == Some(*serial));
+            let (ticket, status) = match tab.map(|t| t.integration_result.as_ref()) {
+                None => (None, "This confirmation is no longer current.".to_owned()),
+                Some(None) => (None, "Checking the worktree and branch tips…".to_owned()),
+                Some(Some(Ok(ticket))) => (Some(*ticket), String::new()),
+                Some(Some(Err(error))) => (None, error.clone()),
+            };
+            let mut dialog = KitDialog::new(salt)
+                .title(if *rebase {
+                    "Rebase branch"
+                } else {
+                    "Merge branches"
+                })
+                .icon(icon::GIT_MERGE)
+                .description(format!("In {}", crate::tab::folder_name(repo)))
+                .width(DialogWidth::Form);
+            if *rebase_only {
+                *rebase = true;
+            }
+            let label = match (*rebase, *mode) {
+                (true, _) => "Rebase",
+                (false, M::Squash) => "Squash",
+                _ => "Merge",
+            };
+            dialog = dialog.body(|ui| {
+                if !*rebase_only {
+                    Segmented::new(rebase, &[(false, "Merge"), (true, "Rebase")])
+                        .label("Operation")
+                        .id_salt("drop-kind")
+                        .show(ui);
+                }
+                if *rebase {
+                    note(
+                        ui,
+                        format!("Replay {head}’s commits on top of {other}."),
+                        p.text_faint,
+                    );
+                } else {
+                    note(ui, format!("Merge {other} into {head}."), p.text_faint);
+                    let modes: Vec<_> = M::ALL
+                        .iter()
+                        .map(|m| (*m, m.label(), None::<&str>))
+                        .collect();
+                    RadioGroup::new(mode, &modes)
+                        .label("How")
+                        .id_salt("drop-mode")
+                        .show(ui);
+                }
+                if !status.is_empty() {
+                    note(ui, &status, p.text_faint);
+                }
+            });
+            let result = dialog
+                .footer(|f| confirm(f, label, ticket.is_some(), &status))
+                .show(ctx);
+            answer(result, || {
+                let Some(ticket) = ticket else {
+                    return Outcome::Keep;
+                };
+                let choice = if *rebase {
+                    IntegrationChoice::Rebase
+                } else {
+                    IntegrationChoice::Merge(*mode)
+                };
+                Outcome::Run(vec![Action::OpIn {
+                    repo: repo.clone(),
+                    op: Op::ApprovedIntegration {
+                        ticket,
+                        choice,
+                        display_target: other.clone(),
+                    },
+                }])
+            })
+        }
         Dialog::Merge {
+            repo,
             target,
             rebase,
             mode,
         } => {
+            let tab = tab.filter(|tab| tab.path == *repo);
             let current = tab
                 .and_then(|t| t.snap.as_ref())
                 .map(|s| s.head.label())
@@ -1327,25 +1458,37 @@ pub fn show(
                 (false, canopy_core::MergeMode::Squash) => "Squash",
                 _ => "Merge",
             };
-            let ok = !target.is_empty();
+            let ok = tab.is_some() && !target.is_empty();
+            let disabled_reason = if tab.is_none() {
+                "The repository tab for this dialog is closed"
+            } else {
+                "Choose a branch"
+            };
             let label = verb(*rebase, *mode);
-            let result = KitDialog::new(salt)
+            let mut dialog = KitDialog::new(salt)
                 .title(if *rebase { "Rebase" } else { "Merge" })
                 .icon(icon::GIT_MERGE)
-                .width(DialogWidth::Form)
-                .body(|ui| merge_body(ui, tab, &current, target, rebase, mode))
-                .footer(|f| confirm(f, label, ok, "Choose a branch"))
+                .width(DialogWidth::Form);
+            if let Some(tab) = tab {
+                dialog = dialog.description(format!("In {}", crate::tab::folder_name(&tab.path)));
+            }
+            let result = dialog
+                .body(|ui| {
+                    if tab.is_some() {
+                        merge_body(ui, tab, &current, target, rebase, mode);
+                    } else {
+                        note(
+                            ui,
+                            "The repository tab for this dialog is closed.",
+                            p.text_faint,
+                        );
+                    }
+                })
+                .footer(|f| confirm(f, label, ok, disabled_reason))
                 .show(ctx);
             answer(result, || {
-                if target.is_empty() {
-                    return Outcome::Keep;
-                }
-                let op = if *rebase {
-                    Op::Rebase(target.clone())
-                } else {
-                    Op::Merge(target.clone(), *mode)
-                };
-                Outcome::Run(vec![Action::Op(op)])
+                merge_approval_action(repo, tab.map(|t| t.path.as_path()), target, *rebase, *mode)
+                    .map_or(Outcome::Keep, |action| Outcome::Run(vec![action]))
             })
         }
         Dialog::AddRemote {
@@ -1354,19 +1497,26 @@ pub fn show(
             publish,
             fetch,
         } => {
-            let remotes: Vec<&str> = tab
-                .and_then(|t| t.snap.as_ref())
+            let snapshot = tab.and_then(|t| t.snap.as_ref());
+            let remotes: Vec<&str> = snapshot
                 .map(|s| s.remotes.iter().map(|r| r.name.as_str()).collect())
                 .unwrap_or_default();
             let problem = remote_name_problem(name.trim(), &remotes);
-            let needs_commit = *publish
-                && tab
-                    .and_then(|t| t.snap.as_ref())
-                    .is_none_or(|s| s.head.oid.is_none());
-            let first_commit = "Create the first commit before publishing.";
-            let ok = !needs_commit && problem.is_none() && builder.resolve().is_some();
-            let reason = if needs_commit {
-                first_commit
+            let branch = snapshot.and_then(|s| s.head.branch.as_deref());
+            let publish_problem = if !*publish {
+                None
+            } else if snapshot.is_none_or(|s| s.head.oid.is_none()) {
+                Some("Create the first commit before publishing.")
+            } else if branch.is_none() {
+                Some("Check out a branch before publishing.")
+            } else if !remotes.is_empty() {
+                Some("This repository already has a remote.")
+            } else {
+                None
+            };
+            let ok = publish_problem.is_none() && problem.is_none() && builder.resolve().is_some();
+            let reason = if let Some(problem) = publish_problem {
+                problem
             } else if problem.is_some() {
                 "Choose a remote name that is free and valid"
             } else {
@@ -1379,7 +1529,9 @@ pub fn show(
                 dialog
                     .title("Publish repository")
                     .icon(icon::CLOUD_ARROW_UP)
-                    .description("This repository is local only. Create an empty repository on GitHub or GitLab, enter it here, and Canopy adds it as a remote and pushes the current branch.")
+                    .description(
+                        "Create an empty repository on your host first. Canopy adds it as a remote and pushes the current branch.",
+                    )
             } else {
                 dialog
                     .title("Add remote")
@@ -1397,8 +1549,8 @@ pub fn show(
                     let shown = problem.as_deref().filter(|_| !name.is_empty());
                     field_with_error(ui, "Name", name, "origin", false, shown);
                     builder.ui(ui, true);
-                    if needs_commit {
-                        ui.label(RichText::new(first_commit).color(p.text_dim));
+                    if let Some(problem) = publish_problem {
+                        ui.label(RichText::new(problem).color(p.text_dim));
                     }
                     if !*publish {
                         Checkbox::new(fetch, "Fetch its branches after adding").show(ui);
@@ -1406,25 +1558,36 @@ pub fn show(
                 })
                 .footer(|f| confirm(f, label, ok, reason))
                 .show(ctx);
-            answer(result, || match builder.resolve() {
-                Some(url)
-                    if !needs_commit && remote_name_problem(name.trim(), &remotes).is_none() =>
-                {
-                    let mut run = vec![Action::Op(Op::AddRemote {
-                        name: name.trim().to_owned(),
-                        url,
-                    })];
-                    if *publish {
-                        run.push(Action::Op(Op::Push));
-                    } else if *fetch {
-                        run.push(Action::Fetch);
-                    }
-                    Outcome::Run(run)
+            answer(result, || {
+                let Some(url) = builder.resolve().filter(|_| {
+                    publish_problem.is_none()
+                        && remote_name_problem(name.trim(), &remotes).is_none()
+                }) else {
+                    return Outcome::Keep;
+                };
+                let name = name.trim().to_owned();
+                if *publish {
+                    let (Some(tab), Some(branch)) = (tab, branch) else {
+                        return Outcome::Keep;
+                    };
+                    return Outcome::Run(vec![Action::OpIn {
+                        repo: tab.path.clone(),
+                        op: Op::PublishRepository {
+                            branch: branch.to_owned(),
+                            name,
+                            url,
+                        },
+                    }]);
                 }
-                _ => Outcome::Keep,
+                let mut run = vec![Action::Op(Op::AddRemote { name, url })];
+                if *fetch {
+                    run.push(Action::Fetch);
+                }
+                Outcome::Run(run)
             })
         }
         Dialog::NewRequest {
+            target,
             kind,
             request,
             branches,
@@ -1503,7 +1666,10 @@ pub fn show(
                     {
                         r.title = r.title.trim().to_owned();
                     }
-                    Outcome::Run(vec![Action::Host(HostJob::Create(r))])
+                    Outcome::Run(vec![Action::Host {
+                        target: target.clone(),
+                        job: HostJob::Create(r),
+                    }])
                 } else {
                     Outcome::Keep
                 }
@@ -1779,6 +1945,7 @@ pub fn show(
             })
         }
         Dialog::ConfirmHost {
+            target,
             title,
             body,
             confirm,
@@ -1787,7 +1954,12 @@ pub fn show(
         } => {
             let result = confirmation(salt, title, body, confirm, *danger, icon::GIT_MERGE, |_| {})
                 .show(ctx);
-            answer(result, || Outcome::Run(vec![Action::Host(job.clone())]))
+            answer(result, || {
+                Outcome::Run(vec![Action::Host {
+                    target: target.clone(),
+                    job: job.clone(),
+                }])
+            })
         }
         Dialog::Credential {
             prompt,
@@ -1829,7 +2001,7 @@ pub fn show(
                     for line in git_install_steps() {
                         note(ui, line, p.text_dim);
                     }
-                    if LinkButton::new("Download git")
+                    if LinkButton::new(INSTALL_GIT)
                         .url(GIT_DOWNLOADS)
                         .text_size(m.meta_size)
                         .show(ui)
@@ -2081,6 +2253,28 @@ fn confirmation<'a>(
         d.icon(glyph)
     };
     d
+}
+
+/// A confirmation applies to the repository the dialog described, not the active tab.
+fn merge_approval_action(
+    repo: &std::path::Path,
+    shown_repo: Option<&std::path::Path>,
+    target: &str,
+    rebase: bool,
+    mode: canopy_core::MergeMode,
+) -> Option<Action> {
+    if shown_repo != Some(repo) || target.is_empty() {
+        return None;
+    }
+    let op = if rebase {
+        Op::Rebase(target.to_owned())
+    } else {
+        Op::Merge(target.to_owned(), mode)
+    };
+    Some(Action::OpIn {
+        repo: repo.to_path_buf(),
+        op,
+    })
 }
 
 /// The merge dialog's body: merge or rebase, the branch, the merge mode and what will happen.
@@ -3139,6 +3333,7 @@ mod tests {
             message: "/tmp/x is not a Git repository".into(),
             not_a_repository: true,
             legacy_partial_clone: None,
+            initialized_reftable: false,
         };
         let mut s = DialogStack::default();
         let mut open = Dialog::open();
@@ -3171,6 +3366,28 @@ mod tests {
             s.current(),
             Some(Dialog::NewRepository { pending: None, error: Some(e), .. }) if e == &failure.message
         ));
+
+        let folder = PathBuf::from("/home/ada/new");
+        if let Some(Dialog::NewRepository { pending, .. }) = s.current_mut() {
+            *pending = Some(folder.clone());
+        }
+        let receipt = OpenFailure {
+            message: "Git initialized the repository, but Canopy cannot open its reftable format."
+                .into(),
+            not_a_repository: false,
+            legacy_partial_clone: None,
+            initialized_reftable: true,
+        };
+        assert!(s.finish_open(&folder, true, Err(&receipt)));
+        assert!(matches!(
+            s.current(),
+            Some(Dialog::RepositoryInitialized { folder: reported, message })
+                if reported == &folder && message == &receipt.message
+        ));
+        assert!(
+            !s.finish_open(&folder, true, Err(&receipt)),
+            "a receipt is not waiting"
+        );
     }
 
     #[test]
@@ -3227,13 +3444,19 @@ mod tests {
     fn publish_needs_a_first_commit_but_adding_a_remote_does_not() {
         use crate::ui::kit::testkit::{ctx, spoken};
 
-        for (publish, snapshot_has_commit, disabled) in [
-            (true, Some(false), true),
-            (true, Some(true), false),
-            (true, None, true),
-            (false, Some(false), false),
-            (false, None, false),
+        let first = "Create the first commit before publishing.";
+        let checkout = "Check out a branch before publishing.";
+        let existing = "This repository already has a remote.";
+        for (publish, snapshot_has_commit, detached, remote, hint) in [
+            (true, Some(false), false, false, Some(first)),
+            (true, Some(true), false, false, None),
+            (true, Some(true), true, false, Some(checkout)),
+            (true, Some(true), false, true, Some(existing)),
+            (true, None, false, false, Some(first)),
+            (false, Some(false), false, false, None),
+            (false, None, false, false, None),
         ] {
+            let disabled = hint.is_some();
             let ctx = ctx();
             let (worker, _, _) = crate::worker::Worker::detached();
             let mut tab = crate::tab::RepoTab::with_worker(
@@ -3244,8 +3467,15 @@ mod tests {
             );
             tab.snap = snapshot_has_commit.map(|has_commit| {
                 let mut snap = canopy_core::RepoSnapshot::default();
-                snap.head.branch = Some("main".into());
+                snap.head.branch = (!detached).then(|| "main".into());
                 snap.head.oid = has_commit.then_some(Oid::ZERO_SHA1);
+                if remote {
+                    snap.remotes.push(canopy_core::RemoteInfo {
+                        name: "another".into(),
+                        url: None,
+                        default_branch: None,
+                    });
+                }
                 std::sync::Arc::new(snap)
             });
             let mut dialog = Dialog::add_remote(&crate::settings::Settings::default());
@@ -3288,14 +3518,12 @@ mod tests {
                 confirm.disabled, disabled,
                 "publish={publish}, snapshot_has_commit={snapshot_has_commit:?}"
             );
-            let hint = "Create the first commit before publishing.";
-            assert_eq!(
-                nodes.iter().any(|node| {
+            if let Some(hint) = hint {
+                assert!(nodes.iter().any(|node| {
                     node.role == egui::accesskit::Role::Label && node.value.as_deref() == Some(hint)
-                }),
-                disabled
-            );
-            assert_eq!(confirm.description.as_deref() == Some(hint), disabled);
+                }));
+                assert_eq!(confirm.description.as_deref(), Some(hint));
+            }
         }
     }
 
@@ -3565,6 +3793,70 @@ mod tests {
         }
     }
 
+    #[test]
+    fn confirming_host_dialogs_carries_the_original_target() {
+        use super::Outcome;
+        use crate::action::Action;
+        use crate::hosting::{HostJob, HostWorker};
+        use canopy_core::forge::{Forge, ForgeKind};
+        use canopy_hosting::NewRequest;
+        use std::path::Path;
+
+        let path = Path::new("fixture");
+        let forge = Forge::parse("https://github.com/example/app.git", &[]).expect("forge");
+        let (host, _, jobs) = HostWorker::detached(forge.clone());
+        let target = host.target(path, &forge).expect("bound");
+        let dialogs = [
+            (
+                Dialog::ConfirmHost {
+                    target: Some(target.clone()),
+                    title: "Close pull request #7?".into(),
+                    body: "Close the request without merging.".into(),
+                    confirm: "Close".into(),
+                    danger: true,
+                    job: HostJob::SetOpen(7, false),
+                },
+                "Close",
+            ),
+            (
+                Dialog::NewRequest {
+                    target: Some(target),
+                    kind: ForgeKind::GitHub,
+                    request: NewRequest {
+                        title: "Add documentation".into(),
+                        body: String::new(),
+                        source: "docs".into(),
+                        target: "main".into(),
+                        draft: false,
+                    },
+                    branches: vec!["main".into()],
+                },
+                "Create PR",
+            ),
+        ];
+        for (dialog, button) in dialogs {
+            let Outcome::Run(actions) = click_button(dialog, button) else {
+                panic!("no action after clicking {button}");
+            };
+            let [
+                Action::Host {
+                    target: Some(target),
+                    job,
+                },
+            ] = actions.as_slice()
+            else {
+                panic!("expected a bound host action, got {actions:?}");
+            };
+            assert!(target.matches(path, &forge, &host));
+            assert!(!target.matches(Path::new("another"), &forge, &host));
+            assert!(matches!(
+                (button, job),
+                ("Close", HostJob::SetOpen(7, false)) | ("Create PR", HostJob::Create(_))
+            ));
+            assert!(jobs.is_empty(), "a dialog only asks for an action");
+        }
+    }
+
     /// A risky merge's confirmation ("Merge anyway", danger) keeps both answers on one line
     /// and in view at the confirmation width, down to the smallest window.
     #[test]
@@ -3573,6 +3865,7 @@ mod tests {
             let ctx = egui::Context::default();
             crate::ui::fonts::install(&ctx);
             let mut dialog = Dialog::ConfirmHost {
+                target: None,
                 title: "Merge pull request #428 anyway?".into(),
                 body: "Checks failed and a reviewer requested changes.".into(),
                 confirm: "Merge anyway".into(),
@@ -3625,12 +3918,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_merge_confirmation_keeps_the_repository_it_described() {
+        use super::merge_approval_action;
+        use crate::{action::Action, worker::Op};
+
+        let repo = std::path::Path::new("first-worktree");
+        let other = std::path::Path::new("second-worktree");
+        let mode = canopy_core::MergeMode::FastForwardOnly;
+        assert!(merge_approval_action(repo, None, "topic", false, mode).is_none());
+        assert!(merge_approval_action(repo, Some(other), "topic", false, mode).is_none());
+        assert!(merge_approval_action(repo, Some(repo), "", false, mode).is_none());
+        assert!(matches!(
+            merge_approval_action(repo, Some(repo), "topic", false, mode),
+            Some(Action::OpIn { repo: path, op: Op::Merge(target, canopy_core::MergeMode::FastForwardOnly) })
+                if path == repo && target == "topic"
+        ));
+        assert!(matches!(
+            merge_approval_action(repo, Some(repo), "topic", true, mode),
+            Some(Action::OpIn { repo: path, op: Op::Rebase(target) })
+                if path == repo && target == "topic"
+        ));
+    }
+
     /// DL-F8: with no other branch, the Merge dialog says why under its select.
     #[test]
     fn an_empty_merge_branch_list_says_why() {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
+        let tab = crate::app::test_tab(canopy_core::RepoSnapshot::default());
         let mut dialog = Dialog::Merge {
+            repo: tab.path.clone(),
             target: String::new(),
             rebase: false,
             mode: canopy_core::MergeMode::Default,
@@ -3642,7 +3960,7 @@ mod tests {
                 super::show(
                     &ctx,
                     &mut dialog,
-                    None,
+                    Some(&tab),
                     &mut picker,
                     false,
                     &crate::updater::Updater::default(),

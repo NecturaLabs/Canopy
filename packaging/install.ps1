@@ -81,20 +81,23 @@ param(
     #           (Test-EframeCanopy).
     function Get-PurgeTargets {
         @(
-            @{ Kind = 'eframe'; Path = (Join-Path $env:APPDATA 'canopy\data') },
-            @{ Kind = 'vendor'; Path = (Join-Path $env:APPDATA 'io.necturalabs.Canopy') },
-            @{ Kind = 'vendor'; Path = (Join-Path $env:APPDATA 'NecturaLabs\Canopy') },
-            @{ Kind = 'vendor'; Path = (Join-Path $env:LOCALAPPDATA 'NecturaLabs\Canopy') }
+            @{ Kind = 'eframe'; Path = (Join-Path $env:APPDATA 'canopy\data'); AppParent = (Join-Path $env:APPDATA 'canopy') },
+            @{ Kind = 'vendor'; Path = (Join-Path $env:APPDATA 'io.necturalabs.Canopy'); AppParent = $null },
+            @{ Kind = 'vendor'; Path = (Join-Path $env:APPDATA 'NecturaLabs\Canopy'); AppParent = (Join-Path $env:APPDATA 'NecturaLabs') },
+            @{ Kind = 'vendor'; Path = (Join-Path $env:LOCALAPPDATA 'NecturaLabs\Canopy'); AppParent = (Join-Path $env:LOCALAPPDATA 'NecturaLabs') }
         )
     }
 
     function Test-EframeCanopy([string]$Dir) {
         $found = $false
         $ron = Join-Path $Dir 'app.ron'
-        if ((Test-Path -LiteralPath $ron -PathType Leaf) -and (Select-String -LiteralPath $ron -SimpleMatch 'canopy-settings-v1' -Quiet)) { $found = $true }
+        if (-not (Test-ReparsePoint $ron) -and (Test-Path -LiteralPath $ron -PathType Leaf) -and (Select-String -LiteralPath $ron -SimpleMatch 'canopy-settings-v1' -Quiet)) { $found = $true }
         foreach ($sub in @(@('logs', 'canopy-*.jsonl'), @('crashes', 'crash-*.txt'))) {
             $d = Join-Path $Dir $sub[0]
-            if ((Test-Path -LiteralPath $d -PathType Container) -and @(Get-ChildItem -LiteralPath $d -Filter $sub[1] -File -Force).Count -gt 0) { $found = $true }
+            if ((Test-ReparsePoint $d) -or -not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+            $ownFiles = @(Get-ChildItem -LiteralPath $d -Filter $sub[1] -File -Force |
+                Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+            if ($ownFiles.Count -gt 0) { $found = $true }
         }
         if (-not $found) { return $false }
         # Recognisable data is not enough: a stranger's file beside it keeps the folder.
@@ -433,10 +436,12 @@ installed build with an older one unless -Version asks for it.
     # What -Purge does with target $T: 'delete', 'keep' (it exists but is not recognisably
     # Canopy's), or '' when it does not exist. A symlink or junction is never followed.
     function Get-PurgeVerdict($T) {
-        if (-not (Test-Path -LiteralPath $T.Path)) { return '' }
+        if ($T.AppParent -and (Test-ReparsePoint $T.AppParent)) { return 'keep' }
         if (Test-ReparsePoint $T.Path) { return 'keep' }
+        if (-not (Test-Path -LiteralPath $T.Path)) { return '' }
         if (-not (Test-Path -LiteralPath $T.Path -PathType Container)) { return 'keep' }
-        if ($T.Kind -eq 'vendor' -or (Test-Path -LiteralPath (Join-Path $T.Path '.canopy-data') -PathType Leaf)) { return 'delete' }
+        $marker = Join-Path $T.Path '.canopy-data'
+        if ($T.Kind -eq 'vendor' -or ((Test-Path -LiteralPath $marker -PathType Leaf) -and -not (Test-ReparsePoint $marker))) { return 'delete' }
         if ($T.Kind -eq 'eframe' -and (Test-EframeCanopy $T.Path)) { return 'delete' }
         return 'keep'
     }
@@ -446,7 +451,7 @@ installed build with an older one unless -Version asks for it.
         $keep = @()
         foreach ($t in Get-PurgeTargets) {
             switch (Get-PurgeVerdict $t) {
-                'delete' { $delete += $t.Path }
+                'delete' { $delete += $t }
                 'keep' { $keep += $t.Path }
             }
         }
@@ -457,13 +462,12 @@ installed build with an older one unless -Version asks for it.
         }
         if ($delete.Count -eq 0) {
             Say 'No Canopy settings or data found to purge.'
-            return $false
+            return
         }
         Say "-Purge deletes Canopy's settings, logs and caches:"
-        foreach ($d in $delete) { Say "  $d" }
-        if (Confirm-Action 'Delete them?') { return $true }
+        foreach ($d in $delete) { Say "  $($d.Path)" }
+        if (Confirm-Action 'Delete them?') { return $delete }
         Say 'Keeping them.'
-        return $false
     }
 
     # Deletes folder $Path and everything in it without ever entering a link, as `rm -rf` does:
@@ -484,27 +488,22 @@ installed build with an older one unless -Version asks for it.
         Remove-Item -LiteralPath $Path -Force
     }
 
-    function Invoke-Purge([bool]$Confirmed) {
-        if ($Confirmed) {
-            foreach ($t in Get-PurgeTargets) {
-                # Checked again: only what was listed and still qualifies goes.
-                if ((Get-PurgeVerdict $t) -eq 'delete') {
-                    Remove-TreeNoFollow $t.Path
-                    Say "  removed $($t.Path)"
-                }
-            }
-            # The parents, only when that left them empty.
-            foreach ($parent in @((Join-Path $env:APPDATA 'canopy'), (Join-Path $env:APPDATA 'NecturaLabs'), (Join-Path $env:LOCALAPPDATA 'NecturaLabs'))) {
-                if ((Test-Path -LiteralPath $parent -PathType Container) -and -not (Test-ReparsePoint $parent) -and -not (Get-ChildItem -LiteralPath $parent -Force)) {
-                    Remove-Item -LiteralPath $parent -Force
-                }
+    function Invoke-Purge([object[]]$Approved) {
+        foreach ($t in $Approved) {
+            # Checked again: only a folder listed at confirmation and still eligible goes.
+            if ((Get-PurgeVerdict $t) -ne 'delete') { continue }
+            Remove-TreeNoFollow $t.Path
+            Say "  removed $($t.Path)"
+            $parent = $t.AppParent
+            if ($parent -and (Test-Path -LiteralPath $parent -PathType Container) -and -not (Test-ReparsePoint $parent) -and -not (Get-ChildItem -LiteralPath $parent -Force)) {
+                Remove-Item -LiteralPath $parent -Force
             }
         }
     }
 
     function Invoke-Uninstall([string]$Root) {
-        $purgeOk = $false
-        if ($Purge) { $purgeOk = Invoke-ConfirmPurge }
+        $approvedPurgeTargets = @()
+        if ($Purge) { $approvedPurgeTargets = @(Invoke-ConfirmPurge) }
         if (-not (Test-Path -LiteralPath $Root)) {
             Say "Canopy is not installed in $Root; nothing to remove."
         } else {
@@ -547,7 +546,7 @@ installed build with an older one unless -Version asks for it.
             }
         }
         if ($Purge) {
-            Invoke-Purge $purgeOk
+            Invoke-Purge $approvedPurgeTargets
         } else {
             Say 'Settings and data were kept (-Uninstall -Purge removes them).'
         }
