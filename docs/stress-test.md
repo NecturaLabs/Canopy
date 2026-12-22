@@ -82,6 +82,89 @@ times and the first frame (items 1 and 2) were on this list too.
    `--log-filter` (for example `warn,canopy=debug,canopy_core=info`, which drops `git finished`) or
    raise the cap for stress runs.
 
+### Small local verification (not a stress run)
+
+On December 17, Linux/X11 with software rendering, build `8df64c7` showed three disposable
+one-commit repositories in the tab strip. With only the first tab shown, the process had 29
+threads, including one repository worker. After showing each tab, it had 31 threads, including
+three repository workers. Both samples had one inotify instance. The Detailed JSON log
+confirmed a first snapshot for each hidden tab only after it was shown.
+
+To repeat on a private display and disposable profile:
+
+1. Launch Canopy with all three paths and `CANOPY_LOG=warn,canopy=debug,canopy_core=info`. Read
+   `Threads` in `/proc/<pid>/status` and count inotify descriptors in `/proc/<pid>/fd`, before
+   and after showing all tabs. Check the log's first-show and first-snapshot entries by path.
+2. While Changes is open, append a line to a tracked file from another shell, without staging
+   it. The active tab showed the edit without a new history snapshot; the repository's
+   `.git` files stayed byte-identical. Next, create a branch in a different, already-shown
+   tab's repository while that tab is hidden. The log recorded its snapshot before the tab
+   was selected, and the branch appeared in its sidebar.
+3. Wait until at least 30 seconds after launch, interact with the app again, then run
+   `python3 tools/stress_report.py --log <jsonl> --expect-repos 3`. The report read both
+   `first frame` and `frame stats` from this run.
+
+This checks the tab, watcher and log paths on small repositories. It does not measure
+working-tree refresh lag, queue wait, 30-repository load or physical-GPU performance.
+
+On December 18, the same app source (`dev` at `8df64c7`) ran on cloud Linux x86-64 under
+private Xvfb with software rendering, using a debug build with locked dependencies
+and Rust 1.100.0. One `tools/mkfixture.sh big` fixture had 5,300 reachable commits;
+five independent showcase fixtures had 37 each after removing their local origins.
+Midnight and Daylight ran in separate profiles with fresh copies of the six repositories.
+All five inactive tabs had no initial snapshot, then each produced one when first shown.
+The process samples matched in both themes:
+
+| Point sampled | Process threads | Repository workers | inotify instances |
+|---|---:|---:|---:|
+| First tab shown; five waiting | 28 | 1 | 1 |
+| After showing all six tabs in turn | 36 | 6 | 1 |
+
+In each session the active Changes tab showed a new untracked file without a full History
+snapshot for that repository. Creating a local branch in a different, already-loaded tab
+produced a snapshot for that repository while it stayed hidden. Neither run logged a
+watcher failure. These are process samples, not peak thread counts, and do not establish
+refresh latency, queue wait, or the result of the full 30-repository stress test.
+
+### Cloud CPU, memory and responsiveness check (30 shallow repositories)
+
+On December 18, the same exact app source and locked debug build used all 30 repositories from
+the reference list, at depth 1 with no submodules or LFS object downloads. The isolated Debian
+13 Linux x86-64 runtime had nine logical CPUs available, 9.7 GiB of RAM and stock inotify
+limits (80,485 watches). The clones occupied 2.8 GiB in tmpfs; that is not Canopy's process RSS.
+The private Xvfb app used software rendering with network and hosting work disabled. No build
+or clone ran during the measured intervals.
+
+In the run with a disposable Git identity configured, visiting the 30 tabs produced 30
+path-matched first snapshots in 5.34 seconds. The app logged its first frame at 171 ms.
+The ordinary one-second sampler measured Canopy itself, not Git subprocesses or Xvfb.
+CPU percentages use one logical CPU as 100%; RSS is converted from KiB to MiB.
+
+| Phase | Duration | CPU median / p95 | Median RSS |
+|---|---:|---:|---:|
+| Idle after all tabs loaded | 65 s | 0% / 0.9% | 682 MiB |
+| Switching tabs during six local branch-ref changes | 24 s | 240% / 334% | 683 MiB |
+| Recovery idle | 62 s | 0% / 0% | 680 MiB |
+
+The active phase sent 60 tab switches and created one local branch in each of six isolated
+clones. The highest sampled CPU during the initial tab visits was 781%; peak sampled RSS over
+the whole run was 760 MiB. Peak sampled threads were 59. There was one inotify instance
+with up to 39,365 sampled watches, no logged watcher failure, error, or crash, and a normal
+exit. Canopy’s X11 backend logged two display warnings under Xvfb. This is a short cloud
+debug run, not a
+full-history release soak, leak test, or physical GPU measurement.
+
+A separate Xvfb run measured from each tab-switch command to the first capture showing
+the expected branch name in the footer. Both repositories were already loaded. All 24 alternating
+switches landed at idle (median 68.6 ms; max 180.5 ms), and all 24 landed in the phase with
+six staggered branch-ref edits in other repositories (median 68.9 ms; max 130.4 ms).
+The probe includes the input tool and pixel readback at about 12 ms polling intervals;
+it is not full-view or physical-display latency. The command palette also opened and
+dismissed. In the resource run, four wholly active frame windows reported p95 app CPU
+frame times from 7.25 to 12.25 ms and a 56.6 ms maximum. An earlier run recorded one
+129.7 ms active CPU frame. The checks show responsive switching, but not hitch-free
+rendering; the logs do not establish the cause of that frame.
+
 ## Machine to record
 
 `tools/stress.sh open` writes `meta.txt` into the run folder with the CPU model, thread count,

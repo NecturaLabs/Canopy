@@ -23,11 +23,12 @@ impl CanopyApp {
             .and_then(|s| s.branches.iter().find(|b| b.name == source));
         // The request's head is the branch on the remote: a local `topic` tracking
         // `origin/feature/topic` opens a request from `feature/topic`.
-        let prefix = format!("{remote}/");
-        let source = local
-            .and_then(|b| b.upstream.as_deref())
-            .and_then(|u| u.strip_prefix(&prefix))
-            .map_or_else(|| source.to_owned(), str::to_owned);
+        let source = t
+            .snap
+            .as_ref()
+            .and_then(|s| s.branch_upstreams.get(source))
+            .filter(|upstream| upstream.remote == remote)
+            .map_or_else(|| source.to_owned(), |upstream| upstream.branch.clone());
         let head_commit = local.and_then(|b| b.target);
         let has_token = t.requests.has_credential() == Some(true);
         if !self.settings.hosting_api || !has_token {
@@ -111,5 +112,67 @@ impl CanopyApp {
         if let Some(t) = self.tab() {
             t.op(op);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hosting::HostWorker;
+    use crate::ui::legal::{PRIVACY_VERSION, TERMS_VERSION};
+    use canopy_core::forge::Forge;
+
+    #[test]
+    fn a_new_request_stays_bound_to_the_repository_and_forge_shown_in_its_form() {
+        let source_forge =
+            Forge::parse("https://gitlab.com/demo/selected.git", &[]).expect("selected forge");
+        let other_forge =
+            Forge::parse("https://gitlab.com/demo/other.git", &[]).expect("other forge");
+        let mut app = test_app();
+        app.settings.hosting_api = true;
+        app.settings.accepted_terms = TERMS_VERSION.into();
+        app.settings.accepted_privacy = PRIVACY_VERSION.into();
+        app.settings.crash_reports = Some(false);
+        let mut tab = test_tab(canopy_core::RepoSnapshot::default());
+        tab.forges = vec![("origin".into(), source_forge.clone())];
+        let (selected, _, selected_jobs) = HostWorker::detached(source_forge.clone());
+        let (other, _, other_jobs) = HostWorker::detached(other_forge.clone());
+        tab.host = Some(selected);
+        let ctx = egui::Context::default();
+        let submit = Action::host(
+            &tab,
+            HostJob::Create(NewRequest {
+                title: "Changes".into(),
+                body: String::new(),
+                source: "feature/topic".into(),
+                target: "main".into(),
+                draft: false,
+            }),
+        );
+        let selected = tab.host.replace(other);
+        app.tabs.push(tab);
+
+        app.apply(&ctx, vec![submit.clone()]);
+        assert!(other_jobs.try_recv().is_err(), "retargeted worker");
+
+        app.tabs[0].host = selected;
+        app.tabs[0].forges[0].1 = other_forge;
+        app.apply(&ctx, vec![submit.clone()]);
+        assert!(
+            selected_jobs.try_recv().is_err(),
+            "changed repository config"
+        );
+
+        app.tabs[0].forges[0].1 = source_forge;
+        let original = std::mem::replace(&mut app.tabs[0].path, "another fixture".into());
+        app.apply(&ctx, vec![submit.clone()]);
+        assert!(selected_jobs.try_recv().is_err(), "different active tab");
+
+        app.tabs[0].path = original;
+        app.apply(&ctx, vec![submit]);
+        assert!(matches!(
+            selected_jobs.try_recv().expect("job for the matching forge"),
+            HostJob::Create(request) if request.source == "feature/topic"
+        ));
     }
 }

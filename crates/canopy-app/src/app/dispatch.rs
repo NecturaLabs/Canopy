@@ -123,6 +123,27 @@ impl CanopyApp {
                         t.read_ignore(query);
                     }
                 }
+                Action::BranchDrop {
+                    repo,
+                    request,
+                    head,
+                    other,
+                    rebase,
+                    rebase_only,
+                } => {
+                    if let Some(tab) = self.tab_at(&repo) {
+                        let serial = tab.prepare_integration(request);
+                        self.dialogs.open(Dialog::BranchDrop {
+                            repo,
+                            serial,
+                            head,
+                            other,
+                            rebase,
+                            rebase_only,
+                            mode: canopy_core::MergeMode::Default,
+                        });
+                    }
+                }
                 Action::Op(op) => {
                     if let Some(t) = self.tab() {
                         t.op(op);
@@ -214,6 +235,11 @@ impl CanopyApp {
                 Action::ShowFileVersion(entry) => {
                     if let Some(tab) = self.tab() {
                         tab.show_file_version(&entry);
+                    }
+                }
+                Action::FocusChangedLine(target) => {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        target.request(ctx, tab);
                     }
                 }
                 Action::BlameFile => {
@@ -655,6 +681,16 @@ impl CanopyApp {
                     self.toasts
                         .push(ctx, ToastKind::Info, Topic::Confirmation, "Copied", text);
                 }
+                Action::CheckPrograms(repo) => {
+                    if self.git_version_check.is_none() {
+                        self.git_version_check = Some(start_git_version_check(ctx));
+                    }
+                    if let Some(repo) = repo
+                        && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == repo)
+                    {
+                        tab.check_tools();
+                    }
+                }
                 Action::OpenUrl(url) => {
                     if let Err(e) = crate::platform::open_url(&url) {
                         self.toasts.push(
@@ -687,9 +723,14 @@ impl CanopyApp {
                     self.apply(ctx, more);
                 }
                 Action::CheckUpdates => {
-                    self.settings.last_update_check = jiff::Timestamp::now().as_second();
-                    self.updater
-                        .start(ctx, self.settings.include_prereleases, true);
+                    if matches!(self.updater.install, updater::InstallState::Done { .. }) {
+                        self.settings_screen =
+                            Some(SettingsScreen::at(settings_screen::Section::Updates));
+                    } else {
+                        self.settings.last_update_check = jiff::Timestamp::now().as_second();
+                        self.updater
+                            .start(ctx, self.settings.include_prereleases, true);
+                    }
                 }
                 Action::InstallUpdate(available) => self.updater.install(ctx, &available),
                 Action::RestartInto(exe) => {
@@ -1354,6 +1395,54 @@ mod tests {
         assert!(matches!(&app.tabs[0].worktree_removal, Some(Err(e)) if e == "new"));
     }
 
+    #[test]
+    fn a_confirmed_merge_goes_to_the_original_worktree_with_another_tab_active() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let (original_worker, _original_events, original_jobs) = crate::worker::Worker::detached();
+        let (other_worker, _other_events, other_jobs) = crate::worker::Worker::detached();
+        let mut original = test_tab(canopy_core::RepoSnapshot::default());
+        let repo = original.path.clone();
+        original.worker = original_worker;
+        let mut other = test_tab(canopy_core::RepoSnapshot::default());
+        other.path = PathBuf::from("other-worktree");
+        other.worker = other_worker;
+        assert_ne!(other.path, repo);
+        app.tabs.extend([original, other]);
+        app.active = 1;
+
+        let mode = canopy_core::MergeMode::FastForwardOnly;
+        app.apply(
+            &ctx,
+            vec![Action::OpIn {
+                repo: repo.clone(),
+                op: Op::Merge("topic".into(), mode),
+            }],
+        );
+        assert!(matches!(
+            original_jobs.try_recv(),
+            Ok(Job::Op(Op::Merge(target, canopy_core::MergeMode::FastForwardOnly))) if target == "topic"
+        ));
+        assert!(
+            other_jobs.try_recv().is_err(),
+            "no operation on the active worktree"
+        );
+
+        app.tabs.remove(0);
+        app.active = 0;
+        app.apply(
+            &ctx,
+            vec![Action::OpIn {
+                repo,
+                op: Op::Rebase("topic".into()),
+            }],
+        );
+        assert!(
+            other_jobs.try_recv().is_err(),
+            "a closed origin must not fall back to the active worktree"
+        );
+    }
+
     /// #90: the folders other tabs have open are read as the removal is sent, so a tab opened
     /// between the confirmation and the click still holds its folder.
     #[test]
@@ -1772,14 +1861,18 @@ mod tests {
         let mut app = test_app();
         app.apply(
             &ctx,
-            vec![Action::SetAppearance(AppearanceChoice::HighContrast(true))],
+            vec![Action::SetAppearance(AppearanceChoice::HighContrast(
+                settings::ContrastPref::On,
+            ))],
         );
-        assert!(app.settings.high_contrast);
+        assert_eq!(app.settings.contrast, settings::ContrastPref::On);
         assert!(theme::high_contrast());
         assert!(palette(&ctx).strict);
         app.apply(
             &ctx,
-            vec![Action::SetAppearance(AppearanceChoice::HighContrast(false))],
+            vec![Action::SetAppearance(AppearanceChoice::HighContrast(
+                settings::ContrastPref::Off,
+            ))],
         );
         assert!(!theme::high_contrast());
         assert!(!palette(&ctx).strict);

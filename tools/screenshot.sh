@@ -5,7 +5,7 @@
 #                            [--translucent on|off]
 #                            [--contrast on|off] [--custom-theme SPEC]
 #                            [--motion system|reduced|full] [--gallery-page N]
-#                            [--demo-requests SCENARIO] [--size WxH] [--zoom 0.8..1.6]
+#                            [--demo-requests SCENARIO] [--size WxH] [--zoom 0.8..2.0]
 #                            [--also <repo>]...
 #
 # <dialog> is any dialog overlay the app lists in its own --help (open, clone-error, confirm, terms,

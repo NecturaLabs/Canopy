@@ -80,7 +80,7 @@ OPTIONS:
                               update-failed, terms, consent-reading, crash-reading, username,
                               password, approve or notice
         --size <WxH>          Initial window size [default: 1440x900]
-        --zoom <FACTOR>       Initial interface zoom, from 0.8 to 1.6
+        --zoom <FACTOR>       Initial interface zoom, from 0.8 to 2.0
         --style <STYLE>       Start with a style: standard or deeper
         --density <DENSITY>   Start with a density: comfortable or dense
         --request-density <D> Start the request list with comfortable or dense items
@@ -225,7 +225,7 @@ fn parse_args() -> Result<(Launch, [f32; 2]), String> {
                 launch.overlay = Some(name);
             }
             "--zoom" => {
-                let value = args.next().ok_or("--zoom needs a factor from 0.8 to 1.6")?;
+                let value = args.next().ok_or("--zoom needs a factor from 0.8 to 2.0")?;
                 launch.zoom = Some(parse_zoom(&value.to_string_lossy())?);
             }
             "--demo-requests" => {
@@ -336,8 +336,8 @@ fn parse_zoom(value: &str) -> Result<f32, String> {
     value
         .parse::<f32>()
         .ok()
-        .filter(|v| v.is_finite() && (0.8..=1.6).contains(v))
-        .ok_or_else(|| "--zoom needs a factor from 0.8 to 1.6".to_owned())
+        .filter(|v| v.is_finite() && settings::ZOOM_RANGE.contains(v))
+        .ok_or_else(|| "--zoom needs a factor from 0.8 to 2.0".to_owned())
 }
 
 fn icon() -> Option<egui::IconData> {
@@ -479,7 +479,8 @@ mod tests {
     fn initial_zoom_requires_a_finite_supported_factor() {
         assert_eq!(parse_zoom("0.8"), Ok(0.8));
         assert_eq!(parse_zoom("1.6"), Ok(1.6));
-        for input in ["NaN", "inf", "0", "1.7", "100%", ""] {
+        assert_eq!(parse_zoom("2.0"), Ok(2.0));
+        for input in ["NaN", "inf", "0", "0.79", "2.01", "100%", ""] {
             assert!(parse_zoom(input).is_err(), "{input}");
         }
     }
