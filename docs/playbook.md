@@ -102,39 +102,6 @@ unchanged. Approval changed only those two settings. History opened without trus
 folder, and the app log had no fetch. This checks conversion from the older settings layout,
 not an old Git executable.
 
-### Submodule recursion over HTTPS
-
-Checked in the Linux app built from `main` at `c02ce26` (build 1996, Git
-2.56.1), with the switch off in Daylight and on in Midnight. The disposable
-parent was the public
-[Canopy repository](https://github.com/NecturaLabs/Canopy), cloned over
-HTTPS. Its `dev` head was `8df64c7` and it recorded `ffba268` for
-`crates/nectura-ui`. No account or credential was used.
-
-| App action | Update submodules off | Update submodules on |
-| --- | --- | --- |
-| Clone | The parent opened; the child was not initialized. | The parent opened with the child at its recorded commit, `ffba268`. |
-| Checkout `dev` | The parent moved from `26ca43a` to `8df64c7`; the initialized child stayed at `3d71b00`. | The parent made the same move and the child updated to `ffba268`. |
-| Fast-forward pull | The parent moved to `8df64c7`; the child stayed at `3d71b00`. | The parent moved to `8df64c7` and the child to `ffba268`. |
-| Pull with Merge or Rebase | Each strategy integrated `8df64c7` and preserved the local change; the child stayed at `3d71b00`. | Each strategy integrated the same remote and local changes and moved the child to `ffba268`. |
-
-For checkout and Pull, use fresh copies of the recursive clone. Start each parent at
-`26ca43a` on a scratch branch tracking `origin/dev`, with the child at
-the earlier parent's recorded commit. Turn off **Follow my git config** so
-the app's **Update submodules** switch decides. To check checkout, double-click
-`dev` in the sidebar. For a divergent pull, make one unrelated local change
-and commit it, then select Merge or Rebase as the pull strategy. After each
-action check the parent HEAD, then compare the child HEAD with the parent's
-recorded gitlink. With **Follow my git config** on, checkout and all three
-pull strategies followed `submodule.recurse` in both directions when the app
-switch was set to the opposite value.
-
-All three pull strategies fetched from the public HTTPS origin. The newer
-child objects were already in the copies, so the checkout and pull checks
-do not establish a fresh child download. They also do not cover nested
-submodules, authenticated HTTPS, SSH, or other desktop platforms.
-See [#60](https://github.com/NecturaLabs/Canopy/issues/60).
-
 ## User simulation review (before every release)
 
 A standing review: once every change planned for a release is in, and before the release is cut,
