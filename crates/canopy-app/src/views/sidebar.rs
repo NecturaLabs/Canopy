@@ -210,13 +210,12 @@ fn row(ui: &mut Ui, r: &Row<'_>, list: Option<(Roving, usize)>) -> egui::Respons
     row.show(ui)
 }
 
-/// Draws the sidebar.
+/// A branch as it was when a drag passed over it or started from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DropBranch {
     name: String,
     reference: String,
     tip: canopy_core::Oid,
-    elsewhere: bool,
 }
 
 impl DropBranch {
@@ -225,7 +224,6 @@ impl DropBranch {
             name: branch.name.clone(),
             reference: format!("refs/heads/{}", branch.name),
             tip: branch.target?,
-            elsewhere: branch.worktree.is_some(),
         })
     }
 
@@ -235,7 +233,6 @@ impl DropBranch {
             reference: format!("refs/remotes/{name}"),
             name,
             tip: branch.target?,
-            elsewhere: false,
         })
     }
 
@@ -298,9 +295,6 @@ fn branch_drop(
     };
     if current_source.as_ref() != Some(source) {
         return Err("The branch changed. Start the drag again.");
-    }
-    if source.elsewhere || target.elsewhere {
-        return Err("The branch is checked out in another worktree.");
     }
     let head_ref = format!("refs/heads/{head_name}");
     let (other, rebase) = if source.reference == head_ref {
@@ -433,6 +427,7 @@ fn drag_feedback(ui: &Ui, repo: &std::path::Path, hint: Option<&str>) {
     }
 }
 
+/// Draws the sidebar.
 pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     let ground = theme::surfaces(ui.ctx()).panel;
     show_on(ui, tab, actions, ground);
@@ -2359,7 +2354,9 @@ mod tests {
             Action::BranchDrop { rebase: true, .. }
         ));
         branch_drop(&tab, &snap, &drag(main.clone()), &main).expect_err("invalid drop");
-        branch_drop(&tab, &snap, &drag(main.clone()), &linked).expect_err("invalid drop");
+        // As in Git, a branch that another worktree has checked out can be merged or rebased onto.
+        branch_drop(&tab, &snap, &drag(main.clone()), &linked).expect("rebase onto it");
+        branch_drop(&tab, &snap, &drag(linked.clone()), &main).expect("merge it");
         branch_drop(&tab, &snap, &drag(topic.clone()), &linked).expect_err("invalid drop");
         let wrong_path = BranchDrag {
             repo: "/elsewhere".into(),

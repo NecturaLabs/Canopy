@@ -107,16 +107,6 @@ impl IntegrationApproval {
                 "The other branch moved. Open the confirmation again.",
             ));
         }
-        if let Some(other) = self.other_ref.strip_prefix("refs/heads/")
-            && repo
-                .worktrees()
-                .iter()
-                .any(|worktree| !worktree.current && worktree.branch.as_deref() == Some(other))
-        {
-            return Err(Error::invalid(
-                "The other branch is checked out in another worktree.",
-            ));
-        }
         Ok(self.other_tip)
     }
 }
@@ -189,10 +179,9 @@ mod tests {
         git(&linked, &["checkout", "-q", "linked"]);
         assert_eq!(approval.verify(&Repo::open(&linked)?)?, start);
 
+        // Git merges a branch that another worktree has checked out, and rebases onto it.
         git(&main, &["checkout", "-q", "other"]);
-        approval
-            .verify(&Repo::open(&linked)?)
-            .expect_err("approval no longer matches");
+        assert_eq!(approval.verify(&Repo::open(&linked)?)?, start);
         git(&main, &["checkout", "-q", "main"]);
         let merge_marker = repo.git().path().join("MERGE_HEAD");
         std::fs::write(&merge_marker, format!("{start}\n"))?;
