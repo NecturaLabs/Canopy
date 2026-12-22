@@ -2828,6 +2828,9 @@ impl RepoTab {
         }
         self.tools_checking = self.worker.send_tool_check();
         self.tools_asked |= self.tools_checking;
+        if self.tools_checking && self.lfs.in_use() {
+            self.worker.send(Job::Lfs { known: true });
+        }
     }
 
     /// Applies events from the workers. Returns notices for the app to show.

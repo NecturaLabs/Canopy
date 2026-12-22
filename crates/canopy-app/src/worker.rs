@@ -1819,7 +1819,11 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         result: result.map(Arc::new).map_err(|e| e.to_string()),
                     });
                 }
-                Job::Tools => emit(Event::ToolsMissing(repo.missing_tools())),
+                Job::Tools => {
+                    // Git LFS may have been installed since: the next LFS read looks again.
+                    lfs_missing = None;
+                    emit(Event::ToolsMissing(repo.missing_tools()));
+                }
                 Job::Lfs { known } => {
                     let in_use = known || repo.uses_lfs();
                     let mut info = LfsInfo {
