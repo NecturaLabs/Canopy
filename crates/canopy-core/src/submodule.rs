@@ -316,7 +316,7 @@ impl Repo {
             SubmoduleStatus::WD_INDEX_MODIFIED
                 | SubmoduleStatus::WD_WD_MODIFIED
                 | SubmoduleStatus::WD_UNTRACKED,
-        ))
+        ) && !crate::status::only_ignored_inside(self.git(), name))
     }
 
     /// `git submodule update [--init] [--recursive] -- [<path>]`: checks out the recorded commit
