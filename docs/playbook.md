@@ -102,27 +102,6 @@ unchanged. Approval changed only those two settings. History opened without trus
 folder, and the app log had no fetch. This checks conversion from the older settings layout,
 not an old Git executable.
 
-### External links through the Linux browser
-
-Use an isolated Linux X11 session, a disposable repository with a GitHub
-origin, and a separate home and XDG profile. Register a real browser for
-`x-scheme-handler/https` in that profile. Do not replace `xdg-open` with a
-script that only records its arguments.
-
-With Canopy `main` at `c02ce26` (build 1996) and NetSurf 3.11 registered
-in the test profile, these actions opened visible GitHub pages:
-
-| Canopy action | Address verified in the browser |
-| --- | --- |
-| Command palette → **Open repository on GitHub** (Midnight) | `https://github.com/NecturaLabs/Canopy` |
-| Sidebar → **dev** branch context menu → **Open on GitHub** (Daylight) | `https://github.com/NecturaLabs/Canopy/tree/dev` |
-| History → commit context menu → **Open commit on GitHub** (Daylight) | `https://github.com/NecturaLabs/Canopy/commit/8df64c79550bced13e5f8c6d70cf07c02debc501` |
-
-The browser had no signed-in account. This verifies the Linux X11 default
-handler and those destinations, not another browser, desktop or operating
-system. It does not verify the other environment checks in
-[#118](https://github.com/NecturaLabs/Canopy/issues/118).
-
 ## User simulation review (before every release)
 
 A standing review: once every change planned for a release is in, and before the release is cut,
