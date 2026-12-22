@@ -598,6 +598,7 @@ mod tests {
                     origin: "file:config".into(),
                     file: Some("/etc/gitconfig".into()),
                 }),
+                system_files: vec!["/etc/gitconfig".into()],
                 ..GitFacts::default()
             })
             .expect("facts");

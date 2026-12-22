@@ -384,9 +384,12 @@ fn resolves_to_same_path(
 }
 
 /// Where branches live, local before remote-tracking, and what git calls each in a merge message.
-const BRANCH_KINDS: [(&str, &str); 2] = [
+const BRANCH_KINDS: [(&str, &str); 2] = [REF_KINDS[0], REF_KINDS[1]];
+/// The same with tags.
+const REF_KINDS: [(&str, &str); 3] = [
     ("refs/heads/", "branch"),
     ("refs/remotes/", "remote-tracking branch"),
+    ("refs/tags/", "tag"),
 ];
 
 /// An untracked path `git reset --hard` would remove while restoring a tracked file, or an ignored
@@ -1000,17 +1003,17 @@ impl Repo {
         let full = self.branch_ref(target);
         let target = full.as_deref().map_or(target, |full| self.branch_rev(full));
         let squash = matches!(mode, MergeMode::Squash);
-        // Handed a full ref, git would write all of it into the message.
-        let title = match &full {
-            Some(full) if target == full && !squash => {
+        let message = match &full {
+            Some(full) if !squash => {
                 let tip = self.git().refname_to_id(full)?;
-                Some(self.merge_title(full, tip)?)
+                let forwards = !matches!(mode, MergeMode::NoFastForward);
+                self.merge_message(full, target, tip, forwards)?
             }
             _ => None,
         };
         let mut args = vec!["merge", "--no-edit", mode.flag()];
-        if let Some(title) = &title {
-            args.extend(["-m", title]);
+        if let Some(message) = &message {
+            args.extend(["--no-log", "-m", message]);
         }
         if squash {
             let known = cli::version_number().is_some_and(|v| v >= cli::MERGE_AUTOSTASH_SINCE);
@@ -1044,12 +1047,12 @@ impl Repo {
             .find(|full| self.git().find_reference(full).is_ok())
     }
 
-    /// How to name the branch with the full ref `full` to git: by its own name, so git's
+    /// How to name the ref `full` to git: by its own name, so git's
     /// messages read "Merge branch 'topic'", or as `full` when git would take that name for
     /// something else (a tag, or a commit ID).
     pub(crate) fn branch_rev<'a>(&self, full: &'a str) -> &'a str {
         let git = self.git();
-        let short = BRANCH_KINDS
+        let short = REF_KINDS
             .iter()
             .find_map(|(at, _)| full.strip_prefix(at))
             .unwrap_or(full);
@@ -1064,18 +1067,33 @@ impl Repo {
         }
     }
 
-    /// The first line git writes for a merge of the ref `full` into the checked-out branch, for
-    /// a merge that names `tip` to git some other way.
-    fn merge_title(&self, full: &str, tip: Oid) -> Result<String> {
-        let (kind, name) = BRANCH_KINDS
+    /// The message git would write itself for a merge of the ref `full` at `tip`, were it handed
+    /// the ref's name: for a merge that gets `rev` instead, which git would name the ref by
+    /// there. `None` when `rev` is that name, or when the branch only moves forward (`forwards`
+    /// says that it may) and no merge is made.
+    fn merge_message(
+        &self,
+        full: &str,
+        rev: &str,
+        tip: Oid,
+        forwards: bool,
+    ) -> Result<Option<String>> {
+        let (kind, name) = REF_KINDS
             .iter()
-            .chain(&[("refs/tags/", "tag")])
             .find_map(|(at, kind)| Some((*kind, full.strip_prefix(at)?)))
             .unwrap_or(("branch", full));
+        let git = self.git();
+        let behind = || {
+            let head = git.head().and_then(|head| head.peel_to_commit());
+            head.is_ok_and(|head| git.graph_descendant_of(tip, head.id()).unwrap_or(false))
+        };
+        if rev == name || forwards && behind() {
+            return Ok(None);
+        }
         let line = format!("{tip}\t\t{kind} '{name}' of .\n");
-        let args = ["fmt-merge-msg", "--no-log"];
-        let (_, title) = cli::run_answer(self.workdir(), &args, line.as_bytes(), &[0])?;
-        Ok(String::from_utf8_lossy(&title).trim().to_owned())
+        let (_, message) =
+            cli::run_answer(self.workdir(), &["fmt-merge-msg"], line.as_bytes(), &[0])?;
+        Ok(Some(String::from_utf8_lossy(&message).trim().to_owned()))
     }
 
     /// Continues or aborts the operation in progress.
@@ -1591,15 +1609,21 @@ impl Repo {
     ) -> Result<String> {
         let conflicts = self.conflict_override();
         let mut args: Vec<&str> = conflicts.iter().map(String::as_str).collect();
-        let title = match strategy {
-            PullStrategy::Rebase | PullStrategy::RebaseMerges => None,
-            // Without the base's name (it is gone since), git names the commit.
-            _ => self
-                .base_ref(base)
-                .and_then(|full| self.merge_title(&full, tip))
-                .ok(),
+        // By its name while the base is still where the user saw it, so git's messages and the
+        // conflict markers name it; else by the commit that was shown.
+        let full = self.base_ref(base).ok();
+        let unmoved = full.as_deref().filter(|full| {
+            let found = self.git().find_reference(full);
+            found.is_ok_and(|found| found.peel_to_commit().is_ok_and(|at| at.id() == tip))
+        });
+        let rev = unmoved.map_or_else(|| tip.to_string(), |full| self.branch_rev(full).to_owned());
+        let message = match (strategy, &full) {
+            (PullStrategy::Merge | PullStrategy::MergeNoFastForward, Some(full)) => {
+                let forwards = strategy == PullStrategy::Merge;
+                self.merge_message(full, &rev, tip, forwards)?
+            }
+            _ => None,
         };
-        let tip = tip.to_string();
         match strategy {
             PullStrategy::Rebase | PullStrategy::RebaseMerges => {
                 args.push("rebase");
@@ -1618,8 +1642,8 @@ impl Repo {
             | PullStrategy::FastForwardOnly => {
                 args.extend(["merge", "--no-edit"]);
                 args.extend(self.pull_autostash_flag(false)?);
-                if let Some(title) = &title {
-                    args.extend(["-m", title]);
+                if let Some(message) = &message {
+                    args.extend(["--no-log", "-m", message]);
                 }
                 args.push(match strategy {
                     PullStrategy::MergeNoFastForward => "--no-ff",
@@ -1628,7 +1652,7 @@ impl Repo {
                 });
             }
         }
-        args.extend(["--", &tip]);
+        args.extend(["--", &rev]);
         cli::run_streaming(Some(self.workdir()), &args, progress)
     }
 

@@ -7172,21 +7172,15 @@ pub(crate) fn recommendations_are_global(
     against_recommendation(&without_shared(facts, &global), settings, repo).is_empty()
 }
 
-/// `facts` without the values that the system file or one of the `global` files sets. Git names
-/// its system file `gitconfig` wherever it keeps it, unless `GIT_CONFIG_SYSTEM` names another.
+/// `facts` without the values that git's system files or one of the `global` files set.
 fn without_shared(facts: &GitFacts, global: &[PathBuf]) -> GitFacts {
-    let system = std::env::var_os("GIT_CONFIG_SYSTEM").map(PathBuf::from);
+    let system = &facts.system_files;
     let shared = |v: &ConfigValue| {
         !v.key.starts_with("branch.")
             && !v.key.starts_with("remote.")
             && match v.scope.as_str() {
                 "global" => v.file.as_ref().is_some_and(|file| global.contains(file)),
-                "system" => v.file.as_ref().is_some_and(|file| {
-                    system.as_ref().map_or_else(
-                        || file.file_name().is_some_and(|name| name == "gitconfig"),
-                        |system| file == system,
-                    )
-                }),
+                "system" => v.file.as_ref().is_some_and(|file| system.contains(file)),
                 _ => false,
             }
     };
@@ -7391,6 +7385,7 @@ mod tests {
         };
         let with = |cleanup| GitFacts {
             cleanup: Some(cleanup),
+            system_files: vec![directory.path().join("etc/gitconfig")],
             ..GitFacts::default()
         };
         let finding = with(value("commit.cleanup", "verbatim", "global", ".gitconfig"));
@@ -7402,7 +7397,7 @@ mod tests {
                 "system",
                 "etc/gitconfig"
             ))),
-            "wherever git keeps its system file"
+            "git's own system file"
         );
         for (scope, file) in [
             ("local", ".gitconfig"),
@@ -7412,6 +7407,7 @@ mod tests {
             // An include can be conditional.
             ("global", "team.inc"),
             ("system", "etc/team.inc"),
+            ("system", "etc/work/gitconfig"),
         ] {
             let own = with(value("commit.cleanup", "verbatim", scope, file));
             assert!(!shared(&own), "{scope} {file}");

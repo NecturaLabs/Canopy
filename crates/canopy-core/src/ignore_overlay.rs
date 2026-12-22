@@ -30,7 +30,8 @@ pub fn follow_git_excludes(repo: &Repository) -> Option<ExcludesOverlay> {
 impl ExcludesOverlay {
     fn install(repo: &Repository) -> Result<Self> {
         let workdir = repo.workdir().ok_or(Error::Bare)?;
-        let excludes = effective_global_excludes(workdir)?;
+        // An empty value turns the file off for libgit2 too.
+        let excludes = effective_global_excludes(workdir)?.unwrap_or_default();
         let overlay = Self(tempfile::tempdir()?);
         let mut cmd = cli::command(Some(workdir));
         cmd.args(["config", "--file"])
