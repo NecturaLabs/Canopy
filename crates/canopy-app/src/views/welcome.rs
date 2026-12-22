@@ -12,7 +12,7 @@ use crate::ui::art;
 use crate::ui::kit::chip::KeyChord;
 use crate::ui::kit::row::{ListRow, SectionHeader};
 use crate::ui::kit::surface::{Callout, Card, NoticeAction};
-use crate::ui::kit::{IconButton, Size, Tone};
+use crate::ui::kit::{Button, IconButton, Size, Tone};
 use crate::ui::theme::{self, palette};
 use crate::views::dialogs::Dialog;
 
@@ -117,6 +117,16 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
                         }
                     },
                 );
+
+                ui.add_space(theme::SM);
+                if Button::new("Browse my GitHub repositories")
+                    .icon(icon::GITHUB_LOGO)
+                    .ghost()
+                    .show(ui)
+                    .clicked()
+                {
+                    actions.push(Action::BrowseAccountRepositories);
+                }
 
                 if !settings.seen_intro {
                     ui.add_space(theme::LG);

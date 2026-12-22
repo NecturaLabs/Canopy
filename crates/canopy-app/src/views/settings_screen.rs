@@ -1141,6 +1141,7 @@ fn synonyms(title: &str) -> &'static str {
         "Clone protocol" => "ssh https url remote",
         "Self-hosted GitLab" => "gitlab host enterprise server",
         "Pull and merge requests" => "pr mr github gitlab api hosting offline",
+        "Browse my GitHub repositories" => "repository picker clone github account hosting offline",
         "Terminal" => "default console shell command line $terminal kitty alacritty",
         "Editor" => "default ide vscode code zed sublime vim open file $editor $visual",
         "File manager" => "default folder explorer finder nautilus files dolphin show reveal",
@@ -5591,6 +5592,25 @@ fn integrations(
                 "Pull and merge requests",
             );
             switch(ui, &mut s.hosting_api, "Pull and merge requests");
+        },
+    );
+    row_explained(
+        ui,
+        "Browse my GitHub repositories",
+        "Lists your GitHub repositories on the start screen, to clone one.",
+        "Needs Pull and merge requests and a signed-in GitHub CLI. Canopy asks GitHub only when you open the list.",
+        |ui| {
+            revert(
+                ui,
+                &mut s.browse_github_repositories,
+                &DEFAULTS.browse_github_repositories,
+                "Browse my GitHub repositories",
+            );
+            switch(
+                ui,
+                &mut s.browse_github_repositories,
+                "Browse my GitHub repositories",
+            );
         },
     );
     heading(ui, "Tools");
