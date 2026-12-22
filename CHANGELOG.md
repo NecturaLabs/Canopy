@@ -21,5 +21,9 @@ only the current build keeps a release, and the notes of every build stay in
 - Themes with high-contrast variants, interface zoom, reduced motion, and settings that show your
   git configuration beside Canopy's recommendations.
 - In-app updates, opt-in crash reports, and no telemetry.
+- In History, preview a new commit order and mark actions without running or saving them. The
+  preview checks the last recorded upstream without contacting the server. With Reword, draft a
+  replacement commit message. Squash drafts a message from the receiving commit and the
+  commits marked Squash. Neither action saves the plan or changes a commit.
 
 [Unreleased]: https://github.com/NecturaLabs/Canopy/commits/main
