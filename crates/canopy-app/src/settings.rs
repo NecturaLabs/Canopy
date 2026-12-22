@@ -105,9 +105,6 @@ pub struct GitChoices {
     initial_branch: String,
 }
 
-/// Keep local request views bounded along with their destination markers.
-const MAX_SAVED_REQUEST_VIEWS: usize = 128;
-
 impl Settings {
     fn git_choices(&self) -> GitChoices {
         GitChoices {
@@ -784,34 +781,13 @@ impl Settings {
         } else {
             self.repo_requests.insert(repo.to_path_buf(), view);
             self.repo_request_targets.insert(repo.to_path_buf(), target);
-            self.prune_request_views(Some(repo));
         }
-    }
-
-    fn prune_request_views(&mut self, keep: Option<&Path>) {
-        let excess = self
-            .repo_requests
-            .len()
-            .saturating_sub(MAX_SAVED_REQUEST_VIEWS);
-        if excess != 0 {
-            let mut keys: Vec<_> = self
-                .repo_requests
-                .keys()
-                .filter(|path| Some(path.as_path()) != keep)
-                .cloned()
-                .collect();
-            keys.sort_unstable();
-            for key in keys.into_iter().take(excess) {
-                self.repo_requests.remove(&key);
-            }
-        }
-        self.repo_request_targets
-            .retain(|key, _| self.repo_requests.contains_key(key));
     }
 
     /// Fixes up values from older versions and out-of-range edits.
     pub fn migrate(&mut self) {
-        self.prune_request_views(None);
+        self.repo_request_targets
+            .retain(|key, _| self.repo_requests.contains_key(key));
         if self.dark.take() == Some(false) && self.theme == ThemeId::Midnight {
             self.theme = ThemeId::Daylight;
         }
@@ -1177,6 +1153,7 @@ mod tests {
             let settings = Settings {
                 theme: ThemeId::Custom,
                 custom_theme: chosen,
+                contrast: ContrastPref::On,
                 ..Settings::default()
             };
             let exported = crate::settings_file::export(&settings).expect("export");
@@ -1185,6 +1162,7 @@ mod tests {
                 .settings;
             assert_eq!(restored.theme, ThemeId::Custom);
             assert_eq!(restored.custom_theme, chosen);
+            assert_eq!(restored.contrast, ContrastPref::On);
             let reset = crate::settings_file::reset(&restored).expect("reset");
             assert_eq!(reset.theme, ThemeId::Midnight);
             assert_eq!(reset.custom_theme, CustomTheme::default());
@@ -1838,7 +1816,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_request_views_and_targets_are_bounded_together() {
+    fn a_saved_request_view_and_its_target_come_and_go_together() {
         use crate::request_view::RequestView;
         use canopy_core::forge::Forge;
 
@@ -1849,18 +1827,15 @@ mod tests {
             text: "query".into(),
             ..RequestView::default()
         };
-        for index in 0..=MAX_SAVED_REQUEST_VIEWS {
-            let key = PathBuf::from(format!("/repos/{index}/.git"));
-            settings.remember_request_view(&key, pin.clone(), view.clone());
-            assert!(
-                settings.repo_requests.contains_key(&key),
-                "keep the one just saved"
-            );
+        let [kept, reset] = ["/repos/kept/.git", "/repos/reset/.git"].map(PathBuf::from);
+        for key in [&kept, &reset] {
+            settings.remember_request_view(key, pin.clone(), view.clone());
         }
-        assert_eq!(settings.repo_requests.len(), MAX_SAVED_REQUEST_VIEWS);
+        settings.remember_request_view(&reset, pin.clone(), RequestView::default());
+        assert_eq!(settings.repo_requests.keys().collect::<Vec<_>>(), [&kept]);
         assert_eq!(
-            settings.repo_request_targets.len(),
-            settings.repo_requests.len()
+            settings.repo_request_targets.keys().collect::<Vec<_>>(),
+            [&kept]
         );
         settings
             .repo_request_targets

@@ -30,11 +30,11 @@ Update this table in the same change that adds or alters a feature.
 | Ignore management: file/extension/folder/pattern rules, preview, local/global exclude, ignored paths, why ignored, stop tracking; optional starter templates on init | In progress (#59) | Yes | Yes | Yes |
 | Leftovers of failed or killed operations: Canopy's own staging files are removed at the next start once their process is gone; an update killed halfway is put back and a lock a killed update or install left is taken over (Linux, where the process can be shown gone), each with a notification; a lock whose holder cannot be told is left and reported; a staging file an interrupted save left in a working tree is reported in the notification center with its path and never deleted; Git's lock files stay and git's message names them | Done | ? | ? | ? |
 | Clone with live progress; a clone whose submodules cannot be downloaded is kept and opened with git's message, never deleted | Done | Yes | Yes | Yes |
-| Several repositories in tabs; closing or changing a worktree preserves unsent commit messages, conflict edits and request comments for this session | Done | Yes | Yes | Yes |
+| Several repositories in tabs; closing or changing a worktree preserves unsent commit messages, conflict edits, request comments and new request text for this session | Done | Yes | Yes | Yes |
 | A tab opened without being shown (a restored session, extra command-line repositories) loads when it is first shown: until then it is a name in the strip, with no repository thread, file watcher, fetch or counts (its tooltip says it is not loaded), and the notices a repository raises when it opens (Git settings that differ from the recommendation, leftover files) wait until it is first shown; the shown tab loads at once, whichever way it becomes the shown one (#62) | Done | ? | ? | ? |
 | Background work is bounded however many tabs are open: at most four automatic fetches run at once (a tab that falls due meanwhile waits for a free slot, longest waiting first; a fetch you start is never held back), and the refreshes file changes cause in tabs that are not shown share two to four runs at a time by the number of cores, while the shown tab always refreshes at once (#62) | Done | ? | ? | ? |
 | Welcome screen with recent repositories | Done | Yes | Yes | Yes |
-| Browse a signed-in account’s owned repositories on GitHub.com from Welcome, off by default. Filter loaded repositories, load another page or open the Clone confirmation. Requires a GitHub CLI with active-account-only status. Organizations, stars and GitLab are not covered yet | In progress (#80) | ? | ? | ? |
+| Browse a signed-in account’s owned repositories on GitHub.com from Welcome, off by default. Filter loaded repositories, load another page or open the Clone confirmation. Organizations, stars and GitLab are not covered yet | In progress (#80) | ? | ? | ? |
 | Auto refresh (file watcher, window focus) | Done | Yes | Yes | Yes |
 | Submodules: a sidebar section with state, open in a tab, initialize/update, sync, add and confirmed remove; Discard on a submodule's row in Changes goes back to the recorded commit and throws away changes to its tracked files, keeps its untracked files unless Settings → Git → Discard in a submodule says to delete them (a settings file cannot), and refuses to leave a commit on no branch; a submodule's diff lists the commits between its two pointers; pull, checkout and clone bring submodules along (Settings → Git → Update submodules) | In progress (#60) | Yes | Yes | Yes |
 | Worktrees: a sidebar section lists the working folders with their branches (the open one marked) and switches to one in the current tab; the toolbar's Worktree button (and the palette's New worktree…) opens a dialog that adds one on a new or an existing branch in a chosen folder (`git worktree add`; the toolbar's Branch and Worktree tooltips say when to use each), and git's refusal (branch already checked out, folder not empty) shows in the dialog, which keeps the branch and folder entered (a toast only once the dialog is closed), while Create worktree says what is missing; stale linked worktrees can be removed through cleanup | Done (#138) | Yes | Yes | ? |
@@ -161,9 +161,9 @@ change when current settings change; Canopy never rewrites existing commits to f
 | Hunk staging, unstaging and discard | Done | Yes | Yes | Yes |
 | Line-level staging | Done | Yes | Yes | Yes |
 | Diff with old and new line numbers | Done | Yes | Yes | Yes |
-| Side-by-side diff: scroll both panes together to read long lines; line numbers and change markers stay in place. New or deleted files stay in one column. | Done | Yes | Yes | No |
+| Side-by-side diff: scroll both panes together to read long lines; line numbers and change markers stay in place. New or deleted files stay in one column. | Done; scrolling and fixed numbers unreleased (#391) | Yes | Yes | No |
 | Syntax highlighting in diffs and blame | Done | Yes | Yes | ? |
-| Image diff | Local PNG and JPEG, side by side | Yes | Yes | ? |
+| Image diff: local PNG and JPEG, old and new side by side | Unreleased | Yes | Yes | ? |
 | Ignore whitespace, context lines setting | Done | Yes | Yes | Yes |
 | Commit composer with Subject and Body fields and a subject counter (Enter in the subject moves to the body; Ctrl+Enter commits and leaves the boxes); pinned to the bottom of the file column, says why Commit is disabled in its tooltip | Done | Yes | Yes | Partial |
 | Unsent commit message kept when its tab closes, until the repository opens again (same session) | Done | ? | ? | ? |
@@ -259,7 +259,7 @@ squash-merged when merging it would change nothing (merging arrows in the warnin
 heuristic, skipped past 150 branches and on Git before 2.38). The tooltip names the check and
 screen readers hear it with the name. Update from base takes its base from the branch: a git-flow
 branch's kind (hotfix from production, the rest from develop), otherwise the default branch of the
-remote its upstream is on. It compares with the base as last fetched, so fetch first.
+remote its upstream is on. A remote base is compared as last fetched, so fetch first.
 
 ## Remotes
 
@@ -386,7 +386,7 @@ last row says the host holds more.
 The list stays on screen while a search is on its way, and a result that comes after the text
 changed again is dropped. Without a sign-in (GitHub) everything stays on the loaded rows.
 
-The list starts at 45% of the pane (320 to 560 points) and follows the window until its width is
+The list starts at 45% of the pane (320 to 560 points, down to 240 in a pane under 660 points) and follows the window until its width is
 dragged or set with the arrow keys; it can be dragged to 60% of the pane or 800 points, and
 double-clicking the handle makes it follow the window again.
 
@@ -394,7 +394,7 @@ A request's header actions are one group of buttons of the same size. While it i
 all secondary, Check out first, because Merge… below is the one primary; otherwise Open on GitHub
 or GitLab leads as the primary. Copy link and More follow. Nothing says which sign-in is in use while it works (Settings → Hosting does); a missing
 sign-in, or one the host refused (expired, revoked or short of scope), shows as a warning under the
-actions with Open Accounts, which opens Settings → Accounts. The only credential is the signed-in GitHub CLI (`gh`) or GitLab CLI (`glab`); when it is not installed, signed out, short of the `repo` (GitHub) or `api` (GitLab) scope or failing, the warning says why, with the command that fixes it. The CLI's token is held in memory only (ADR 0017).
+actions with Open Accounts, which opens Settings → Accounts. The only credential is the signed-in GitHub CLI (`gh`) or GitLab CLI (`glab`); when it is not installed, signed out, short of the `repo` (GitHub) or `api` (GitLab) scope, refused by the host or failing, the warning says why. The Accounts page has the command to sign in again, or the page to install the CLI from. Approve, Merge and Comment are off until then. The CLI's token is held in memory only (ADR 0017).
 
 A request's details start with its summary line (commits, files changed, lines, conflict
 state) with the lines in the added and removed colours, as the commit and file diffs show them.
@@ -435,16 +435,16 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Keyboard shortcuts for common operations | Done | Yes | Yes | Yes |
 | Keyboard cheatsheet and vim-style single-key actions | Done | ? | ? | ? |
 | Settings screen (appearance, Git, integrations, accounts, updates, privacy, keyboard; relative/calendar History dates with English or ISO calendar format) | Done | ? | ? | ? |
-| Compact layouts and 80–200% interface zoom (Ctrl+=, Ctrl+- and Ctrl+0 work in dialogs, Settings and the palette too) | Done | ? | ? | ? |
+| Compact layouts and 80–200% interface zoom (Ctrl+=, Ctrl+- and Ctrl+0 work in dialogs, Settings and the palette too) | Done to 160%; 200% unreleased (#409) | ? | ? | ? |
 | Toolbar tools that do not fit move into More with their icons, shortcuts and disabled reasons. The view switcher stays visible; Fetch, Pull and Push or Publish can also move into More. | Done | ? | ? | ? |
 | Shared raised controls, larger input targets and visible keyboard focus | Done | ? | ? | ? |
 | Keyboard-only use: one Tab stop per list with the arrows inside, Shift+F10 context menus, modal palette, cheatsheet and dialogs that give focus back | Done | ? | ? | ? |
 | A right-click on a commit or file row selects it before its menu opens (several marked files stay marked) | Done | Yes | ? | ? |
 | Native folder chooser without blocking the app | Done | ? | ? | ? |
-| Configurable keybindings: Settings → Keyboard can change or clear a shortcut (a key another row uses is refused, naming it, and the reason shows under the row), resets one or all (Reset all shortcuts is the page's first row), and keeps them in settings export and import; Change takes the shortcut as pressed (Ctrl+Shift+G), never a modifier alone; keys of a loaded or imported file that Canopy cannot use (no such row, or against a rule) are dropped, and an import says how many | Done | ? | ? | ? |
+| Configurable keybindings: Settings → Keyboard can change or clear a shortcut (a key another row uses is refused, naming it, and the reason shows under the row), resets one or all (Reset all shortcuts is the page's first row), and keeps them in settings export and import; Change takes the shortcut as pressed (Ctrl+Shift+G), never a modifier alone; keys of a loaded or imported file that Canopy cannot use (no such row, or against a rule) are dropped, and an import says how many | Done; clearing unreleased (#410) | ? | ? | ? |
 | Dark and light themes (Midnight and Daylight) | Done | Yes | Yes | ? |
 | Observatory theme (the previous Midnight) | Done | ? | ? | ? |
-| High contrast for every theme: match the system, turn it on, or turn it off. Match system checks the desktop preference at launch and when the window regains focus | Done | ? | ? | ? |
+| High contrast for every theme: match the system, turn it on, or turn it off. Match system checks the desktop preference at launch and when the window regains focus | Done; matching the system unreleased (#409) | ? | ? | ? |
 | History graph options: commit marks (dots, rings, squares, diamonds) and lines (curves, metro, circuit) | Done | ? | ? | ? |
 | Number format (Appearance): grouping applies to Status and Changes counts, Pull and Push badges, repository Insights totals and branch comparisons, commit and file diff totals, request diff and filter totals, and notification repeat counts. Counts can read as `1000`, `1,000` (default), or `1.000`. Other badges and identifiers are unchanged. | Partly implemented (#177); see the issue for remaining views and checks. | ? | ? | ? |
 | Appearance options: Style (Standard, Deeper), Density (Comfortable, Dense), Motion (match system, reduced, full); Translucent surfaces (off by default; menus, select lists, popovers, dialogs, toasts, the command palette and the cheatsheet) | Done | ? | ? | ? |

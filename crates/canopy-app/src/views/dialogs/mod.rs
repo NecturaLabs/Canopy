@@ -275,6 +275,8 @@ pub enum Dialog {
         mode: canopy_core::MergeMode,
     },
     AddRemote {
+        /// The repository the form was opened for, even after a switch to another tab.
+        repo: std::path::PathBuf,
         name: String,
         builder: UrlBuilder,
         /// Push the current branch after adding (publishing a local-only repository).
@@ -496,8 +498,9 @@ impl Dialog {
 
     /// The add-remote dialog. The app names the remote for the repository when it opens it
     /// ([`Dialog::name_remote`]).
-    pub fn add_remote(settings: &Settings) -> Self {
+    pub fn add_remote(settings: &Settings, repo: std::path::PathBuf) -> Self {
         Self::AddRemote {
+            repo,
             name: "origin".into(),
             builder: UrlBuilder::new(settings),
             publish: false,
@@ -1492,6 +1495,7 @@ pub fn show(
             })
         }
         Dialog::AddRemote {
+            repo,
             name,
             builder,
             publish,
@@ -1503,7 +1507,9 @@ pub fn show(
                 .unwrap_or_default();
             let problem = remote_name_problem(name.trim(), &remotes);
             let branch = snapshot.and_then(|s| s.head.branch.as_deref());
-            let publish_problem = if !*publish {
+            let publish_problem = if tab.is_none() {
+                Some("The repository tab for this dialog is closed.")
+            } else if !*publish {
                 None
             } else if snapshot.is_none_or(|s| s.head.oid.is_none()) {
                 Some("Create the first commit before publishing.")
@@ -1567,11 +1573,11 @@ pub fn show(
                 };
                 let name = name.trim().to_owned();
                 if *publish {
-                    let (Some(tab), Some(branch)) = (tab, branch) else {
+                    let Some(branch) = branch else {
                         return Outcome::Keep;
                     };
                     return Outcome::Run(vec![Action::OpIn {
-                        repo: tab.path.clone(),
+                        repo: repo.clone(),
                         op: Op::PublishRepository {
                             branch: branch.to_owned(),
                             name,
@@ -1579,9 +1585,12 @@ pub fn show(
                         },
                     }]);
                 }
-                let mut run = vec![Action::Op(Op::AddRemote { name, url })];
+                let mut run = vec![Action::OpIn {
+                    repo: repo.clone(),
+                    op: Op::AddRemote { name, url },
+                }];
                 if *fetch {
-                    run.push(Action::Fetch);
+                    run.push(Action::FetchIn(repo.clone()));
                 }
                 Outcome::Run(run)
             })
@@ -3395,7 +3404,7 @@ mod tests {
         use super::remote_name_problem;
         let names = |existing: &[&str]| {
             let existing: Vec<String> = existing.iter().map(|s| (*s).to_owned()).collect();
-            let mut d = Dialog::add_remote(&crate::settings::Settings::default());
+            let mut d = Dialog::add_remote(&crate::settings::Settings::default(), "fixture".into());
             d.name_remote(&existing);
             match d {
                 Dialog::AddRemote { name, .. } => name,
@@ -3478,7 +3487,8 @@ mod tests {
                 }
                 std::sync::Arc::new(snap)
             });
-            let mut dialog = Dialog::add_remote(&crate::settings::Settings::default());
+            let mut dialog =
+                Dialog::add_remote(&crate::settings::Settings::default(), "fixture".into());
             if publish {
                 dialog = dialog.publishing();
             }
@@ -3523,6 +3533,12 @@ mod tests {
                     node.role == egui::accesskit::Role::Label && node.value.as_deref() == Some(hint)
                 }));
                 assert_eq!(confirm.description.as_deref(), Some(hint));
+            } else {
+                assert!(!nodes.iter().any(|node| {
+                    [first, checkout, existing]
+                        .map(Some)
+                        .contains(&node.value.as_deref())
+                }));
             }
         }
     }
@@ -3533,7 +3549,8 @@ mod tests {
         use super::url::UrlSource;
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
-        let mut dialog = Dialog::add_remote(&crate::settings::Settings::default());
+        let mut dialog =
+            Dialog::add_remote(&crate::settings::Settings::default(), "fixture".into());
         if let Dialog::AddRemote { builder, .. } = &mut dialog {
             builder.source = UrlSource::Url;
             builder.url = "https://user:secret@github.com/o/r.git".into();
@@ -3861,7 +3878,7 @@ mod tests {
     /// and in view at the confirmation width, down to the smallest window.
     #[test]
     fn risky_merge_answers_never_wrap_or_clip() {
-        for (w, h) in [(1440.0, 900.0), (562.5, 350.0)] {
+        for (w, h) in [(1440.0, 900.0), (562.5, 350.0), (450.0, 280.0)] {
             let ctx = egui::Context::default();
             crate::ui::fonts::install(&ctx);
             let mut dialog = Dialog::ConfirmHost {
@@ -4252,7 +4269,7 @@ mod tests {
         if let Dialog::Clone { builder, .. } = &mut dialog {
             builder.project = "example/repository".into();
         }
-        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(562.5, 350.0));
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(450.0, 280.0));
         let mut picker = crate::ui::folder_picker::FolderPicker::default();
         for scrolling in [false, true] {
             let mut visible = false;
@@ -4329,7 +4346,7 @@ mod tests {
                 updated: false,
                 reading: Some(Document::Privacy),
             };
-            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(562.5, 350.0));
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(450.0, 280.0));
             let mut picker = crate::ui::folder_picker::FolderPicker::default();
             let mut visible = 0;
             for _ in 0..4 {

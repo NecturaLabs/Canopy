@@ -83,10 +83,10 @@ impl GitHubAccountRepositories {
                 "Too many account repositories on one page".into(),
             ));
         }
-        let repositories = rows
-            .into_iter()
-            .map(|row| self.owned(row))
-            .collect::<Result<Vec<_>>>()?;
+        let mut repositories = Vec::with_capacity(rows.len());
+        for row in rows {
+            repositories.extend(self.owned(row)?);
+        }
         let next = next_page(self.http.base(), &headers, page)?;
         Ok(OwnedRepositoriesPage {
             repositories,
@@ -95,7 +95,9 @@ impl GitHubAccountRepositories {
         })
     }
 
-    fn owned(&self, row: WireRepository) -> Result<OwnedRepository> {
+    /// One row, or `None` for a repository whose name no clone address can be built from: that one
+    /// is left out and the others stay. Another account's row refuses the whole page.
+    fn owned(&self, row: WireRepository) -> Result<Option<OwnedRepository>> {
         let owner = row.owner.login;
         if !github_account_login(&owner)
             || !owner.eq_ignore_ascii_case(&self.login)
@@ -107,9 +109,10 @@ impl GitHubAccountRepositories {
         }
         let name = row.name;
         if !repository_name(&name) || !self.http.safe_identifier(&name) {
-            return Err(Error::Parse("Invalid account repository name".into()));
+            tracing::warn!("leaving out a repository with a name Canopy cannot clone");
+            return Ok(None);
         }
-        Ok(OwnedRepository {
+        Ok(Some(OwnedRepository {
             owner,
             name,
             visibility: match row.visibility.as_deref() {
@@ -119,7 +122,7 @@ impl GitHubAccountRepositories {
                 _ => None,
             },
             fork: row.fork,
-        })
+        }))
     }
 }
 
@@ -303,20 +306,25 @@ mod tests {
 
     #[test]
     fn account_repository_response_does_not_expose_foreign_owners_or_invalid_names() {
-        for (owner, name) in [
-            ("foreign", "notes"),
-            ("octocat", "../notes"),
-            ("octocat", "r.git"),
-            ("octocat", "r."),
-            ("octocat", TOKEN),
-            ("octocat", "r%2fnotes"),
-        ] {
-            let body = serde_json::json!([{ "name": name, "owner": {"login": owner} }]).to_string();
+        let page_with = |owner: &str, name: &str| {
+            let body = serde_json::json!([
+                { "name": name, "owner": {"login": owner} },
+                { "name": "good", "owner": {"login": "octocat"} },
+            ])
+            .to_string();
             let server = Scripted::start(move |_| Reply::Status(200, String::new(), body.clone()));
-            let client = client(&server.base, Arc::new(AtomicBool::new(true)));
-            let err = client.page(1).expect_err("unverified row");
-            assert!(matches!(err, Error::Parse(_)));
-            assert!(!err.to_string().contains(TOKEN));
+            client(&server.base, Arc::new(AtomicBool::new(true))).page(1)
+        };
+        let err = page_with("foreign", "notes").expect_err("another account's row");
+        assert!(matches!(err, Error::Parse(_)));
+        for name in ["../notes", "r.git", "r.", TOKEN, "r%2fnotes"] {
+            let page = page_with("octocat", name).expect("the other rows stay");
+            let names: Vec<_> = page
+                .repositories
+                .iter()
+                .map(OwnedRepository::name)
+                .collect();
+            assert_eq!(names, ["good"], "{name}");
         }
         let server = Scripted::start(|_| {
             Reply::Status(
@@ -352,6 +360,7 @@ mod tests {
             first.replace("affiliation=owner", "affiliation=collaborator"),
             first.replace("/user/repos", "/other"),
             first.replace("https://", "http://"),
+            first.replace("api.github.com", "api.example.com"),
             format!("{first}#fragment"),
         ] {
             assert!(matches!(

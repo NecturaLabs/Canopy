@@ -166,6 +166,8 @@ pub enum Action {
     ForcePush,
     LoadMore,
     Fetch,
+    /// Fetch in the repository at this path, whichever tab is in front.
+    FetchIn(PathBuf),
     Pull,
     /// Pull the repository at `repo` with `mode`, chosen when a fast-forward was not possible;
     /// `remember` keeps it as the pull strategy of that repository or of every repository.

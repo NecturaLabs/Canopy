@@ -1,5 +1,6 @@
 //! GitLab REST API v4 (gitlab.com and self-hosted): merge requests.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,16 @@ enum Label {
     Unknown(serde::de::IgnoredAny),
 }
 
+/// GitLab keeps a colour as it was typed, so `f0a` stands for `ff00aa`.
+fn six_digits(hex: &str) -> Cow<'_, str> {
+    const SHORT: usize = 3;
+    if hex.len() == SHORT {
+        hex.chars().flat_map(|digit| [digit, digit]).collect()
+    } else {
+        Cow::Borrowed(hex)
+    }
+}
+
 impl Label {
     fn request_label(&self) -> Option<RequestLabel> {
         let (name, colour) = match self {
@@ -63,7 +74,7 @@ impl Label {
                 color
                     .as_str()
                     .and_then(|hex| hex.strip_prefix('#'))
-                    .and_then(label_rgb),
+                    .and_then(|hex| label_rgb(&six_digits(hex))),
             ),
             Self::Unknown(_) => return None,
         };
@@ -551,11 +562,8 @@ pub(crate) fn rollup(http: &Http, path: &str, iids: &[u64]) -> Result<Vec<(u64, 
 
 pub(crate) fn details(http: &Http, project: &str, iid: u64) -> Result<RequestDetails> {
     let mr_path = format!("{project}/merge_requests/{iid}");
-    let mr: Mr = http.json(
-        Method::Get,
-        &format!("{mr_path}?with_labels_details=true"),
-        None,
-    )?;
+    // This endpoint names the labels without their colours, whatever is asked for.
+    let mr: Mr = http.json(Method::Get, &mr_path, None)?;
     let summary = mr.summary();
 
     let reviews = optional(
@@ -810,6 +818,8 @@ mod tests {
                 {"name": "ui\u{200B}", "color": "missing hash", "description_html": "<b>ignored</b>"},
                 {"name": "ui", "color": ["malformed"]},
                 {"name": "ui", "color": "#aBcDeF", "text_color": "#fff"},
+                {"name": "short", "color": "#f0A"},
+                {"name": "long", "color": "#ff00aa80"},
                 100
             ]
         }))
@@ -824,6 +834,11 @@ mod tests {
                     name: "ui".into(),
                     colour: Some([0xab, 0xcd, 0xef])
                 },
+                RequestLabel {
+                    name: "short".into(),
+                    colour: Some([0xff, 0x00, 0xaa])
+                },
+                RequestLabel::from("long"),
             ]
         );
     }

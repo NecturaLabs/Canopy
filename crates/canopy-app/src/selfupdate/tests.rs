@@ -779,7 +779,7 @@ fn a_kill_in_the_second_phase_removes_every_entry_of_the_new_version_that_moved_
     // Three old entries aside, then VERSION, bin and legal in; share still waits.
     let (_tmp, root) = killed_swap(6);
     assert_eq!(read(&root.join("legal/new")), "new legal", "moved in");
-    assert!(sweep(&root).expect("sweep"));
+    assert_eq!(sweep(&root).expect("sweep"), PutBack::Program);
     assert_eq!(read(&root.join("bin/canopy")), "old binary");
     assert_eq!(read(&root.join("share/old")), "old share");
     assert_eq!(read(&root.join("VERSION")), "412");
@@ -799,7 +799,8 @@ fn a_kill_in_the_second_phase_removes_every_entry_of_the_new_version_that_moved_
 #[test]
 fn a_kill_in_the_first_phase_leaves_the_old_entries_that_did_not_move_alone() {
     let (_tmp, root) = killed_swap(1);
-    assert!(sweep(&root).expect("sweep"));
+    // VERSION alone was replaced: the program that runs was the old one all along.
+    assert_eq!(sweep(&root).expect("sweep"), PutBack::Files);
     assert_eq!(read(&root.join("bin/canopy")), "old binary");
     assert_eq!(read(&root.join("share/old")), "old share");
     assert_eq!(read(&root.join("VERSION")), "412");
@@ -910,7 +911,7 @@ fn a_lock_without_a_process_id_is_left_alone() {
             Some(root.join(".lock")),
             "it is reported: {pid:?}"
         );
-        assert!(!swept.put_back);
+        assert_eq!(swept.put_back, PutBack::Nothing);
         assert!(root.join(".staging.1-1-1/a").is_file(), "{pid:?}");
         assert!(root.join(".lock").is_dir(), "{pid:?}");
     }
@@ -1798,7 +1799,7 @@ if ($Version -ne 413 -or $Sha256 -cne '{archive_sha}') {{
     [Console]::Error.WriteLine('Unexpected build or archive checksum.')
     exit 1
 }}
-[Console]::Error.WriteLine('warning: fixture received the pinned build and checksum')
+Write-Host 'warning: fixture received the pinned build and checksum' -ForegroundColor Yellow
 exit 0
 "#
     );

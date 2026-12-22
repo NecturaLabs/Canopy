@@ -70,6 +70,8 @@ pub(super) struct Browser {
     query: String,
     problem: Option<Problem>,
     fixture: bool,
+    /// The list just arrived: typing goes to its filter.
+    focus_filter: bool,
 }
 
 struct RepositoryChoice {
@@ -276,7 +278,7 @@ impl Browser {
         self.generation = self.generation.wrapping_add(1);
         match result {
             Ok((login, page)) => {
-                self.login = Some(login);
+                self.focus_filter = self.login.replace(login).is_none();
                 for row in page.repositories {
                     if !self
                         .rows
@@ -342,12 +344,15 @@ impl Browser {
                 }
                 ui.horizontal(|ui| {
                     let refresh = icon_button_side(Size::Md) + ui.spacing().item_spacing.x;
-                    SearchField::new(&mut self.query)
+                    let filter = SearchField::new(&mut self.query)
                         .placeholder("Filter repositories")
                         .name("Filter repositories")
                         .width(ui.available_width() - refresh)
                         .id_salt("owned-repo-filter")
                         .show(ui);
+                    if std::mem::take(&mut self.focus_filter) {
+                        filter.request_focus();
+                    }
                     if IconButton::new(icon::ARROWS_CLOCKWISE, "Refresh")
                         .id_salt("owned-repo-refresh")
                         .show(ui)
@@ -764,10 +769,21 @@ mod tests {
         assert_eq!(browser.rows.len(), 1);
         assert_eq!(browser.next, Some(3));
         assert_eq!(browser.generation, 1);
+        assert!(!browser.focus_filter, "another page takes no focus");
         browser.flight = Some(connect(Err("The account changed.".into())));
         browser.poll();
         assert!(browser.rows.is_empty() && browser.login.is_none() && browser.next.is_none());
         assert!(browser.problem.is_some());
+        browser.flight = Some(connect(Ok((
+            "fixture-owner".into(),
+            OwnedRepositoriesPage {
+                repositories: Vec::new(),
+                next_page: None,
+                truncated: false,
+            },
+        ))));
+        browser.poll();
+        assert!(browser.focus_filter, "the list just arrived");
     }
 
     #[test]

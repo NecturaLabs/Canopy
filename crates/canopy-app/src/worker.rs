@@ -793,7 +793,7 @@ pub enum Event {
         result: Result<u64, String>,
     },
     Diff(DiffKey, Result<Arc<FileDiff>, String>),
-    ImageDiff(DiffKey, Box<crate::image_diff::Preview>),
+    ImageDiff(DiffKey, Arc<crate::image_diff::Preview>),
     Blame {
         serial: u64,
         result: Result<Arc<canopy_core::Blame>, String>,
@@ -1462,6 +1462,9 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
     // The last diff sent. A refresh that finds the same content sends the same `Arc` again, so
     // the view keeps its layout and highlighting instead of rebuilding them on the UI thread.
     let mut last_diff: Option<(DiffKey, Arc<FileDiff>)> = None;
+    // The last image preview with the hash of its two files, so a refresh does not decode the
+    // same pictures again.
+    let mut last_image: Option<(DiffKey, u64, Arc<crate::image_diff::Preview>)> = None;
     // The repository is opened again for every batch; the options outlive it.
     let mut options = canopy_core::GitOptions::default();
     let mut integration_approval: Option<(u64, canopy_core::IntegrationApproval)> = None;
@@ -1791,10 +1794,19 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         };
                         match result {
                             Ok(Some(sides)) => {
-                                let preview = crate::image_diff::Preview::from_sides(sides);
+                                let hash = crate::image_diff::fingerprint(&sides);
+                                let preview = match &last_image {
+                                    Some((last, same, preview))
+                                        if *last == key && *same == hash =>
+                                    {
+                                        Arc::clone(preview)
+                                    }
+                                    _ => Arc::new(crate::image_diff::Preview::from_sides(sides)),
+                                };
                                 if !preview.use_regular_diff() {
                                     last_diff = None;
-                                    emit(Event::ImageDiff(key, Box::new(preview)));
+                                    last_image = Some((key.clone(), hash, Arc::clone(&preview)));
+                                    emit(Event::ImageDiff(key, preview));
                                     continue;
                                 }
                             }
@@ -1809,6 +1821,7 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                             }
                         }
                     }
+                    last_image = None;
                     let result = if key.conflicted {
                         repo.conflict_view(&key.path)
                     } else {
@@ -2153,7 +2166,7 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                     match &result {
                         Ok(_) => tracing::info!(operation = %label, ms, "operation succeeded"),
                         Err(e) => {
-                            tracing::warn!(operation = %label, ms, error = %canopy_core::cli::redact_url(e), "operation failed");
+                            tracing::warn!(operation = %label, ms, error = %canopy_core::cli::redact_diagnostic(e), "operation failed");
                         }
                     }
                     let stash_conflict = integrates
@@ -2344,10 +2357,18 @@ fn coalesce_reads(jobs: Vec<Job>) -> Vec<Job> {
             Job::LfsPatterns(_) => keep[i] = !std::mem::replace(&mut lfs_patterns_seen, true),
             Job::Diff(key) | Job::RetryImageDiff(key) => {
                 let source = std::mem::discriminant(&key.source);
-                if diff_sources.contains(&source) {
-                    keep[i] = false;
-                } else {
-                    diff_sources.push(source);
+                match diff_sources.iter_mut().find(|(kind, _)| *kind == source) {
+                    None => diff_sources.push((source, i)),
+                    // A refresh queued behind the user's Retry of the same image must not
+                    // cancel its download.
+                    Some((_, newest))
+                        if matches!(job, Job::RetryImageDiff(_))
+                            && matches!(&jobs[*newest], Job::Diff(later) if later == key) =>
+                    {
+                        keep[*newest] = false;
+                        *newest = i;
+                    }
+                    Some(_) => keep[i] = false,
                 }
             }
             _ => {}
@@ -2363,9 +2384,9 @@ fn coalesce_reads(jobs: Vec<Job>) -> Vec<Job> {
         .collect()
 }
 
-/// `e` as it may appear in a log: git's own words, with credentials in URLs removed.
+/// `e` as it may appear in a log: git's own words, with credentials removed.
 fn redacted(e: &canopy_core::Error) -> String {
-    canopy_core::cli::redact_url(&e.to_string())
+    canopy_core::cli::redact_diagnostic(&e.to_string())
 }
 
 /// After a fetch of `remote` (every remote when `None`) that asked git to prune as `prune` says:
@@ -2621,7 +2642,7 @@ fn snapshot_completing(
             }
         });
         if let Some(u) = &snap.status_unavailable {
-            tracing::warn!(reason = %canopy_core::cli::redact_url(&u.message), "status not downloaded");
+            tracing::warn!(reason = %canopy_core::cli::redact_diagnostic(&u.message), "status not downloaded");
         }
         *failure = snap.status_unavailable.clone().filter(|u| u.can_download);
     }
@@ -2749,13 +2770,15 @@ fn perform_op(
             base,
             strategy,
             tip,
-        } => repo.update_from_base(strategy, tip, progress).map(|out| {
-            if out.trim().is_empty() {
-                format!("Updated from {base}")
-            } else {
-                out
-            }
-        }),
+        } => repo
+            .update_from_base(&base, strategy, tip, progress)
+            .map(|out| {
+                if out.trim().is_empty() {
+                    format!("Updated from {base}")
+                } else {
+                    out
+                }
+            }),
         Op::CleanStale {
             candidates,
             older_than_days,
@@ -3993,6 +4016,27 @@ mod read_tests {
         );
     }
 
+    /// A refresh of the same image queued behind Retry does not cancel its download; another
+    /// selection does.
+    #[test]
+    fn a_refresh_does_not_replace_a_queued_image_retry() {
+        let retry = |path| match diff(DiffSource::Unstaged, path) {
+            Job::Diff(key) => Job::RetryImageDiff(key),
+            other => other,
+        };
+        let kept = coalesce_reads(vec![
+            diff(DiffSource::Unstaged, "a.png"),
+            retry("a.png"),
+            diff(DiffSource::Unstaged, "a.png"),
+        ]);
+        assert!(
+            matches!(kept.as_slice(), [Job::RetryImageDiff(_)]),
+            "{kept:?}"
+        );
+        let kept = coalesce_reads(vec![retry("a.png"), diff(DiffSource::Unstaged, "b.png")]);
+        assert!(matches!(kept.as_slice(), [Job::Diff(_)]), "{kept:?}");
+    }
+
     #[test]
     fn a_burst_of_selections_keeps_only_the_last_details_and_diff() {
         let jobs = vec![
@@ -4407,6 +4451,17 @@ mod read_tests {
     }
 
     #[test]
+    fn a_tools_check_answers_even_when_the_repository_is_gone() {
+        let root = tempfile::tempdir().expect("root");
+        let worker = Worker::spawn(root.path().join("gone"), &egui::Context::default());
+        worker.send(Job::Tools);
+        let events = events_until(&worker, |event| {
+            matches!(event, Event::ToolsUnavailable | Event::ToolsMissing(_))
+        });
+        assert!(matches!(events.last(), Some(Event::ToolsUnavailable)));
+    }
+
+    #[test]
     fn approved_integration_uses_a_fresh_single_use_worker_ticket() {
         let root = tempfile::tempdir().expect("root");
         std::fs::create_dir(root.path().join("home")).expect("home");
@@ -4458,7 +4513,12 @@ mod read_tests {
         };
         assert!(ask(&worker, 1).is_err(), "untrusted preview");
         crate::trust::add_for_tests(root.path().to_path_buf());
-        let old_ticket = ask(&worker, 2).expect("first ticket");
+        let replaced_ticket = ask(&worker, 2).expect("first ticket");
+        let old_ticket = ask(&worker, 3).expect("second ticket");
+        assert!(
+            confirm(&worker, replaced_ticket).is_err(),
+            "a newer confirmation replaces an older one"
+        );
         let replacement = Worker::spawn(path.clone(), &ctx);
         confirm(&replacement, old_ticket).expect_err("ticket belongs to the original worker");
         assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
@@ -4471,7 +4531,12 @@ mod read_tests {
             "ticket consumed on refusal"
         );
         assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
-        let new_ticket = ask(&replacement, 3).expect("new ticket");
+        let untrusted_ticket = ask(&replacement, 4).expect("ticket before trust is withdrawn");
+        crate::trust::remove_for_tests(root.path());
+        confirm(&replacement, untrusted_ticket).expect_err("trust was withdrawn");
+        assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+        crate::trust::add_for_tests(root.path().to_path_buf());
+        let new_ticket = ask(&replacement, 5).expect("new ticket");
         confirm(&replacement, new_ticket).expect("merge the approved commit");
         assert_eq!(git(&path, &["rev-parse", "HEAD^2"]), topic);
         assert_eq!(

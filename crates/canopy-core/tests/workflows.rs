@@ -983,7 +983,7 @@ fn updating_from_the_base_merges_or_rebases_what_the_base_gained() {
         let preview = repo.compare_base("origin/main").expect("preview");
         assert_eq!((preview.ahead, preview.behind), (2, 1), "{preview:?}");
         assert_eq!(preview.conflicts, Some(Vec::new()));
-        repo.update_from_base(strategy, preview.tip.expect("tip"), |_| {})
+        repo.update_from_base("origin/main", strategy, preview.tip.expect("tip"), |_| {})
             .expect("update");
 
         assert_eq!(
@@ -1008,7 +1008,147 @@ fn updating_from_the_base_merges_or_rebases_what_the_base_gained() {
             }
         );
         assert!(p.join("base.txt").exists() && p.join("mine.txt").exists());
+        if strategy == PullStrategy::Merge {
+            assert_eq!(
+                git(p, &["log", "-1", "--format=%s"]).trim(),
+                "Merge remote-tracking branch 'origin/main' into feature/open",
+                "the message git writes, not a commit ID"
+            );
+        }
     }
+}
+
+#[test]
+fn updating_from_a_base_that_moved_since_takes_the_commit_that_was_shown() {
+    isolate_git!(updating_from_a_base_that_moved_since_takes_the_commit_that_was_shown);
+    let (dir, repo, _remote) = cleanup_fixture();
+    let p = dir.path();
+    git(p, &["switch", "-q", "main"]);
+    commit_file(p, "base.txt", "base\n", "feat: base moved");
+    let shown = repo.compare_base("main").expect("preview").tip;
+    commit_file(p, "later.txt", "later\n", "feat: base moved again");
+    git(p, &["switch", "-q", "feature/open"]);
+    repo.update_from_base("main", PullStrategy::Merge, shown.expect("tip"), |_| {})
+        .expect("update");
+    assert!(p.join("base.txt").exists() && !p.join("later.txt").exists());
+    let title = git(p, &["log", "-1", "--format=%s"]);
+    assert_eq!(title.trim(), "Merge branch 'main' into feature/open");
+}
+
+/// Git prefers a tag to a branch of the same name; the branch menu means the branch.
+#[test]
+fn merging_or_rebasing_onto_a_branch_ignores_a_tag_of_the_same_name() {
+    isolate_git!(merging_or_rebasing_onto_a_branch_ignores_a_tag_of_the_same_name);
+    for rebase in [false, true] {
+        let (dir, repo, _remote) = cleanup_fixture();
+        let p = dir.path();
+        git(p, &["switch", "-q", "main"]);
+        git(p, &["switch", "-q", "-c", "twin"]);
+        commit_file(p, "twin.txt", "twin\n", "feat: the branch");
+        git(p, &["tag", "twin", "main"]);
+        git(p, &["switch", "-q", "feature/open"]);
+        if rebase {
+            repo.rebase("twin").expect("rebase");
+        } else {
+            repo.merge("twin", canopy_core::MergeMode::Default)
+                .expect("merge");
+            let title = git(p, &["log", "-1", "--format=%B"]);
+            assert_eq!(title.trim(), "Merge branch 'twin' into feature/open");
+        }
+        assert!(p.join("twin.txt").exists(), "rebase: {rebase}");
+    }
+}
+
+/// An annotated tag on the branch's own commit would put the tag's text into the merge.
+#[test]
+fn merging_a_branch_never_names_a_tag_on_the_same_commit() {
+    isolate_git!(merging_a_branch_never_names_a_tag_on_the_same_commit);
+    let (dir, repo, _remote) = cleanup_fixture();
+    let p = dir.path();
+    git(p, &["switch", "-q", "main"]);
+    git(p, &["switch", "-q", "-c", "twin"]);
+    commit_file(p, "twin.txt", "twin\n", "feat: the branch");
+    git(p, &["tag", "-a", "-m", "release notes", "twin"]);
+    git(p, &["switch", "-q", "feature/open"]);
+    repo.merge("twin", canopy_core::MergeMode::NoFastForward)
+        .expect("merge");
+    let message = git(p, &["log", "-1", "--format=%B"]);
+    assert_eq!(message.trim(), "Merge branch 'twin' into feature/open");
+}
+
+/// Whatever Canopy hands to git, the message is the one `git merge <name>` writes, with the log
+/// `merge.log` asks for, and a branch that only moves forward says nothing about a message.
+#[test]
+fn a_merge_that_git_cannot_name_reads_as_git_writes_it() {
+    isolate_git!(a_merge_that_git_cannot_name_reads_as_git_writes_it);
+    let (dir, repo, _remote) = cleanup_fixture();
+    let p = dir.path();
+    git(p, &["config", "merge.log", "true"]);
+    git(p, &["switch", "-q", "main"]);
+    commit_file(p, "base.txt", "base\n", "feat: base moved");
+    let shown = repo
+        .compare_base("main")
+        .expect("preview")
+        .tip
+        .expect("tip");
+    let start = git(p, &["rev-parse", "feature/open"]);
+    let start = start.trim();
+    git(p, &["switch", "-q", "feature/open"]);
+    git(p, &["merge", "-q", "--no-edit", "main"]);
+    let expected = git(p, &["log", "-1", "--format=%B"]);
+    assert!(expected.contains("* main:"), "{expected}");
+    let again = || git(p, &["reset", "-q", "--hard", start]);
+    let message = || git(p, &["log", "-1", "--format=%B"]);
+
+    again();
+    repo.update_from_base("main", PullStrategy::Merge, shown, |_| {})
+        .expect("by name");
+    assert_eq!(message(), expected);
+    again();
+    git(p, &["tag", "main", "main~1"]);
+    repo.update_from_base("main", PullStrategy::Merge, shown, |_| {})
+        .expect("with a tag of the same name");
+    assert_eq!(message(), expected);
+    again();
+    repo.merge("main", canopy_core::MergeMode::Default)
+        .expect("merge");
+    assert_eq!(message(), expected);
+    git(p, &["reset", "-q", "--hard", "refs/heads/main~1"]);
+    let out = repo
+        .update_from_base("main", PullStrategy::Merge, shown, |_| {})
+        .expect("fast-forward");
+    assert!(!out.contains("-m option"), "{out}");
+    git(p, &["branch", "-f", "main", start]);
+    again();
+    repo.update_from_base("main", PullStrategy::Merge, shown, |_| {})
+        .expect("a base that moved");
+    assert_eq!(message(), expected);
+}
+
+/// The preview and the update both mean the branch, and take its newest commit.
+#[test]
+fn updating_from_a_base_ignores_a_tag_of_the_same_name() {
+    isolate_git!(updating_from_a_base_ignores_a_tag_of_the_same_name);
+    let (dir, repo, _remote) = cleanup_fixture();
+    let p = dir.path();
+    git(p, &["switch", "-q", "main"]);
+    git(p, &["tag", "main"]);
+    commit_file(p, "base.txt", "base\n", "feat: base moved");
+    let newest = git(p, &["rev-parse", "refs/heads/main"]);
+    git(p, &["switch", "-q", "feature/open"]);
+
+    let tip = repo
+        .compare_base("main")
+        .expect("preview")
+        .tip
+        .expect("tip");
+    assert_eq!(tip.to_string(), newest.trim());
+    repo.update_from_base("main", PullStrategy::Merge, tip, |_| {})
+        .expect("update");
+
+    assert!(p.join("base.txt").exists());
+    let title = git(p, &["log", "-1", "--format=%s"]);
+    assert_eq!(title.trim(), "Merge branch 'main' into feature/open");
 }
 
 #[test]
@@ -1025,6 +1165,7 @@ fn updating_from_the_base_fast_forwards_a_branch_that_only_fell_behind() {
     let preview = repo.compare_base("origin/main").expect("preview");
     assert_eq!((preview.ahead, preview.behind), (0, 1));
     repo.update_from_base(
+        "origin/main",
         PullStrategy::FastForwardOnly,
         preview.tip.expect("tip"),
         |_| {},
@@ -1049,6 +1190,7 @@ fn a_fast_forward_only_update_refuses_diverged_branches() {
     assert!(preview.diverged());
     let before = git(p, &["rev-parse", "HEAD"]);
     repo.update_from_base(
+        "origin/main",
         PullStrategy::FastForwardOnly,
         preview.tip.expect("tip"),
         |_| {},

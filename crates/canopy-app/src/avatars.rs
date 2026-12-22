@@ -2059,15 +2059,13 @@ mod tests {
             Some(Fix::Accounts),
             "signing in raises the limit"
         );
-        assert_eq!(
-            why(Situation {
-                token: Some(true),
-                ..limit
-            })
-            .unwrap()
-            .1,
-            None
-        );
+        let signed_in = Situation {
+            token: Some(true),
+            ..limit
+        };
+        let paused = explain(&signed_in, 1000).unwrap();
+        assert_eq!(paused.detail, "Lookups resume in 25 minutes.");
+        assert_eq!(paused.fix, None);
         let offline = Situation {
             status: Status::Paused {
                 why: Pause::Unreachable,

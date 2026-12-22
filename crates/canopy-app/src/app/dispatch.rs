@@ -341,15 +341,11 @@ impl CanopyApp {
                     }
                 }
                 Action::Fetch => {
-                    let settings = &self.settings;
-                    if let Some(t) = self.tabs.get_mut(self.active) {
-                        let prune = settings.prune_for(&t.path);
-                        t.op(Op::Fetch {
-                            prune,
-                            quiet: false,
-                        });
+                    if let Some(repo) = self.tabs.get(self.active).map(|t| t.path.clone()) {
+                        self.fetch_in(&repo);
                     }
                 }
+                Action::FetchIn(repo) => self.fetch_in(&repo),
                 Action::Pull => {
                     let settings = &self.settings;
                     if let Some(t) = self.tabs.get_mut(self.active) {
@@ -749,6 +745,15 @@ impl CanopyApp {
                 }
                 Action::CreateRequest { source } => self.create_request(ctx, &source),
                 Action::Host { target, job } => {
+                    if let HostJob::Create(request) = &job
+                        && let Some(target) = &target
+                    {
+                        let (forge, request) = (target.forge().clone(), request.clone());
+                        match self.tab_at(target.repo()) {
+                            Some(tab) => tab.unsent_request = Some((forge, request)),
+                            None => open::keep_request(ctx, target.repo(), forge, request),
+                        }
+                    }
                     let enabled = self.settings.hosting_api
                         && crate::ui::legal::pending(&self.settings).is_none();
                     if enabled
@@ -944,6 +949,16 @@ impl CanopyApp {
         }
     }
 
+    fn fetch_in(&mut self, repo: &std::path::Path) {
+        let prune = self.settings.prune_for(repo);
+        if let Some(t) = self.tab_at(repo) {
+            t.op(Op::Fetch {
+                prune,
+                quiet: false,
+            });
+        }
+    }
+
     /// The remotes of the active repository, by name.
     fn remote_names(&self) -> Vec<String> {
         self.tabs
@@ -956,8 +971,10 @@ impl CanopyApp {
     /// The add-remote dialog (or, `publish`, the publish dialog) for the active repository, with
     /// a remote name it does not use yet and its URL protocol the repository's choice.
     fn add_remote_dialog(&self, publish: bool) -> Dialog {
-        let mut d = Dialog::add_remote(&self.settings);
-        if let (Some(t), Dialog::AddRemote { builder, .. }) = (self.tabs.get(self.active), &mut d) {
+        let tab = self.tabs.get(self.active);
+        let repo = tab.map(|t| t.path.clone()).unwrap_or_default();
+        let mut d = Dialog::add_remote(&self.settings, repo);
+        if let (Some(t), Dialog::AddRemote { builder, .. }) = (tab, &mut d) {
             builder.ssh = self.settings.protocol_for(&t.path) == settings::CloneProtocol::Ssh;
         }
         if publish {
@@ -981,6 +998,20 @@ mod tests {
         app.tabs
             .push(test_tab(canopy_core::RepoSnapshot::default()));
         app
+    }
+
+    #[test]
+    fn check_again_asks_for_git_and_the_repositorys_programs() {
+        let mut app = app_with_tab();
+        let (worker, _events, jobs) = crate::worker::Worker::detached();
+        app.tabs[0].worker = worker;
+        let repo = app.tabs[0].path.clone();
+        app.apply(
+            &egui::Context::default(),
+            vec![Action::CheckPrograms(Some(repo))],
+        );
+        assert!(app.git_version_check.is_some());
+        assert!(jobs.try_iter().any(|job| matches!(job, Job::Tools)));
     }
 
     #[test]
@@ -1449,6 +1480,69 @@ mod tests {
         );
     }
 
+    /// The add-remote form adds to and fetches in the repository it was opened for, even when
+    /// another tab came to the front meanwhile.
+    #[test]
+    fn a_remote_is_added_where_its_form_was_opened() {
+        use crate::ui::kit::testkit;
+        let ctx = testkit::ctx();
+        let mut app = test_app();
+        let mut jobs = Vec::new();
+        for path in ["first", "second"] {
+            let (worker, _events, queue) = crate::worker::Worker::detached();
+            app.tabs.push(RepoTab::with_worker(
+                path.into(),
+                100,
+                DiffPrefs::default(),
+                worker,
+            ));
+            jobs.push(queue);
+        }
+        app.active = 0;
+        app.apply(&ctx, vec![Action::AddRemoteDialog]);
+        app.active = 1;
+        let Some(dialog) = app.dialogs.current_mut() else {
+            panic!("the form");
+        };
+        if let Dialog::AddRemote { builder, .. } = dialog {
+            builder.project = "demo/project".into();
+        }
+        let mut picker = crate::ui::folder_picker::FolderPicker::default();
+        let updater = Updater::default();
+        let mut run = Vec::new();
+        let tab = app.tabs.first();
+        let mut show = |_: &mut egui::Ui| {
+            if let Outcome::Run(actions) = dialogs::show(
+                &ctx,
+                dialog,
+                tab,
+                &mut picker,
+                false,
+                &updater,
+                "git version 2.55.0",
+            ) {
+                run.extend(actions);
+            }
+        };
+        let mut confirm = None;
+        for _ in 0..3 {
+            confirm = testkit::spoken(&ctx, &mut show)
+                .into_iter()
+                .filter(|node| node.role == egui::accesskit::Role::Button)
+                .find(|node| node.label.as_deref() == Some("Add remote"))
+                .and_then(|node| node.bounds);
+        }
+        let at = confirm.expect("the confirm button").center();
+        testkit::click(&ctx, at, &mut show);
+        app.apply(&ctx, run);
+        assert!(matches!(
+            jobs[0].try_recv(),
+            Ok(Job::Op(Op::AddRemote { name, .. })) if name == "origin"
+        ));
+        assert!(matches!(jobs[0].try_recv(), Ok(Job::Op(Op::Fetch { .. }))));
+        assert!(jobs[1].try_recv().is_err(), "nothing in the tab in front");
+    }
+
     /// #90: the folders other tabs have open are read as the removal is sent, so a tab opened
     /// between the confirmation and the click still holds its folder.
     #[test]
@@ -1883,6 +1977,27 @@ mod tests {
         assert!(!theme::high_contrast());
         assert!(!palette(&ctx).strict);
     }
+    /// With an update installed, looking for another says what is waiting instead of checking.
+    #[test]
+    fn checking_for_updates_after_an_install_opens_its_page() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.updater.install = updater::InstallState::Done {
+            build: 1001,
+            installed: crate::selfupdate::Installed {
+                exe: None,
+                notes: Vec::new(),
+            },
+        };
+        let checked = app.settings.last_update_check;
+        app.apply(&ctx, vec![Action::CheckUpdates]);
+        assert_eq!(app.settings.last_update_check, checked);
+        assert!(
+            app.settings_screen
+                .is_some_and(|screen| screen.section == settings_screen::Section::Updates)
+        );
+    }
+
     #[test]
     fn insights_refresh_targets_its_repository_and_keeps_one_dialog() {
         let ctx = egui::Context::default();

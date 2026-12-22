@@ -644,15 +644,19 @@ fn is_transfer_chatter(line: &str) -> bool {
 }
 
 /// Formats a success notice from Git's ref lines and non-chatter output, then removes recognized
-/// credentials from the result. `subject` and `branch` are from before the operation.
+/// credentials from Git's text. A commit's subject is the user's own: only real tokens go.
+/// `subject` and `branch` are from before the operation.
 fn success_body(kind: &OpKind, out: &str, subject: &str, branch: Option<&str>) -> String {
     let changes = RefChanges::parse(out);
     let body = match kind {
-        OpKind::Commit => match (subject.is_empty(), out.trim()) {
-            (false, id) if !id.is_empty() => format!("{subject} ({id})"),
-            (false, _) => subject.to_owned(),
-            (true, id) => id.to_owned(),
-        },
+        OpKind::Commit if !subject.is_empty() => {
+            let subject = canopy_core::cli::redact_known_tokens(subject);
+            return match out.trim() {
+                "" => subject,
+                id => format!("{subject} ({id})"),
+            };
+        }
+        OpKind::Commit => out.trim().to_owned(),
         OpKind::Fetch => changes
             .describe()
             .unwrap_or_else(|| "Nothing new on any remote.".to_owned()),
@@ -697,7 +701,7 @@ fn success_body(kind: &OpKind, out: &str, subject: &str, branch: Option<&str>) -
             }
         }
     };
-    canopy_core::cli::redact_diagnostic(&body)
+    canopy_core::cli::redact_report(&body)
 }
 
 /// How the last announced operation ended, for the action bar to show on its tool for a moment.
@@ -972,6 +976,18 @@ impl Requests {
         }
     }
 
+    /// Gives labels without a colour (GitLab's details only name them) the one the list has.
+    fn colour_labels(&self, labels: &mut [canopy_hosting::RequestLabel]) {
+        let Some(Ok(list)) = &self.list else { return };
+        for label in labels.iter_mut().filter(|l| l.colour.is_none()) {
+            label.colour = list
+                .iter()
+                .flat_map(|r| &r.labels)
+                .find(|l| l.name == label.name)
+                .and_then(|l| l.colour);
+        }
+    }
+
     /// The details of `number` in `forge` loaded less than [`REQUEST_DETAILS_CACHE_TTL`] ago.
     fn cached_details(&self, forge: &Forge, number: u64) -> Option<Arc<RequestDetails>> {
         self.details_cache
@@ -1198,7 +1214,7 @@ pub struct RepoTab {
     /// "Stage selected" (see [`Self::stage_targets`]).
     pub marked: BTreeSet<String>,
     pub diff: Option<Arc<FileDiff>>,
-    pub(crate) image_diff: Option<(crate::image_diff::Preview, crate::image_diff::Textures)>,
+    pub(crate) image_diff: Option<(Arc<crate::image_diff::Preview>, crate::image_diff::Textures)>,
     /// Row layout of `diff` for the diff view, rebuilt only when the diff or layout changes.
     pub diff_layout: Option<crate::views::diff::DiffLayout>,
     pub diff_error: Option<String>,
@@ -1320,6 +1336,9 @@ pub struct RepoTab {
     pub requests: Requests,
     /// Drafts survive hosting initialization and worktree tab replacement for this run.
     pub request_comments: Vec<RequestCommentDraft>,
+    /// The new request last submitted, with the project it was written for, until the host has
+    /// created it: its form opens with this text again. Survives like the comments.
+    pub unsent_request: Option<(Forge, canopy_hosting::NewRequest)>,
     /// The promisor remote a read needed but Canopy did not download from, because the
     /// repository is outside every trusted folder; the status bar offers to trust it.
     pub downloads_refused: Option<String>,
@@ -1530,6 +1549,7 @@ impl RepoTab {
             host: None,
             requests: Requests::default(),
             request_comments: Vec::new(),
+            unsent_request: None,
             downloads_refused: None,
             trust_folders: Vec::new(),
             trust: RepoTrust::Unknown,
@@ -2036,16 +2056,40 @@ impl RepoTab {
                 .iter()
                 .find(|(name, forge)| pin.matches(name, forge));
         }
-        let upstream_remote = self
-            .snap
-            .as_ref()
-            .and_then(|s| s.current_branch())
-            .and_then(|b| b.upstream.as_deref())
-            .and_then(|u| u.split('/').next());
+        // By its configured name, which may hold slashes, not by the tracking ref's first part.
+        let upstream_remote = self.snap.as_ref().and_then(|s| {
+            let upstream = s.branch_upstreams.get(&s.current_branch()?.name)?;
+            Some(&upstream.remote)
+        });
         upstream_remote
             .and_then(|r| self.forges.iter().find(|(n, _)| n == r))
             .or_else(|| self.forges.iter().find(|(n, _)| n == "origin"))
             .or_else(|| self.forges.first())
+    }
+
+    /// The page that opens a request from `source` when its upstream is on another remote than
+    /// the hosting one (a fork): the API takes a bare branch name for the hosting project's own,
+    /// so a request sent there would be refused or take a branch of the same name.
+    pub fn request_page_elsewhere(&self, source: &str) -> Option<String> {
+        let snap = self.snap.as_ref()?;
+        let upstream = snap.branch_upstreams.get(source)?;
+        if self
+            .forge()
+            .is_some_and(|(remote, _)| *remote == upstream.remote)
+        {
+            return None;
+        }
+        let target = snap
+            .remotes
+            .iter()
+            .find(|remote| remote.name == upstream.remote)
+            .and_then(|remote| remote.default_branch.as_deref());
+        let forge = self.forge_of(&upstream.remote)?;
+        // Two remotes can name one project (HTTPS and SSH).
+        if self.forge().is_some_and(|(_, hosting)| hosting == forge) {
+            return None;
+        }
+        Some(forge.new_request_url(&upstream.branch, target))
     }
 
     /// `branch` is the main forge remote's default branch (`refs/remotes/<r>/HEAD`).
@@ -3206,7 +3250,12 @@ impl RepoTab {
                         self.diff_error = None;
                         self.line_sel = None;
                         self.highlights = None;
-                        self.image_diff = Some((*preview, crate::image_diff::Textures::default()));
+                        let shown = self.image_diff.take();
+                        self.image_diff = Some(match shown {
+                            // Unchanged: its textures are already on the graphics card.
+                            Some((old, textures)) if Arc::ptr_eq(&old, &preview) => (old, textures),
+                            _ => (preview, crate::image_diff::Textures::default()),
+                        });
                     }
                     self.clear_obsolete_refusal();
                 }
@@ -3392,7 +3441,14 @@ impl RepoTab {
                     self.missing_tools = tools;
                 }
                 Event::ToolsUnavailable => self.tools_checking = false,
-                Event::Lfs(info) => self.lfs.set(info),
+                Event::Lfs(info) => {
+                    let was_missing = self.lfs.is_missing();
+                    self.lfs.set(info);
+                    // Installed since the dialog opened: its lists were never asked for.
+                    if was_missing && !self.lfs.is_missing() && self.lfs.dialog_open {
+                        self.read_lfs_lists();
+                    }
+                }
                 Event::LfsLocks { serial, result } => self.lfs.accept_locks(serial, result),
                 Event::LfsPatterns { serial, result } => self.lfs.accept_patterns(serial, result),
                 Event::PushTarget(result) => match result {
@@ -3838,7 +3894,10 @@ impl RepoTab {
                             && result.is_err()
                             && matches!(self.requests.details, Some(Ok(_)));
                         if !kept {
-                            let result = result.map(Arc::new);
+                            let result = result.map(|mut details| {
+                                self.requests.colour_labels(&mut details.summary.labels);
+                                Arc::new(details)
+                            });
                             match &result {
                                 Ok(details) => self.requests.cache_details(&forge, n, details),
                                 Err(_) => self.requests.forget_details(&forge, n),
@@ -3851,6 +3910,9 @@ impl RepoTab {
                     self.requests.busy = None;
                     match result {
                         Ok(r) => {
+                            // Another request may have been submitted since.
+                            self.unsent_request
+                                .take_if(|(_, sent)| sent.source == r.source_branch);
                             notices.push(Notice {
                                 ok: true,
                                 delivery: Delivery::Card,
@@ -4187,6 +4249,13 @@ mod tests {
                 success_body(&kind, out, subject, Some("main")),
                 told,
                 "{kind:?}: {out}"
+            );
+        }
+        // A commit's subject is the user's text, not git's: it is shown as written.
+        for subject in ["Basic layout", "Accept password=empty in the form"] {
+            assert_eq!(
+                success_body(&OpKind::Commit, "abc1234", subject, Some("main")),
+                format!("{subject} (abc1234)")
             );
         }
     }
@@ -5093,7 +5162,7 @@ mod tests {
             ..old.clone()
         };
         let preview = || {
-            Box::new(crate::image_diff::Preview::from_sides(ImageSides {
+            Arc::new(crate::image_diff::Preview::from_sides(ImageSides {
                 old: ImageSide::Absent,
                 new: ImageSide::Bytes(include_bytes!("../../../assets/icon-64.png").to_vec()),
             }))
@@ -5265,6 +5334,7 @@ mod tests {
         assert!(tab.diff.is_none());
         assert_eq!(tab.pending_diff.as_ref(), Some(&ignored_key));
         assert!(tab.awaiting_diff);
+        assert_eq!(tab.failed_diff, None, "it is loading, not failed");
         Ok(())
     }
 
@@ -7034,6 +7104,46 @@ mod tests {
         ));
     }
 
+    /// git-lfs installed while its dialog is open: the lists that were never asked for load.
+    #[test]
+    fn lfs_lists_are_read_once_the_missing_tool_is_found() {
+        let (worker, events, jobs) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        let info = |missing: bool| {
+            Event::Lfs(Arc::new(crate::worker::LfsInfo {
+                in_use: true,
+                files: Vec::new(),
+                missing: missing.then(|| canopy_core::MissingTool {
+                    guide: Some(canopy_core::ToolGuide::GitLfs),
+                    program: "git-lfs".into(),
+                    needed_for: "Git LFS files",
+                    install: Vec::new(),
+                }),
+            }))
+        };
+        events.send(info(true)).expect("event");
+        tab.poll(&[]);
+        tab.read_lfs_lists();
+        assert!(jobs.try_recv().is_err(), "nothing to ask without git-lfs");
+        events.send(info(false)).expect("event");
+        tab.poll(&[]);
+        assert!(
+            jobs.try_recv().is_err(),
+            "the lock list asks a server: never with the dialog closed"
+        );
+        events.send(info(true)).expect("event");
+        tab.poll(&[]);
+        tab.lfs.dialog_open = true;
+        events.send(info(false)).expect("event");
+        tab.poll(&[]);
+        assert!(matches!(jobs.try_recv(), Ok(Job::LfsPatterns(_))));
+        assert!(matches!(jobs.try_recv(), Ok(Job::LfsLocks(_))));
+        events.send(info(false)).expect("event");
+        tab.poll(&[]);
+        assert!(jobs.try_recv().is_err(), "asked once, not at every answer");
+    }
+
     #[test]
     fn the_lfs_state_follows_the_workers_answers_and_lists_are_read_again_after_a_command()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -7259,8 +7369,19 @@ mod tests {
         let primary = make("origin", "https://github.com/example/default.git");
         let review = make("review", "https://gitlab.com/example/chosen.git");
         let audit = make("audit", "https://gitlab.com/example/upstream.git");
-        let snapshot = |remotes, upstream| RepoSnapshot {
+        let snapshot = |remotes, upstream: Option<String>| RepoSnapshot {
             remotes,
+            branch_upstreams: upstream
+                .iter()
+                .filter_map(|upstream| upstream.split_once('/'))
+                .map(|(remote, branch)| {
+                    let upstream = canopy_core::BranchUpstream {
+                        remote: remote.into(),
+                        branch: branch.into(),
+                    };
+                    ("topic".to_owned(), upstream)
+                })
+                .collect(),
             branches: vec![BranchInfo {
                 name: "topic".into(),
                 is_head: true,
@@ -8663,6 +8784,27 @@ mod tests {
             .expect("details");
         tab.poll(&[]);
         assert!(matches!(&tab.requests.details, Some(Ok(d)) if d.summary.number == number));
+    }
+
+    /// GitLab's details name the labels without their colours: the list's are used.
+    #[test]
+    fn details_take_the_label_colours_the_list_has() {
+        let (mut tab, host_events, host_jobs) = tab_on_a_fresh_host();
+        let green = Some([0, 0xad, 0xd8]);
+        let mut row = details_of(9).summary;
+        row.labels = vec![canopy_hosting::RequestLabel {
+            name: "backend".into(),
+            colour: green,
+        }];
+        tab.requests.list = Some(Ok(vec![row].into()));
+        let mut details = details_of(9);
+        details.summary.labels = vec!["backend".into(), "unlisted".into()];
+        open_request_with_details(&mut tab, &host_events, &host_jobs, details);
+        let Some(Ok(shown)) = &tab.requests.details else {
+            panic!("details");
+        };
+        let colours: Vec<_> = shown.summary.labels.iter().map(|l| l.colour).collect();
+        assert_eq!(colours, [green, None]);
     }
 
     /// #29: A, then B, then A again within the cache's lifetime shows A at once, without

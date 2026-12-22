@@ -507,8 +507,8 @@ impl CanopyApp {
             fetch_waiting: 0,
             settings_save_blocked,
             settings_writer: crate::storage::layout()
-                .filter(|_| !shooting && launch.glass_soak.is_none() && !settings_save_blocked)
-                .map(|layout| crate::settings_store::Writer::spawn(layout.settings_file())),
+                .filter(|_| !shooting && launch.glass_soak.is_none())
+                .and_then(|layout| settings_writer(layout.settings_file(), settings_save_blocked)),
         };
         app.refresh_system_contrast(&cc.egui_ctx);
         app.apply_look(&cc.egui_ctx);
@@ -629,7 +629,7 @@ impl CanopyApp {
                 let swept = crate::housekeeping::Swept {
                     update: crate::selfupdate::UpdateSweep {
                         root: PathBuf::from("/home/ada/.local/share/canopy"),
-                        put_back: true,
+                        put_back: crate::selfupdate::PutBack::Program,
                         stuck_lock: Some(PathBuf::from("/home/ada/.local/share/canopy/.lock")),
                     },
                     update_refused: Some(
@@ -1250,6 +1250,12 @@ fn is_consent(d: &Dialog) -> bool {
     matches!(d, Dialog::Consent { .. })
 }
 
+/// What saves the settings to `file`; nothing while the file there could neither be read nor
+/// moved aside, so it stays as it is.
+fn settings_writer(file: PathBuf, blocked: bool) -> Option<crate::settings_store::Writer> {
+    (!blocked).then(|| crate::settings_store::Writer::spawn(file))
+}
+
 fn start_git_version_check(ctx: &egui::Context) -> Receiver<String> {
     let (send, receive) = crossbeam_channel::bounded(1);
     let ctx = ctx.clone();
@@ -1560,6 +1566,7 @@ impl eframe::App for CanopyApp {
             let dialog_tab = match d {
                 Dialog::Insights { repo }
                 | Dialog::Merge { repo, .. }
+                | Dialog::AddRemote { repo, .. }
                 | Dialog::BranchDrop { repo, .. }
                 | Dialog::FileHistory { repo, .. }
                 | Dialog::SearchChanges { repo, .. } => self.tabs.iter().find(|t| t.path == *repo),
@@ -2445,6 +2452,22 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_file_that_stayed_unreadable_is_never_written() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, "{ not json").expect("write");
+        for blocked in [true, false] {
+            let mut app = test_app();
+            app.settings_save_blocked = blocked;
+            app.settings_writer = settings_writer(file.clone(), blocked);
+            eframe::App::save(&mut app, &mut MemoryStorage::default());
+            drop(app);
+            let kept = std::fs::read_to_string(&file).expect("read") == "{ not json";
+            assert_eq!(kept, blocked);
+        }
+    }
+
+    #[test]
     fn an_unreadable_settings_file_is_announced_once_with_where_it_is_kept() {
         let ctx = egui::Context::default();
         let mut toasts = Toasts::default();
@@ -2507,8 +2530,6 @@ mod tests {
         assert_eq!(root(Some("showcase")).as_deref(), Some("showcase — Canopy"));
     }
 
-    /// review-views-9: Settings is compared by the few values whose change needs work, not by a
-    /// copy of every setting each frame; a changed GitLab host list still reaches the tabs.
     #[test]
     fn a_system_contrast_answer_changes_the_look_without_overriding_a_choice() {
         let ctx = egui::Context::default();
@@ -2527,6 +2548,8 @@ mod tests {
         assert_eq!(app.system_high_contrast, Some(true));
     }
 
+    /// review-views-9: Settings is compared by the few values whose change needs work, not by a
+    /// copy of every setting each frame; a changed GitLab host list still reaches the tabs.
     #[test]
     fn a_settings_change_is_seen_without_copying_the_settings() {
         let ctx = egui::Context::default();

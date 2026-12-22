@@ -936,8 +936,6 @@ pub fn consume(input: &mut egui::InputState, command: Command) -> bool {
     found
 }
 
-/// What the user changed in Settings → Keyboard, for the UI thread (the only one that draws or
-/// dispatches keys): the saved text as the settings hold it, and the chords it came to.
 /// A kept settings entry that explicitly removes the shortcut instead of resetting it.
 pub const UNBOUND: &str = "unbound";
 
@@ -958,6 +956,8 @@ impl Assignment {
 
 type Remap = (Command, Section, Assignment);
 
+/// What the user changed in Settings → Keyboard, for the UI thread (the only one that draws or
+/// dispatches keys): the saved text as the settings hold it, and the chords it came to.
 #[derive(Debug, Default)]
 struct Custom {
     saved: BTreeMap<String, String>,
@@ -1001,6 +1001,12 @@ pub fn is_remappable(binding: &Binding) -> bool {
     binding.command != Command::JumpTab
 }
 
+/// Whether the row may be left without a key: closing a dialog and opening a row's menu have no
+/// other way in from the keyboard.
+pub fn is_clearable(binding: &Binding) -> bool {
+    !matches!(binding.command, Command::Dismiss | Command::ContextMenu)
+}
+
 /// The assignments that stand: `saved` maps a row ([`binding_id`]) to a chord or [`UNBOUND`].
 /// An entry that is not a row, does not read as a chord, breaks a rule of [`shape_problem`] or
 /// would share its key with another row does not.
@@ -1011,7 +1017,7 @@ fn usable(saved: &BTreeMap<String, String>) -> Vec<Remap> {
         .filter_map(|b| {
             let text = saved.get(&binding_id(b))?;
             if text == UNBOUND {
-                return Some((b.command, b.section, Assignment::Unbound));
+                return is_clearable(b).then_some((b.command, b.section, Assignment::Unbound));
             }
             let chord = Chord::from_text(text)?;
             shape_problem(b.section, chord).is_none().then_some((
@@ -2335,6 +2341,17 @@ mod tests {
         apply_saved(&BTreeMap::new());
         assert_eq!(fetch.current_chords(), vec![bare(Key::F)]);
         assert_eq!(stage.current_chords(), vec![bare(Key::Space)]);
+    }
+
+    #[test]
+    fn a_saved_file_cannot_clear_the_keys_with_no_other_way_in() {
+        let mut kept = 0;
+        for row in BINDINGS.iter().filter(|row| !is_clearable(row)) {
+            let saved = BTreeMap::from([(binding_id(row), UNBOUND.to_owned())]);
+            assert!(usable(&saved).is_empty(), "{}", binding_id(row));
+            kept += 1;
+        }
+        assert!(kept >= 2);
     }
 
     #[test]

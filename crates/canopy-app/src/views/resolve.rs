@@ -43,8 +43,6 @@ fn choice_label(c: &Choice) -> &'static str {
 
 /// Draws the resolver for the selected conflicted file.
 pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
-    let p = palette(ui.ctx());
-    let m = theme::metrics();
     let rebasing = tab
         .snap
         .as_ref()
@@ -55,19 +53,80 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     };
     r.current = current;
     let abs = tab.path.join(&r.path);
+    if !by_line(r) || ui.available_height() < PINNED_MIN {
+        // One page, so every button can be scrolled to whatever the window's size.
+        page(ui, &r.path.clone(), |ui| {
+            header(ui, r, &abs, actions);
+            if rebasing {
+                rebase_note(ui);
+            }
+            if by_line(r) {
+                conflicts(ui, r, |ui, r| {
+                    ui.add_space(theme::SM);
+                    footer_buttons(ui, r, actions);
+                });
+            } else {
+                let margin = crate::ui::points_i8(theme::LG);
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(margin, 0))
+                    .show(ui, |ui| whole(ui, r, actions));
+            }
+        });
+        return;
+    }
     header(ui, r, &abs, actions);
     if rebasing {
-        ui.add(egui::Label::new(RichText::new("During a rebase, Current is the version being rebased onto; Incoming is the commit being replayed.").size(m.small_size).color(p.text_dim)).wrap());
+        rebase_note(ui);
     }
+    footer(ui, r, actions);
+    body(ui, r);
+}
+
+/// Whether the file is resolved conflict by conflict, not as a whole.
+fn by_line(r: &Resolver) -> bool {
+    matches!(
+        r.kind,
+        None | Some(ConflictKind::BothModified | ConflictKind::BothAdded)
+    ) && matches!(&r.file, Some(Ok(file)) if file.conflicts() > 0)
+}
+
+fn page(ui: &mut Ui, path: &str, content: impl FnOnce(&mut Ui)) {
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .min_scrolled_height(0.0)
+        .id_salt(("resolve", path))
+        .show(ui, content);
+}
+
+fn rebase_note(ui: &mut Ui) {
+    let p = palette(ui.ctx());
+    let note = "During a rebase, Current is the version being rebased onto; Incoming is the commit being replayed.";
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: crate::ui::points_i8(theme::LG),
+            right: crate::ui::points_i8(theme::LG),
+            top: crate::ui::points_i8(theme::SM),
+            bottom: 0,
+        })
+        .show(ui, |ui| {
+            let note = RichText::new(note).size(theme::metrics().small_size);
+            ui.add(egui::Label::new(note.color(p.text_dim)).wrap());
+        });
+}
+
+/// The page of a file that is not resolved conflict by conflict: still loading, a choice of a
+/// whole side, or nothing left to resolve.
+fn whole(ui: &mut Ui, r: &Resolver, actions: &mut Vec<Action>) {
+    let p = palette(ui.ctx());
+    let m = theme::metrics();
+    // In a short pane the message starts right under the header, where it is seen.
+    let short = ui.clip_rect().height() < PINNED_MIN;
+    ui.add_space(if short { theme::SM } else { theme::XXL });
     match &r.file {
         None => {
-            ui.add_space(30.0);
             ui.vertical_centered(|ui| Spinner::new().label("the conflicted file").show(ui));
         }
-        Some(Err(e)) => {
-            let e = e.clone();
-            whole_file(ui, r, Some(&e), actions);
-        }
+        Some(Err(e)) => whole_file(ui, r, Some(e), actions),
         Some(Ok(_))
             if !matches!(
                 r.kind,
@@ -76,8 +135,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         {
             whole_file(ui, r, None, actions);
         }
-        Some(Ok(f)) if f.conflicts() == 0 => {
-            ui.add_space(30.0);
+        Some(Ok(_)) => {
             ui.vertical_centered(|ui| {
                 commit_detail::without_icons(
                     ui.label(
@@ -98,10 +156,6 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                     actions.push(Action::Op(Op::Stage(vec![r.path.clone()])));
                 }
             });
-        }
-        Some(Ok(_)) => {
-            footer(ui, r, actions);
-            body(ui, r);
         }
     }
 }
@@ -139,35 +193,33 @@ fn header(ui: &mut Ui, r: &mut Resolver, abs: &std::path::Path, actions: &mut Ve
                 if let Some(kind) = r.kind {
                     Badge::new(kind.label()).tone(Tone::Warning).show(ui);
                 }
-                ui.horizontal_wrapped(|ui| {
-                    if Button::new("Open in editor")
-                        .icon(icon::ARROW_SQUARE_OUT)
-                        .size(Size::Sm)
-                        .tooltip("Open the file in your editor (Settings → Integrations)")
-                        .show(ui)
-                        .clicked()
-                    {
-                        actions.push(Action::OpenInEditor(abs.to_path_buf()));
+                if Button::new("Open in editor")
+                    .icon(icon::ARROW_SQUARE_OUT)
+                    .size(Size::Sm)
+                    .tooltip("Open the file in your editor (Settings → Integrations)")
+                    .show(ui)
+                    .clicked()
+                {
+                    actions.push(Action::OpenInEditor(abs.to_path_buf()));
+                }
+                let n = r.conflicts();
+                if n > 0 {
+                    if r.file.as_ref().is_some_and(|f| {
+                        f.as_ref()
+                            .is_ok_and(|f| f.regions().any(|c| c.base.is_some()))
+                    }) {
+                        Switch::new(&mut r.show_base, "Show ancestor")
+                            .tooltip("Show the common ancestor's version of each conflict")
+                            .show(ui);
                     }
-                    let n = r.conflicts();
-                    if n > 0 {
-                        if r.file.as_ref().is_some_and(|f| {
-                            f.as_ref()
-                                .is_ok_and(|f| f.regions().any(|c| c.base.is_some()))
-                        }) {
-                            Switch::new(&mut r.show_base, "Show ancestor")
-                                .tooltip("Show the common ancestor's version of each conflict")
-                                .show(ui);
-                        }
-                        let done = r.resolved();
-                        let color = if done == n { p.success } else { p.text_dim };
-                        ui.label(
-                            RichText::new(format!("{done} of {n} resolved"))
-                                .size(m.meta_size)
-                                .color(color),
-                        );
-                    }
-                });
+                    let done = r.resolved();
+                    let color = if done == n { p.success } else { p.text_dim };
+                    let count = RichText::new(format!("{done} of {n} resolved"))
+                        .size(m.meta_size)
+                        .color(color);
+                    // One piece: it moves to the next line whole.
+                    ui.add(egui::Label::new(count).extend());
+                }
             });
         });
     paint::seam_h(
@@ -247,7 +299,6 @@ fn whole_file(ui: &mut Ui, r: &Resolver, error: Option<&str>, actions: &mut Vec<
     let path = r.path.clone();
     let (title, body) = whole_file_text(r.kind, error);
     ui.vertical_centered(|ui| {
-        ui.add_space(40.0);
         commit_detail::without_icons(
             ui.label(RichText::new(icon::GIT_DIFF).size(m.icon_hero).color(p.warning)),
         );
@@ -259,20 +310,20 @@ fn whole_file(ui: &mut Ui, r: &Resolver, error: Option<&str>, actions: &mut Vec<
             ui.label(RichText::new(e).size(m.small_size).color(p.text_faint));
         }
         ui.add_space(theme::MD);
-        // The two choices side by side, centred by the width they took last frame.
+        // The two choices side by side, centred by the width they took last frame, or under each
+        // other where they do not fit.
         let width_id = ui.id().with("whole-file-choices");
         let last: f32 = ui.ctx().data(|d| d.get_temp(width_id)).unwrap_or(0.0);
-        let row = ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::SM;
-            ui.add_space(((ui.available_width() - last) / 2.0).max(0.0));
-            let start = ui.cursor().left();
+        let room = ui.available_width();
+        let mut used = 0.0;
+        let mut choices = |ui: &mut Ui| {
             for (side, label) in whole_file_sides(r.kind) {
-                if Button::new(label)
+                let choice = Button::new(label)
                     .size(Size::Lg)
                     .id_salt(("whole-file", side_name(side)))
-                    .show(ui)
-                    .clicked()
-                {
+                    .show(ui);
+                used += choice.rect.width() + if used > 0.0 { theme::SM } else { 0.0 };
+                if choice.clicked() {
                     actions.push(Action::Confirm {
                         title: format!("{label}?"),
                         body: format!("This replaces {path} in the working tree with that version and marks it resolved. Edits you made to the file are lost."),
@@ -282,9 +333,17 @@ fn whole_file(ui: &mut Ui, r: &Resolver, error: Option<&str>, actions: &mut Vec<
                     });
                 }
             }
-            ui.min_rect().right() - start
-        });
-        let used = row.inner;
+        };
+        if last > room {
+            ui.spacing_mut().item_spacing.y = theme::SM;
+            choices(ui);
+        } else {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::SM;
+                ui.add_space(((room - last) / 2.0).max(0.0));
+                choices(ui);
+            });
+        }
         if (used - last).abs() > 0.5 {
             ui.ctx().data_mut(|d| d.insert_temp(width_id, used));
             ui.ctx().request_repaint();
@@ -300,56 +359,84 @@ fn side_name(side: Side) -> &'static str {
     }
 }
 
+/// The shortest pane whose header and save buttons stay in place around the conflicts. In a
+/// shorter one they would leave the conflicts no room: a narrow pane wraps each onto several
+/// lines.
+const PINNED_MIN: f32 = 360.0;
+
 fn footer(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
     let s = theme::surfaces(ui.ctx());
-    let Some(Ok(file)) = &r.file else { return };
-    let n = file.conflicts();
-    let done = r.resolved();
     let shown = egui::Panel::bottom(egui::Id::new(("resolve-footer", &r.path)))
-        .frame(egui::Frame::new().fill(s.panel).inner_margin(egui::Margin::symmetric(14, 10)))
+        .frame(
+            egui::Frame::new()
+                .fill(s.panel)
+                .inner_margin(egui::Margin::symmetric(14, 10)),
+        )
         .show(ui, |ui| {
             let top = ui.max_rect().top() - 10.0;
-            paint::seam_h(ui.painter(), ui.max_rect().expand2(vec2(14.0, 0.0)).x_range(), top + 0.5, s.border);
-            ui.vertical(|ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::SM;
-                    let all = done == n;
-                    let why = "Choose a resolution for every conflict first";
-                    let save = Button::new("Save resolved file")
-                        .primary()
-                        .icon(icon::CHECK)
-                        .enabled(all)
-                        .tooltip("Write this file and stage it as resolved")
-                        .disabled_reason(why)
-                        .show(ui);
-                    if commit_detail::say_unavailable(save, why).clicked() {
-                        actions.push(Action::Op(Op::Resolve { path: r.path.clone(), content: file.render(&r.choices), mark: true, expected: file.fingerprint() }));
-                    }
-                    let why = "Choose a resolution for a conflict first";
-                    let progress = Button::new("Save progress")
-                        .icon(icon::FLOPPY_DISK)
-                        .enabled(done > 0)
-                        .tooltip("Write the chosen resolutions to the file; unresolved conflicts keep their markers")
-                        .disabled_reason(why)
-                        .show(ui);
-                    if commit_detail::say_unavailable(progress, why).clicked() {
-                        actions.push(Action::Op(Op::Resolve { path: r.path.clone(), content: file.render(&r.choices), mark: false, expected: file.fingerprint() }));
-                    }
-                    if done > 0
-                        && Button::new("Undo all choices")
-                            .ghost()
-                            .tooltip("Clear every choice before saving")
-                            .show(ui)
-                            .clicked()
-                    {
-                        r.choices.iter_mut().for_each(|c| *c = None);
-                        r.editing = None;
-                    }
-                });
-            });
+            paint::seam_h(
+                ui.painter(),
+                ui.max_rect().expand2(vec2(14.0, 0.0)).x_range(),
+                top + 0.5,
+                s.border,
+            );
+            footer_buttons(ui, r, actions);
         });
     // The conflict notice that brought the user here must not cover Save resolved file (#253).
     crate::ui::toast::keep_clear(ui.ctx(), shown.response.rect);
+}
+
+fn footer_buttons(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
+    let Some(Ok(file)) = &r.file else { return };
+    let n = file.conflicts();
+    let done = r.resolved();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::splat(theme::SM);
+        let all = done == n;
+        let why = "Choose a resolution for every conflict first";
+        let save = Button::new("Save resolved file")
+            .primary()
+            .icon(icon::CHECK)
+            .enabled(all)
+            .tooltip("Write this file and stage it as resolved")
+            .disabled_reason(why)
+            .show(ui);
+        if commit_detail::say_unavailable(save, why).clicked() {
+            actions.push(Action::Op(Op::Resolve {
+                path: r.path.clone(),
+                content: file.render(&r.choices),
+                mark: true,
+                expected: file.fingerprint(),
+            }));
+        }
+        let why = "Choose a resolution for a conflict first";
+        let progress = Button::new("Save progress")
+            .icon(icon::FLOPPY_DISK)
+            .enabled(done > 0)
+            .tooltip(
+                "Write the chosen resolutions to the file; unresolved conflicts keep their markers",
+            )
+            .disabled_reason(why)
+            .show(ui);
+        if commit_detail::say_unavailable(progress, why).clicked() {
+            actions.push(Action::Op(Op::Resolve {
+                path: r.path.clone(),
+                content: file.render(&r.choices),
+                mark: false,
+                expected: file.fingerprint(),
+            }));
+        }
+        if done > 0
+            && Button::new("Undo all choices")
+                .ghost()
+                .tooltip("Clear every choice before saving")
+                .show(ui)
+                .clicked()
+        {
+            r.choices.iter_mut().for_each(|c| *c = None);
+            r.editing = None;
+        }
+    });
 }
 
 /// What a conflict side is called after its title, from the `label` git wrote after its
@@ -458,11 +545,20 @@ fn spoken_block(lines: &[String]) -> String {
     text
 }
 
+/// The line numbers beside a block of code.
+#[derive(Clone, Copy)]
+struct Numbers {
+    /// The block's first line.
+    first: usize,
+    /// The file's last line: its width is every block's, so their code lines up.
+    last: usize,
+}
+
 fn code_lines_at(
     ui: &mut Ui,
     lines: &[String],
     color: egui::Color32,
-    first_line: Option<usize>,
+    numbers: Option<Numbers>,
     name: &str,
 ) {
     if lines.is_empty() {
@@ -478,10 +574,10 @@ fn code_lines_at(
     let row_h = code_row_height(ui);
     let pitch = row_h + ui.spacing().item_spacing.y;
     let width = ui.available_width();
-    let gutter = first_line.map_or(0.0, |line| {
+    let gutter = numbers.map_or(0.0, |numbers| {
         ui.painter()
             .layout_no_wrap(
-                (line + lines.len()).to_string(),
+                numbers.last.to_string(),
                 number_font(),
                 palette(ui.ctx()).text_faint,
             )
@@ -511,7 +607,7 @@ fn code_lines_at(
     // A side's preview (no line numbers) drops shared indentation. Recompute it for the
     // current content: a pointer-based cache can reuse an old value after a reload and
     // retains one context-memory entry for every block ever displayed.
-    let indent = if first_line.is_none() {
+    let indent = if numbers.is_none() {
         common_indent(lines)
     } else {
         0
@@ -553,11 +649,11 @@ fn code_lines_at(
         {
             resp.clone().kit_tooltip(line.as_str()).show();
         }
-        if let Some(line) = first_line {
+        if let Some(Numbers { first, .. }) = numbers {
             ui.painter().text(
                 egui::pos2(rect.min.x + gutter - theme::SM, top + row_h / 2.0),
                 egui::Align2::RIGHT_CENTER,
-                (line + i).to_string(),
+                (first + i).to_string(),
                 number_font(),
                 palette(ui.ctx()).text_faint,
             );
@@ -595,6 +691,11 @@ impl Layout {
         self.heights.is_empty() && self.overhead.is_empty()
     }
 
+    /// Whether a card shows its sides under each other.
+    fn stacked(&self) -> bool {
+        self.width < SIDES_MIN_WIDTH
+    }
+
     /// The height a card is known to have, if it was measured in the same state.
     fn known(&self, segment: usize, signature: u64) -> Option<f32> {
         self.heights
@@ -604,6 +705,8 @@ impl Layout {
     }
 }
 
+/// The narrowest body whose cards show both sides next to each other.
+const SIDES_MIN_WIDTH: f32 = 440.0;
 /// Space around each card in the body.
 const CARD_GAP: f32 = 8.0;
 /// Cards this close to the visible area are drawn anyway.
@@ -644,7 +747,11 @@ fn card_signature(r: &Resolver, k: usize, region: &ConflictRegion) -> u64 {
 fn card_lines(r: &Resolver, k: usize, region: &ConflictRegion) -> (Vec<usize>, (bool, bool)) {
     let choice = r.choices.get(k).cloned().flatten();
     let base_shown = r.show_base && region.base.is_some();
-    let mut blocks = vec![region.ours.len().max(region.theirs.len())];
+    let mut blocks = if r.layout.stacked() {
+        vec![region.ours.len(), region.theirs.len()]
+    } else {
+        vec![region.ours.len().max(region.theirs.len())]
+    };
     if base_shown {
         blocks.push(region.base.as_ref().map_or(0, Vec::len));
     }
@@ -661,103 +768,99 @@ fn estimate_card(layout: &Layout, blocks: &[usize], shape: (bool, bool), row_h: 
     lines + layout.overhead.get(&shape).copied().unwrap_or(default) + 2.0 * CARD_GAP
 }
 
+/// The conflicts in a scroll area of their own.
 fn body(ui: &mut Ui, r: &mut Resolver) {
+    page(ui, &r.path.clone(), |ui| conflicts(ui, r, |_, _| {}));
+}
+
+/// The conflicts among the common text, then whatever `after` adds under them.
+fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Resolver)) {
     let Some(Ok(file)) = r.file.clone() else {
         return;
     };
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .min_scrolled_height(0.0)
-        .id_salt(("resolve", &r.path))
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(16, 12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let width = ui.available_width();
-                    #[expect(
-                        clippy::float_cmp,
-                        reason = "the cached heights belong to this exact width"
-                    )]
-                    let resized = r.layout.width != width;
-                    if resized {
-                        r.layout.width = width;
-                        r.layout.heights.clear();
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let width = ui.available_width();
+            #[expect(
+                clippy::float_cmp,
+                reason = "the cached heights belong to this exact width"
+            )]
+            let resized = r.layout.width != width;
+            if resized {
+                r.layout.width = width;
+                r.layout.heights.clear();
+                r.layout.overhead.clear();
+            }
+            let row_h = code_row_height(ui);
+            let near = ui.clip_rect().expand2(vec2(0.0, OVERSCAN));
+            let mut k = 0;
+            let lines_of = |segment: &Segment| match segment {
+                Segment::Common(lines) => lines.len(),
+                Segment::Conflict(region) => {
+                    region.ours.len()
+                        + region.theirs.len()
+                        + 3
+                        + region.base.as_ref().map_or(0, |base| base.len() + 1)
+                }
+            };
+            let last = file.segments.iter().map(lines_of).sum();
+            let mut first = 1;
+            for (i, seg) in file.segments.iter().enumerate() {
+                let numbers = Numbers { first, last };
+                first += lines_of(seg);
+                match seg {
+                    Segment::Common(lines) => {
+                        // Its own id scope: ids inside must not depend on which cards
+                        // above were drawn this frame.
+                        ui.push_id(("common", i), |ui| {
+                            common(ui, r, i, lines, i + 1 == file.segments.len(), numbers);
+                        });
                     }
-                    let row_h = code_row_height(ui);
-                    let near = ui.clip_rect().expand2(vec2(0.0, OVERSCAN));
-                    let mut k = 0;
-                    let mut original_line = 1;
-                    for (i, seg) in file.segments.iter().enumerate() {
-                        match seg {
-                            Segment::Common(lines) => {
-                                // Its own id scope: ids inside must not depend on which cards
-                                // above were drawn this frame.
-                                ui.push_id(("common", i), |ui| {
-                                    common(
-                                        ui,
-                                        r,
-                                        i,
-                                        lines,
-                                        i + 1 == file.segments.len(),
-                                        original_line,
-                                    );
-                                });
-                                original_line += lines.len();
-                            }
-                            Segment::Conflict(region) => {
-                                original_line += region.ours.len()
-                                    + region.theirs.len()
-                                    + 3
-                                    + region.base.as_ref().map_or(0, |base| base.len() + 1);
-                                let signature = card_signature(r, k, region);
-                                let (blocks, shape) = card_lines(r, k, region);
-                                let known = r.layout.known(i, signature);
-                                let height = known.unwrap_or_else(|| {
-                                    estimate_card(&r.layout, &blocks, shape, row_h)
-                                });
-                                let top = ui.cursor().min.y;
-                                let reveal = r.reveal && r.focus == k;
-                                // A card being edited by hand is always drawn: egui drops the
-                                // focus of a text field that is not drawn in a frame.
-                                let editing = r.editing.as_ref().is_some_and(|(e, _)| *e == k);
-                                if !reveal
-                                    && !editing
-                                    && (top + height < near.min.y || top > near.max.y)
-                                {
-                                    ui.allocate_space(vec2(width, height));
-                                } else {
-                                    ui.push_id(("conflict", i), |ui| {
-                                        ui.add_space(CARD_GAP);
-                                        conflict_card(ui, r, k, region);
-                                        ui.add_space(CARD_GAP);
-                                    });
-                                    let measured = ui.cursor().min.y - top;
-                                    // A click inside the card can change its state while it is
-                                    // drawn; the height then belongs to neither state, so it is
-                                    // measured again next frame.
-                                    if card_signature(r, k, region) != signature {
-                                        k += 1;
-                                        continue;
-                                    }
-                                    r.layout.heights.insert(i, (signature, measured));
-                                    let editing = r.editing.as_ref().is_some_and(|(e, _)| *e == k);
-                                    if !editing {
-                                        let lines: f32 = blocks
-                                            .iter()
-                                            .map(|n| code_height(*n, row_h, 4.0))
-                                            .sum();
-                                        r.layout
-                                            .overhead
-                                            .insert(shape, measured - lines - 2.0 * CARD_GAP);
-                                    }
-                                }
+                    Segment::Conflict(region) => {
+                        let signature = card_signature(r, k, region);
+                        let (blocks, shape) = card_lines(r, k, region);
+                        let known = r.layout.known(i, signature);
+                        let height = known
+                            .unwrap_or_else(|| estimate_card(&r.layout, &blocks, shape, row_h));
+                        let top = ui.cursor().min.y;
+                        let reveal = r.reveal && r.focus == k;
+                        // A card being edited by hand is always drawn: egui drops the
+                        // focus of a text field that is not drawn in a frame.
+                        let editing = r.editing.as_ref().is_some_and(|(e, _)| *e == k);
+                        if !reveal && !editing && (top + height < near.min.y || top > near.max.y) {
+                            ui.allocate_space(vec2(width, height));
+                        } else {
+                            ui.push_id(("conflict", i), |ui| {
+                                ui.add_space(CARD_GAP);
+                                conflict_card(ui, r, k, region);
+                                ui.add_space(CARD_GAP);
+                            });
+                            let measured = ui.cursor().min.y - top;
+                            // A click inside the card can change its state while it is
+                            // drawn; the height then belongs to neither state, so it is
+                            // measured again next frame.
+                            if card_signature(r, k, region) != signature {
                                 k += 1;
+                                continue;
+                            }
+                            r.layout.heights.insert(i, (signature, measured));
+                            let editing = r.editing.as_ref().is_some_and(|(e, _)| *e == k);
+                            if !editing {
+                                let lines: f32 =
+                                    blocks.iter().map(|n| code_height(*n, row_h, 4.0)).sum();
+                                r.layout
+                                    .overhead
+                                    .insert(shape, measured - lines - 2.0 * CARD_GAP);
                             }
                         }
+                        k += 1;
                     }
-                });
+                }
+            }
+            after(ui, r);
         });
 }
 
@@ -777,7 +880,7 @@ fn common(
     i: usize,
     lines: &[String],
     last_segment: bool,
-    first_line: usize,
+    numbers: Numbers,
 ) {
     let p = palette(ui.ctx());
     if lines.len() > FOLD && !r.expanded.contains(&i) {
@@ -792,8 +895,8 @@ fn common(
                 ui,
                 first,
                 p.text,
-                Some(first_line),
-                &unchanged_name(first_line, first.len()),
+                Some(numbers),
+                &unchanged_name(numbers.first, first.len()),
             );
         }
         let hidden = lines.len() - first.len() - last.len();
@@ -810,12 +913,15 @@ fn common(
         }
         ui.add_space(2.0);
         if !last.is_empty() {
-            let from = first_line + lines.len() - last.len();
+            let from = numbers.first + lines.len() - last.len();
             code_lines_at(
                 ui,
                 last,
                 p.text,
-                Some(from),
+                Some(Numbers {
+                    first: from,
+                    ..numbers
+                }),
                 &unchanged_name(from, last.len()),
             );
         }
@@ -824,8 +930,8 @@ fn common(
             ui,
             lines,
             p.text,
-            Some(first_line),
-            &unchanged_name(first_line, lines.len()),
+            Some(numbers),
+            &unchanged_name(numbers.first, lines.len()),
         );
     }
 }
@@ -883,10 +989,21 @@ fn conflict_card(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegio
             });
             ui.add_space(theme::XS);
             let mut picked: Option<Option<Choice>> = None;
-            // Both sides next to each other.
-            let w = (ui.available_width() - theme::MD) / 2.0;
-            ui.horizontal_top(|ui| {
+            // Both sides next to each other, or under each other where half the card shows too
+            // little of a line.
+            let whole = ui.available_width();
+            let stacked = r.layout.stacked();
+            let (w, sides) = if stacked {
+                (whole, egui::Layout::top_down(egui::Align::Min))
+            } else {
+                let half = (whole - theme::MD) / 2.0;
+                (half, egui::Layout::left_to_right(egui::Align::Min))
+            };
+            ui.with_layout(sides, |ui| {
                 ui.spacing_mut().item_spacing.x = theme::MD;
+                if stacked {
+                    ui.spacing_mut().item_spacing.y = theme::SM;
+                }
                 for (title, label, lines, color, side, command) in [
                     (
                         "Current",
@@ -906,6 +1023,7 @@ fn conflict_card(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegio
                     ),
                 ] {
                     ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = theme::XS;
                         ui.set_width(w);
                         let name = side_label(label, &side, r.current.as_deref());
                         ui.label(
@@ -1551,6 +1669,37 @@ mod tests {
         assert!(!r.reveal);
     }
 
+    /// The code of every block starts at the same place, however many digits its numbers have.
+    #[test]
+    fn unchanged_lines_above_and_below_a_conflict_line_up() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let text = "above\nb\nc\n<<<<<<< a\n1\n2\n=======\n3\n4\n>>>>>>> b\nbelow\n";
+        let mut r = Resolver::new("f".into());
+        r.reload(None, Ok(Arc::new(ConflictFile::parse(text))));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1000.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| body(ui, &mut r));
+            },
+        );
+        output.textures_delta.clear();
+        let left = |name: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == name => Some(text.pos.x),
+                _ => None,
+            })
+        };
+        assert!(left("11").is_some(), "the block below is numbered from 11");
+        assert_eq!(left("above").expect("drawn"), left("below").expect("drawn"));
+    }
+
     #[test]
     fn huge_sides_cost_only_their_visible_lines() {
         let ctx = context();
@@ -1586,6 +1735,9 @@ mod tests {
         assert_eq!(result_len(region, &Choice::Custom("a\nb".into())), 2);
         let mut r = Resolver::new("f".into());
         r.reload(None, Ok(Arc::new(f.clone())));
+        let (blocks, _) = card_lines(&r, 0, region);
+        assert_eq!(blocks, [3, 3], "a narrow card stacks its sides");
+        r.layout.width = SIDES_MIN_WIDTH;
         let before = card_signature(&r, 0, region);
         let (blocks, shape) = card_lines(&r, 0, region);
         assert_eq!((blocks, shape), (vec![3], (false, false)));

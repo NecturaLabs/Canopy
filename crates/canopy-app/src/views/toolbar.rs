@@ -70,11 +70,9 @@ pub fn tabs(
             .shortcut(Command::Open)
             .size(Size::Sm)
             .show(ui);
-        open_overlay(
-            &open,
-            || Action::OpenDialog(crate::views::dialogs::Dialog::open()),
-            actions,
-        );
+        if open.clicked() {
+            actions.push(Action::OpenDialog(crate::views::dialogs::Dialog::open()));
+        }
         // The tools sit at the right edge but are laid out left to right, so Tab visits them in
         // the order they read. Their width is the last frame's; the first frame, with none, is
         // laid out unseen.
@@ -98,7 +96,9 @@ pub fn tabs(
             } else {
                 search_trigger(ui)
             };
-            open_overlay(&search, || Action::Palette, actions);
+            if search.clicked() {
+                actions.push(Action::Palette);
+            }
             let theme_button = IconButton::new(icon::PALETTE, "Theme").show(ui);
             if let Some(Some(action)) =
                 menu::menu(&theme_button, |m| theme_items(m, current_theme, contrast))
@@ -108,11 +108,15 @@ pub fn tabs(
             let settings = IconButton::new(icon::GEAR_SIX, "Settings")
                 .shortcut(Command::Settings)
                 .show(ui);
-            open_overlay(&settings, || Action::Settings, actions);
+            if settings.clicked() {
+                actions.push(Action::Settings);
+            }
             let shortcuts = IconButton::new(icon::KEYBOARD, "Keyboard shortcuts")
                 .shortcut(Command::Cheatsheet)
                 .show(ui);
-            open_overlay(&shortcuts, || Action::Cheatsheet, actions);
+            if shortcuts.clicked() {
+                actions.push(Action::Cheatsheet);
+            }
             ui.add_space(theme::SM);
             ui.min_rect().width()
         });
@@ -122,21 +126,6 @@ pub fn tabs(
             ui.ctx().request_repaint();
         }
     });
-}
-
-/// Pointer activation does not focus a button in egui. Give the overlay a control to return to
-/// when it opens on the next frame. Keyboard shortcuts still keep their original focus target.
-fn open_overlay(
-    trigger: &egui::Response,
-    action: impl FnOnce() -> Action,
-    actions: &mut Vec<Action>,
-) {
-    if trigger.clicked() {
-        if trigger.clicked_by(egui::PointerButton::Primary) {
-            trigger.request_focus();
-        }
-        actions.push(action());
-    }
 }
 
 /// What a tab's tooltip says besides its name: its path, the shortcut that switches to it (the
@@ -282,10 +271,10 @@ fn search_trigger(ui: &mut Ui) -> egui::Response {
 
 // ---------------------------------------------------------------------------------- action bar
 
-/// The action bar of the active repository: the view switcher, then the tool groups.
 /// Below this width, remote tools can move into More so the view switcher stays visible.
 const REMOTE_OVERFLOW_WIDTH: f32 = 480.0;
 
+/// The action bar of the active repository: the view switcher, then the tool groups.
 pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     let m = theme::metrics();
     let snap = tab.snap.as_ref();
@@ -1327,6 +1316,34 @@ mod tests {
         ));
     }
 
+    /// The bar itself keeps the Requests view open when the saved remote is gone.
+    #[test]
+    fn the_bar_offers_requests_when_the_saved_remote_is_gone() {
+        use canopy_core::forge::Forge;
+        use canopy_core::model::RepoSnapshot;
+
+        let forge = Forge::parse("https://github.com/example/project.git", &[]).unwrap();
+        let pin = crate::settings::HostingRemote::new("gone", &forge);
+        for (pin, enabled) in [(None, false), (Some(&pin), true)] {
+            let ctx = context();
+            let mut tab = repo_tab("alpha");
+            tab.snap = Some(Arc::new(RepoSnapshot::default()));
+            tab.set_hosting_remote(pin);
+            tab.update_forges(&[]);
+            let (_, nodes) = frame(&ctx, Vec::new(), |ui| {
+                actions_bar(ui, &tab, &mut Vec::new());
+            });
+            let requests = nodes
+                .iter()
+                .find(|node| {
+                    node.role() == Role::RadioButton
+                        && node.label().is_some_and(|l| l.ends_with("equests"))
+                })
+                .expect("the Requests view");
+            assert_eq!(!requests.is_disabled(), enabled);
+        }
+    }
+
     /// usersim F6: the tools after the switcher stay put as the Changes and Requests counts come
     /// and go (a commit empties Changes while the pointer is on Push).
     #[test]
@@ -1754,7 +1771,7 @@ mod tests {
     }
 
     #[test]
-    fn pointer_opened_title_bar_overlays_keep_a_focus_return_target() {
+    fn a_clicked_title_bar_button_leaves_the_arrow_keys_to_the_list() {
         use crate::ui::kit::testkit::{key, press, release};
 
         for width in [1200.0, 900.0] {
@@ -1802,25 +1819,18 @@ mod tests {
                     ),
                     "{width}px: did not open {label}: {actions:?}"
                 );
-                let trigger = ctx
-                    .memory(egui::Memory::focused)
-                    .unwrap_or_else(|| panic!("{width}px: {label} did not take focus"));
-                assert!(
-                    ctx.read_response(trigger)
-                        .expect("trigger")
-                        .rect
-                        .contains(at)
-                );
-
                 if label == "Search commands" {
                     assert!(draw(Vec::new()).2, "{width}px: palette did not open");
                     draw(Vec::new());
-                    assert_ne!(ctx.memory(egui::Memory::focused), Some(trigger));
                     assert!(!draw(key(egui::Key::Escape)).2, "Escape closes Search");
                     draw(Vec::new());
                     draw(Vec::new());
-                    assert_eq!(ctx.memory(egui::Memory::focused), Some(trigger));
                 }
+                assert_eq!(
+                    ctx.memory(egui::Memory::focused),
+                    None,
+                    "{width}px: with {label} focused, Down and Enter act on the toolbar"
+                );
             }
         }
     }

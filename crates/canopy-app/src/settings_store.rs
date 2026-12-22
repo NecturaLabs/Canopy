@@ -85,7 +85,7 @@ fn decode(bytes: &[u8]) -> Result<Settings, String> {
 /// Reads the settings at `path`. An unreadable file is moved to `<path>.bad` (replacing an older
 /// one) so the next write cannot destroy it.
 pub fn load(path: &Path) -> Loaded {
-    sweep_stale_temps(path);
+    sweep_stale_temps(&resolve_link(path));
     // Follows links: a settings file or folder kept elsewhere and linked here (a dotfiles
     // repository) is read like any other.
     match fs::metadata(path) {
@@ -195,12 +195,31 @@ enum Stage {
     Finished,
 }
 
+/// The file a linked settings file (dotfiles) stands for, whether or not it exists yet, so a
+/// write replaces that file and the link stays.
+fn resolve_link(path: &Path) -> PathBuf {
+    const MAX_LINKS: usize = 40;
+    let mut real = path.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        if !fs::symlink_metadata(&real).is_ok_and(|m| m.is_symlink()) {
+            break;
+        }
+        let Ok(next) = fs::read_link(&real) else {
+            break;
+        };
+        real = real.parent().unwrap_or(Path::new("")).join(next);
+    }
+    real
+}
+
 /// Replaces the file at `path` with `bytes`: all of it or none of it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_until(path, bytes, Stage::Finished)
 }
 
 fn write_until(path: &Path, bytes: &[u8], until: Stage) -> io::Result<()> {
+    let real = resolve_link(path);
+    let path = real.as_path();
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temp = path.with_file_name(format!("{name}.{}.tmp", std::process::id()));
     let written = write_temp(&temp, bytes, until).and_then(|()| {
@@ -537,6 +556,35 @@ mod tests {
             };
             assert_eq!(loaded.zoom, 1.2);
         }
+
+        // Saving replaces the file the link points to, and keeps the link.
+        let settings = Settings {
+            zoom: 1.4,
+            ..Settings::default()
+        };
+        write_atomic(&store(&config), &encode(&settings).expect("encode")).expect("write");
+        assert!(
+            fs::symlink_metadata(store(&config))
+                .expect("the link")
+                .is_symlink()
+        );
+        let Loaded::Settings(loaded) = load(&store(&kept)) else {
+            panic!("the linked file was not read");
+        };
+        assert_eq!(loaded.zoom, 1.4);
+
+        // A link made before the file it names, relative to its own folder.
+        let early = dir.path().join("early");
+        fs::create_dir(&early).expect("folder");
+        std::os::unix::fs::symlink("../dotfiles/new.json", store(&early)).expect("file link");
+        assert!(matches!(load(&store(&early)), Loaded::Missing));
+        write_atomic(&store(&early), b"{}").expect("write");
+        assert_eq!(fs::read(kept.join("new.json")).expect("the file"), b"{}");
+        assert!(
+            fs::symlink_metadata(store(&early))
+                .expect("the link")
+                .is_symlink()
+        );
     }
 
     #[test]
@@ -587,6 +635,24 @@ mod tests {
         assert!(!stale.exists());
         assert!(fresh.exists());
         assert_eq!(fs::read_to_string(&unrelated).expect("unrelated"), "keep");
+    }
+
+    /// A write to a linked settings file leaves its temporary beside the real one.
+    #[cfg(unix)]
+    #[test]
+    fn stale_temporaries_are_swept_beside_the_file_a_link_names() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let kept = dir.path().join("dotfiles");
+        fs::create_dir(&kept).expect("folder");
+        let path = store(dir.path());
+        std::os::unix::fs::symlink(store(&kept), &path).expect("link");
+        let stale = kept.join("settings.json.111.tmp");
+        fs::File::create(&stale)
+            .expect("stale")
+            .set_modified(SystemTime::now() - Duration::from_hours(2))
+            .expect("mtime");
+        assert!(matches!(load(&path), Loaded::Missing));
+        assert!(!stale.exists());
     }
 
     #[test]

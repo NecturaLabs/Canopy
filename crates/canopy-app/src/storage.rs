@@ -118,7 +118,6 @@ pub struct Layout {
     pub logs: PathBuf,
     pub crashes: PathBuf,
     pub avatars: PathBuf,
-    app_owned_parents: Vec<PathBuf>,
 }
 
 impl Layout {
@@ -160,17 +159,6 @@ impl Layout {
             Os::Linux | Os::Windows => (state.join("logs"), state.join("crashes")),
         };
         let avatars = cache.join("avatars");
-        // The Windows vendor folders are app-owned. The OS-selected profile bases above
-        // them are not, and may legitimately be redirected.
-        let app_owned_parents = if os == Os::Windows {
-            [config.parent(), state.parent()]
-                .into_iter()
-                .flatten()
-                .map(Path::to_path_buf)
-                .collect()
-        } else {
-            Vec::new()
-        };
         Some(Self {
             config,
             data,
@@ -179,12 +167,7 @@ impl Layout {
             logs,
             crashes,
             avatars,
-            app_owned_parents,
         })
-    }
-
-    fn has_linked_app_parent(&self, path: &Path) -> bool {
-        below_linked_root(path, self.app_owned_parents.iter().map(PathBuf::as_path))
     }
 
     /// Canopy's settings.
@@ -217,7 +200,6 @@ pub struct Legacy {
     pub data: PathBuf,
     /// `eframe::storage_dir("io.necturalabs.Canopy")`: `app.ron`.
     pub settings: PathBuf,
-    app_owned_parents: Vec<PathBuf>,
 }
 
 impl Legacy {
@@ -239,24 +221,7 @@ impl Legacy {
         };
         let data = at(base.clone(), "canopy");
         let settings = at(base, APP_ID);
-        let app_owned_parents = if os == Os::Windows {
-            [data.parent(), settings.parent()]
-                .into_iter()
-                .flatten()
-                .map(Path::to_path_buf)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        Some(Self {
-            data,
-            settings,
-            app_owned_parents,
-        })
-    }
-
-    fn has_linked_app_parent(&self, path: &Path) -> bool {
-        below_linked_root(path, self.app_owned_parents.iter().map(PathBuf::as_path))
+        Some(Self { data, settings })
     }
 }
 
@@ -275,7 +240,7 @@ pub struct Migration {
     /// Files that moved to their new place.
     pub moved: usize,
     /// Files left where they were because something already sits at their new place, or because
-    /// they are not plain files and folders (a link).
+    /// they are links themselves.
     pub kept: usize,
     /// What could not be moved, with why. The old copy is still there, so the next start tries
     /// again.
@@ -329,7 +294,7 @@ pub fn log_setup() {
         Ok(unmarked) => {
             for folder in unmarked {
                 tracing::warn!(
-                    "{} holds files that are not Canopy's; it is used but not marked",
+                    "{} is a link or holds files that are not Canopy's; it is used but not marked",
                     folder.display()
                 );
             }
@@ -344,10 +309,6 @@ pub fn prepare_folders(layout: &Layout) -> io::Result<Vec<PathBuf>> {
     let mut result = Ok(());
     let mut unmarked = Vec::new();
     for folder in layout.folders() {
-        if layout.has_linked_app_parent(folder) {
-            unmarked.push(folder.to_path_buf());
-            continue;
-        }
         match create_private_dir(folder).and_then(|()| claim(folder, folder == layout.logs)) {
             Ok(true) => {}
             Ok(false) => unmarked.push(folder.to_path_buf()),
@@ -483,20 +444,12 @@ pub fn migrate(legacy: &Legacy, layout: &Layout) -> Migration {
     ];
     let folders = layout.folders();
     for (from, to) in &items {
-        if legacy.has_linked_app_parent(from)
-            || layout.has_linked_app_parent(to)
-            || below_linked_root(from, [legacy.settings.as_path(), legacy.data.as_path()])
-            || below_linked_root(to, folders.iter().copied())
-        {
-            report.kept += 1;
-            continue;
-        }
         move_item(from, to, &mut report);
     }
     // A folder the move emptied goes; one with anything else in it stays. On Windows the old
     // folders sit inside `<name>\data`.
     for old in [&legacy.settings, &legacy.data] {
-        if folders.contains(&old.as_path()) || legacy.has_linked_app_parent(old) {
+        if folders.contains(&old.as_path()) {
             continue;
         }
         if remove_if_empty(old)
@@ -507,13 +460,6 @@ pub fn migrate(legacy: &Legacy, layout: &Layout) -> Migration {
         }
     }
     report
-}
-
-fn below_linked_root<'a>(path: &Path, roots: impl IntoIterator<Item = &'a Path>) -> bool {
-    roots.into_iter().any(|root| {
-        path.starts_with(root)
-            && fs::symlink_metadata(root).is_ok_and(|metadata| is_link_or_reparse(&metadata))
-    })
 }
 
 fn remove_if_empty(dir: &Path) -> bool {
@@ -533,25 +479,6 @@ fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
     #[cfg(not(windows))]
     {
         metadata.file_type().is_symlink()
-    }
-}
-
-/// Migration creates real directories but does not traverse a linked destination.
-fn migration_dir(dir: &Path) -> io::Result<()> {
-    let metadata = match fs::symlink_metadata(dir) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            create_private_dir(dir)?;
-            fs::symlink_metadata(dir)?
-        }
-        result => result?,
-    };
-    if metadata.is_dir() && !is_link_or_reparse(&metadata) {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "migration destination is not a regular directory",
-        ))
     }
 }
 
@@ -575,7 +502,7 @@ fn move_item(from: &Path, to: &Path, report: &mut Migration) {
 }
 
 fn move_dir(from: &Path, to: &Path, report: &mut Migration) {
-    if let Err(e) = migration_dir(to) {
+    if let Err(e) = create_private_dir(to) {
         report.failed.push((from.to_path_buf(), e.to_string()));
         return;
     }
@@ -593,21 +520,51 @@ fn move_dir(from: &Path, to: &Path, report: &mut Migration) {
 }
 
 fn move_file(from: &Path, to: &Path, report: &mut Migration) {
-    if fs::symlink_metadata(to).is_ok() {
-        report.kept += 1;
+    if let Ok(there) = fs::symlink_metadata(to) {
+        // An empty file is a name that a move claimed and never filled ([`publish`]).
+        let unfilled = there.is_file() && there.len() == 0;
+        let holds = fs::metadata(from).is_ok_and(|source| source.len() > 0);
+        if unfilled && holds {
+            count(from, fill(from, to), report);
+        } else {
+            report.kept += 1;
+        }
         return;
     }
     if let Some(parent) = to.parent()
-        && let Err(e) = migration_dir(parent)
+        && let Err(e) = create_private_dir(parent)
     {
         report.failed.push((from.to_path_buf(), e.to_string()));
         return;
     }
-    match place(from, to) {
+    count(from, place(from, to), report);
+}
+
+fn count(from: &Path, placed: io::Result<Placed>, report: &mut Migration) {
+    match placed {
         Ok(Placed::Moved) => report.moved += 1,
         Ok(Placed::Exists) => report.kept += 1,
         Err(e) => report.failed.push((from.to_path_buf(), e.to_string())),
     }
+}
+
+/// Moves `from` over the empty file at `to`. Nothing is deleted before the whole file is there,
+/// so another Canopy that is doing the same at this moment loses nothing.
+fn fill(from: &Path, to: &Path) -> io::Result<Placed> {
+    let over = |temp: &Path, to: &Path| {
+        if fs::metadata(to)?.len() > 0 {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(temp, to)
+    };
+    let placed = copy_into_place(from, to, &over)?;
+    if placed == Placed::Moved {
+        fs::remove_file(from).or_else(|e| match e.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(e),
+        })?;
+    }
+    Ok(placed)
 }
 
 /// What became of a file [`place`] was asked to move.
@@ -620,8 +577,8 @@ enum Placed {
 
 /// Moves the file `from` to `to` without ever replacing something at `to`, whether it was there
 /// before or appeared while this ran: a hard link fails when its name exists, so it is both the
-/// check and the claim, and the old name goes only afterwards. Where a link cannot be made (another
-/// file system, a share without links) the file is copied instead.
+/// check and the claim, and the old name goes only afterwards. To another file system the file is
+/// copied, then given its name there ([`publish`]).
 fn place(from: &Path, to: &Path) -> io::Result<Placed> {
     place_with(from, to, &hard_link)
 }
@@ -681,12 +638,14 @@ fn copy_into_place(
     let flushed = io::copy(&mut source, &mut copy).and_then(|_| copy.sync_all());
     drop(copy);
     let placed = flushed.and_then(|()| publish(&temp, to, link));
-    // Publishing a hard link leaves its temporary name in place.
+    // After a hard link the temporary name is still there; after a rename this finds nothing.
     let _ = fs::remove_file(&temp);
     placed
 }
 
-/// Gives the finished temporary file its real name unless that name is taken.
+/// Gives the finished temporary file its real name unless that name is taken. Where the file
+/// system has no hard links, an empty file claims the name first: creating it fails when the name
+/// exists, and the rename then replaces only that empty file.
 fn publish(
     temp: &Path,
     to: &Path,
@@ -695,10 +654,18 @@ fn publish(
     match link(temp, to) {
         Ok(()) => Ok(Placed::Moved),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Placed::Exists),
-        Err(_) if fs::symlink_metadata(to).is_ok() => Ok(Placed::Exists),
-        // A replacing rename cannot give the same guarantee. Leave the source in place
-        // and report the error if the destination filesystem cannot publish a hard link.
-        Err(e) => Err(e),
+        Err(_) => match fs::OpenOptions::new().write(true).create_new(true).open(to) {
+            Ok(claimed) => {
+                drop(claimed);
+                fs::rename(temp, to)
+                    .map(|()| Placed::Moved)
+                    .inspect_err(|_| {
+                        let _ = fs::remove_file(to);
+                    })
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Placed::Exists),
+            Err(e) => Err(e),
+        },
     }
 }
 
@@ -1041,27 +1008,112 @@ mod tests {
         }
     }
 
+    /// Some disks and shares have no hard links: the file still arrives, never over another one.
     #[test]
-    fn migration_keeps_the_source_when_it_cannot_publish_without_replacing() {
+    fn a_file_moves_without_hard_links_and_never_replaces_another() {
         let root = tempfile::tempdir().expect("tmp");
-        let from = root.path().join("original");
-        let to = root.path().join("migrated");
-        fs::write(&from, "keep").expect("original");
-        let no_link = |_: &Path, _: &Path| {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "hard links unavailable",
-            ))
+        let from = root.path().join("old/app.ron");
+        let to = root.path().join("new/app.ron");
+        write(&from, "theme");
+        write(&to, "newer");
+        let no_link =
+            |_: &Path, _: &Path| Err(io::Error::new(io::ErrorKind::Unsupported, "no hard links"));
+        let names = || {
+            fs::read_dir(root.path().join("new"))
+                .expect("dir")
+                .map(|e| e.expect("entry").file_name())
+                .collect::<Vec<_>>()
         };
 
-        let result = place_with(&from, &to, &no_link);
         assert_eq!(
-            result.expect_err("must not replace").kind(),
-            io::ErrorKind::Unsupported
+            place_with(&from, &to, &no_link).expect("place"),
+            Placed::Exists
         );
-        assert_eq!(fs::read_to_string(&from).expect("original"), "keep");
-        assert!(!to.exists());
-        assert_eq!(fs::read_dir(root.path()).expect("directory").count(), 1);
+        assert_eq!((read(&from), read(&to)), ("theme".into(), "newer".into()));
+        assert_eq!(names(), ["app.ron"]);
+
+        fs::remove_file(&to).expect("remove");
+        assert_eq!(
+            place_with(&from, &to, &no_link).expect("place"),
+            Placed::Moved
+        );
+        assert_eq!(read(&to), "theme");
+        assert!(!from.exists());
+        assert_eq!(names(), ["app.ron"]);
+    }
+
+    /// Canopy was stopped between claiming the new name and filling it.
+    #[test]
+    fn a_move_that_was_interrupted_is_finished_by_the_next_start() {
+        let root = tempfile::tempdir().expect("tmp");
+        let from = root.path().join("old/app.ron");
+        let to = root.path().join("new/app.ron");
+        write(&from, "theme");
+        write(&to, "");
+        let mut report = Migration::default();
+        move_file(&from, &to, &mut report);
+        assert_eq!(read(&to), "theme");
+        assert!(!from.exists());
+        assert_eq!((report.moved, report.kept), (1, 0));
+
+        // With nothing to bring, the file that is there stays.
+        write(&from, "");
+        write(&to, "");
+        move_file(&from, &to, &mut report);
+        assert!(from.exists() && to.exists());
+    }
+
+    /// People keep these folders on another disk or in a dotfiles repository through a link.
+    #[cfg(unix)]
+    #[test]
+    fn files_move_out_of_and_into_linked_folders_which_are_never_marked() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().expect("tmp");
+        let (legacy, layout) = old_folders(root.path());
+        populate(&legacy);
+        let linked = |folder: &Path, name: &str| {
+            let real = root.path().join(name);
+            if folder.exists() {
+                fs::rename(folder, &real).expect("move away");
+            } else {
+                fs::create_dir_all(folder.parent().expect("parent")).expect("dirs");
+                fs::create_dir(&real).expect("real");
+            }
+            symlink(&real, folder).expect("link");
+            real
+        };
+        linked(&legacy.settings, "real-old");
+        let config = linked(&layout.config, "real-config");
+
+        let report = migrate(&legacy, &layout);
+        assert_eq!(report.failed, Vec::new());
+        assert_eq!(report.moved, 5);
+        assert_eq!(
+            read(&config.join("app.ron")),
+            "{\"canopy-settings-v1\": \"x\"}"
+        );
+        assert!(
+            fs::symlink_metadata(&layout.config)
+                .expect("config")
+                .is_symlink(),
+            "the user's link stays"
+        );
+        let unmarked = prepare_folders(&layout).expect("prepare");
+        assert_eq!(unmarked, std::slice::from_ref(&layout.config));
+        assert!(!config.join(MARKER).exists());
+    }
+
+    /// Only a plain file is Canopy's mark: a link of that name says nothing about the folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_marker_does_not_claim_a_folder() {
+        let root = tempfile::tempdir().expect("tmp");
+        let layout = Layout::resolve(Os::Linux, &env(root.path())).expect("layout");
+        let theirs = root.path().join("theirs");
+        write(&theirs, "");
+        fs::create_dir_all(&layout.config).expect("config");
+        std::os::unix::fs::symlink(&theirs, layout.config.join(MARKER)).expect("link");
+        assert_eq!(prepare_folders(&layout).expect("prepare"), [layout.config]);
     }
 
     #[test]

@@ -50,7 +50,7 @@ class AvatarFixtures(unittest.TestCase):
 
         self.call(None, visit)
 
-    def test_mapped_authors_are_independent_and_missing_commits_have_no_picture(self):
+    def test_mapped_authors_are_independent_and_unmapped_commits_have_no_picture(self):
         authors = {FIRST: "alpha@example.invalid", SECOND: "beta@example.invalid"}
 
         def visit(get):
@@ -60,7 +60,10 @@ class AvatarFixtures(unittest.TestCase):
                 self.assertEqual(commit["commit"]["author"]["email"], expected)
                 self.assertEqual(commit["sha"], sha)
             _, body = get(f"/repos/acme/demo/commits?sha={THIRD}")
-            self.assertEqual(json.loads(body), [])
+            (commit,) = json.loads(body)
+            self.assertEqual(commit["sha"], THIRD)
+            self.assertIsNone(commit["author"])
+            self.assertIsNone(commit["committer"])
             _, body = get("/repos/acme/demo/pulls")
             self.assertEqual([entry["number"] for entry in json.loads(body)], [42, 41, 39, 37])
 

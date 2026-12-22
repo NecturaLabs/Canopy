@@ -58,18 +58,9 @@ impl IntegrationApproval {
 
     /// What to pass to the merge or rebase that follows [`Self::verify`]: the branch's own name,
     /// so Git writes "Merge branch 'topic'" rather than a commit ID or a full ref. The full ref
-    /// when that name means another commit here (a tag with the same name).
+    /// when Git would take that name for something else (a tag with the same name).
     pub fn target(&self, repo: &Repo) -> String {
-        let short = ["refs/heads/", "refs/remotes/"]
-            .iter()
-            .find_map(|prefix| self.other_ref.strip_prefix(prefix))
-            .unwrap_or(&self.other_ref);
-        let same = repo
-            .git()
-            .revparse_single(short)
-            .and_then(|object| object.peel_to_commit())
-            .is_ok_and(|commit| commit.id() == self.other_tip);
-        if same { short } else { &self.other_ref }.to_owned()
+        repo.branch_rev(&self.other_ref).to_owned()
     }
 
     /// Rechecks a freshly opened worktree and returns the other branch's commit. The worker
@@ -105,16 +96,6 @@ impl IntegrationApproval {
         if !has_tip(repo, &self.other_ref, self.other_tip) {
             return Err(Error::invalid(
                 "The other branch moved. Open the confirmation again.",
-            ));
-        }
-        if let Some(other) = self.other_ref.strip_prefix("refs/heads/")
-            && repo
-                .worktrees()
-                .iter()
-                .any(|worktree| !worktree.current && worktree.branch.as_deref() == Some(other))
-        {
-            return Err(Error::invalid(
-                "The other branch is checked out in another worktree.",
             ));
         }
         Ok(self.other_tip)
@@ -181,6 +162,18 @@ mod tests {
             .verify(&Repo::open(&main)?)
             .expect_err("approval no longer matches");
 
+        let copy = dir.path().join("copy");
+        let copy_path = copy
+            .to_str()
+            .ok_or_else(|| Error::invalid("fixture path is not UTF-8"))?;
+        git(&linked, &["clone", "-q", ".", copy_path]);
+        git(&copy, &["branch", "other"]);
+        let twin = Repo::open(&copy)?;
+        assert_eq!(twin.git().refname_to_id("refs/heads/linked")?, start);
+        approval
+            .verify(&twin)
+            .expect_err("the same branches and tips in another folder");
+
         git(&linked, &["checkout", "-qb", "same-tip"]);
         assert_eq!(repo.git().refname_to_id("HEAD")?, start);
         approval
@@ -189,10 +182,9 @@ mod tests {
         git(&linked, &["checkout", "-q", "linked"]);
         assert_eq!(approval.verify(&Repo::open(&linked)?)?, start);
 
+        // Git merges a branch that another worktree has checked out, and rebases onto it.
         git(&main, &["checkout", "-q", "other"]);
-        approval
-            .verify(&Repo::open(&linked)?)
-            .expect_err("approval no longer matches");
+        assert_eq!(approval.verify(&Repo::open(&linked)?)?, start);
         git(&main, &["checkout", "-q", "main"]);
         let merge_marker = repo.git().path().join("MERGE_HEAD");
         std::fs::write(&merge_marker, format!("{start}\n"))?;

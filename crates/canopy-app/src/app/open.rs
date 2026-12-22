@@ -103,9 +103,11 @@ fn open(
         canopy_core::convert_legacy_partial_clone(&path)?;
     }
     if let Some(new) = create {
+        let existed = path.join(".git").exists();
         if let Err(error) = Repo::init(&path, &new.branch, new.follow_config) {
-            // Init reports Reftable only from its final open, after Git initialized the folder.
-            if matches!(error, canopy_core::Error::Reftable) {
+            // Init reports Reftable only from its final open, after Git initialized the folder. In
+            // one that already was a repository, Git created nothing.
+            if !existed && matches!(error, canopy_core::Error::Reftable) {
                 let mut message =
                     "Git initialized the repository, but Canopy cannot open its reftable format."
                         .to_owned();
@@ -128,7 +130,7 @@ fn open(
 }
 
 /// Unsaved text retained for a repository during this run.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct RepositoryDraft {
     summary: String,
     body: String,
@@ -137,6 +139,7 @@ struct RepositoryDraft {
     resolution: Option<(Option<crate::tab::FileSelection>, crate::tab::Resolver)>,
     parked_resolvers: Vec<crate::tab::Resolver>,
     comments: Vec<crate::tab::RequestCommentDraft>,
+    request: Option<(canopy_core::forge::Forge, NewRequest)>,
 }
 
 fn draft_id(path: &std::path::Path) -> egui::Id {
@@ -161,6 +164,7 @@ pub(super) fn keep_draft(ctx: &egui::Context, tab: &RepoTab) {
         || resolution.is_some()
         || !tab.parked_resolvers.is_empty()
         || !comments.is_empty()
+        || tab.unsent_request.is_some()
     {
         let draft = RepositoryDraft {
             summary: tab.commit_summary.clone(),
@@ -170,13 +174,27 @@ pub(super) fn keep_draft(ctx: &egui::Context, tab: &RepoTab) {
             resolution,
             parked_resolvers: tab.parked_resolvers.clone(),
             comments,
+            request: tab.unsent_request.clone(),
         };
         ctx.data_mut(|d| d.insert_temp(draft_id(&tab.path), draft));
     }
 }
 
+/// Keeps a request refused after its tab closed or changed worktree with that folder's draft.
+pub(super) fn keep_request(
+    ctx: &egui::Context,
+    path: &std::path::Path,
+    forge: canopy_core::forge::Forge,
+    request: NewRequest,
+) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<RepositoryDraft>(draft_id(path))
+            .request = Some((forge, request));
+    });
+}
+
 /// Restores the draft; the next worker snapshot checks the file and reloads its conflicts.
-fn restore_draft(ctx: &egui::Context, tab: &mut RepoTab) {
+pub(super) fn restore_draft(ctx: &egui::Context, tab: &mut RepoTab) {
     let id = draft_id(&tab.path);
     if let Some(draft) = ctx.data_mut(|d| {
         let draft = d.get_temp::<RepositoryDraft>(id);
@@ -188,6 +206,7 @@ fn restore_draft(ctx: &egui::Context, tab: &mut RepoTab) {
         tab.merge_prefill = draft.merge_prefill;
         tab.template_prefill = draft.template_prefill;
         tab.request_comments = draft.comments;
+        tab.unsent_request = draft.request;
         tab.parked_resolvers = draft.parked_resolvers;
         if let Some((file, resolver)) = draft.resolution {
             tab.file = file;
@@ -455,7 +474,11 @@ impl CanopyApp {
                             settings_screen::notice_body(&lines),
                             Offer::GitReview(crate::ui::toast::GitReview::new(
                                 &path,
-                                settings_screen::recommendations_are_global(&facts),
+                                settings_screen::recommendations_are_global(
+                                    &facts,
+                                    &self.settings,
+                                    &path,
+                                ),
                                 &lines,
                             )),
                             &path,
@@ -559,6 +582,35 @@ impl CanopyApp {
 mod tests {
     use super::*;
 
+    /// The notice belongs to the repository whose own configuration it is about.
+    #[test]
+    fn a_repositorys_own_finding_raises_a_notice_for_that_repository() {
+        use crate::repo_config::{ConfigValue, GitFacts};
+        for (scope, global) in [("system", true), ("local", false)] {
+            let ctx = egui::Context::default();
+            let mut app = test_app();
+            let (send, reply) = crossbeam_channel::bounded(1);
+            send.send(GitFacts {
+                cleanup: Some(ConfigValue {
+                    key: "commit.cleanup".into(),
+                    value: "verbatim".into(),
+                    scope: scope.into(),
+                    origin: "file:config".into(),
+                    file: Some("/etc/gitconfig".into()),
+                }),
+                ..GitFacts::default()
+            })
+            .expect("facts");
+            app.config_reads = vec![("/work/fixture".into(), reply)];
+            app.poll_config_reads(&ctx);
+            let saved: String = app.toasts.to_json().split_whitespace().collect();
+            assert!(
+                saved.contains(&format!("\"global\":{global}")),
+                "{scope}: {saved}"
+            );
+        }
+    }
+
     #[test]
     fn creating_reftable_reports_initialized_and_skips_only_selected_template() {
         if !crate::repo_config::in_isolated_git_env_with_config(
@@ -609,6 +661,10 @@ mod tests {
             let ordinary = open(&path, None, false).expect_err("ordinary Open still refuses");
             assert!(!ordinary.initialized_reftable);
             assert_eq!(ordinary.message, canopy_core::Error::Reftable.to_string());
+            // A second New repository there: Git created nothing.
+            let again = open(&path, Some(&new), false).expect_err("still cannot open reftable");
+            assert!(!again.initialized_reftable);
+            assert_eq!(again.message, canopy_core::Error::Reftable.to_string());
         }
     }
 
@@ -801,7 +857,7 @@ mod tests {
         tx.send(crate::housekeeping::Swept {
             update: crate::selfupdate::UpdateSweep {
                 root: PathBuf::from("/opt/canopy"),
-                put_back: true,
+                put_back: crate::selfupdate::PutBack::Program,
                 stuck_lock: None,
             },
             update_refused: Some("/opt/canopy holds the files of an update".to_owned()),

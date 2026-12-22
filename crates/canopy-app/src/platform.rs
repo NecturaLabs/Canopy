@@ -415,7 +415,7 @@ pub fn prefers_reduced_transparency() -> Option<bool> {
     }
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = Command::new("reg");
+        let mut cmd = Command::new(registry_tool()?);
         cmd.args([
             "query",
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
@@ -481,26 +481,14 @@ pub fn prefers_high_contrast() -> Option<bool> {
     }
     #[cfg(target_os = "windows")]
     {
-        // Do not search the working directory for an automatically launched executable.
-        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot")?);
-        if !system.is_absolute() {
-            return None;
-        }
-        let mut cmd = Command::new(
-            system
-                .join("System32")
-                .join("WindowsPowerShell")
-                .join("v1.0")
-                .join("powershell.exe"),
-        );
+        let mut cmd = Command::new(registry_tool()?);
         cmd.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Add-Type -AssemblyName PresentationFramework; \
-             [System.Windows.SystemParameters]::HighContrast",
+            "query",
+            r"HKCU\Control Panel\Accessibility\HighContrast",
+            "/v",
+            "Flags",
         ]);
-        output_within(cmd, QUERY_TIMEOUT).and_then(|out| parse_contrast_bool(&out))
+        output_within(cmd, QUERY_TIMEOUT).and_then(|out| parse_reg_high_contrast(&out))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
@@ -517,7 +505,32 @@ fn parse_portal_contrast(out: &str) -> Option<bool> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
+/// Windows' `reg.exe` by its full path: it starts without being asked, so no other program of that
+/// name may answer.
+#[cfg(target_os = "windows")]
+pub(crate) fn registry_tool() -> Option<std::path::PathBuf> {
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot")?);
+    system
+        .is_absolute()
+        .then(|| system.join("System32").join("reg.exe"))
+}
+
+/// The `Flags` of Windows' `HIGHCONTRAST` structure as `reg query` prints them:
+/// `    Flags    REG_SZ    126`. The lowest bit (`HCF_HIGHCONTRASTON`) says it is on.
+#[cfg(any(target_os = "windows", test))]
+fn parse_reg_high_contrast(out: &str) -> Option<bool> {
+    const HCF_HIGHCONTRASTON: u32 = 1;
+    out.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        if words.next()? != "Flags" || words.next()? != "REG_SZ" {
+            return None;
+        }
+        let flags: u32 = words.next()?.parse().ok()?;
+        Some(flags & HCF_HIGHCONTRASTON != 0)
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn parse_contrast_bool(out: &str) -> Option<bool> {
     match out.trim() {
         "true" | "True" => Some(true),
@@ -687,6 +700,23 @@ mod tests {
         assert_eq!(parse_contrast_bool("1"), None);
         assert_eq!(parse_contrast_bool("true\nfalse"), None);
         assert_eq!(parse_contrast_bool(""), None);
+        let flags = |value: &str| {
+            parse_reg_high_contrast(&format!(
+                "\r\nHKEY_CURRENT_USER\\Control Panel\\Accessibility\\HighContrast\r\n    \
+                 Flags    REG_SZ    {value}\r\n\r\n"
+            ))
+        };
+        assert_eq!(flags("126"), Some(false));
+        assert_eq!(flags("127"), Some(true));
+        assert_eq!(flags("on"), None);
+        assert_eq!(parse_reg_high_contrast(""), None);
+    }
+
+    /// Every Windows user profile has the setting, so its query must answer.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_says_whether_high_contrast_is_on() {
+        assert!(prefers_high_contrast().is_some());
     }
 
     #[test]

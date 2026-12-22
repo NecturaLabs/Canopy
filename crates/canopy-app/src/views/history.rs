@@ -525,7 +525,8 @@ fn paint_line(
 #[derive(Clone, Default)]
 struct GraphSlide {
     generation: Option<u64>,
-    order: u64,
+    /// The first visible commit, whose place says whether the rows moved down.
+    first: Option<Oid>,
     view: Option<(egui::Vec2, f32, f32)>,
     started: Option<f64>,
 }
@@ -538,7 +539,6 @@ fn graph_slide(
     view: Option<(egui::Vec2, f32, f32)>,
 ) -> f32 {
     use crate::ui::motion;
-    use std::hash::{Hash, Hasher};
 
     let now = ui.input(|i| i.time);
     let duration = f64::from(motion::time(motion::ROW_MOVE));
@@ -549,22 +549,24 @@ fn graph_slide(
             state.started = None;
         }
         if !stable_view || state.generation != Some(tab.generation) {
-            // Compare only the visible order. Loading older commits off-screen must not
-            // animate this window, and steady frames need no scan.
-            let mut ordered = std::hash::DefaultHasher::new();
-            if let Some((size, scroll, row_h)) = view {
-                let rows =
-                    commit_detail::visible_rows(commits.len(), row_h, 0.0, scroll, scroll + size.y);
-                for commit in &commits[rows] {
-                    commit.oid.hash(&mut ordered);
-                }
-            }
-            let order = ordered.finish();
-            if stable_view && duration > 0.0 && state.generation.is_some() && state.order != order {
+            // Only commits that arrive above the first visible one push the graph down. Older
+            // commits loaded below, a branch further down and a commit taken off the top move
+            // nothing there, and steady frames need no scan.
+            let visible = view.map_or(&[][..], |(size, scroll, row_h)| {
+                &commits[commit_detail::visible_rows(
+                    commits.len(),
+                    row_h,
+                    0.0,
+                    scroll,
+                    scroll + size.y,
+                )]
+            });
+            let lower = |first| visible.iter().skip(1).any(|commit| commit.oid == first);
+            if stable_view && duration > 0.0 && state.first.is_some_and(lower) {
                 state.started = Some(now);
             }
             state.generation = Some(tab.generation);
-            state.order = order;
+            state.first = visible.first().map(|commit| commit.oid);
         }
         state.view = view;
         let (Some(start), Some((_, _, row_h))) = (state.started, view) else {
@@ -2304,7 +2306,12 @@ mod tests {
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
         let (mut tab, _dir) = populated_tab(&ctx);
-        for size in [vec2(562.5, 350.0), vec2(1440.0, 900.0), vec2(600.0, 375.0)] {
+        for size in [
+            vec2(450.0, 280.0),
+            vec2(562.5, 350.0),
+            vec2(1440.0, 900.0),
+            vec2(600.0, 375.0),
+        ] {
             let mut visible = Vec::new();
             for _ in 0..4 {
                 let mut output = ctx.run_ui(
@@ -2704,19 +2711,21 @@ mod tests {
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
         let (mut tab, _dir) = populated_tab(&ctx);
-        let visible = visible_details(&ctx, &mut tab, vec2(562.5, 350.0));
-        assert!(
-            visible.iter().any(|text| text == "Author"),
-            "author must be readable: {visible:?}"
-        );
-        assert!(
-            visible
-                .iter()
-                .filter(|text| text.starts_with("contents "))
-                .count()
-                >= 5,
-            "a useful amount of the diff must be readable: {visible:?}"
-        );
+        for (size, lines) in [(vec2(562.5, 350.0), 5), (vec2(450.0, 280.0), 1)] {
+            let visible = visible_details(&ctx, &mut tab, size);
+            assert!(
+                visible.iter().any(|text| text == "Author"),
+                "author must be readable at {size:?}: {visible:?}"
+            );
+            assert!(
+                visible
+                    .iter()
+                    .filter(|text| text.starts_with("contents "))
+                    .count()
+                    >= lines,
+                "a useful amount of the diff must be readable at {size:?}: {visible:?}"
+            );
+        }
     }
     #[test]
     fn short_details_keep_unselected_changed_files_visible() {
@@ -2786,7 +2795,7 @@ mod tests {
 
     #[test]
     fn filtering_returns_from_full_details_and_focuses_the_filter() {
-        for size in [vec2(562.5, 350.0), vec2(1440.0, 900.0)] {
+        for size in [vec2(450.0, 280.0), vec2(562.5, 350.0), vec2(1440.0, 900.0)] {
             let ctx = egui::Context::default();
             crate::ui::fonts::install(&ctx);
             theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
@@ -2861,6 +2870,7 @@ mod tests {
         for (size, expanded, compact) in [
             (vec2(1440.0, 900.0), true, false),
             (vec2(562.5, 350.0), false, true),
+            (vec2(450.0, 280.0), false, true),
         ] {
             let ctx = egui::Context::default();
             crate::ui::fonts::install(&ctx);
@@ -3588,6 +3598,54 @@ mod tests {
             let third = y(&mid, "third").expect("third sliding into the viewport");
             assert!(third < second0, "the new row enters from above");
             assert!((m - third - RowKind::History.height()).abs() < 0.5);
+        }
+    }
+
+    /// A refresh that changes nothing, older commits loaded below, a commit further down and one
+    /// taken off the top leave no row to slide: every row is at rest in the first frame.
+    #[test]
+    fn a_change_that_pushes_no_row_down_does_not_slide_the_graph() {
+        let before = ["third", "second", "first"];
+        for after in [
+            &before[..],
+            &["third", "second", "first", "older"],
+            &["third", "second", "branch", "first"],
+            &["second", "first"],
+        ] {
+            let ctx = egui::Context::default();
+            crate::ui::fonts::install(&ctx);
+            theme::apply(
+                &ctx,
+                theme::ThemeId::Midnight,
+                theme::Appearance {
+                    reduce_motion: false,
+                    ..theme::Appearance::STILL
+                },
+            );
+            let dir = tempfile::tempdir().expect("temporary tab");
+            let mut tab = RepoTab::new(
+                dir.path().into(),
+                &ctx,
+                100,
+                crate::settings::DiffPrefs::default(),
+            );
+            tab.snap = Some(std::sync::Arc::new(history_of(&before)));
+            for i in 0..3 {
+                table_at(&ctx, &mut tab, f64::from(i) * 0.1);
+            }
+            tab.snap = Some(std::sync::Arc::new(history_of(after)));
+            tab.generation += 1;
+            let rows = |texts: Vec<(String, f32)>| -> Vec<(String, f32)> {
+                texts
+                    .into_iter()
+                    .filter(|(text, _)| after.contains(&text.as_str()))
+                    .collect()
+            };
+            let change = rows(table_at(&ctx, &mut tab, 1.0));
+            table_at(&ctx, &mut tab, 2.0);
+            let rest = rows(table_at(&ctx, &mut tab, 2.1));
+            assert_eq!(change.len(), after.len(), "{change:?}");
+            assert_eq!(change, rest, "{after:?}");
         }
     }
 

@@ -91,25 +91,33 @@ impl Repo {
     /// branch would do, as [`Repo::compare_upstream`] works it out for the upstream; the
     /// preview's `upstream` is `base` as given. Does not fetch.
     pub fn compare_base(&self, base: &str) -> Result<PullPreview> {
+        self.compare_head_with(&self.base_ref(base)?, base.to_owned())
+    }
+
+    /// The full ref `base` names: a branch, also when a tag has the same name, or a tag.
+    pub(crate) fn base_ref(&self, base: &str) -> Result<String> {
         if base.starts_with('-') {
             return Err(Error::invalid(format!("'{base}' is not a valid base.")));
+        }
+        if let Some(branch) = self.branch_ref(base) {
+            return Ok(branch);
         }
         let reference = self
             .git()
             .resolve_reference_from_short_name(base)
             .map_err(|e| Error::invalid(format!("Could not resolve the base '{base}': {e}")))?;
-        let full = reference
+        reference
             .name()
             .ok()
             .map(str::to_owned)
-            .ok_or_else(|| Error::invalid(format!("The base '{base}' has no usable name.")))?;
-        self.compare_head_with(&full, base.to_owned())
+            .ok_or_else(|| Error::invalid(format!("The base '{base}' has no usable name.")))
     }
 
     fn compare_head_with(&self, reference: &str, shown: String) -> Result<PullPreview> {
         let git = self.git();
         let ours = git.head()?.peel_to_commit()?.id();
-        let theirs = git.refname_to_id(reference)?;
+        // A tag may have an object of its own.
+        let theirs = git.find_reference(reference)?.peel_to_commit()?.id();
         let (ahead, behind) = git.graph_ahead_behind(ours, theirs)?;
         let mut preview = PullPreview {
             upstream: shown,

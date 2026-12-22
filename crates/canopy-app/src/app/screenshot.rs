@@ -215,6 +215,12 @@ impl CanopyApp {
             repo.clone_from(&tab.path);
             tab.read_insights();
         }
+        if let Some(Dialog::AddRemote { repo, .. }) = self.dialogs.current_mut()
+            && let Some(tab) = self.tabs.get(self.active)
+            && repo.as_os_str().is_empty()
+        {
+            repo.clone_from(&tab.path);
+        }
         if let Some(Dialog::FileHistory { repo, path, from }) = self.dialogs.current_mut()
             && let Some(tab) = self.tabs.get_mut(self.active)
             && path.is_empty()
@@ -704,7 +710,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             untracked: true,
         },
         "add-remote" | "add-remote-refused" | "publish" => {
-            let mut d = Dialog::add_remote(settings);
+            let mut d = Dialog::add_remote(settings, PathBuf::new());
             if name == "publish" {
                 d = d.publishing();
             } else {

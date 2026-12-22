@@ -14,7 +14,7 @@ use egui_phosphor::regular as icon;
 use canopy_core::RefKind;
 use canopy_core::forge::ForgeKind;
 use canopy_hosting::{
-    CheckState, MergeMethod, RequestDetails, RequestLabel, RequestState, RequestSummary,
+    CheckState, CliError, MergeMethod, RequestDetails, RequestLabel, RequestState, RequestSummary,
     ReviewDecision, Rollup, StateFilter, visible_name,
 };
 
@@ -52,8 +52,17 @@ const WAIT: &str = "Wait for the current operation";
 const LOADING: &str = "Loading the request…";
 /// Why an action is off when the details could not be loaded.
 const DETAILS_FAILED: &str = "The request's details could not be loaded";
+/// Why an action is off while the CLI gives no credential.
+const NEEDS_SIGN_IN: &str = "Sign in first: Settings \u{2192} Accounts";
 /// The widest a branch pill in the request header grows before it is cut.
 const BRANCH_PILL_MAX: f32 = 240.0;
+/// The room the merge button and its box's padding need beside the method.
+const MERGE_ROOM: f32 = 130.0;
+/// The padding and edge of the merge controls' box above and below them.
+const INSET_BOX_PAD: i8 = 9;
+/// The room Approve and the gap after it need on that line.
+const APPROVE_ROOM: f32 = 110.0;
+
 /// Shows the requests view. Returns the list panel's rectangle and the id of the handle between
 /// it and the details when they sit side by side, for the content pane's two cards
 /// (`app::PaneSplit::beside`).
@@ -135,8 +144,14 @@ pub fn show(
     let room = ui.available_width();
     let pane_max = (room * LIST_MAX_SHARE).max(LIST_FLOOR);
     let (lo, hi) = (pane_max.min(LIST_MIN), pane_max.min(LIST_MAX));
+    // A narrow pane (a quarter-screen tile) keeps the share, so the details keep the larger part.
+    let least = if room < LIST_NARROW_ROOM {
+        LIST_NARROW_MIN
+    } else {
+        LIST_DEFAULT_MIN
+    };
     let default_width = (room * LIST_SHARE)
-        .clamp(LIST_DEFAULT_MIN, LIST_DEFAULT_MAX)
+        .clamp(least, LIST_DEFAULT_MAX)
         .clamp(lo, hi);
     // The list's width: where its handle is being dragged to, else the user's saved one (the
     // panel's own state, kept across restarts), else the default.
@@ -210,6 +225,10 @@ const LIST_OWN_WIDTH: &str = "requests-list-own-width";
 const LIST_SHARE: f32 = 0.45;
 const LIST_DEFAULT_MIN: f32 = 320.0;
 const LIST_DEFAULT_MAX: f32 = 560.0;
+/// A pane narrower than this gives the list its share alone, down to [`LIST_NARROW_MIN`].
+const LIST_NARROW_ROOM: f32 = 660.0;
+/// The least it gives there: its state switch and its two icons side by side.
+const LIST_NARROW_MIN: f32 = 240.0;
 /// The default width before the list took a share of the pane.
 const LIST_OLD_DEFAULT: f32 = 380.0;
 /// The most of the pane the list can be dragged to, its widest and its narrowest, and the least
@@ -1448,6 +1467,15 @@ impl LabelTint {
         }
     }
 
+    /// A provider's colour can be close to the pane's own: a faint edge keeps the chip a chip.
+    fn outline(self, painter: &Painter, rect: Rect, rounding: CornerRadius, ink: Color32) {
+        const STRENGTH: f32 = 0.25;
+        if matches!(self, Self::Provider(_)) {
+            let edge = egui::Stroke::new(1.0, ink.gamma_multiply(STRENGTH));
+            painter.rect_stroke(rect, rounding, edge, egui::StrokeKind::Inside);
+        }
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "the host's validated RGB is request data, not a theme colour"
@@ -1517,7 +1545,9 @@ impl LabelChips {
             let (fill, ink) = tint.colours(p, ground);
             let height = galley.size().y + 2.0;
             let rect = Rect::from_min_size(pos2(x, y - height / 2.0), vec2(*width, height));
-            painter.rect_filled(rect, CornerRadius::same(theme::metrics().radius_sm), fill);
+            let rounding = CornerRadius::same(theme::metrics().radius_sm);
+            painter.rect_filled(rect, rounding, fill);
+            tint.outline(painter, rect, rounding, ink);
             painter.galley(
                 pos2(x + pad, y - galley.size().y / 2.0),
                 Arc::clone(galley),
@@ -1529,19 +1559,10 @@ impl LabelChips {
 }
 
 /// Keep the same opaque provider tint in the list and on the details pane. The row's
-/// selection and hover overlays remain visible around the chip, not behind its text.
+/// selection and hover overlays remain visible around the chip, not behind its text. The tint is
+/// faint enough for the theme's text to be readable on any colour.
 fn provider_label_colours(p: &Palette, hue: Color32) -> (Color32, Color32) {
-    const MIN_CONTRAST: f64 = 4.5;
-    let fill = theme::over(Palette::badge_fill(hue), p.s().pane);
-    if theme::contrast(p.text, fill) >= MIN_CONTRAST {
-        return (fill, p.text);
-    }
-    let ink = if theme::contrast(Color32::WHITE, fill) >= theme::contrast(Color32::BLACK, fill) {
-        Color32::WHITE
-    } else {
-        Color32::BLACK
-    };
-    (fill, ink)
+    (theme::over(Palette::badge_fill(hue), p.s().pane), p.text)
 }
 
 /// Replicate the kit badge's sizing and accessible label without adding external hues to its cache.
@@ -1559,7 +1580,9 @@ fn request_label_badge(ui: &mut Ui, label: &RequestLabel, p: &Palette) {
         let font = FontId::new(theme::metrics().micro_size, theme::semibold());
         let galley = chip::layout(ui, label.name.clone(), font);
         let painter = ui.painter();
-        painter.rect_filled(rect, chip::radius_for(theme::FULL, rect.height()), fill);
+        let rounding = chip::radius_for(theme::FULL, rect.height());
+        painter.rect_filled(rect, rounding, fill);
+        tint.outline(painter, rect, rounding, ink);
         painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
     }
     chip::label_response(response, &label.name, None);
@@ -1699,7 +1722,10 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
         selected.map(|number| detail_scroll_scope(&tab.path, kind, tab.forge(), number)),
     );
     let Some(number) = selected else {
-        unselected(ui, tab, kind, actions);
+        // Its text wraps clear of the pane's edges.
+        egui::Frame::NONE
+            .inner_margin(Margin::symmetric(crate::ui::points_i8(theme::MD), 0))
+            .show(ui, |ui| unselected(ui, tab, kind, actions));
         return;
     };
     let summary = match &tab.requests.list {
@@ -1844,13 +1870,14 @@ fn branch_line(r: &RequestSummary) -> String {
 
 fn branch_pill(ui: &mut Ui, name: &str) {
     let pill = RefPill::new(name, RefKind::LocalBranch);
+    let widest = BRANCH_PILL_MAX.min(ui.max_rect().width());
     // The whole name on hover only when the pill cuts it.
-    let pill = if pill.width(ui) > BRANCH_PILL_MAX {
+    let pill = if pill.width(ui) > widest {
         pill.tooltip(name)
     } else {
         pill
     };
-    pill.max_width(BRANCH_PILL_MAX).show(ui);
+    pill.max_width(widest).show(ui);
 }
 
 /// `#` for GitHub pull requests, `!` for GitLab merge requests.
@@ -1890,6 +1917,9 @@ fn merge_blocker(tab: &RepoTab, r: &RequestSummary, d: Option<&RequestDetails>) 
     }
     if r.state != RequestState::Open {
         return Some(Blocker::quiet("Only an open request can be merged"));
+    }
+    if tab.requests.has_credential() == Some(false) {
+        return Some(Blocker::quiet(NEEDS_SIGN_IN));
     }
     if r.draft {
         return Some(Blocker {
@@ -2117,6 +2147,8 @@ fn action_bar(
         let approve = approve_action(tab, r);
         let approve_reason = if busy {
             WAIT
+        } else if tab.requests.has_credential() == Some(false) {
+            NEEDS_SIGN_IN
         } else if r.draft {
             "Drafts cannot be approved yet"
         } else if failed {
@@ -2124,30 +2156,44 @@ fn action_bar(
         } else {
             LOADING
         };
+        let methods_width =
+            select::fit_width(ui, MergeMethod::ALL.into_iter().map(MergeMethod::label));
         ui.horizontal_wrapped(|ui| {
-            if Button::new("Approve")
-                .icon(icon::CHECK)
-                .icon_tone(Tone::Success)
-                .enabled(approve.is_some())
-                .shortcut(Command::ApproveRequest)
-                .disabled_reason(approve_reason)
-                .show(ui)
-                .clicked()
-                && let Some(action) = approve
-            {
+            // On one line, Approve is centred on the merge controls' box; else the box is under it.
+            let beside = ui.available_width() >= APPROVE_ROOM + methods_width + MERGE_ROOM;
+            let margin = if beside {
+                Margin::symmetric(0, INSET_BOX_PAD)
+            } else {
+                Margin {
+                    bottom: crate::ui::points_i8(theme::SM),
+                    ..Margin::ZERO
+                }
+            };
+            let clicked = egui::Frame::NONE
+                .outer_margin(margin)
+                .show(ui, |ui| {
+                    Button::new("Approve")
+                        .icon(icon::CHECK)
+                        .icon_tone(Tone::Success)
+                        .enabled(approve.is_some())
+                        .shortcut(Command::ApproveRequest)
+                        .disabled_reason(approve_reason)
+                        .show(ui)
+                        .clicked()
+                })
+                .inner;
+            if clicked && let Some(action) = approve {
                 actions.push(action);
             }
-            if ui.available_size_before_wrap().x < 220.0 {
+            if !beside {
                 ui.end_row();
             }
             InsetBox::new().show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let methods = MergeMethod::ALL.map(|method| (method, method.label()));
-                    let fit =
-                        select::fit_width(ui, MergeMethod::ALL.into_iter().map(MergeMethod::label));
                     Select::new(&mut tab.requests.merge_method, &methods)
                         .name("Merge method")
-                        .width(fit.min(ui.available_width().max(80.0)))
+                        .width(methods_width.min(ui.available_width().max(80.0)))
                         .id_salt("merge-method")
                         .show(ui);
                     let dialog = merge_confirmation(tab, kind, r, d);
@@ -2228,31 +2274,26 @@ fn credential_problem(tab: &RepoTab) -> Option<CredentialProblem> {
     if let Some(Err(error)) = &tab.requests.cli {
         // Titled as Settings → Accounts words the state: not installed and failing are not
         // "not signed in".
+        let limit =
+            "Without a sign-in this request can be read, not approved, merged or commented on.";
         Some(CredentialProblem {
             title: crate::views::settings_screen::account_status(error.kind(), &Err(error.clone()))
                 .0,
-            text: format!(
-                "{error} Until then Canopy can only read this request: approving, merging and commenting need a sign-in."
-            ),
+            text: match error {
+                CliError::Failed { message, .. } => format!("{limit}\n{message}"),
+                _ => limit.to_owned(),
+            },
             fix: "Open Accounts",
         })
     } else if tab.requests.token_rejected {
-        let (cli, command) = tab.forge().map_or_else(
-            || ("GitHub or GitLab CLI".to_owned(), String::new()),
-            |(_, forge)| {
-                (
-                    format!("{} CLI", forge.kind.name()),
-                    format!(
-                        " with `{}`",
-                        canopy_hosting::login_command(forge.kind, &forge.authority())
-                    ),
-                )
-            },
+        let cli = tab.forge().map_or_else(
+            || "GitHub or GitLab CLI".to_owned(),
+            |(_, forge)| format!("{} CLI", forge.kind.name()),
         );
         Some(CredentialProblem {
             title: "The host refused the sign-in".to_owned(),
             text: format!(
-                "The {cli}'s sign-in is expired, revoked or lacks the scope this needs. Sign in again{command} to approve, merge or comment."
+                "The {cli}'s sign-in is expired, revoked or lacks the scope this needs. Sign in again to approve, merge or comment."
             ),
             fix: "Open Accounts",
         })
@@ -2300,6 +2341,7 @@ pub(crate) fn approve_action(tab: &RepoTab, request: &RequestSummary) -> Option<
         .is_some_and(|details| details.summary.number == request.number);
     (request.state == RequestState::Open
         && !request.draft
+        && tab.requests.has_credential() != Some(false)
         && loaded
         && tab.requests.busy.is_none()
         && tab.running.is_none())
@@ -2597,12 +2639,19 @@ fn comment_box(ui: &mut Ui, tab: &mut RepoTab, number: u64, actions: &mut Vec<Ac
         .value;
     ui.add_space(theme::SM);
     let empty = tab.requests.comment.trim().is_empty();
-    let can = !empty && tab.requests.busy.is_none();
+    let signed_out = tab.requests.has_credential() == Some(false);
+    let can = !empty && !signed_out && tab.requests.busy.is_none();
     ui.horizontal(|ui| {
         let clicked = Button::new("Comment")
             .primary()
             .enabled(can)
-            .disabled_reason(if empty { "Write a comment first" } else { WAIT })
+            .disabled_reason(if signed_out {
+                NEEDS_SIGN_IN
+            } else if empty {
+                "Write a comment first"
+            } else {
+                WAIT
+            })
             .show(ui)
             .clicked();
         if (clicked || submitted) && can {
@@ -2620,7 +2669,6 @@ mod tests {
     use super::*;
     use crate::views::settings_screen::Section;
     use crate::worker::Worker;
-    use canopy_hosting::CliError;
 
     fn signed_out(kind: ForgeKind) -> crate::hosting::CliState {
         crate::hosting::signed_out(kind, "github.com")
@@ -3363,8 +3411,9 @@ mod tests {
         }
     }
 
-    /// #136: a CLI that is not installed, signed out, short of a scope or failing says so, in the
-    /// CLI's own words, where the missing sign-in is reported.
+    /// #136: a CLI that is not installed, signed out, short of a scope or failing says so once,
+    /// where the missing sign-in is reported, with what the CLI printed when it failed. The
+    /// command that signs in is on the Accounts page the notice opens.
     #[test]
     fn why_the_cli_gave_no_credential_is_in_the_warning() {
         let kind = ForgeKind::GitHub;
@@ -3402,12 +3451,36 @@ mod tests {
             tab.requests.cli = Some(Err(error.clone()));
             let problem = credential_problem(&tab).unwrap();
             assert_eq!(problem.title, title);
-            assert!(
-                problem.text.starts_with(&error.to_string()),
+            assert!(problem.text.contains("can be read"), "{}", problem.text);
+            assert!(!problem.text.contains('`'), "{}", problem.text);
+            assert!(!problem.text.contains(title), "{}", problem.text);
+            assert_eq!(
+                problem.text.contains("it took longer than 10 seconds"),
+                matches!(error, CliError::Failed { .. }),
                 "{}",
                 problem.text
             );
-            assert!(problem.text.contains("can only read this request"));
+        }
+    }
+
+    /// Without a sign-in the host refuses all three, so none is offered; before the CLI has
+    /// answered they stay available.
+    #[test]
+    fn a_missing_sign_in_turns_off_approve_and_merge() {
+        let details = details(RequestState::Open);
+        for (cli, offered) in [
+            (None, true),
+            (Some(Ok(crate::hosting::demo_account())), true),
+            (Some(signed_out(ForgeKind::GitHub)), false),
+        ] {
+            let mut tab = test_tab();
+            tab.requests.cli = cli;
+            tab.requests.details = Some(Ok(Arc::new(details.clone())));
+            assert_eq!(approve_action(&tab, &details.summary).is_some(), offered);
+            assert_eq!(
+                merge_blocker(&tab, &details.summary, Some(&details)),
+                (!offered).then_some(Blocker::quiet(NEEDS_SIGN_IN))
+            );
         }
     }
 
@@ -5173,6 +5246,15 @@ mod tests {
                 list.width()
             );
         }
+        // In a quarter-screen tile the details keep the larger part.
+        for room in [480.0, 640.0] {
+            let (list, _) = frame(room, Vec::new(), &mut tab);
+            assert!(
+                (LIST_NARROW_MIN - 1.0..room / 2.0 + 1.0).contains(&list.width()),
+                "{room} gave {}",
+                list.width()
+            );
+        }
         // The user sets one: it stays when the window changes.
         let (_, handle) = frame(1200.0, Vec::new(), &mut tab);
         let handle = handle.expect("the handle is shown");
@@ -5601,6 +5683,33 @@ mod tests {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+        theme::set_high_contrast(restore_contrast);
+    }
+
+    /// A host can send any colour: its chip's text stays readable on all of them.
+    #[test]
+    fn a_label_chip_is_readable_in_any_colour_a_host_sends() {
+        let restore_contrast = theme::high_contrast();
+        for high_contrast in [false, true] {
+            theme::set_high_contrast(high_contrast);
+            for theme_id in theme::ThemeId::ALL {
+                for style in Style::ALL {
+                    let ctx = kit::testkit::ctx_with(theme_id, style, theme::Density::Comfortable);
+                    let p = palette(&ctx);
+                    let steps = || (0..=255).step_by(51);
+                    for rgb in steps()
+                        .flat_map(|r| steps().flat_map(move |g| steps().map(move |b| [r, g, b])))
+                    {
+                        let (fill, ink) = LabelTint::Provider(rgb).colours(p, p.s().pane);
+                        let ratio = theme::contrast(ink, fill);
+                        assert!(
+                            ratio >= 4.5,
+                            "{theme_id:?}/{style:?} hc={high_contrast} {rgb:?}: {ratio}"
+                        );
                     }
                 }
             }

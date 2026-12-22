@@ -83,11 +83,14 @@ pub(super) fn show(
             match &tab.base_result {
                 None => working(ui, &format!("Comparing with {}…", form.base)),
                 Some(Err(error)) => note(ui, error, p.danger),
-                Some(Ok(pv)) if pv.behind == 0 => note(
-                    ui,
-                    format!("{branch} already has everything {} has.", form.base),
-                    p.text_dim,
-                ),
+                Some(Ok(pv)) if pv.behind == 0 => {
+                    note(
+                        ui,
+                        format!("{branch} already has everything {} has.", form.base),
+                        p.text_dim,
+                    );
+                    as_last_fetched(ui, pv, &form.base);
+                }
                 Some(Ok(pv)) => {
                     let ahead = if pv.ahead == 0 {
                         String::new()
@@ -103,16 +106,7 @@ pub(super) fn show(
                         ),
                         p.text_dim,
                     );
-                    if pv.remote_tracking {
-                        note(
-                            ui,
-                            format!(
-                                "Canopy compares with {} as last fetched; fetch first to see newer commits.",
-                                form.base,
-                            ),
-                            p.text_dim,
-                        );
-                    }
+                    as_last_fetched(ui, pv, &form.base);
                     if pv.diverged() {
                         ui.add_space(theme::SM);
                         let options = [
@@ -172,6 +166,19 @@ pub(super) fn show(
     })
 }
 
+/// Says that a remote-tracking base stands where the last fetch left it.
+fn as_last_fetched(ui: &mut Ui, preview: &canopy_core::PullPreview, base: &str) {
+    if preview.remote_tracking {
+        note(
+            ui,
+            format!(
+                "Canopy compares with {base} as last fetched; fetch first to see newer commits."
+            ),
+            palette(ui.ctx()).text_dim,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,7 +193,7 @@ mod tests {
         }
     }
 
-    fn update_caption(base: &str, remote_tracking: bool) -> Vec<String> {
+    fn update_caption(base: &str, remote_tracking: bool, behind: usize) -> Vec<String> {
         use crate::ui::kit::testkit::spoken;
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
@@ -204,7 +211,7 @@ mod tests {
         tab.base_result = Some(Ok(canopy_core::PullPreview {
             upstream: base.into(),
             remote_tracking,
-            ..preview(0, 1)
+            ..preview(0, behind)
         }));
         let mut form = UpdateBaseForm::new(tab.path.clone(), base.into(), tab.base_serial);
         let dialog = Dialog::UpdateFromBase(Box::new(form.clone()));
@@ -227,15 +234,19 @@ mod tests {
 
     #[test]
     fn update_from_a_local_slash_named_base_does_not_tell_you_to_fetch() {
-        let words = update_caption("topic/base", false);
+        let words = update_caption("topic/base", false, 1);
         assert!(words.iter().any(|s| s.contains("topic/base has 1 commit")));
         assert!(!words.iter().any(|s| s.contains("fetch first")));
     }
 
     #[test]
     fn update_from_a_remote_tracking_base_explains_the_fetched_tip() {
-        let words = update_caption("origin/main", true);
+        let words = update_caption("origin/main", true, 1);
         assert!(words.iter().any(|s| s.contains("origin/main has 1 commit")));
+        assert!(words.iter().any(|s| s.contains("fetch first")));
+        // Up to date with what was fetched is where a fetch matters most.
+        let words = update_caption("origin/main", true, 0);
+        assert!(words.iter().any(|s| s.contains("already has everything")));
         assert!(words.iter().any(|s| s.contains("fetch first")));
     }
 

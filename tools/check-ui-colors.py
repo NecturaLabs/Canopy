@@ -18,17 +18,7 @@ PROVIDER_LABEL_ARM = "Self::Provider([r, g, b]) => Color32::from_rgb(r, g, b),"
 NAMED = re.compile(r"\bColor32\s*::\s*([A-Z][A-Z0-9_]*)\b")
 # Exact non-design expressions: texture/alpha channels, black-or-white contrast selection, gallery
 # opacity/blur samples. One complete, unique expression keeps every other use a violation.
-PROVIDER_CONTRAST = (
-    "if theme::contrast(Color32::WHITE, fill) >= theme::contrast(Color32::BLACK, fill) {\n"
-    "        Color32::WHITE\n    } else {\n        Color32::BLACK\n    }"
-)
 ALLOWED_CONSTANTS = {
-    (PREFIX + "views/requests.rs", "WHITE"): [
-        (PROVIDER_CONTRAST, "white is one of the two contrast candidates for provider colours")
-    ],
-    (PREFIX + "views/requests.rs", "BLACK"): [
-        (PROVIDER_CONTRAST, "black is one of the two contrast candidates for provider colours")
-    ],
     (LIBRARY + "contrast.rs", "BLACK"): [
         (
             "if worst(Color32::WHITE) >= worst(Color32::BLACK) {\n        Color32::WHITE\n    } else {\n        Color32::BLACK\n    }",
@@ -227,11 +217,6 @@ def selftest() -> int:
     assert len(violations(request_view, PROVIDER_LABEL_ARM * 2)) == 2
     assert violations(request_view, PROVIDER_LABEL_ARM + "\nColor32::from_rgb(1, 2, 3)") == [
         (2, "Color32::from_rgb")
-    ]
-    assert violations(request_view, PROVIDER_CONTRAST) == []
-    assert len(violations(request_view, PROVIDER_CONTRAST * 2)) == 8
-    assert violations(request_view, PROVIDER_CONTRAST + "\nColor32::BLACK") == [
-        (6, "Color32::BLACK")
     ]
     p = PREFIX + "views/synthetic.rs"
     assert violations(p, "Color32::from_rgb(1, 2, 3)") == [(1, "Color32::from_rgb")]

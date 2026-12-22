@@ -97,7 +97,10 @@ class Handler(BaseHTTPRequestHandler):
             authors = self.server.avatar_authors
             email = authors.get(sha) if authors is not None else "maya.chen@example.com"
             if email is None:
-                return self.reply([])
+                # What the providers send for a commit whose author has no account.
+                return self.reply([{"sha": sha, "author": None, "committer": None,
+                                    "commit": {"author": {"email": "nobody@example.invalid"},
+                                               "committer": {"email": "nobody@example.invalid"}}}])
             picture = {"avatar_url": f"http://127.0.0.1:{self.server.server_port}/avatar.png"}
             return self.reply([{"sha": sha, "author": picture, "committer": picture,
                                 "commit": {"author": {"email": email},

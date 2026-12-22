@@ -161,7 +161,7 @@ impl Section {
 /// State of the open settings screen.
 #[derive(Default)]
 pub struct SettingsScreen {
-    section: Section,
+    pub(crate) section: Section,
     zoom_preview: Option<f32>,
     git_missing: bool,
     git_checking: bool,
@@ -332,6 +332,8 @@ struct Search {
     to_results: bool,
     /// Matches per section in the last frame drawn, in section order.
     counts: Vec<(Section, usize)>,
+    /// The words of the last frame and how often they changed: each change scrolls to the top.
+    shown: (Vec<String>, u64),
 }
 
 impl Default for Search {
@@ -343,6 +345,7 @@ impl Default for Search {
             jump: None,
             to_results: false,
             counts: Vec::new(),
+            shown: (Vec::new(), 0),
         }
     }
 }
@@ -641,7 +644,10 @@ pub fn show(
             };
             let (close, title) = header_bar(ui, header, corner, screen, sidebar, repo.is_some());
             result.close |= close;
-            let body = content.with_min_y(header.bottom());
+            // Above the card's rounded corners: the scroll fades are square and would cover them.
+            let body = content
+                .with_min_y(header.bottom())
+                .with_max_y(content.bottom() - f32::from(r));
             let mut child = ui.new_child(
                 UiBuilder::new()
                     .id_salt("settings-body")
@@ -654,7 +660,17 @@ pub fn show(
             );
             child.set_clip_rect(body.intersect(ui.clip_rect()));
             let words = screen.search.words();
-            let scroll_salt = words.is_empty().then_some(screen.section);
+            // Each section keeps its place; the results of another search start at the top.
+            let scroll_salt = if words.is_empty() {
+                Ok(screen.section)
+            } else {
+                let (last, turn) = &mut screen.search.shown;
+                if *last != words {
+                    last.clone_from(&words);
+                    *turn = turn.wrapping_add(1);
+                }
+                Err(*turn)
+            };
             let page = overlay::scroll_body(
                 &mut child,
                 ("settings-content", scroll_salt),
@@ -2375,13 +2391,11 @@ fn laid_out_row(
         if width < 620.0 {
             label(ui);
             ui.add_space(theme::XS);
+            // Every line of a wrapped control keeps clear of the scroll bar.
             ui.allocate_ui_with_layout(
-                vec2(width, 0.0),
+                vec2(width - theme::SM, 0.0),
                 Layout::right_to_left(Align::Center).with_main_wrap(true),
-                |ui| {
-                    ui.add_space(theme::SM);
-                    run_control(ui, control);
-                },
+                |ui| run_control(ui, control),
             );
         } else {
             // The text takes the room the control left last frame, so help stays on one line
@@ -2413,11 +2427,10 @@ fn laid_out_row(
                 );
                 let measured_text = text.response.rect.height() - lift;
                 let controls = ui.allocate_ui_with_layout(
-                    vec2(width - text_width - 2.0 * theme::SM, 0.0),
+                    // Keeps every line of the controls clear of the scroll bar.
+                    vec2(width - text_width - 3.0 * theme::SM, 0.0),
                     Layout::right_to_left(Align::Center).with_main_wrap(true),
                     |ui| {
-                        // Keeps controls clear of the scroll bar.
-                        ui.add_space(theme::SM);
                         run_control(ui, control);
                         // A wrapped control measures only its widest line: give it half the row
                         // again, so the next frame measures it on one line.
@@ -2427,7 +2440,7 @@ fn laid_out_row(
                         let used = if wrapped {
                             width * 0.5
                         } else {
-                            ui.min_rect().width()
+                            ui.min_rect().width() + theme::SM
                         };
                         if (used - control_width).abs() > 0.5 {
                             ui.data_mut(|d| d.insert_temp(key, used));
@@ -2508,13 +2521,22 @@ fn block(ui: &mut Ui, title: &str, text: &str) -> bool {
 /// Lays `add` out in a `width`-wide column, so a kit field sits where a right-to-left row puts
 /// it (a field lays itself out top-down from the left of what is left).
 fn fixed_width(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> Response) -> Response {
-    // A field's height, so a centred row centres the field with its neighbours.
-    ui.allocate_ui_with_layout(
-        vec2(width, Size::Md.height()),
-        Layout::top_down(Align::Min),
-        add,
-    )
-    .inner
+    // As tall as the field was last frame, so a centred row centres it with its neighbours.
+    let key = ui.id().with("fixed-width-height");
+    let height = ui
+        .data(|d| d.get_temp::<f32>(key))
+        .unwrap_or(Size::Md.height());
+    let slot =
+        ui.allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), |ui| {
+            let field = add(ui);
+            (ui.min_rect().height(), field)
+        });
+    let (used, field) = slot.inner;
+    if (used - height).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(key, used));
+        ui.ctx().request_discard("a settings field was measured");
+    }
+    field
 }
 
 /// Why `text` cannot be the first branch of a new repository: git must accept it as a branch
@@ -2975,6 +2997,27 @@ fn tooltips(ui: &mut Ui, s: &mut Settings) {
     );
 }
 
+/// Rows under one id, enabled or not together. A search that hides them all leaves no gap.
+fn searched_group(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    enabled: bool,
+    add: impl FnOnce(&mut Ui),
+) {
+    let gap = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
+    let shown = ui.push_id(id, |ui| {
+        ui.spacing_mut().item_spacing.y = gap;
+        if !enabled {
+            ui.disable();
+        }
+        add(ui);
+    });
+    ui.spacing_mut().item_spacing.y = gap;
+    if shown.response.rect.height() > 0.0 {
+        ui.add_space(gap);
+    }
+}
+
 /// The notification cards: whether they show at all, and for which kinds of notification. The
 /// notification center lists every notification either way.
 fn notifications(ui: &mut Ui, n: &mut crate::settings::NotificationPrefs) {
@@ -2997,7 +3040,7 @@ fn notifications(ui: &mut Ui, n: &mut crate::settings::NotificationPrefs) {
     let reason = (!cards).then_some("Turn on Notification cards first.");
     // One scope for every topic row: a scope per row added a gap between scopes, so these rows
     // stood taller than the first.
-    ui.add_enabled_ui(cards, |ui| {
+    searched_group(ui, "notification-topics", cards, |ui| {
         if !cards {
             a11y::group(
                 ui,
@@ -5492,7 +5535,7 @@ fn programs(
                 "Check again"
             };
             if Button::new(label)
-                .ghost()
+                .secondary()
                 .size(Size::Sm)
                 .enabled(!checking)
                 .show(ui)
@@ -5515,7 +5558,11 @@ fn missing_program_row(
     let title = format!("{name} not found");
     row_more(ui, &title, why, steps, |ui| {
         if let Some((label, address)) = guide
-            && Button::new(label).ghost().size(Size::Sm).show(ui).clicked()
+            && Button::new(label)
+                .secondary()
+                .size(Size::Sm)
+                .show(ui)
+                .clicked()
         {
             actions.push(Action::OpenUrl(address.to_owned()));
         }
@@ -5539,9 +5586,13 @@ fn integrations(
         ) {
             s.clone_dir = dir.display().to_string();
         }
-        // The field is as wide as the other fields, so a path has room; its tooltip and an
-        // empty field's placeholder keep the path's last folder.
-        let width = FIELD_WIDTH;
+        // The field is as wide as the other fields where the button beside it leaves that room,
+        // so a path has room; its tooltip and an empty field's placeholder keep the path's last
+        // folder.
+        let width = ui
+            .available_size_before_wrap()
+            .x
+            .clamp(SELECT_MIN_WIDTH, FIELD_WIDTH);
         let shown = if s.clone_dir.trim().is_empty() {
             clone_parent.to_owned()
         } else {
@@ -6234,7 +6285,23 @@ fn accounts(
                         });
                     }
                     Some(CliCheck::Done(state)) => {
-                        let (status, tone) = account_status(kind, state);
+                        // The CLI has a sign-in, but the host no longer takes it.
+                        let refused = state.is_ok()
+                            && tabs.iter().any(|t| {
+                                t.requests.token_rejected
+                                    && t.forge().is_some_and(|(_, f)| {
+                                        f.authority().eq_ignore_ascii_case(&host)
+                                    })
+                            });
+                        let (status, tone) = if refused {
+                            let cli = kind.name();
+                            (
+                                format!("{host} refused the {cli} CLI's sign-in"),
+                                Tone::Warning,
+                            )
+                        } else {
+                            account_status(kind, state)
+                        };
                         let glyph = match tone {
                             Tone::Success => icon::CHECK_CIRCLE,
                             Tone::Danger => icon::WARNING_OCTAGON,
@@ -6246,7 +6313,15 @@ fn accounts(
                                 .size(m.meta_size)
                                 .color(tone.color(p)),
                         );
-                        account_actions(ui, kind, state, actions);
+                        if refused {
+                            let again = "Run this in a terminal, then check again.";
+                            let text = RichText::new(again).size(m.small_size);
+                            ui.add(egui::Label::new(text.color(p.text_faint)).wrap());
+                            let command = canopy_hosting::login_command(kind, &host);
+                            command_line(ui, &command, actions);
+                        } else {
+                            account_actions(ui, kind, state, actions);
+                        }
                     }
                     _ => {
                         ui.label(
@@ -6826,7 +6901,7 @@ fn backup(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings, actions: &
     row(
         ui,
         "Reset all settings",
-        "Restores every preference to its recommended value. Trusted folders, repositories and consent stay.",
+        "Restores every preference to its default. Trusted folders, repositories and consent stay.",
         |ui| {
             if confirm_button(
                 ui,
@@ -6839,10 +6914,8 @@ fn backup(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings, actions: &
                     Ok(fresh) => {
                         *s = fresh;
                         actions.push(Action::SettingsReplaced);
-                        screen.file_status = Some((
-                            false,
-                            "Every setting is back to its recommended value.".to_owned(),
-                        ));
+                        screen.file_status =
+                            Some((false, "Every setting is back to its default.".to_owned()));
                     }
                     Err(e) => screen.file_status = Some((true, e)),
                 }
@@ -6913,7 +6986,7 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
             .iter()
             .filter(|b| b.section == section)
             .collect();
-        ui.push_id(("keyboard", section.title()), |ui| {
+        searched_group(ui, ("keyboard", section.title()), true, |ui| {
             heading(ui, section.title());
             for b in rows {
                 let id = keymap::binding_id(b);
@@ -7002,12 +7075,16 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                             screen.rebinding = Some(id.clone());
                             screen.key_note = None;
                         }
+                        // Closing a dialog and opening a row's menu have no other way in from the
+                        // keyboard.
+                        let needed = !keymap::is_clearable(b);
                         if !keys.is_empty()
+                            && !needed
                             && shortcut_button(
                                 ui,
                                 Button::new("Clear")
                                     .ghost()
-                                    .tooltip("The action stays available without this shortcut.")
+                                    .tooltip("Remove this shortcut")
                                     .id_salt(("keys-clear", &id)),
                                 "Clear shortcut",
                             )
@@ -7075,9 +7152,14 @@ fn reset_all_shortcuts(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Setting
     );
 }
 
-/// Includes can depend on the repository even when Git reports their scope as
-/// global. Only combine notices from the known main config files.
-pub(crate) fn recommendations_are_global(facts: &GitFacts) -> bool {
+/// Whether every finding of [`against_recommendation`] comes from a configuration file all
+/// repositories share, so one notice stands for them all. An include can depend on the repository
+/// even when git reports its scope as global: only the main global files count.
+pub(crate) fn recommendations_are_global(
+    facts: &GitFacts,
+    settings: &Settings,
+    repo: &Path,
+) -> bool {
     let home = crate::settings::home_dir();
     let xdg = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -7087,28 +7169,49 @@ pub(crate) fn recommendations_are_global(facts: &GitFacts) -> bool {
         || vec![home.join(".gitconfig"), xdg.join("git/config")],
         |path| vec![path.into()],
     );
-    let system = std::env::var_os("GIT_CONFIG_SYSTEM")
-        .map_or_else(|| PathBuf::from("/etc/gitconfig"), PathBuf::from);
-    recommendations_are_global_in(facts, &global, &system)
+    against_recommendation(&without_shared(facts, &global), settings, repo).is_empty()
 }
 
-fn recommendations_are_global_in(facts: &GitFacts, global: &[PathBuf], system: &Path) -> bool {
+/// `facts` without the values that the system file or one of the `global` files sets. Git names
+/// its system file `gitconfig` wherever it keeps it, unless `GIT_CONFIG_SYSTEM` names another.
+fn without_shared(facts: &GitFacts, global: &[PathBuf]) -> GitFacts {
+    let system = std::env::var_os("GIT_CONFIG_SYSTEM").map(PathBuf::from);
     let shared = |v: &ConfigValue| {
         !v.key.starts_with("branch.")
             && !v.key.starts_with("remote.")
-            && v.file.as_ref().is_some_and(|file| {
-                file.is_absolute()
-                    && match v.scope.as_str() {
-                        "global" => global.contains(file),
-                        "system" => file == system,
-                        _ => false,
-                    }
-            })
+            && match v.scope.as_str() {
+                "global" => v.file.as_ref().is_some_and(|file| global.contains(file)),
+                "system" => v.file.as_ref().is_some_and(|file| {
+                    system.as_ref().map_or_else(
+                        || file.file_name().is_some_and(|name| name == "gitconfig"),
+                        |system| file == system,
+                    )
+                }),
+                _ => false,
+            }
     };
-    facts.values.iter().all(&shared)
-        && facts.remote_prune.is_empty()
-        && facts.prune_tags.iter().all(&shared)
-        && facts.pull.iter().flat_map(pull_values).all(|v| shared(&v))
+    let mut own = facts.clone();
+    for value in [
+        &mut own.fetch_prune,
+        &mut own.gpg_sign,
+        &mut own.gpg_format,
+        &mut own.follow_tags,
+        &mut own.submodule_recurse,
+        &mut own.push_default,
+        &mut own.conflict_style,
+        &mut own.cleanup,
+        &mut own.initial_branch,
+    ] {
+        value.take_if(|v| shared(v));
+    }
+    for values in [&mut own.prune_tags, &mut own.autostash, &mut own.values] {
+        values.retain(|v| !shared(v));
+    }
+    if let Some(pull) = &mut own.pull {
+        let mut own_values = pull_values(pull).into_iter().map(|v| !shared(&v));
+        pull.sources.retain(|_| own_values.next().unwrap_or(true));
+    }
+    own
 }
 
 /// What the repository's git configuration decides against Canopy's recommendation, one line per
@@ -7267,36 +7370,70 @@ mod tests {
     use crate::repo_config::Signing;
     use canopy_core::{cli, config};
 
+    /// One notice stands for every repository only when the findings all come from a file they
+    /// share; a repository's own value that is as recommended changes nothing.
     #[test]
-    fn global_notice_grouping_requires_direct_shared_values_without_remote_context() {
+    fn findings_are_global_only_when_shared_files_set_every_one_of_them() {
         let directory = tempfile::tempdir().unwrap();
         let global = [directory.path().join(".gitconfig")];
-        let system = directory.path().join("gitconfig");
-        let shared = |facts: &GitFacts| recommendations_are_global_in(facts, &global, &system);
-        let mut facts = GitFacts {
-            values: vec![ConfigValue {
-                key: "commit.cleanup".into(),
-                value: "verbatim".into(),
-                scope: "global".into(),
-                origin: "file:.gitconfig".into(),
-                file: Some(global[0].clone()),
-            }],
+        let settings = Settings::default();
+        let shared = |facts: &GitFacts| {
+            let found = |facts| against_recommendation(facts, &settings, Path::new("fixture"));
+            assert!(!found(facts).is_empty(), "the fixture has a finding");
+            found(&without_shared(facts, &global)).is_empty()
+        };
+        let value = |key: &str, value: &str, scope: &str, file: &str| ConfigValue {
+            key: key.into(),
+            value: value.into(),
+            scope: scope.into(),
+            origin: format!("file:{file}"),
+            file: Some(directory.path().join(file)),
+        };
+        let with = |cleanup| GitFacts {
+            cleanup: Some(cleanup),
             ..GitFacts::default()
         };
-        assert!(shared(&facts));
-        for scope in ["local", "worktree", "command", ""] {
-            facts.values[0].scope = scope.into();
-            assert!(!shared(&facts), "scope: {scope}");
+        let finding = with(value("commit.cleanup", "verbatim", "global", ".gitconfig"));
+        assert!(shared(&finding));
+        assert!(
+            shared(&with(value(
+                "commit.cleanup",
+                "verbatim",
+                "system",
+                "etc/gitconfig"
+            ))),
+            "wherever git keeps its system file"
+        );
+        for (scope, file) in [
+            ("local", ".gitconfig"),
+            ("worktree", ".gitconfig"),
+            ("command", ".gitconfig"),
+            ("", ".gitconfig"),
+            // An include can be conditional.
+            ("global", "team.inc"),
+            ("system", "etc/team.inc"),
+        ] {
+            let own = with(value("commit.cleanup", "verbatim", scope, file));
+            assert!(!shared(&own), "{scope} {file}");
         }
-        facts.values[0].scope = "global".into();
-        facts.values[0].file = Some(directory.path().join("team.inc"));
-        assert!(!shared(&facts), "a global include can be conditional");
-        facts.values[0].file = Some(global[0].clone());
-        facts.prune_tags = vec![ConfigValue {
-            key: "remote.origin.pruneTags".into(),
-            ..facts.values[0].clone()
-        }];
-        assert!(!shared(&facts));
+        let local = |key: &str, set: &str| value(key, set, "local", "config");
+        assert!(shared(&GitFacts {
+            push_default: Some(local("push.default", "simple")),
+            ..finding.clone()
+        }));
+        assert!(!shared(&GitFacts {
+            push_default: Some(local("push.default", "matching")),
+            ..finding.clone()
+        }));
+        assert!(!shared(&GitFacts {
+            prune_tags: vec![value(
+                "remote.origin.pruneTags",
+                "true",
+                "global",
+                ".gitconfig"
+            )],
+            ..finding
+        }));
     }
 
     #[test]
@@ -7483,6 +7620,31 @@ mod tests {
             screen.checks.insert(host.to_owned(), CliCheck::Done(state));
         }
         screen
+    }
+
+    /// The CLI still has a sign-in, so only the refusal says that it must be renewed.
+    #[test]
+    fn a_refused_sign_in_shows_the_command_that_renews_it() {
+        use crate::ui::kit::testkit;
+        let settings = answered();
+        for refused in [false, true] {
+            let mut screen = seeded(vec![
+                ("github.com", Ok(hosting::demo_account())),
+                ("gitlab.com", Ok(hosting::demo_account())),
+            ]);
+            let mut tab = crate::app::test_tab(canopy_core::RepoSnapshot::default());
+            let forge = Forge::parse("https://github.com/example/project.git", &[]).unwrap();
+            tab.forges = vec![("origin".into(), forge)];
+            tab.requests.token_rejected = refused;
+            tab.requests.cli = Some(Ok(hosting::demo_account()));
+            let ctx = testkit::ctx();
+            let tabs = [tab];
+            let (spoken, _) = accounts_frame(&ctx, &mut screen, &settings, &tabs, &mut Vec::new());
+            for part in ["refused", "gh auth login --hostname github.com"] {
+                assert_eq!(said(&spoken, part), refused, "{part}");
+            }
+            assert!(!said(&spoken, "glab auth login"));
+        }
     }
 
     /// Each state of a host's card says what is wrong in words of its own and offers the one
@@ -8820,6 +8982,36 @@ mod tests {
                 .count(Section::Repository(RepositorySection::Git)),
             0
         );
+    }
+
+    /// Sections without a match leave no gap above the first result.
+    #[test]
+    fn a_section_the_search_hides_takes_no_room() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let mut settings = Settings::default();
+        let mut screen = SettingsScreen::searching("no such setting");
+        let mut moved = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for section in [Section::Notifications, Section::Keyboard] {
+                Filter::set(
+                    ui.ctx(),
+                    Filter {
+                        words: screen.search.words(),
+                        section: Some(section),
+                        header: true,
+                        ..Filter::default()
+                    },
+                );
+                let top = ui.cursor().top();
+                match section {
+                    Section::Keyboard => keyboard(ui, &mut screen, &mut settings),
+                    _ => notifications(ui, &mut settings.notifications),
+                }
+                moved.push(ui.cursor().top() - top);
+            }
+        });
+        output.textures_delta.clear();
+        assert_eq!(moved, [0.0, 0.0]);
     }
 
     #[test]
