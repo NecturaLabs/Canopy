@@ -524,10 +524,12 @@ fn move_file(from: &Path, to: &Path, report: &mut Migration) {
         // An empty file is a name that a move claimed and never filled ([`publish`]).
         let unfilled = there.is_file() && there.len() == 0;
         let holds = fs::metadata(from).is_ok_and(|source| source.len() > 0);
-        if !(unfilled && holds && fs::remove_file(to).is_ok()) {
+        if unfilled && holds {
+            count(from, fill(from, to), report);
+        } else {
             report.kept += 1;
-            return;
         }
+        return;
     }
     if let Some(parent) = to.parent()
         && let Err(e) = create_private_dir(parent)
@@ -535,11 +537,34 @@ fn move_file(from: &Path, to: &Path, report: &mut Migration) {
         report.failed.push((from.to_path_buf(), e.to_string()));
         return;
     }
-    match place(from, to) {
+    count(from, place(from, to), report);
+}
+
+fn count(from: &Path, placed: io::Result<Placed>, report: &mut Migration) {
+    match placed {
         Ok(Placed::Moved) => report.moved += 1,
         Ok(Placed::Exists) => report.kept += 1,
         Err(e) => report.failed.push((from.to_path_buf(), e.to_string())),
     }
+}
+
+/// Moves `from` over the empty file at `to`. Nothing is deleted before the whole file is there,
+/// so another Canopy that is doing the same at this moment loses nothing.
+fn fill(from: &Path, to: &Path) -> io::Result<Placed> {
+    let over = |temp: &Path, to: &Path| {
+        if fs::metadata(to)?.len() > 0 {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(temp, to)
+    };
+    let placed = copy_into_place(from, to, &over)?;
+    if placed == Placed::Moved {
+        fs::remove_file(from).or_else(|e| match e.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(e),
+        })?;
+    }
+    Ok(placed)
 }
 
 /// What became of a file [`place`] was asked to move.

@@ -1076,6 +1076,55 @@ fn merging_a_branch_never_names_a_tag_on_the_same_commit() {
     assert_eq!(message.trim(), "Merge branch 'twin' into feature/open");
 }
 
+/// Whatever Canopy hands to git, the message is the one `git merge <name>` writes, with the log
+/// `merge.log` asks for, and a branch that only moves forward says nothing about a message.
+#[test]
+fn a_merge_that_git_cannot_name_reads_as_git_writes_it() {
+    isolate_git!(a_merge_that_git_cannot_name_reads_as_git_writes_it);
+    let (dir, repo, _remote) = cleanup_fixture();
+    let p = dir.path();
+    git(p, &["config", "merge.log", "true"]);
+    git(p, &["switch", "-q", "main"]);
+    commit_file(p, "base.txt", "base\n", "feat: base moved");
+    let shown = repo
+        .compare_base("main")
+        .expect("preview")
+        .tip
+        .expect("tip");
+    let start = git(p, &["rev-parse", "feature/open"]);
+    let start = start.trim();
+    git(p, &["switch", "-q", "feature/open"]);
+    git(p, &["merge", "-q", "--no-edit", "main"]);
+    let expected = git(p, &["log", "-1", "--format=%B"]);
+    assert!(expected.contains("* main:"), "{expected}");
+    let again = || git(p, &["reset", "-q", "--hard", start]);
+    let message = || git(p, &["log", "-1", "--format=%B"]);
+
+    again();
+    repo.update_from_base("main", PullStrategy::Merge, shown, |_| {})
+        .expect("by name");
+    assert_eq!(message(), expected);
+    again();
+    git(p, &["tag", "main", "main~1"]);
+    repo.update_from_base("main", PullStrategy::Merge, shown, |_| {})
+        .expect("with a tag of the same name");
+    assert_eq!(message(), expected);
+    again();
+    repo.merge("main", canopy_core::MergeMode::Default)
+        .expect("merge");
+    assert_eq!(message(), expected);
+    git(p, &["reset", "-q", "--hard", "refs/heads/main~1"]);
+    let out = repo
+        .update_from_base("main", PullStrategy::Merge, shown, |_| {})
+        .expect("fast-forward");
+    assert!(!out.contains("-m option"), "{out}");
+    git(p, &["branch", "-f", "main", start]);
+    again();
+    repo.update_from_base("main", PullStrategy::Merge, shown, |_| {})
+        .expect("a base that moved");
+    assert_eq!(message(), expected);
+}
+
 /// The preview and the update both mean the branch, and take its newest commit.
 #[test]
 fn updating_from_a_base_ignores_a_tag_of_the_same_name() {
