@@ -3878,7 +3878,7 @@ mod tests {
     /// and in view at the confirmation width, down to the smallest window.
     #[test]
     fn risky_merge_answers_never_wrap_or_clip() {
-        for (w, h) in [(1440.0, 900.0), (562.5, 350.0)] {
+        for (w, h) in [(1440.0, 900.0), (562.5, 350.0), (450.0, 280.0)] {
             let ctx = egui::Context::default();
             crate::ui::fonts::install(&ctx);
             let mut dialog = Dialog::ConfirmHost {
@@ -4269,7 +4269,7 @@ mod tests {
         if let Dialog::Clone { builder, .. } = &mut dialog {
             builder.project = "example/repository".into();
         }
-        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(562.5, 350.0));
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(450.0, 280.0));
         let mut picker = crate::ui::folder_picker::FolderPicker::default();
         for scrolling in [false, true] {
             let mut visible = false;
@@ -4346,7 +4346,7 @@ mod tests {
                 updated: false,
                 reading: Some(Document::Privacy),
             };
-            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(562.5, 350.0));
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(450.0, 280.0));
             let mut picker = crate::ui::folder_picker::FolderPicker::default();
             let mut visible = 0;
             for _ in 0..4 {

@@ -2306,7 +2306,12 @@ mod tests {
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
         let (mut tab, _dir) = populated_tab(&ctx);
-        for size in [vec2(562.5, 350.0), vec2(1440.0, 900.0), vec2(600.0, 375.0)] {
+        for size in [
+            vec2(450.0, 280.0),
+            vec2(562.5, 350.0),
+            vec2(1440.0, 900.0),
+            vec2(600.0, 375.0),
+        ] {
             let mut visible = Vec::new();
             for _ in 0..4 {
                 let mut output = ctx.run_ui(
@@ -2706,19 +2711,21 @@ mod tests {
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
         let (mut tab, _dir) = populated_tab(&ctx);
-        let visible = visible_details(&ctx, &mut tab, vec2(562.5, 350.0));
-        assert!(
-            visible.iter().any(|text| text == "Author"),
-            "author must be readable: {visible:?}"
-        );
-        assert!(
-            visible
-                .iter()
-                .filter(|text| text.starts_with("contents "))
-                .count()
-                >= 5,
-            "a useful amount of the diff must be readable: {visible:?}"
-        );
+        for (size, lines) in [(vec2(562.5, 350.0), 5), (vec2(450.0, 280.0), 1)] {
+            let visible = visible_details(&ctx, &mut tab, size);
+            assert!(
+                visible.iter().any(|text| text == "Author"),
+                "author must be readable at {size:?}: {visible:?}"
+            );
+            assert!(
+                visible
+                    .iter()
+                    .filter(|text| text.starts_with("contents "))
+                    .count()
+                    >= lines,
+                "a useful amount of the diff must be readable at {size:?}: {visible:?}"
+            );
+        }
     }
     #[test]
     fn short_details_keep_unselected_changed_files_visible() {
@@ -2788,7 +2795,7 @@ mod tests {
 
     #[test]
     fn filtering_returns_from_full_details_and_focuses_the_filter() {
-        for size in [vec2(562.5, 350.0), vec2(1440.0, 900.0)] {
+        for size in [vec2(450.0, 280.0), vec2(562.5, 350.0), vec2(1440.0, 900.0)] {
             let ctx = egui::Context::default();
             crate::ui::fonts::install(&ctx);
             theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
@@ -2863,6 +2870,7 @@ mod tests {
         for (size, expanded, compact) in [
             (vec2(1440.0, 900.0), true, false),
             (vec2(562.5, 350.0), false, true),
+            (vec2(450.0, 280.0), false, true),
         ] {
             let ctx = egui::Context::default();
             crate::ui::fonts::install(&ctx);

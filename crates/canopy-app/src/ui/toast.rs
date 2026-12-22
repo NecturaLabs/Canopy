@@ -2251,7 +2251,7 @@ mod tests {
                 "fetch first",
             );
         }
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 375.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(450.0, 280.0));
         let mut seen = std::collections::HashSet::new();
         for frame in 0..60 {
             let mut events = vec![egui::Event::PointerMoved(egui::pos2(400.0, 180.0))];
@@ -2994,8 +2994,8 @@ mod tests {
                 "A body that says something about it.",
             );
         }
-        // 900x560 at zoom 1.6.
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(562.5, 350.0));
+        // 900x560 at zoom 2.
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(450.0, 280.0));
         let mut panel = egui::Rect::NOTHING;
         for _ in 0..3 {
             let mut out = ctx.run_ui(

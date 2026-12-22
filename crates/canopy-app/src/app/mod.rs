@@ -507,8 +507,8 @@ impl CanopyApp {
             fetch_waiting: 0,
             settings_save_blocked,
             settings_writer: crate::storage::layout()
-                .filter(|_| !shooting && launch.glass_soak.is_none() && !settings_save_blocked)
-                .map(|layout| crate::settings_store::Writer::spawn(layout.settings_file())),
+                .filter(|_| !shooting && launch.glass_soak.is_none())
+                .and_then(|layout| settings_writer(layout.settings_file(), settings_save_blocked)),
         };
         app.refresh_system_contrast(&cc.egui_ctx);
         app.apply_look(&cc.egui_ctx);
@@ -1248,6 +1248,12 @@ fn whats_new() -> Option<Dialog> {
 
 fn is_consent(d: &Dialog) -> bool {
     matches!(d, Dialog::Consent { .. })
+}
+
+/// What saves the settings to `file`; nothing while the file there could neither be read nor
+/// moved aside, so it stays as it is.
+fn settings_writer(file: PathBuf, blocked: bool) -> Option<crate::settings_store::Writer> {
+    (!blocked).then(|| crate::settings_store::Writer::spawn(file))
 }
 
 fn start_git_version_check(ctx: &egui::Context) -> Receiver<String> {
@@ -2443,6 +2449,22 @@ mod tests {
 
         assert_eq!(storage.0.get(settings::KEY).cloned(), original);
         assert!(!app.settings.seen_intro, "use current defaults in memory");
+    }
+
+    #[test]
+    fn a_settings_file_that_stayed_unreadable_is_never_written() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, "{ not json").expect("write");
+        for blocked in [true, false] {
+            let mut app = test_app();
+            app.settings_save_blocked = blocked;
+            app.settings_writer = settings_writer(file.clone(), blocked);
+            eframe::App::save(&mut app, &mut MemoryStorage::default());
+            drop(app);
+            let kept = std::fs::read_to_string(&file).expect("read") == "{ not json";
+            assert_eq!(kept, blocked);
+        }
     }
 
     #[test]

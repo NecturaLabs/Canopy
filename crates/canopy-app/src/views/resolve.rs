@@ -100,8 +100,16 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             });
         }
         Some(Ok(_)) => {
-            footer(ui, r, actions);
-            body(ui, r);
+            let pinned = ui.available_height() >= PINNED_FOOTER_MIN;
+            if pinned {
+                footer(ui, r, actions);
+            }
+            body(ui, r, |ui, r| {
+                if !pinned {
+                    ui.add_space(theme::SM);
+                    footer_buttons(ui, r, actions);
+                }
+            });
         }
     }
 }
@@ -139,35 +147,33 @@ fn header(ui: &mut Ui, r: &mut Resolver, abs: &std::path::Path, actions: &mut Ve
                 if let Some(kind) = r.kind {
                     Badge::new(kind.label()).tone(Tone::Warning).show(ui);
                 }
-                ui.horizontal_wrapped(|ui| {
-                    if Button::new("Open in editor")
-                        .icon(icon::ARROW_SQUARE_OUT)
-                        .size(Size::Sm)
-                        .tooltip("Open the file in your editor (Settings → Integrations)")
-                        .show(ui)
-                        .clicked()
-                    {
-                        actions.push(Action::OpenInEditor(abs.to_path_buf()));
+                if Button::new("Open in editor")
+                    .icon(icon::ARROW_SQUARE_OUT)
+                    .size(Size::Sm)
+                    .tooltip("Open the file in your editor (Settings → Integrations)")
+                    .show(ui)
+                    .clicked()
+                {
+                    actions.push(Action::OpenInEditor(abs.to_path_buf()));
+                }
+                let n = r.conflicts();
+                if n > 0 {
+                    if r.file.as_ref().is_some_and(|f| {
+                        f.as_ref()
+                            .is_ok_and(|f| f.regions().any(|c| c.base.is_some()))
+                    }) {
+                        Switch::new(&mut r.show_base, "Show ancestor")
+                            .tooltip("Show the common ancestor's version of each conflict")
+                            .show(ui);
                     }
-                    let n = r.conflicts();
-                    if n > 0 {
-                        if r.file.as_ref().is_some_and(|f| {
-                            f.as_ref()
-                                .is_ok_and(|f| f.regions().any(|c| c.base.is_some()))
-                        }) {
-                            Switch::new(&mut r.show_base, "Show ancestor")
-                                .tooltip("Show the common ancestor's version of each conflict")
-                                .show(ui);
-                        }
-                        let done = r.resolved();
-                        let color = if done == n { p.success } else { p.text_dim };
-                        ui.label(
-                            RichText::new(format!("{done} of {n} resolved"))
-                                .size(m.meta_size)
-                                .color(color),
-                        );
-                    }
-                });
+                    let done = r.resolved();
+                    let color = if done == n { p.success } else { p.text_dim };
+                    let count = RichText::new(format!("{done} of {n} resolved"))
+                        .size(m.meta_size)
+                        .color(color);
+                    // One piece: it moves to the next line whole.
+                    ui.add(egui::Label::new(count).extend());
+                }
             });
         });
     paint::seam_h(
@@ -300,56 +306,83 @@ fn side_name(side: Side) -> &'static str {
     }
 }
 
+/// The shortest pane whose save buttons stay pinned under the conflicts; in a shorter one they
+/// follow the last conflict.
+const PINNED_FOOTER_MIN: f32 = 120.0;
+
 fn footer(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
     let s = theme::surfaces(ui.ctx());
-    let Some(Ok(file)) = &r.file else { return };
-    let n = file.conflicts();
-    let done = r.resolved();
     let shown = egui::Panel::bottom(egui::Id::new(("resolve-footer", &r.path)))
-        .frame(egui::Frame::new().fill(s.panel).inner_margin(egui::Margin::symmetric(14, 10)))
+        .frame(
+            egui::Frame::new()
+                .fill(s.panel)
+                .inner_margin(egui::Margin::symmetric(14, 10)),
+        )
         .show(ui, |ui| {
             let top = ui.max_rect().top() - 10.0;
-            paint::seam_h(ui.painter(), ui.max_rect().expand2(vec2(14.0, 0.0)).x_range(), top + 0.5, s.border);
-            ui.vertical(|ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::SM;
-                    let all = done == n;
-                    let why = "Choose a resolution for every conflict first";
-                    let save = Button::new("Save resolved file")
-                        .primary()
-                        .icon(icon::CHECK)
-                        .enabled(all)
-                        .tooltip("Write this file and stage it as resolved")
-                        .disabled_reason(why)
-                        .show(ui);
-                    if commit_detail::say_unavailable(save, why).clicked() {
-                        actions.push(Action::Op(Op::Resolve { path: r.path.clone(), content: file.render(&r.choices), mark: true, expected: file.fingerprint() }));
-                    }
-                    let why = "Choose a resolution for a conflict first";
-                    let progress = Button::new("Save progress")
-                        .icon(icon::FLOPPY_DISK)
-                        .enabled(done > 0)
-                        .tooltip("Write the chosen resolutions to the file; unresolved conflicts keep their markers")
-                        .disabled_reason(why)
-                        .show(ui);
-                    if commit_detail::say_unavailable(progress, why).clicked() {
-                        actions.push(Action::Op(Op::Resolve { path: r.path.clone(), content: file.render(&r.choices), mark: false, expected: file.fingerprint() }));
-                    }
-                    if done > 0
-                        && Button::new("Undo all choices")
-                            .ghost()
-                            .tooltip("Clear every choice before saving")
-                            .show(ui)
-                            .clicked()
-                    {
-                        r.choices.iter_mut().for_each(|c| *c = None);
-                        r.editing = None;
-                    }
-                });
-            });
+            paint::seam_h(
+                ui.painter(),
+                ui.max_rect().expand2(vec2(14.0, 0.0)).x_range(),
+                top + 0.5,
+                s.border,
+            );
+            footer_buttons(ui, r, actions);
         });
     // The conflict notice that brought the user here must not cover Save resolved file (#253).
     crate::ui::toast::keep_clear(ui.ctx(), shown.response.rect);
+}
+
+fn footer_buttons(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
+    let Some(Ok(file)) = &r.file else { return };
+    let n = file.conflicts();
+    let done = r.resolved();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::splat(theme::SM);
+        let all = done == n;
+        let why = "Choose a resolution for every conflict first";
+        let save = Button::new("Save resolved file")
+            .primary()
+            .icon(icon::CHECK)
+            .enabled(all)
+            .tooltip("Write this file and stage it as resolved")
+            .disabled_reason(why)
+            .show(ui);
+        if commit_detail::say_unavailable(save, why).clicked() {
+            actions.push(Action::Op(Op::Resolve {
+                path: r.path.clone(),
+                content: file.render(&r.choices),
+                mark: true,
+                expected: file.fingerprint(),
+            }));
+        }
+        let why = "Choose a resolution for a conflict first";
+        let progress = Button::new("Save progress")
+            .icon(icon::FLOPPY_DISK)
+            .enabled(done > 0)
+            .tooltip(
+                "Write the chosen resolutions to the file; unresolved conflicts keep their markers",
+            )
+            .disabled_reason(why)
+            .show(ui);
+        if commit_detail::say_unavailable(progress, why).clicked() {
+            actions.push(Action::Op(Op::Resolve {
+                path: r.path.clone(),
+                content: file.render(&r.choices),
+                mark: false,
+                expected: file.fingerprint(),
+            }));
+        }
+        if done > 0
+            && Button::new("Undo all choices")
+                .ghost()
+                .tooltip("Clear every choice before saving")
+                .show(ui)
+                .clicked()
+        {
+            r.choices.iter_mut().for_each(|c| *c = None);
+            r.editing = None;
+        }
+    });
 }
 
 /// What a conflict side is called after its title, from the `label` git wrote after its
@@ -595,6 +628,11 @@ impl Layout {
         self.heights.is_empty() && self.overhead.is_empty()
     }
 
+    /// Whether a card shows its sides under each other.
+    fn stacked(&self) -> bool {
+        self.width < SIDES_MIN_WIDTH
+    }
+
     /// The height a card is known to have, if it was measured in the same state.
     fn known(&self, segment: usize, signature: u64) -> Option<f32> {
         self.heights
@@ -604,6 +642,8 @@ impl Layout {
     }
 }
 
+/// The narrowest body whose cards show both sides next to each other.
+const SIDES_MIN_WIDTH: f32 = 440.0;
 /// Space around each card in the body.
 const CARD_GAP: f32 = 8.0;
 /// Cards this close to the visible area are drawn anyway.
@@ -644,7 +684,11 @@ fn card_signature(r: &Resolver, k: usize, region: &ConflictRegion) -> u64 {
 fn card_lines(r: &Resolver, k: usize, region: &ConflictRegion) -> (Vec<usize>, (bool, bool)) {
     let choice = r.choices.get(k).cloned().flatten();
     let base_shown = r.show_base && region.base.is_some();
-    let mut blocks = vec![region.ours.len().max(region.theirs.len())];
+    let mut blocks = if r.layout.stacked() {
+        vec![region.ours.len(), region.theirs.len()]
+    } else {
+        vec![region.ours.len().max(region.theirs.len())]
+    };
     if base_shown {
         blocks.push(region.base.as_ref().map_or(0, Vec::len));
     }
@@ -661,7 +705,8 @@ fn estimate_card(layout: &Layout, blocks: &[usize], shape: (bool, bool), row_h: 
     lines + layout.overhead.get(&shape).copied().unwrap_or(default) + 2.0 * CARD_GAP
 }
 
-fn body(ui: &mut Ui, r: &mut Resolver) {
+/// The conflicts among the common text, then whatever `after` adds under them.
+fn body(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Resolver)) {
     let Some(Ok(file)) = r.file.clone() else {
         return;
     };
@@ -684,6 +729,7 @@ fn body(ui: &mut Ui, r: &mut Resolver) {
                     if resized {
                         r.layout.width = width;
                         r.layout.heights.clear();
+                        r.layout.overhead.clear();
                     }
                     let row_h = code_row_height(ui);
                     let near = ui.clip_rect().expand2(vec2(0.0, OVERSCAN));
@@ -757,6 +803,7 @@ fn body(ui: &mut Ui, r: &mut Resolver) {
                             }
                         }
                     }
+                    after(ui, r);
                 });
         });
 }
@@ -883,10 +930,21 @@ fn conflict_card(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegio
             });
             ui.add_space(theme::XS);
             let mut picked: Option<Option<Choice>> = None;
-            // Both sides next to each other.
-            let w = (ui.available_width() - theme::MD) / 2.0;
-            ui.horizontal_top(|ui| {
+            // Both sides next to each other, or under each other where half the card shows too
+            // little of a line.
+            let whole = ui.available_width();
+            let stacked = r.layout.stacked();
+            let (w, sides) = if stacked {
+                (whole, egui::Layout::top_down(egui::Align::Min))
+            } else {
+                let half = (whole - theme::MD) / 2.0;
+                (half, egui::Layout::left_to_right(egui::Align::Min))
+            };
+            ui.with_layout(sides, |ui| {
                 ui.spacing_mut().item_spacing.x = theme::MD;
+                if stacked {
+                    ui.spacing_mut().item_spacing.y = theme::SM;
+                }
                 for (title, label, lines, color, side, command) in [
                     (
                         "Current",
@@ -906,6 +964,7 @@ fn conflict_card(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegio
                     ),
                 ] {
                     ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = theme::XS;
                         ui.set_width(w);
                         let name = side_label(label, &side, r.current.as_deref());
                         ui.label(
@@ -1106,7 +1165,7 @@ mod tests {
             ..Default::default()
         };
         ctx.run_ui(input, |ui| {
-            egui::CentralPanel::default().show(ui, |ui| body(ui, r));
+            egui::CentralPanel::default().show(ui, |ui| body(ui, r, |_, _| {}));
         })
         .drop_without_applying_deltas();
     }
@@ -1130,7 +1189,7 @@ mod tests {
                         .show(ui, |ui| {
                             header(ui, &mut r, std::path::Path::new("f"), &mut Vec::new());
                             footer(ui, &mut r, &mut Vec::new());
-                            body(ui, &mut r);
+                            body(ui, &mut r, |_, _| {});
                         });
                 },
             );
@@ -1194,7 +1253,7 @@ mod tests {
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         footer(ui, &mut r, &mut Vec::new());
-                        body(ui, &mut r);
+                        body(ui, &mut r, |_, _| {});
                     });
                     toasts.show(ui.ctx());
                 },
@@ -1499,7 +1558,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| body(ui, &mut r));
+                    egui::CentralPanel::default().show(ui, |ui| body(ui, &mut r, |_, _| {}));
                 },
             );
             out.textures_delta.clear();
@@ -1586,6 +1645,9 @@ mod tests {
         assert_eq!(result_len(region, &Choice::Custom("a\nb".into())), 2);
         let mut r = Resolver::new("f".into());
         r.reload(None, Ok(Arc::new(f.clone())));
+        let (blocks, _) = card_lines(&r, 0, region);
+        assert_eq!(blocks, [3, 3], "a narrow card stacks its sides");
+        r.layout.width = SIDES_MIN_WIDTH;
         let before = card_signature(&r, 0, region);
         let (blocks, shape) = card_lines(&r, 0, region);
         assert_eq!((blocks, shape), (vec![3], (false, false)));

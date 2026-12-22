@@ -637,6 +637,24 @@ mod tests {
         assert_eq!(fs::read_to_string(&unrelated).expect("unrelated"), "keep");
     }
 
+    /// A write to a linked settings file leaves its temporary beside the real one.
+    #[cfg(unix)]
+    #[test]
+    fn stale_temporaries_are_swept_beside_the_file_a_link_names() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let kept = dir.path().join("dotfiles");
+        fs::create_dir(&kept).expect("folder");
+        let path = store(dir.path());
+        std::os::unix::fs::symlink(store(&kept), &path).expect("link");
+        let stale = kept.join("settings.json.111.tmp");
+        fs::File::create(&stale)
+            .expect("stale")
+            .set_modified(SystemTime::now() - Duration::from_hours(2))
+            .expect("mtime");
+        assert!(matches!(load(&path), Loaded::Missing));
+        assert!(!stale.exists());
+    }
+
     #[test]
     fn the_writer_writes_off_the_calling_thread_and_finishes_what_is_queued() {
         let dir = tempfile::tempdir().expect("tmp");

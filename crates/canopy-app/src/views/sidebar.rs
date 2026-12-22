@@ -1735,9 +1735,12 @@ mod tests {
                 );
                 frame.textures_delta.clear();
                 texts.clear();
+                let mut clips = Vec::new();
                 for painted in &frame.shapes {
                     painted_text(&painted.shape, texts);
+                    clips.resize(texts.len(), painted.clip_rect);
                 }
+                clips
             };
             let y = |texts: &[(String, egui::Rect)], label: &str| {
                 texts
@@ -1785,6 +1788,43 @@ mod tests {
             positions(&mut tab, 3.05, &mut changed);
             assert_eq!(y(&changed, "feature"), y(&settled, "feature"));
             assert_eq!(y(&changed, "sample-version"), y(&settled, "sample-version"));
+
+            // Without the branch again: rows sliding up from below stay inside their list.
+            let drop_branch = |tab: &mut RepoTab| {
+                let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+                snap.branches.retain(|branch| branch.name != "aardvark");
+                tab.snap_index = crate::tab::SnapIndex::new(tab.snap.as_deref().expect("snapshot"));
+                tab.generation += 1;
+            };
+            let with_branch = tab.snap.clone();
+            positions(&mut tab, 4.0, &mut changed);
+            drop_branch(&mut tab);
+            let clips = positions(&mut tab, 5.0, &mut changed);
+            let last = changed
+                .iter()
+                .position(|(name, _)| name == "wt")
+                .expect("the last branch");
+            assert!(
+                clips[last].bottom() <= y(&changed, "Worktrees"),
+                "{:?} reaches past its list",
+                clips[last]
+            );
+
+            // Changed while its list was closed: it opens as it is now, without old rows.
+            tab.snap = with_branch;
+            tab.snap_index = crate::tab::SnapIndex::new(tab.snap.as_deref().expect("snapshot"));
+            tab.generation += 1;
+            positions(&mut tab, 6.0, &mut changed);
+            positions(&mut tab, 7.0, &mut changed);
+            tab.collapsed.insert("branches".into());
+            positions(&mut tab, 8.0, &mut changed);
+            positions(&mut tab, 8.1, &mut changed);
+            drop_branch(&mut tab);
+            positions(&mut tab, 8.2, &mut changed);
+            tab.collapsed.remove("branches");
+            positions(&mut tab, 8.3, &mut changed);
+            assert!(!changed.iter().any(|(name, _)| name == "aardvark"));
+            assert_eq!(y(&changed, "feature"), old);
         }
     }
 

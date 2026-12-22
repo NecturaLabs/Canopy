@@ -5330,6 +5330,7 @@ mod tests {
         assert!(tab.diff.is_none());
         assert_eq!(tab.pending_diff.as_ref(), Some(&ignored_key));
         assert!(tab.awaiting_diff);
+        assert_eq!(tab.failed_diff, None, "it is loading, not failed");
         Ok(())
     }
 
