@@ -58,18 +58,9 @@ impl IntegrationApproval {
 
     /// What to pass to the merge or rebase that follows [`Self::verify`]: the branch's own name,
     /// so Git writes "Merge branch 'topic'" rather than a commit ID or a full ref. The full ref
-    /// when that name means another commit here (a tag with the same name).
+    /// when Git would take that name for something else (a tag with the same name).
     pub fn target(&self, repo: &Repo) -> String {
-        let short = ["refs/heads/", "refs/remotes/"]
-            .iter()
-            .find_map(|prefix| self.other_ref.strip_prefix(prefix))
-            .unwrap_or(&self.other_ref);
-        let same = repo
-            .git()
-            .revparse_single(short)
-            .and_then(|object| object.peel_to_commit())
-            .is_ok_and(|commit| commit.id() == self.other_tip);
-        if same { short } else { &self.other_ref }.to_owned()
+        repo.branch_rev(&self.other_ref).to_owned()
     }
 
     /// Rechecks a freshly opened worktree and returns the other branch's commit. The worker
