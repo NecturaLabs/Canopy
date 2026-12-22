@@ -275,3 +275,30 @@ or cancelled reply, and succeeded after a retry with the right passphrase. With 
 external helper set, it used that helper and showed no Canopy dialog. The fixture
 passphrase did not appear in the Detailed logs or settings. Host-key acceptance and
 the SSH confirmation and notice prompts were not verified by this run.
+
+## Local git-flow setup, update and finish
+
+Use the private Xvfb setup with a disposable repository that has one commit on `main`. In
+the command palette, choose **Flow: Set up git-flow…** with the default branches. Check that
+`develop` starts at the same commit as `main`. Choose **Flow: Start…**, keep **Feature** and
+`develop` as the base, and name the feature `qa/ready`. History's sidebar shows it under
+`feature → qa`. Add a commit, then use **Flow: Finish…** with branch deletion on and squash
+and rebase off. Verify that `develop` is now checked out at the exact feature tip, the feature
+ref is gone, `main` has not moved, and the worktree is clean.
+
+To check **Update from develop…**, start from a clean feature pointing to the parent of the
+local `develop` tip. Confirm **Fast-forward** and verify that the feature stays checked out at
+that tip and includes the incoming file. The dialog only suggests fetching when the comparison
+uses a remote-tracking ref. To check that case, fetch a local bare repository with a newer
+`main`, then set the fixture checkout's default branch for `origin` with
+`git remote set-head origin main`. Open **Update from origin/main…** from an ordinary branch
+behind it. Do not use a git-flow branch for this case: its base is local.
+
+To check the optional finish push without a provider, add one more feature commit and use a new local bare repository as the fixture's only remote. Turn on
+**Push afterwards**, leave remote branch deletion off, and verify that only `develop` was
+created in the bare repository at the feature tip.
+
+On Linux x86-64 with Git 2.47.3, build `8df64c7` passed Setup, Start and Finish in Midnight,
+and the local update and optional push to a bare repository in Daylight. A filesystem-only
+push does not verify an authenticated provider. Release and hotfix, macOS and Windows
+were not checked in this pass.
