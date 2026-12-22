@@ -1945,7 +1945,7 @@ fn content_pane(
             }
             wide.set(below, egui::Shape::Vec(shapes));
             if let Some(split) = split {
-                split_gutter(ui, &wide, &cards, radius, split);
+                // First the gutter under a banner: the one between the cards crosses its edges.
                 if let Some(banner) = cards.get(2) {
                     let below = egui::Rect::from_min_max(cards[0].min, card.max);
                     let under = PaneSplit {
@@ -1955,6 +1955,7 @@ fn content_pane(
                     };
                     split_gutter(ui, &wide, &[*banner, below], radius, under);
                 }
+                split_gutter(ui, &wide, &cards, radius, split);
             }
             // The card that holds the keyboard (the table or list) gets the focus edge and a lit
             // top.

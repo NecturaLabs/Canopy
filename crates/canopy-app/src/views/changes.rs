@@ -717,13 +717,11 @@ pub(crate) fn discard_one(entry: &FileEntry, delete_untracked: bool) -> Action {
 }
 
 /// Unstaging everything: at once, or after a question while a merge or another operation is in
-/// progress, whose commit would leave out what is unstaged.
+/// progress, whose commit would leave out what is unstaged. A bisect stages nothing.
 pub(crate) fn unstage_all(tab: &RepoTab) -> Action {
-    let clean = tab
-        .snap
-        .as_ref()
-        .is_none_or(|snap| snap.state == canopy_core::RepoState::Clean);
-    if clean {
+    use canopy_core::RepoState;
+    let state = tab.snap.as_ref().map(|snap| snap.state);
+    if matches!(state, None | Some(RepoState::Clean | RepoState::Bisect)) {
         return Action::Op(Op::UnstageAll);
     }
     Action::Confirm {
@@ -1617,6 +1615,9 @@ mod tests {
             crate::settings::DiffPrefs::default(),
         );
         let mut snap = unstaged_snapshot();
+        tab.snap = Some(std::sync::Arc::new(snap.clone()));
+        assert!(matches!(unstage_all(&tab), Action::Op(Op::UnstageAll)));
+        snap.state = canopy_core::RepoState::Bisect;
         tab.snap = Some(std::sync::Arc::new(snap.clone()));
         assert!(matches!(unstage_all(&tab), Action::Op(Op::UnstageAll)));
         snap.state = canopy_core::RepoState::Merge;

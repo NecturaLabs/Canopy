@@ -1168,10 +1168,14 @@ impl Repo {
         let Some(cmd) = state.command() else {
             return Err(Error::invalid("Nothing to continue or abort."));
         };
-        // Git refuses to continue a cherry-pick or revert that changes nothing: that is a skip.
+        // Git refuses to continue a cherry-pick or revert that changes nothing: that is a skip,
+        // unless its resolution is there and only waits to be staged.
         let flag = if abort {
             "--abort"
-        } else if matches!(cmd, "cherry-pick" | "revert") && self.nothing_staged()? {
+        } else if matches!(cmd, "cherry-pick" | "revert")
+            && self.nothing_staged()?
+            && self.nothing_unstaged()?
+        {
             "--skip"
         } else {
             "--continue"
@@ -1188,7 +1192,14 @@ impl Repo {
         if self.index_conflicted()? {
             return Ok(false);
         }
-        let args = ["diff", "--cached", "--quiet"];
+        // A commit staged for a submodule counts, whatever `submodule.<name>.ignore` says.
+        let args = ["diff", "--cached", "--quiet", "--ignore-submodules=none"];
+        Ok(cli::run_unchecked(self.workdir(), &args)?.code == Some(0))
+    }
+
+    /// Whether tracked files, submodule commits included, are what the index has.
+    fn nothing_unstaged(&self) -> Result<bool> {
+        let args = ["diff", "--quiet", "--ignore-submodules=dirty"];
         Ok(cli::run_unchecked(self.workdir(), &args)?.code == Some(0))
     }
 
@@ -1197,17 +1208,20 @@ impl Repo {
     fn replay(&self, args: &[&str]) -> Result<String> {
         /// Git ran the command and had nothing to commit, or conflicts; other failures are 128.
         const STOPPED: Option<i32> = Some(1);
-        let clean = self.state() == RepoState::Clean;
+        // A sequence whose stopped commit was made by hand is still there while no operation
+        // shows: a skip would go on with its other commits.
+        let fresh = matches!(self.state(), RepoState::Clean | RepoState::Bisect)
+            && !self.git().path().join("sequencer").exists();
         let style = self.conflict_override();
         let mut all: Vec<&str> = style.iter().map(String::as_str).collect();
         all.extend_from_slice(args);
         let (code, result) = cli::run_coded(self.workdir(), &all)?;
-        if !clean || code != STOPPED || !self.nothing_staged()? {
+        if !fresh || code != STOPPED || !self.nothing_staged()? {
             return result;
         }
         let cmd = args.first().copied().unwrap_or_default();
         // A cherry-pick stays in progress, a revert does not.
-        if self.state() != RepoState::Clean {
+        if matches!(self.state(), RepoState::CherryPick | RepoState::Revert) {
             self.git_cmd(&[cmd, "--skip"])?;
         }
         Err(Error::invalid("This branch already has that change."))

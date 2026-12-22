@@ -1566,7 +1566,8 @@ fn block_name(k: usize, count: usize, choice: Option<&Choice>) -> String {
 fn other_ways(ui: &mut Ui, r: &mut Resolver, k: usize, count: usize, picked: &mut Option<Choice>) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
-    let choice = r.choices.get(k).cloned().flatten();
+    let editing = r.editing.as_ref().is_some_and(|(i, _)| *i == k);
+    let choice = r.choices.get(k).cloned().flatten().filter(|_| !editing);
     let (row, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), strip_height()), Sense::hover());
     // Ghost buttons have padding of their own: their text starts where the code does.
@@ -1616,7 +1617,6 @@ fn other_ways(ui: &mut Ui, r: &mut Resolver, k: usize, count: usize, picked: &mu
             }
         }
     });
-    let editing = r.editing.as_ref().is_some_and(|(i, _)| *i == k);
     let custom = matches!(choice, Some(Choice::Custom(_)));
     let edit = Button::new("Edit")
         .ghost()
@@ -2487,7 +2487,14 @@ mod tests {
         r.choices = vec![Some(Choice::Ours)];
         r.edit(0);
         r.focus_editor = false;
-        drawn(&ctx, &mut r, Vec::new());
+        for choice in [Choice::Ours, Choice::OursThenTheirs, Choice::TheirsThenOurs] {
+            r.choices = vec![Some(choice.clone())];
+            drawn(&ctx, &mut r, Vec::new());
+            let texts = drawn(&ctx, &mut r, Vec::new());
+            let ticked = texts.iter().any(|(text, _)| text.contains(icon::CHECK));
+            assert!(!ticked, "{choice:?} shows as chosen: {texts:?}");
+        }
+        r.choices = vec![Some(Choice::Ours)];
         let texts = drawn(&ctx, &mut r, Vec::new());
         let accept = texts.iter().find(|(text, _)| text == "Accept current");
         let pos = accept

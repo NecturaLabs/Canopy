@@ -271,10 +271,10 @@ fn search_trigger(ui: &mut Ui) -> egui::Response {
 
 // ---------------------------------------------------------------------------------- action bar
 
-/// Below this width, remote tools can move into More so the view switcher stays visible.
 /// Why nothing can be stashed: git refuses while a file is conflicted.
 pub(crate) const STASH_CONFLICTS: &str = "Resolve the conflicts first";
 
+/// Below this width, remote tools can move into More so the view switcher stays visible.
 const REMOTE_OVERFLOW_WIDTH: f32 = 480.0;
 
 /// The action bar of the active repository: the view switcher, then the tool groups.

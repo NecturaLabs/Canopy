@@ -1650,6 +1650,112 @@ fn an_empty_cherry_pick_or_revert_leaves_nothing_in_progress() {
     assert_eq!(left, "edited\n");
 }
 
+/// A branch `side` whose one commit, returned, changes `both.txt`, which `main` changed too;
+/// `main` is checked out.
+fn conflicting_side(p: &Path) -> canopy_core::Oid {
+    let write = |text: &str| fs::write(p.join("both.txt"), text).expect("write");
+    write("base\n");
+    git(p, &["add", "both.txt"]);
+    git(p, &["commit", "-qm", "base"]);
+    git(p, &["switch", "-qc", "side"]);
+    write("side\n");
+    git(p, &["commit", "-qam", "side"]);
+    let id = git(p, &["rev-parse", "HEAD"]);
+    git(p, &["switch", "-q", "main"]);
+    write("here\n");
+    git(p, &["commit", "-qam", "here"]);
+    canopy_core::Oid::from_str(id.trim()).expect("id")
+}
+
+/// A sequence whose stopped commit was committed by hand is still waiting: an empty pick made
+/// meanwhile must not go on with its other commits.
+#[test]
+fn an_empty_cherry_pick_never_resumes_an_older_sequence() {
+    isolate_git!(an_empty_cherry_pick_never_resumes_an_older_sequence);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    conflicting_side(p);
+    git(p, &["switch", "-q", "side"]);
+    fs::write(p.join("later.txt"), "later\n").unwrap();
+    git(p, &["add", "later.txt"]);
+    git(p, &["commit", "-qm", "later"]);
+    git(p, &["switch", "-q", "main"]);
+    let pick = ["cherry-pick", "side~1", "side"];
+    canopy_core::cli::run(p, &pick).unwrap_err();
+    fs::write(p.join("both.txt"), "resolved\n").unwrap();
+    git(p, &["commit", "-qam", "by hand"]);
+    let head = repo.head().unwrap().oid.unwrap();
+    assert_eq!(repo.snapshot(10).unwrap().state, RepoState::Clean);
+
+    repo.cherry_pick(head).unwrap_err();
+    assert_eq!(
+        repo.head().unwrap().oid,
+        Some(head),
+        "no other commit was made"
+    );
+}
+
+/// A bisect in progress stays, the empty pick made during it does not.
+#[test]
+fn an_empty_cherry_pick_during_a_bisect_leaves_only_the_bisect() {
+    isolate_git!(an_empty_cherry_pick_during_a_bisect_leaves_only_the_bisect);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    conflicting_side(p);
+    git(p, &["bisect", "start"]);
+    let head = repo.head().unwrap().oid.unwrap();
+    let error = repo.cherry_pick(head).unwrap_err().to_string();
+    assert_eq!(error, "This branch already has that change.");
+    assert_eq!(repo.snapshot(10).unwrap().state, RepoState::Bisect);
+    assert!(!p.join(".git/CHERRY_PICK_HEAD").exists());
+}
+
+/// A resolution that is not staged is still work to commit: continuing keeps the operation.
+#[test]
+fn continuing_a_cherry_pick_with_an_unstaged_resolution_keeps_it() {
+    isolate_git!(continuing_a_cherry_pick_with_an_unstaged_resolution_keeps_it);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    let side = conflicting_side(p);
+    repo.cherry_pick(side).unwrap_err();
+    fs::write(p.join("both.txt"), "resolved\n").unwrap();
+    git(p, &["add", "both.txt"]);
+    repo.unstage_all().unwrap();
+    repo.continue_or_abort(RepoState::CherryPick, false)
+        .unwrap_err();
+    assert_eq!(repo.snapshot(10).unwrap().state, RepoState::CherryPick);
+    git(p, &["add", "both.txt"]);
+    repo.continue_or_abort(RepoState::CherryPick, false)
+        .unwrap();
+    assert_eq!(git(p, &["log", "-1", "--format=%s"]).trim(), "side");
+}
+
+/// A submodule commit staged with the resolution is committed, also for a submodule that
+/// `.gitmodules` tells git to ignore.
+#[test]
+fn continuing_a_cherry_pick_commits_an_ignored_submodule() {
+    isolate_git!(continuing_a_cherry_pick_commits_an_ignored_submodule);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    let first = git(p, &["rev-parse", "HEAD"]);
+    let link = |id: &str| format!("160000,{},deps", id.trim());
+    let modules = "[submodule \"deps\"]\n\tpath = deps\n\turl = ./deps\n\tignore = all\n";
+    fs::write(p.join(".gitmodules"), modules).unwrap();
+    fs::create_dir(p.join("deps")).unwrap();
+    git(p, &["add", ".gitmodules"]);
+    git(p, &["update-index", "--add", "--cacheinfo", &link(&first)]);
+    git(p, &["commit", "-qm", "chore: add deps"]);
+    let side = conflicting_side(p);
+    repo.cherry_pick(side).unwrap_err();
+    fs::write(p.join("both.txt"), "here\n").unwrap();
+    git(p, &["add", "both.txt"]);
+    let bump = side.to_string();
+    git(p, &["update-index", "--cacheinfo", &link(&bump)]);
+    repo.continue_or_abort(RepoState::CherryPick, false)
+        .unwrap();
+    assert_eq!(git(p, &["rev-parse", "HEAD:deps"]).trim(), bump);
+}
+
 /// A conflict resolved to what the branch already has leaves nothing to commit: continuing skips
 /// the commit, as git asks for.
 #[test]
@@ -1657,16 +1763,7 @@ fn continuing_a_cherry_pick_resolved_to_nothing_skips_it() {
     isolate_git!(continuing_a_cherry_pick_resolved_to_nothing_skips_it);
     let (dir, repo) = fixture();
     let p = dir.path();
-    fs::write(p.join("both.txt"), "base\n").unwrap();
-    git(p, &["add", "."]);
-    git(p, &["commit", "-qm", "base"]);
-    git(p, &["switch", "-qc", "side"]);
-    fs::write(p.join("both.txt"), "side\n").unwrap();
-    git(p, &["commit", "-qam", "side"]);
-    let side = repo.head().unwrap().oid.unwrap();
-    git(p, &["switch", "-q", "main"]);
-    fs::write(p.join("both.txt"), "here\n").unwrap();
-    git(p, &["commit", "-qam", "here"]);
+    let side = conflicting_side(p);
     let head = repo.head().unwrap().oid;
 
     repo.cherry_pick(side).unwrap_err();
