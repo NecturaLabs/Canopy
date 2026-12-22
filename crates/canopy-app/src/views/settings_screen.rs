@@ -2066,7 +2066,7 @@ fn fetch_interval_label(minutes: u32) -> String {
 /// danger button labelled `confirm`; returns true once that is clicked.
 fn confirm_button(
     ui: &mut Ui,
-    salt: &str,
+    row: &str,
     label: &str,
     confirm: &str,
     reason: Option<&str>,
@@ -2078,7 +2078,7 @@ fn confirm_button(
             button
         }
     };
-    let id = ui.make_persistent_id(("settings-confirm", salt));
+    let id = ui.make_persistent_id(("settings-confirm", row));
     let armed = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     let mut confirmed = false;
     let mut next = armed;
@@ -2086,7 +2086,7 @@ fn confirm_button(
     if armed {
         if availability(Button::new(confirm))
             .danger()
-            .id_salt(("settings-confirm-yes", salt))
+            .id_salt(("settings-confirm-yes", row))
             .show(ui)
             .clicked()
         {
@@ -2095,7 +2095,7 @@ fn confirm_button(
         }
         if availability(Button::new("Cancel"))
             .ghost()
-            .id_salt(("settings-confirm-no", salt))
+            .id_salt(("settings-confirm-no", row))
             .show(ui)
             .clicked()
         {
@@ -2103,7 +2103,7 @@ fn confirm_button(
         }
     } else if availability(Button::new(format!("{label}…")))
         .icon(icon::ARROW_COUNTER_CLOCKWISE)
-        .id_salt(("settings-confirm", salt))
+        .id_salt(("settings-confirm", row))
         .show(ui)
         .clicked()
     {
