@@ -1408,7 +1408,7 @@ pub fn show(
                     .title("Publish repository")
                     .icon(icon::CLOUD_ARROW_UP)
                     .description(
-                        "Add an existing repository as a remote, then push the current branch.",
+                        "Create an empty repository on your host first. Canopy adds it as a remote and pushes the current branch.",
                     )
             } else {
                 dialog
