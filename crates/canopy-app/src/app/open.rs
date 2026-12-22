@@ -453,7 +453,11 @@ impl CanopyApp {
                             Topic::Attention,
                             "Git settings differ from the recommendation",
                             settings_screen::notice_body(&lines),
-                            Offer::GitSettings,
+                            Offer::GitReview(crate::ui::toast::GitReview::new(
+                                &path,
+                                settings_screen::recommendations_are_global(&facts),
+                                &lines,
+                            )),
                             &path,
                         );
                     }
