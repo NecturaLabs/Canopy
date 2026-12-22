@@ -3,12 +3,13 @@
 use std::path::PathBuf;
 
 use canopy_core::Oid;
+use canopy_core::forge::Forge;
 use canopy_core::identity::Scope;
-use canopy_hosting::RequestSummary;
+use canopy_hosting::{NewRequest, RequestSummary};
 
 use crate::hosting::HostJob;
 use crate::keymap::Command;
-use crate::settings::DiffPrefs;
+use crate::settings::{ContrastPref, DiffPrefs};
 use crate::tab::View;
 use crate::ui::motion::MotionPref;
 use crate::ui::theme::{Density, Style, ThemeId};
@@ -22,8 +23,15 @@ pub enum AppearanceChoice {
     Style(Style),
     Density(Density),
     Translucent(bool),
-    HighContrast(bool),
+    HighContrast(ContrastPref),
     Motion(MotionPref),
+}
+
+/// The tab and provider shown when the new request dialog was opened.
+#[derive(Debug, Clone)]
+pub struct RequestDestination {
+    pub repo: PathBuf,
+    pub forge: Forge,
 }
 
 /// Something the user asked for, collected during a frame and applied after it.
@@ -219,6 +227,11 @@ pub enum Action {
     /// Start a pull/merge request for `source` (dialog, or the browser without an API token).
     CreateRequest {
         source: String,
+    },
+    /// Submit a new request only to the destination captured when the form opened.
+    SubmitRequest {
+        destination: RequestDestination,
+        request: NewRequest,
     },
     /// Run a pull/merge request API action.
     Host(HostJob),

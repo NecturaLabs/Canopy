@@ -397,17 +397,24 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                 let remotes: Vec<String> = snap.remotes.iter().map(|r| r.name.clone()).collect();
                 let worktree = worktree.cloned();
                 // The branch's page on GitHub/GitLab, through its upstream remote.
-                let upstream_forge = b.upstream.as_deref().and_then(|u| {
-                    let (remote, rest) = u.split_once('/')?;
-                    Some((tab.forge_of(remote)?.clone(), rest.to_owned()))
+                let upstream_forge = snap.branch_upstreams.get(&name).and_then(|upstream| {
+                    Some((tab.forge_of(&upstream.remote)?, upstream))
                 });
                 menu::context(&resp, |m| {
-                    if let Some((f, remote_branch)) = &upstream_forge {
+                    if let Some((f, upstream)) = upstream_forge {
                         if m.item(forge_icon(f.kind), format!("Open on {}", f.kind.name())).show(m.ui).clicked() {
-                            actions.push(Action::OpenUrl(f.branch_url(remote_branch)));
+                            actions.push(Action::OpenUrl(f.branch_url(&upstream.branch)));
                         }
                         if m.item(icon::GIT_PULL_REQUEST, format!("Create {}…", f.kind.request_noun())).show(m.ui).clicked() {
-                            actions.push(Action::CreateRequest { source: name.clone() });
+                            if tab.forge().is_some_and(|(remote, _)| remote == &upstream.remote) {
+                                actions.push(Action::CreateRequest { source: name.clone() });
+                            } else {
+                                // Only the selected host is attached to the tab's API worker.
+                                let target = snap.remotes.iter()
+                                    .find(|remote| remote.name == upstream.remote)
+                                    .and_then(|remote| remote.default_branch.as_deref());
+                                actions.push(Action::OpenUrl(f.new_request_url(&upstream.branch, target)));
+                            }
                         }
                         m.separator();
                     }

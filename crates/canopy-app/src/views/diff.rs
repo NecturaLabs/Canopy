@@ -221,6 +221,33 @@ impl DiffLayout {
         (top - margin).max(0.0)
     }
 
+    /// The row intersecting the viewport's top and the distance already scrolled into it.
+    fn anchor_at(&self, offset: f32) -> Option<(Row, f32)> {
+        let last = self.rows.len().checked_sub(1)?;
+        let row = self.tops[1..]
+            .partition_point(|end| *end <= offset)
+            .min(last);
+        let within = (offset - self.tops[row]).clamp(0.0, self.tops[row + 1] - self.tops[row]);
+        Some((self.rows[row], within))
+    }
+
+    /// The same change in the other layout; paired rows can cover two separate unified rows.
+    fn offset_at(&self, (anchor, within): (Row, f32)) -> Option<f32> {
+        let (hunk, line) = match anchor {
+            Row::Hunk(h) => (h, None),
+            Row::Line(h, l) => (h, Some(l)),
+            Row::Pair(h, left, right) => (h, left.or(right)),
+        };
+        let row = self.rows.iter().position(|row| match *row {
+            Row::Hunk(h) => h == hunk && line.is_none(),
+            Row::Line(h, l) => h == hunk && line == Some(l),
+            Row::Pair(h, left, right) => {
+                h == hunk && line.is_some() && (line == left || line == right)
+            }
+        })?;
+        Some(self.tops[row] + within.min(self.tops[row + 1] - self.tops[row]))
+    }
+
     /// Indices of the rows that intersect `min_y..max_y` (content coordinates).
     fn visible(&self, min_y: f32, max_y: f32) -> std::ops::Range<usize> {
         let n = self.rows.len();
@@ -514,7 +541,8 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         });
         return;
     }
-    let Some(d) = tab.diff.clone() else {
+    let current = tab.diff_patch_options_match();
+    let Some(d) = tab.diff.clone().filter(|_| current) else {
         tab.diff_layout = None;
         ui.add_space(20.0);
         ui.vertical_centered(|ui| {
@@ -573,6 +601,16 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     let (show_old, show_new) = gutters(&d);
     // A new or deleted file has nothing to set beside its lines: one column, whatever the toggle.
     let split = tab.split_diff && !sel.conflicted && show_old && show_new;
+    let scroll_key = ("diff", &tab.path, &sel.entry.path);
+    let anchor = tab
+        .diff_layout
+        .as_ref()
+        .filter(|layout| layout.split != split && Arc::ptr_eq(&layout.diff, &d))
+        .and_then(|layout| {
+            let id = ui.make_persistent_id(egui::IdSalt::new(scroll_key));
+            let state = egui::scroll_area::State::load(ui.ctx(), id)?;
+            layout.anchor_at(state.offset.y)
+        });
     if !tab
         .diff_layout
         .as_ref()
@@ -588,10 +626,15 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     let mono = FontId::monospace(m.mono_size);
     let char_w = ui.fonts_mut(|f| f.glyph_width(&mono, 'm'));
     let longest = crate::ui::count_f32(layout.columns);
+    let pane_left = ui.available_rect_before_wrap().left();
+    let pane_width = ui.available_width();
     let content_w = if split {
-        ui.available_width()
+        // Both halves stay in view. Scrolling pans their code together, so only the
+        // extra width one half needs contributes to the shared scroll range.
+        let line_width = num_w + 24.0 + longest * char_w + theme::MD;
+        pane_width + (line_width - pane_width / 2.0).max(0.0)
     } else {
-        (gutter_w + 24.0 + longest * char_w + 40.0).max(ui.available_width())
+        (gutter_w + 24.0 + longest * char_w + 40.0).max(pane_width)
     };
 
     let highlights = if tab.highlight_diff {
@@ -617,14 +660,16 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         mono,
     };
     let line_sel = &mut tab.line_sel;
-    let scroll = if split {
-        egui::ScrollArea::vertical()
+    let scroll = egui::ScrollArea::both().hscroll(!split || content_w > pane_width);
+    // Pixel offsets are not equivalent when several unified rows become one pair.
+    let scroll = if let Some(offset) = anchor.and_then(|anchor| layout.offset_at(anchor)) {
+        scroll.scroll_offset(vec2(0.0, offset))
     } else {
-        egui::ScrollArea::both()
+        scroll
     };
     let scroll = if let Some((row, _, _)) = layout.first_change.filter(|_| jump.is_some()) {
         let visible = ui.available_rect_before_wrap().intersect(ui.clip_rect());
-        let bar_space = if split {
+        let bar_space = if split && content_w <= pane_width {
             0.0
         } else {
             ui.spacing().scroll.allocated_width()
@@ -636,17 +681,37 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     scroll
         .min_scrolled_height(0.0)
         .auto_shrink([false, false])
-        .id_salt(("diff", &sel.entry.path, split))
+        .id_salt(scroll_key)
         .show_viewport(ui, |ui, viewport| {
             ui.set_min_size(vec2(content_w, layout.total_height() + 16.0));
             let origin = ui.min_rect().min;
+            let (row_x, row_w, split_pan) = if split {
+                // A resize can leave the previous offset in the viewport for one frame.
+                let max_pan = if content_w > pane_width {
+                    (content_w - viewport.width()).max(0.0)
+                } else {
+                    0.0
+                };
+                (
+                    pane_left,
+                    viewport.width().min(pane_width),
+                    Some(viewport.min.x.clamp(0.0, max_pan)),
+                )
+            } else {
+                (origin.x, content_w, None)
+            };
+            let visible_x = if split {
+                egui::Rangef::new(row_x, row_x + row_w)
+            } else {
+                egui::Rangef::new(origin.x + viewport.min.x, origin.x + viewport.max.x)
+            };
             for i in layout.visible(viewport.min.y, viewport.max.y) {
                 let y = layout.tops[i];
                 let rh = layout.tops[i + 1] - y;
-                let rect = Rect::from_min_size(origin + vec2(0.0, y), vec2(content_w, rh));
+                let rect = Rect::from_min_size(pos2(row_x, origin.y + y), vec2(row_w, rh));
                 match layout.rows[i] {
                     Row::Hunk(h) => {
-                        hunk_header(ui, &cx, &d, h, rect, origin, viewport, line_sel, actions);
+                        hunk_header(ui, &cx, &d, h, rect, visible_x, line_sel, actions);
                     }
                     Row::Line(h, l) => {
                         let hunk = &d.hunks[h];
@@ -664,6 +729,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                             (show_old, show_new),
                             picked,
                             (h, l),
+                            None,
                         ) {
                             click_line(line_sel, hunk, h, l, m);
                         }
@@ -703,6 +769,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                                         nums,
                                         picked,
                                         (h, line_id(l, side)),
+                                        split_pan,
                                     ) {
                                         click_line(line_sel, hunk, h, l, m);
                                     }
@@ -717,7 +784,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                                 }
                             }
                         }
-                        paint::seam_v(ui.painter(), rect.center().x, rect.y_range(), s.border);
+                        paint::seam_v(ui.painter(), rrect.left(), rect.y_range(), s.border);
                     }
                 }
             }
@@ -1039,6 +1106,7 @@ fn line_cell(
     (show_old, show_new): (bool, bool),
     picked: bool,
     id: (usize, usize),
+    code_pan: Option<f32>,
 ) -> Option<egui::Modifiers> {
     let p = cx.p;
     let s = p.s();
@@ -1151,18 +1219,26 @@ fn line_cell(
         code_job(&line.text, spans, base, &p.syntax, &cx.mono)
     };
     let galley = painter.layout_job(job);
-    let text_right = x + 24.0 + galley.size().x;
-    painter.galley(pos2(x + 24.0, cy - galley.size().y / 2.0), galley, base);
+    let code_left = x + 24.0;
+    let split_clip = code_pan.map(|_| {
+        // Keep the line number and change marker fixed while the code scrolls.
+        let min = pos2(code_left.min(rect.right()), rect.top());
+        painter.with_clip_rect(Rect::from_min_max(min, rect.max))
+    });
+    let code_painter = split_clip.as_ref().unwrap_or(painter);
+    let code_x = code_left - code_pan.unwrap_or_default();
+    let text_right = code_x + galley.size().x;
+    code_painter.galley(pos2(code_x, cy - galley.size().y / 2.0), galley, base);
     // A line that runs past the visible edge fades out there, so it reads as continuing (scroll
     // sideways, or widen the pane) rather than as cut off.
-    let edge = painter.clip_rect().max.x;
+    let edge = code_painter.clip_rect().max.x;
     if text_right > edge + 0.5 {
         let under = match bg {
             Some(bg) if cx.one_sided => theme::over(bg.gamma_multiply(0.4), s.pane),
             Some(bg) => theme::over(bg, s.pane),
             None => s.pane,
         };
-        fade_edge(painter, rect.y_range(), edge, under);
+        fade_edge(code_painter, rect.y_range(), edge, under);
     }
     let resp = resp?;
     let reveal = cx
@@ -1238,8 +1314,7 @@ fn hunk_header(
     d: &FileDiff,
     h: usize,
     rect: Rect,
-    origin: egui::Pos2,
-    viewport: Rect,
+    visible_x: egui::Rangef,
     line_sel: &mut Option<LineSelection>,
     actions: &mut Vec<Action>,
 ) {
@@ -1264,8 +1339,8 @@ fn hunk_header(
     );
     let coordinates = FontId::monospace(m.small_size);
     let note_font = FontId::proportional(m.small_size);
-    let visible_left = viewport.min.x + origin.x;
-    let right = origin.x + viewport.max.x - 10.0;
+    let visible_left = visible_x.min;
+    let right = visible_x.max - 10.0;
     if cx.conflicted || matches!(cx.source, DiffSource::Commit(_)) {
         ui.painter().text(
             pos2(visible_left + theme::MD, band.center().y),
@@ -1380,7 +1455,7 @@ fn hunk_header(
             .layout(Layout::right_to_left(Align::Center)),
     );
     row.spacing_mut().item_spacing.x = 0.0;
-    let icon_only = viewport.width() < HUNK_ACTIONS_ICON_ONLY;
+    let icon_only = visible_x.span() < HUNK_ACTIONS_ICON_ONLY;
     let mut gap = 0.0;
     for (action, glyph, label) in buttons.iter().rev() {
         row.add_space(gap);
@@ -1550,14 +1625,14 @@ fn diff_options(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             if prefs.whitespace != WhitespaceMode::Show {
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("Hunk staging is off while whitespace is ignored.")
+                    RichText::new("Hunk and line actions are off while whitespace is ignored.")
                         .size(m.meta_size)
                         .color(p.text_faint),
                 );
             }
             if *prefs != default {
                 ui.add_space(theme::MD);
-                if Button::new("Use for every repository")
+                if Button::new("Set as default")
                     .ghost()
                     .id_salt("diff-for-every-repository")
                     .show(ui)
@@ -2518,17 +2593,7 @@ mod tests {
                     mono: FontId::monospace(theme::metrics().mono_size),
                 };
                 let rect = Rect::from_min_size(pos2(0.0, 40.0), vec2(width, row_heights().1));
-                hunk_header(
-                    ui,
-                    &cx,
-                    &d,
-                    0,
-                    rect,
-                    egui::Pos2::ZERO,
-                    rect,
-                    &mut None,
-                    &mut pushed,
-                );
+                hunk_header(ui, &cx, &d, 0, rect, rect.x_range(), &mut None, &mut pushed);
             },
         );
         output.textures_delta.clear();
@@ -2557,6 +2622,196 @@ mod tests {
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
         ctx
+    }
+
+    fn diff_tab(hunks: Vec<Hunk>) -> RepoTab {
+        let path = "src/main.rs";
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            std::path::PathBuf::from("fixture"),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+
+        tab.diff = Some(Arc::new(FileDiff {
+            path: path.into(),
+            kind: Some(ChangeKind::Modified),
+            hunks,
+            ..Default::default()
+        }));
+        tab.file = Some(crate::tab::FileSelection {
+            source: DiffSource::Unstaged,
+            entry: canopy_core::FileEntry {
+                path: path.into(),
+                old_path: None,
+                kind: ChangeKind::Modified,
+                additions: 1,
+                deletions: 1,
+                lfs: false,
+                old_mode: None,
+                new_mode: None,
+            },
+            conflicted: false,
+        });
+        tab
+    }
+
+    #[test]
+    fn long_split_lines_pan_together_without_moving_the_gutters() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let old = format!("{}OLD_END", "long line ".repeat(12));
+        let new = format!("{}NEW_END", "long line ".repeat(12));
+        let mut pair = hunk("-+");
+        pair.lines[0].old_no = Some(41);
+        pair.lines[0].text = old.clone();
+        pair.lines[1].new_no = Some(42);
+        pair.lines[1].text = new.clone();
+        let mut tab = diff_tab(vec![pair]);
+        tab.split_diff = true;
+        let mut frame = |wheel, width| {
+            let mut events = vec![egui::Event::PointerMoved(pos2(300.0, 165.0))];
+            if wheel {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(-160.0, 0.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(ui, &mut tab, &mut Vec::new()),
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let painted = |out: &egui::FullOutput, label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some((text.visual_bounding_rect(), shape.clip_rect))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing painted text: {label}"))
+        };
+        let _ = frame(false, 800.0);
+        let first = frame(false, 800.0);
+        for _ in 0..20 {
+            let _ = frame(true, 800.0);
+        }
+        let last = frame(false, 800.0);
+        let mut shifts = Vec::new();
+        for line in [&old, &new] {
+            let (before, clip) = painted(&first, line);
+            let (after, final_clip) = painted(&last, line);
+            assert!(before.right() > clip.right() + 200.0);
+            assert_eq!(clip, final_clip);
+            assert!(
+                after.right() <= final_clip.right() + 1.0,
+                "{after:?} in {final_clip:?}"
+            );
+            shifts.push(before.left() - after.left());
+        }
+        assert!(
+            (shifts[0] - shifts[1]).abs() < 0.5,
+            "Both sides use the same scroll offset"
+        );
+        for fixed in ["41", "42", "@@"] {
+            assert_eq!(
+                painted(&first, fixed),
+                painted(&last, fixed),
+                "{fixed} moved"
+            );
+        }
+        // Widening until the lines fit immediately restores both beginnings.
+        let widened = frame(false, 2800.0);
+        for line in [&old, &new] {
+            let (text, clip) = painted(&widened, line);
+            assert!(text.left() >= clip.left() - 1.0 && text.right() <= clip.right() + 1.0);
+        }
+    }
+
+    #[test]
+    fn switching_diff_layout_keeps_the_hunk_in_view() {
+        let ctx = themed();
+        let line_kinds = format!("{}{}", "-".repeat(12), "+".repeat(12));
+        let mut tab = diff_tab(
+            (1..=14)
+                .map(|n| {
+                    let mut block = hunk(&line_kinds);
+                    block.header = format!("@@ fixture hunk {n} @@");
+                    block.old_start = n * 20;
+                    block.new_start = n * 20;
+                    block
+                })
+                .collect(),
+        );
+        let frame = |tab: &mut RepoTab, events| {
+            let mut id = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(560.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let path = &tab.file.as_ref().expect("selected file").entry.path;
+                        id = Some(
+                            ui.make_persistent_id(egui::IdSalt::new(("diff", &tab.path, path))),
+                        );
+                        show(ui, tab, &mut Vec::new());
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            let scroll = egui::scroll_area::State::load(&ctx, id.expect("diff scroll id"))
+                .expect("diff scroll state");
+            let layout = tab.diff_layout.as_ref().expect("laid out diff");
+            let top_row = layout.visible(scroll.offset.y, scroll.offset.y + 1.0).start;
+            match layout.rows[top_row] {
+                Row::Hunk(h) | Row::Line(h, _) | Row::Pair(h, _, _) => h,
+            }
+        };
+        let _ = frame(&mut tab, Vec::new());
+        let _ = frame(
+            &mut tab,
+            vec![egui::Event::PointerMoved(pos2(280.0, 150.0))],
+        );
+        for _ in 0..4 {
+            let _ = frame(
+                &mut tab,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -400.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        // Moving to the layout switch takes the pointer outside the scroll area.
+        let _ = frame(&mut tab, vec![egui::Event::PointerMoved(pos2(280.0, 5.0))]);
+        let anchor = frame(&mut tab, Vec::new());
+        assert!(
+            anchor > 0,
+            "the fixture must first scroll away from the start"
+        );
+        for split in [true, false] {
+            tab.split_diff = split;
+            let _ = frame(&mut tab, Vec::new());
+            assert_eq!(
+                frame(&mut tab, Vec::new()),
+                anchor,
+                "keep the visible hunk when switching layouts"
+            );
+        }
     }
 
     /// A11Y-1: the diff's text reaches assistive technology. Each visible line is a node that
@@ -2697,8 +2952,7 @@ mod tests {
                 &d,
                 0,
                 rect,
-                egui::Pos2::ZERO,
-                rect,
+                rect.x_range(),
                 &mut None,
                 &mut Vec::new(),
             );
@@ -2757,8 +3011,7 @@ mod tests {
                     &d,
                     0,
                     rect,
-                    egui::Pos2::ZERO,
-                    rect,
+                    rect.x_range(),
                     &mut None,
                     &mut Vec::new(),
                 );
@@ -3325,8 +3578,7 @@ mod tests {
                 &d,
                 0,
                 rect,
-                egui::Pos2::ZERO,
-                rect,
+                rect.x_range(),
                 &mut None,
                 &mut Vec::new(),
             );

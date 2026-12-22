@@ -444,10 +444,10 @@ in the density's metrics:
 - The action toolbar uses `action_bar_height` (58 points in Comfortable density), with 46-point tools and body-size
   captions. It never scrolls: when the tools are wider than the bar, only the active view keeps its name and the Local
   only badge goes; the tools that still do not fit move, in order, into a More menu (dots-three icon, "More actions")
-  pinned at the right end, each row with the tool's icon, label, shortcut and disabled reason. The view switcher and
-  Fetch, Pull and Push never move. Document tabs scroll horizontally when needed. The commit form scrolls independently above its fixed Commit button. Long status paths truncate with
-  a tooltip. Diff controls share a row with the filename when space permits and wrap below it, and hunk actions use named icons in narrow
-  panes.
+  pinned at the right end, each row with the tool's icon, label, shortcut and disabled reason. The view switcher stays on the bar.
+  At the narrowest widths, Fetch, Pull and Push or Publish move into More. Document tabs scroll horizontally when needed.
+  The commit form scrolls independently above its fixed Commit button. Long status paths truncate with a tooltip. Diff
+  controls share a row with the filename when space permits and wrap below it, and hunk actions use named icons in narrow panes.
 - When there is no remote, the toolbar says "Local only" as dim status text with an explanatory
   tooltip, rather than styling it as an active control. The sidebar's Remotes section shows a small
   card instead of rows: an `elevated` surface in an `edge` hairline with a cloud-off glyph, "Local
@@ -559,8 +559,7 @@ in the density's metrics:
   and amend actions reachable. The primary action uses `EmptyState::action_min_width` to keep
   its button width even with a short label. The conflict resolver’s body can shrink below its
   normal scroll minimum rather than painting code across its fixed Save footer.
-- Minimum window size is 900×560 desktop units (`app::update_window_minimum`); interface zoom does not increase it. Compact layouts are checked at 960×600 and at
-  interface zoom up to 160%; dimensions above are logical points after zoom.
+- Minimum window size is 900×560 desktop units (`app::update_window_minimum`); interface zoom does not increase it. At 200% interface zoom, a 960×600 window gives the layout 480×300 logical points.
 - Below `COMPACT_WIDTH` the view switcher names only the active view; the others keep their icon
   and count. In windows under 600 points tall the history inspector starts at 260 points and the
   commit composer stops at 260, so the lists keep their rows. Prose and its fields (pull request
@@ -1040,7 +1039,9 @@ Four pieces, all from theme tokens and text, never colour alone:
 The Git LFS dialog (`views/dialogs/lfs.rs`) is a Reading-width dialog with a segmented control
 (Files, Tracked patterns, Locks), lists of at most 240 points before they scroll, and a Close
 button only: each row's action is its own small button, and a force unlock opens the standard danger
-confirmation naming the file and the lock's owner.
+confirmation naming the file and the lock's owner. Without `git-lfs`, the Files tab still lists
+objects that are not downloaded. Tracked patterns and Locks explain why they cannot load, and
+Refresh is disabled and explains how to install Git LFS.
 
 ### Git identity
 
