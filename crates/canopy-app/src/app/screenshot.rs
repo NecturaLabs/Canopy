@@ -30,7 +30,8 @@ pub(super) struct Screenshot {
 }
 
 /// The `--overlay` names of the dialogs that open from the repository's own state.
-const REPOSITORY_DIALOGS: [&str; 10] = [
+const REPOSITORY_DIALOGS: [&str; 11] = [
+    "merge",
     "remove-worktree",
     "remove-worktree-dirty",
     "remove-worktree-delete",
@@ -250,7 +251,16 @@ impl CanopyApp {
             if let Some(shot) = &mut self.screenshot {
                 shot.pending_dialog = None;
             }
-            if name == "force-delete" {
+            if name == "merge" {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    self.dialogs.open(Dialog::Merge {
+                        repo: tab.path.clone(),
+                        target: "feature/search".into(),
+                        rebase: false,
+                        mode: canopy_core::MergeMode::Squash,
+                    });
+                }
+            } else if name == "force-delete" {
                 // Git refused a safe delete of a branch with unmerged commits: the app asks to
                 // force it.
                 if let Some(tab) = self.tabs.get_mut(self.active) {
@@ -618,6 +628,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
                 message: "/home/ada/Downloads is not a Git repository".into(),
                 not_a_repository: true,
                 legacy_partial_clone: None,
+                initialized_reftable: false,
             }),
         },
         "clone" | "clone-running" | "clone-error" => {
@@ -710,6 +721,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             d
         }
         "new-request" => Dialog::NewRequest {
+            target: None,
             kind: ForgeKind::GitHub,
             request: NewRequest {
                 title: "Add settings search".into(),
@@ -746,6 +758,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             everywhere: true,
             preview: canopy_core::PullPreview {
                 upstream: "origin/main".into(),
+                remote_tracking: true,
                 tip: None,
                 ahead: 2,
                 behind: 3,
@@ -759,6 +772,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             moved: false,
             preview: canopy_core::PullPreview {
                 upstream: "origin/main".into(),
+                remote_tracking: true,
                 tip: None,
                 ahead: 0,
                 behind: 2,
@@ -772,6 +786,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             moved: true,
             preview: canopy_core::PullPreview {
                 upstream: "origin/main".into(),
+                remote_tracking: true,
                 tip: None,
                 ahead: 0,
                 behind: 3,
@@ -795,6 +810,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             remote: "origin".into(),
         },
         "confirm-host" => Dialog::ConfirmHost {
+            target: None,
             title: "Approve pull request #428?".into(),
             body: "GitHub records your approval of Add settings search under your account.".into(),
             confirm: "Approve".into(),
@@ -802,6 +818,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             job: HostJob::Approve(428),
         },
         "confirm-merge-risky" => Dialog::ConfirmHost {
+            target: None,
             title: "Merge pull request #428 anyway?".into(),
             body: "Checks failed on Add settings search and a reviewer requested changes. Merging now puts it on main as it is.".into(),
             confirm: "Merge anyway".into(),

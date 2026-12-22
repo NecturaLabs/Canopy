@@ -8,6 +8,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 pub enum Job {
     ReadRepo(PathBuf),
     ReadGlobal,
+    ReadGlobalAfterGitRecovery,
     Set {
         repo: Option<PathBuf>,
         scope: Scope,
@@ -32,7 +33,10 @@ pub enum Event {
         path: PathBuf,
         result: Result<Identity, String>,
     },
-    Global(Result<Identity, String>),
+    Global {
+        result: Result<Identity, String>,
+        after_git_recovery: bool,
+    },
     Changed {
         scope: Scope,
         cleared: bool,
@@ -94,9 +98,10 @@ impl IdentityWorker {
                             result: Identity::read(&path).map_err(|e| e.to_string()),
                             path,
                         },
-                        Job::ReadGlobal => {
-                            Event::Global(Identity::read_global().map_err(|e| e.to_string()))
-                        }
+                        Job::ReadGlobal | Job::ReadGlobalAfterGitRecovery => Event::Global {
+                            result: Identity::read_global().map_err(|e| e.to_string()),
+                            after_git_recovery: matches!(job, Job::ReadGlobalAfterGitRecovery),
+                        },
                         Job::Set {
                             repo,
                             scope,
@@ -137,6 +142,13 @@ impl IdentityWorker {
             })
             .ok()?;
         Some(Self { tx, events: rx })
+    }
+
+    #[cfg(test)]
+    pub fn test_channels() -> (Self, Receiver<Job>, Sender<Event>) {
+        let (tx, jobs) = unbounded();
+        let (events, rx) = unbounded();
+        (Self { tx, events: rx }, jobs, events)
     }
 
     pub fn send(&self, job: Job) -> bool {
@@ -294,6 +306,20 @@ mod tests {
         assert_eq!(local(&path, "fetch.prune"), None);
 
         assert!(worker.send(Job::ReadGlobal));
-        assert!(matches!(next(&worker), Event::Global(_)));
+        assert!(matches!(
+            next(&worker),
+            Event::Global {
+                after_git_recovery: false,
+                ..
+            }
+        ));
+        assert!(worker.send(Job::ReadGlobalAfterGitRecovery));
+        assert!(matches!(
+            next(&worker),
+            Event::Global {
+                after_git_recovery: true,
+                ..
+            }
+        ));
     }
 }

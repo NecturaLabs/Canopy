@@ -299,11 +299,11 @@ impl Browser {
     pub(super) fn show(
         &mut self,
         ctx: &egui::Context,
-        salt: impl std::hash::Hash + std::fmt::Debug,
+        id: impl std::hash::Hash + std::fmt::Debug,
     ) -> Outcome {
         let mut action = None;
         let active = self.active();
-        let mut dialog = KitDialog::new(salt)
+        let mut dialog = KitDialog::new(id)
             .icon(icon::GITHUB_LOGO)
             .title("My GitHub repositories")
             .width(DialogWidth::Form)

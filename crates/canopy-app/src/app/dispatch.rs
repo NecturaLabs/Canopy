@@ -123,6 +123,27 @@ impl CanopyApp {
                         t.read_ignore(query);
                     }
                 }
+                Action::BranchDrop {
+                    repo,
+                    request,
+                    head,
+                    other,
+                    rebase,
+                    rebase_only,
+                } => {
+                    if let Some(tab) = self.tab_at(&repo) {
+                        let serial = tab.prepare_integration(request);
+                        self.dialogs.open(Dialog::BranchDrop {
+                            repo,
+                            serial,
+                            head,
+                            other,
+                            rebase,
+                            rebase_only,
+                            mode: canopy_core::MergeMode::Default,
+                        });
+                    }
+                }
                 Action::Op(op) => {
                     if let Some(t) = self.tab() {
                         t.op(op);
@@ -214,6 +235,11 @@ impl CanopyApp {
                 Action::ShowFileVersion(entry) => {
                     if let Some(tab) = self.tab() {
                         tab.show_file_version(&entry);
+                    }
+                }
+                Action::FocusChangedLine(target) => {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        target.request(ctx, tab);
                     }
                 }
                 Action::BlameFile => {
@@ -519,19 +545,43 @@ impl CanopyApp {
                         }
                     }
                 }
-                Action::RememberRequestView { repo, view } => {
+                Action::RememberRequestView {
+                    path,
+                    forge,
+                    pinned,
+                    view,
+                } => {
+                    let Some(source) = self.tabs.iter_mut().find(|tab| tab.path == path) else {
+                        continue;
+                    };
+                    if source.hosting_remote_is_pinned() != pinned
+                        || source.forge().map(|(_, forge)| forge) != forge.as_ref()
+                    {
+                        continue; // This was drawn before a project or pin-mode change.
+                    }
+                    source.request_view = view.clone();
+                    source.request_view_changed();
+                    if pinned {
+                        continue; // Pinned worktrees keep their filters only in this tab.
+                    }
+                    let Some((remote, selected_forge)) = source.forge() else {
+                        continue;
+                    };
+                    let target = settings::HostingRemote::new(remote, selected_forge);
+                    let Some(repo) = source.sidebar_key().map(std::path::Path::to_path_buf) else {
+                        continue;
+                    };
                     for tab in &mut self.tabs {
-                        if tab.sidebar_key() == Some(repo.as_path()) {
+                        if tab.path != path
+                            && !tab.hosting_remote_is_pinned()
+                            && tab.sidebar_key() == Some(repo.as_path())
+                            && tab.forge().map(|(_, forge)| forge) == forge.as_ref()
+                        {
                             tab.request_view = view.clone();
                             tab.request_view_changed();
                         }
                     }
-                    // The default needs no entry, so repositories left alone do not pile up.
-                    if view.is_default() {
-                        self.settings.repo_requests.remove(&repo);
-                    } else {
-                        self.settings.repo_requests.insert(repo.clone(), view);
-                    }
+                    self.settings.remember_request_view(&repo, target, view);
                 }
                 Action::SetRepoDiff { path, prefs } => {
                     match prefs {
@@ -548,6 +598,7 @@ impl CanopyApp {
                 }
                 Action::ResetRepoSettings => {
                     self.settings.repos.clear();
+                    self.sync_hosting_remotes();
                     self.settings.repo_diff.clear();
                     let prefs = self.settings.diff;
                     for t in &mut self.tabs {
@@ -558,6 +609,7 @@ impl CanopyApp {
                     }
                 }
                 Action::SettingsReplaced => {
+                    self.sync_hosting_remotes();
                     crate::trust::publish(&self.settings);
                     crate::logging::set_level(self.settings.log_level);
                     for t in &mut self.tabs {
@@ -635,6 +687,16 @@ impl CanopyApp {
                     self.toasts
                         .push(ctx, ToastKind::Info, Topic::Confirmation, "Copied", text);
                 }
+                Action::CheckPrograms(repo) => {
+                    if self.git_version_check.is_none() {
+                        self.git_version_check = Some(start_git_version_check(ctx));
+                    }
+                    if let Some(repo) = repo
+                        && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == repo)
+                    {
+                        tab.check_tools();
+                    }
+                }
                 Action::OpenUrl(url) => {
                     if let Err(e) = crate::platform::open_url(&url) {
                         self.toasts.push(
@@ -667,9 +729,14 @@ impl CanopyApp {
                     self.apply(ctx, more);
                 }
                 Action::CheckUpdates => {
-                    self.settings.last_update_check = jiff::Timestamp::now().as_second();
-                    self.updater
-                        .start(ctx, self.settings.include_prereleases, true);
+                    if matches!(self.updater.install, updater::InstallState::Done { .. }) {
+                        self.settings_screen =
+                            Some(SettingsScreen::at(settings_screen::Section::Updates));
+                    } else {
+                        self.settings.last_update_check = jiff::Timestamp::now().as_second();
+                        self.updater
+                            .start(ctx, self.settings.include_prereleases, true);
+                    }
                 }
                 Action::InstallUpdate(available) => self.updater.install(ctx, &available),
                 Action::RestartInto(exe) => {
@@ -681,9 +748,23 @@ impl CanopyApp {
                     self.updater.state = UpdateState::UpToDate;
                 }
                 Action::CreateRequest { source } => self.create_request(ctx, &source),
-                Action::Host(job) => {
-                    if let Some(t) = self.tab() {
-                        t.host_action(job);
+                Action::Host { target, job } => {
+                    let enabled = self.settings.hosting_api
+                        && crate::ui::legal::pending(&self.settings).is_none();
+                    if enabled
+                        && let Some(target) = target
+                        && let Some(tab) = self.tab()
+                        && tab.matches_host_target(&target)
+                    {
+                        tab.host_action(job);
+                    } else {
+                        self.toasts.push(
+                            ctx,
+                            ToastKind::Attention,
+                            Topic::Attention,
+                            "Hosting action cancelled",
+                            "The original repository or its hosting session is no longer active. Open the request again before retrying.",
+                        );
                     }
                 }
                 Action::LoadMoreRequests => {
@@ -900,6 +981,83 @@ mod tests {
         app.tabs
             .push(test_tab(canopy_core::RepoSnapshot::default()));
         app
+    }
+
+    #[test]
+    fn a_pending_host_mutation_cannot_move_to_another_tab_project_or_worker() {
+        use crate::hosting::{HostJob, HostWorker};
+        use crate::ui::legal::{PRIVACY_VERSION, TERMS_VERSION};
+        use canopy_core::forge::Forge;
+
+        let ctx = egui::Context::default();
+        let mut app = app_with_tab();
+        app.settings.hosting_api = true;
+        app.settings.accepted_terms = TERMS_VERSION.into();
+        app.settings.accepted_privacy = PRIVACY_VERSION.into();
+        app.settings.crash_reports = Some(false);
+        let forge = Forge::parse("https://github.com/example/app.git", &[]).expect("forge");
+        let (host, _events, jobs) = HostWorker::detached(forge.clone());
+        app.tabs[0].forges = vec![("origin".into(), forge.clone())];
+        app.tabs[0].host = Some(host);
+
+        // A close was offered by the original tab's worker. No transport runs in this test.
+        let action = Action::host(&app.tabs[0], HostJob::SetOpen(7, false));
+        let mut second = test_tab(canopy_core::RepoSnapshot::default());
+        second.path = "another-checkout".into();
+        second.forges = vec![("origin".into(), forge.clone())];
+        let (second_host, _other_events, second_jobs) = HostWorker::detached(forge.clone());
+        second.host = Some(second_host);
+        app.tabs.push(second);
+
+        app.active = 1;
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(
+            second_jobs.is_empty() && jobs.is_empty(),
+            "do not retarget a confirmation"
+        );
+
+        app.active = 0;
+        let another = Forge::parse("https://gitlab.com/example/app.git", &[]).expect("other forge");
+        app.tabs[0].forges[0].1 = another.clone();
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(
+            jobs.is_empty(),
+            "the parsed remote changed before the old worker was replaced"
+        );
+        let (changed_host, _changed_events, changed_jobs) = HostWorker::detached(another);
+        let old_worker = app.tabs[0].host.replace(changed_host);
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(
+            changed_jobs.is_empty(),
+            "the new project must not get the old close"
+        );
+
+        app.tabs[0].forges[0].1 = forge.clone();
+        app.tabs[0].host = old_worker;
+        app.settings.hosting_api = false;
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(jobs.is_empty(), "the setting is checked at dispatch");
+        app.settings.hosting_api = true;
+        let consent = std::mem::take(&mut app.settings.accepted_terms);
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(jobs.is_empty(), "consent is checked at dispatch");
+        app.settings.accepted_terms = consent;
+
+        app.apply(&ctx, vec![action.clone()]);
+        assert!(matches!(jobs.try_recv(), Ok(HostJob::SetOpen(7, false))));
+        assert!(jobs.is_empty() && second_jobs.is_empty() && changed_jobs.is_empty());
+
+        let (new_session, _new_events, new_jobs) = HostWorker::detached(forge);
+        app.tabs[0].host = Some(new_session);
+        app.apply(&ctx, vec![action]);
+        assert!(
+            new_jobs.is_empty(),
+            "re-signing in also invalidates the old action"
+        );
+        assert!(
+            format!("{:?}", app.toasts).contains("Hosting action cancelled"),
+            "the user is told the action did not run",
+        );
     }
 
     /// A saved well-known program that is no longer installed is not started: the system's runs
@@ -1241,6 +1399,54 @@ mod tests {
             .expect("new reply");
         app.tabs[0].poll(&[]);
         assert!(matches!(&app.tabs[0].worktree_removal, Some(Err(e)) if e == "new"));
+    }
+
+    #[test]
+    fn a_confirmed_merge_goes_to_the_original_worktree_with_another_tab_active() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let (original_worker, _original_events, original_jobs) = crate::worker::Worker::detached();
+        let (other_worker, _other_events, other_jobs) = crate::worker::Worker::detached();
+        let mut original = test_tab(canopy_core::RepoSnapshot::default());
+        let repo = original.path.clone();
+        original.worker = original_worker;
+        let mut other = test_tab(canopy_core::RepoSnapshot::default());
+        other.path = PathBuf::from("other-worktree");
+        other.worker = other_worker;
+        assert_ne!(other.path, repo);
+        app.tabs.extend([original, other]);
+        app.active = 1;
+
+        let mode = canopy_core::MergeMode::FastForwardOnly;
+        app.apply(
+            &ctx,
+            vec![Action::OpIn {
+                repo: repo.clone(),
+                op: Op::Merge("topic".into(), mode),
+            }],
+        );
+        assert!(matches!(
+            original_jobs.try_recv(),
+            Ok(Job::Op(Op::Merge(target, canopy_core::MergeMode::FastForwardOnly))) if target == "topic"
+        ));
+        assert!(
+            other_jobs.try_recv().is_err(),
+            "no operation on the active worktree"
+        );
+
+        app.tabs.remove(0);
+        app.active = 0;
+        app.apply(
+            &ctx,
+            vec![Action::OpIn {
+                repo,
+                op: Op::Rebase("topic".into()),
+            }],
+        );
+        assert!(
+            other_jobs.try_recv().is_err(),
+            "a closed origin must not fall back to the active worktree"
+        );
     }
 
     /// #90: the folders other tabs have open are read as the removal is sent, so a tab opened
@@ -1661,14 +1867,18 @@ mod tests {
         let mut app = test_app();
         app.apply(
             &ctx,
-            vec![Action::SetAppearance(AppearanceChoice::HighContrast(true))],
+            vec![Action::SetAppearance(AppearanceChoice::HighContrast(
+                settings::ContrastPref::On,
+            ))],
         );
-        assert!(app.settings.high_contrast);
+        assert_eq!(app.settings.contrast, settings::ContrastPref::On);
         assert!(theme::high_contrast());
         assert!(palette(&ctx).strict);
         app.apply(
             &ctx,
-            vec![Action::SetAppearance(AppearanceChoice::HighContrast(false))],
+            vec![Action::SetAppearance(AppearanceChoice::HighContrast(
+                settings::ContrastPref::Off,
+            ))],
         );
         assert!(!theme::high_contrast());
         assert!(!palette(&ctx).strict);
