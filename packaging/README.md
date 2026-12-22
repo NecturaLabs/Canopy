@@ -296,5 +296,6 @@ the package will support.
 ## Planned
 
 Tracked in GitHub Issues ([#95](https://github.com/NecturaLabs/Canopy/issues/95), [#97](https://github.com/NecturaLabs/Canopy/issues/97)): Flatpak (Flathub manifest with `--filesystem=home` and host `git`
-via `flatpak-spawn` or a bundled git), AUR (`canopy-bin` and a source package), published `.deb` builds, `.rpm` with `cargo-generate-rpm`, AppImage, a signed and notarised macOS app, and a
+via `flatpak-spawn` or a bundled git), AUR (`canopy-bin` and a source package), published
+`.deb` builds, `.rpm` with `cargo-generate-rpm`, AppImage, a signed and notarised macOS app, and a
 signed Windows binary.

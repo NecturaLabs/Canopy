@@ -75,6 +75,7 @@ class DebTests(unittest.TestCase):
         self.assertEqual(first.read_bytes(), second.read_bytes())
         self.assertEqual(os.readlink(self.root / "dangling.deb"), "missing")
 
+    @unittest.skipUnless(shutil.which("dpkg"), "requires dpkg")
     def test_real_dependency_tool_is_required_to_find_a_glibc_dependency(self):
         with patch.object(build, "run", return_value="shlibs:Depends=libgcc-s1 (>= 3.0), libc6 (>= 2.38)\n"):
             deps = build.dependencies(self.binary, self.root)
@@ -94,6 +95,7 @@ class DebTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "glibc dependency"):
                 build.dependencies(self.binary, missing)
 
+    @unittest.skipUnless(shutil.which("dpkg"), "requires dpkg")
     def test_package_requires_libraries_the_display_backends_load_at_runtime(self):
         with patch.object(build, "run", return_value="shlibs:Depends=libc6 (>= 2.39), libxi6 (>= 2:1.7)\n"):
             dependencies = build.dependencies(self.binary, self.root).split(", ")
