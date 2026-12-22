@@ -369,6 +369,37 @@ impl Repo {
         }
         (config, Vec::new())
     }
+
+    /// How a fetch of `remote` (every remote when `None`) asks for tags, as the arguments that go
+    /// before the sub-command and after it: all of them, unless Canopy follows the configuration
+    /// and the remote's `remote.<name>.tagOpt` says otherwise. With one that does, `--tags` would
+    /// override it, so the others ask through the same key.
+    pub(crate) fn tag_args(
+        &self,
+        remote: Option<&str>,
+    ) -> crate::Result<(Vec<String>, Option<&'static str>)> {
+        let remotes: Vec<String> = if let Some(name) = remote {
+            vec![name.to_owned()]
+        } else {
+            let names = self.git().remotes()?;
+            names
+                .iter()
+                .flatten()
+                .flatten()
+                .map(str::to_owned)
+                .collect()
+        };
+        let key = |name: &String| format!("remote.{name}.tagOpt");
+        let unset: Vec<&String> = remotes
+            .iter()
+            .filter(|name| self.configured_value(&key(name)).is_none())
+            .collect();
+        if unset.len() == remotes.len() {
+            return Ok((Vec::new(), Some("--tags")));
+        }
+        let ask = |name: &String| ["-c".to_owned(), format!("{}=--tags", key(name))];
+        Ok((unset.into_iter().flat_map(ask).collect(), None))
+    }
 }
 
 #[cfg(test)]
