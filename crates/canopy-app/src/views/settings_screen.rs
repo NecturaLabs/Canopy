@@ -6285,7 +6285,23 @@ fn accounts(
                         });
                     }
                     Some(CliCheck::Done(state)) => {
-                        let (status, tone) = account_status(kind, state);
+                        // The CLI has a sign-in, but the host no longer takes it.
+                        let refused = state.is_ok()
+                            && tabs.iter().any(|t| {
+                                t.requests.token_rejected
+                                    && t.forge().is_some_and(|(_, f)| {
+                                        f.authority().eq_ignore_ascii_case(&host)
+                                    })
+                            });
+                        let (status, tone) = if refused {
+                            let cli = kind.name();
+                            (
+                                format!("{host} refused the {cli} CLI's sign-in"),
+                                Tone::Warning,
+                            )
+                        } else {
+                            account_status(kind, state)
+                        };
                         let glyph = match tone {
                             Tone::Success => icon::CHECK_CIRCLE,
                             Tone::Danger => icon::WARNING_OCTAGON,
@@ -6297,7 +6313,15 @@ fn accounts(
                                 .size(m.meta_size)
                                 .color(tone.color(p)),
                         );
-                        account_actions(ui, kind, state, actions);
+                        if refused {
+                            let again = "Run this in a terminal, then check again.";
+                            let text = RichText::new(again).size(m.small_size);
+                            ui.add(egui::Label::new(text.color(p.text_faint)).wrap());
+                            let command = canopy_hosting::login_command(kind, &host);
+                            command_line(ui, &command, actions);
+                        } else {
+                            account_actions(ui, kind, state, actions);
+                        }
                     }
                     _ => {
                         ui.label(
@@ -7053,7 +7077,7 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                         }
                         // Closing a dialog and opening a row's menu have no other way in from the
                         // keyboard.
-                        let needed = matches!(b.command, Command::Dismiss | Command::ContextMenu);
+                        let needed = !keymap::is_clearable(b);
                         if !keys.is_empty()
                             && !needed
                             && shortcut_button(
@@ -7588,6 +7612,31 @@ mod tests {
             screen.checks.insert(host.to_owned(), CliCheck::Done(state));
         }
         screen
+    }
+
+    /// The CLI still has a sign-in, so only the refusal says that it must be renewed.
+    #[test]
+    fn a_refused_sign_in_shows_the_command_that_renews_it() {
+        use crate::ui::kit::testkit;
+        let settings = answered();
+        for refused in [false, true] {
+            let mut screen = seeded(vec![
+                ("github.com", Ok(hosting::demo_account())),
+                ("gitlab.com", Ok(hosting::demo_account())),
+            ]);
+            let mut tab = crate::app::test_tab(canopy_core::RepoSnapshot::default());
+            let forge = Forge::parse("https://github.com/example/project.git", &[]).unwrap();
+            tab.forges = vec![("origin".into(), forge)];
+            tab.requests.token_rejected = refused;
+            tab.requests.cli = Some(Ok(hosting::demo_account()));
+            let ctx = testkit::ctx();
+            let tabs = [tab];
+            let (spoken, _) = accounts_frame(&ctx, &mut screen, &settings, &tabs, &mut Vec::new());
+            for part in ["refused", "gh auth login --hostname github.com"] {
+                assert_eq!(said(&spoken, part), refused, "{part}");
+            }
+            assert!(!said(&spoken, "glab auth login"));
+        }
     }
 
     /// Each state of a host's card says what is wrong in words of its own and offers the one

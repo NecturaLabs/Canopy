@@ -158,7 +158,7 @@ impl CliError {
 }
 
 /// The command that signs the CLI in to `host`.
-fn login_command(kind: ForgeKind, host: &str) -> String {
+pub fn login_command(kind: ForgeKind, host: &str) -> String {
     format!("{} auth login --hostname {host}", program(kind))
 }
 

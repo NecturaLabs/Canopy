@@ -394,7 +394,7 @@ A request's header actions are one group of buttons of the same size. While it i
 all secondary, Check out first, because Merge… below is the one primary; otherwise Open on GitHub
 or GitLab leads as the primary. Copy link and More follow. Nothing says which sign-in is in use while it works (Settings → Hosting does); a missing
 sign-in, or one the host refused (expired, revoked or short of scope), shows as a warning under the
-actions with Open Accounts, which opens Settings → Accounts. The only credential is the signed-in GitHub CLI (`gh`) or GitLab CLI (`glab`); when it is not installed, signed out, short of the `repo` (GitHub) or `api` (GitLab) scope or failing, the warning says why, and the Accounts page has the command that fixes it. Approve, Merge and Comment are off until then. The CLI's token is held in memory only (ADR 0017).
+actions with Open Accounts, which opens Settings → Accounts. The only credential is the signed-in GitHub CLI (`gh`) or GitLab CLI (`glab`); when it is not installed, signed out, short of the `repo` (GitHub) or `api` (GitLab) scope, refused by the host or failing, the warning says why. The Accounts page has the command to sign in again, or the page to install the CLI from. Approve, Merge and Comment are off until then. The CLI's token is held in memory only (ADR 0017).
 
 A request's details start with its summary line (commits, files changed, lines, conflict
 state) with the lines in the added and removed colours, as the commit and file diffs show them.

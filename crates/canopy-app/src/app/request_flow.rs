@@ -62,7 +62,16 @@ impl CanopyApp {
                     .collect()
             })
             .unwrap_or_default();
-        let unsent = t.unsent_request.clone();
+        // The answer to an earlier try may have been lost: its request is in the list then.
+        let listed = |sent: &NewRequest| {
+            let rows = t.requests.list.as_ref().and_then(|list| list.as_ref().ok());
+            rows.is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row.source_branch == source && row.title.ends_with(sent.title.trim())
+                })
+            })
+        };
+        let unsent = t.unsent_request.clone().filter(|(_, sent)| !listed(sent));
         self.dialogs.open(Dialog::NewRequest {
             target: t.host_target(),
             kind: forge.kind,
@@ -129,6 +138,7 @@ mod tests {
     use crate::hosting::HostWorker;
     use crate::ui::legal::{PRIVACY_VERSION, TERMS_VERSION};
     use canopy_core::forge::Forge;
+    use canopy_hosting::RequestState;
 
     /// A branch on the hosting remote gets the form, with its name there; one on a fork gets the
     /// fork's page, since the API would take its name for a branch of the hosting project.
@@ -182,6 +192,11 @@ mod tests {
         );
         assert_eq!(tab.request_page_elsewhere("side"), None);
         assert_eq!(tab.request_page_elsewhere("unpublished"), None);
+
+        // A second remote that names the same project is not elsewhere.
+        tab.forges[1].1 = project;
+        assert_eq!(tab.request_page_elsewhere("topic"), None);
+        tab.forges[1].1 = fork;
 
         tab.requests.cli = Some(Ok(crate::hosting::demo_account()));
         let mut app = test_app();
@@ -282,5 +297,28 @@ mod tests {
         open::restore_draft(&ctx, &mut app.tabs[0]);
         app.tabs[0].requests.cli = Some(Ok(crate::hosting::demo_account()));
         assert_eq!(form_title(&mut app, "feature/topic"), "Changes");
+
+        // Only a listed request with its branch and title is the one whose answer was lost.
+        for (title, shown) in [("Another change", "Changes"), ("Changes", "")] {
+            let row = RequestSummary {
+                number: 7,
+                title: title.into(),
+                author: "maya".into(),
+                state: RequestState::Open,
+                draft: false,
+                source_branch: "feature/topic".into(),
+                target_branch: "main".into(),
+                from_fork: false,
+                created_at: 0,
+                updated_at: 0,
+                web_url: String::new(),
+                labels: Vec::new(),
+                description: String::new(),
+                comment_count: None,
+                rollup: None,
+            };
+            app.tabs[0].requests.list = Some(Ok(vec![row].into()));
+            assert_eq!(form_title(&mut app, "feature/topic"), shown, "{title}");
+        }
     }
 }

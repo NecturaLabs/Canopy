@@ -2085,6 +2085,10 @@ impl RepoTab {
             .find(|remote| remote.name == upstream.remote)
             .and_then(|remote| remote.default_branch.as_deref());
         let forge = self.forge_of(&upstream.remote)?;
+        // Two remotes can name one project (HTTPS and SSH).
+        if self.forge().is_some_and(|(_, hosting)| hosting == forge) {
+            return None;
+        }
         Some(forge.new_request_url(&upstream.branch, target))
     }
 

@@ -51,8 +51,21 @@ fn every_symbol_in_the_interface_is_in_a_bundled_font() {
     let mut used: BTreeMap<char, String> = BTreeMap::new();
     for file in &files {
         let text = std::fs::read_to_string(file).unwrap();
-        let shipped = text.lines().take_while(|l| !l.starts_with("#[cfg(test)]"));
+        // Up to the file's test module; a test-only item before it does not end the scan.
+        let lines: Vec<&str> = text.lines().collect();
+        let tests = (0..lines.len()).find(|&at| {
+            lines[at] == "#[cfg(test)]"
+                && lines[at + 1..]
+                    .iter()
+                    .find(|line| !line.starts_with("#["))
+                    .is_some_and(|line| line.starts_with("mod ") && line.ends_with('{'))
+        });
+        let shipped = lines[..tests.unwrap_or(lines.len())].iter();
         for (at, line) in shipped.enumerate() {
+            // The invisible characters that are taken out of a host's text, not shown.
+            if file.ends_with("canopy-hosting/src/http.rs") && line.contains("'\\u{") {
+                continue;
+            }
             for c in symbols(line) {
                 // The component gallery's sample keycap; the app writes "Enter".
                 if c == '↵' && file.ends_with("kit/chip.rs") {
