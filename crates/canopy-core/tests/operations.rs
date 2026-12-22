@@ -1443,6 +1443,52 @@ fn branches_tags_stash_reset() {
     assert!(repo.snapshot(10).expect("snapshot").status.is_clean());
 }
 
+/// Staging or unstaging everything leaves conflicted files, and so the merge, as they are.
+#[test]
+fn stage_all_and_unstage_all_leave_conflicts_alone() {
+    isolate_git!(stage_all_and_unstage_all_leave_conflicts_alone);
+    for operation in ["merge", "cherry-pick"] {
+        let (dir, repo) = fixture();
+        let p = dir.path();
+        fs::write(p.join("both.txt"), "base\n").unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-qm", "base"]);
+        git(p, &["switch", "-qc", "side"]);
+        fs::write(p.join("both.txt"), "side\n").unwrap();
+        fs::write(p.join("clean.txt"), "from side\n").unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-qm", "side"]);
+        git(p, &["switch", "-q", "-"]);
+        fs::write(p.join("both.txt"), "here\n").unwrap();
+        git(p, &["commit", "-qam", "here"]);
+        if operation == "merge" {
+            repo.merge("side", MergeMode::Default).unwrap_err();
+        } else {
+            let side = git(p, &["rev-parse", "side"]);
+            let side = canopy_core::Oid::from_str(side.trim()).unwrap();
+            repo.cherry_pick(side).unwrap_err();
+        }
+        let state = repo.snapshot(10).unwrap().state;
+        assert_ne!(state, RepoState::Clean);
+
+        repo.stage_all_except_repositories().unwrap();
+        assert_eq!(
+            git(p, &["diff", "--name-only", "--diff-filter=U"]).trim(),
+            "both.txt"
+        );
+        repo.unstage_all().unwrap();
+        let snap = repo.snapshot(10).unwrap();
+        assert_eq!(snap.state, state, "the {operation} goes on");
+        assert_eq!(snap.status.conflicted.len(), 1);
+        assert!(snap.status.staged.is_empty(), "{:?}", snap.status.staged);
+        repo.stage_all_except_repositories().unwrap();
+        assert_eq!(
+            repo.snapshot(10).unwrap().status.staged[0].path,
+            "clean.txt"
+        );
+    }
+}
+
 #[test]
 fn merge_conflict_is_reported_and_abortable() {
     isolate_git!(merge_conflict_is_reported_and_abortable);

@@ -486,13 +486,33 @@ impl Repo {
             .map(drop)
     }
 
-    /// Stages every change, including untracked files (`git add -A`), but leaves out untracked
-    /// folders that hold a Git repository of their own and are not submodules: `git add` would
+    /// Stages every change, including untracked files (`git add -A`), but no conflicted file, and
+    /// leaves out untracked folders that hold a Git repository of their own and are not submodules: `git add` would
     /// record each as a gitlink with no `.gitmodules` entry, which nobody can clone. Returns those
     /// folders (relative, ending in `/`) so the caller can ask what to do with them; staging one
     /// on purpose is [`Self::stage`] with its path.
     pub fn stage_all_except_repositories(&self) -> Result<Vec<String>> {
-        let repositories: Vec<String> = crate::status::collect_with(self.git(), usize::MAX)?
+        /// Files staged by one command: well inside the shortest command line (Windows').
+        const FILES_AT_ONCE: usize = 100;
+        let status = crate::status::collect_with(self.git(), usize::MAX)?;
+        if !status.conflicted.is_empty() {
+            // Staging a conflicted file records it as resolved, conflict markers and all, and
+            // `git add` does so even when a pathspec excludes it: name the others instead.
+            let (repositories, folders): (Vec<_>, Vec<_>) = status
+                .untracked_dirs
+                .into_iter()
+                .partition(|d| d.repository);
+            let files = status.unstaged.into_iter();
+            let paths: Vec<String> = files
+                .flat_map(|f| f.old_path.into_iter().chain([f.path]))
+                .chain(folders.into_iter().map(|d| d.path))
+                .collect();
+            for some in paths.chunks(FILES_AT_ONCE) {
+                self.stage(some)?;
+            }
+            return Ok(repositories.into_iter().map(|d| d.path).collect());
+        }
+        let repositories: Vec<String> = status
             .untracked_dirs
             .into_iter()
             .filter(|d| d.repository)
@@ -536,13 +556,27 @@ impl Repo {
         }
     }
 
-    /// Unstages everything.
+    /// Unstages everything but the conflicted files. A merge, cherry-pick or revert goes on: a
+    /// reset without paths would end it.
     pub fn unstage_all(&self) -> Result<()> {
         if self.is_unborn() {
-            self.git_cmd(&["rm", "--cached", "-r", "-q", "."]).map(drop)
-        } else {
-            self.git_cmd(&["reset", "-q"]).map(drop)
+            return self.git_cmd(&["rm", "--cached", "-r", "-q", "."]).map(drop);
         }
+        let conflicted = crate::status::collect_with(self.git(), usize::MAX)?.conflicted;
+        if let Some(bad) = conflicted.iter().find(|f| f.path.contains('\u{FFFD}')) {
+            return Err(Error::invalid(format!(
+                "{} has conflicts and its name is not UTF-8, so Unstage all cannot leave it out. \
+                 Resolve it first, or unstage files one by one.",
+                bad.path
+            )));
+        }
+        let excludes: Vec<String> = conflicted
+            .iter()
+            .map(|f| format!(":(top,exclude,literal){}", f.path))
+            .collect();
+        let mut args = vec!["reset", "-q", "HEAD", "--", ":/"];
+        args.extend(excludes.iter().map(String::as_str));
+        self.git_cmd(&args).map(drop)
     }
 
     /// Throws away working-tree changes to `files`: tracked files go back to their staged (or
