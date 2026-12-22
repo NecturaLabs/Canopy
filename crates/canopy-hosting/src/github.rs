@@ -54,6 +54,7 @@ struct Label {
 #[serde(default)]
 struct Pull {
     number: u64,
+    node_id: Option<String>,
     title: String,
     user: Option<User>,
     state: String,
@@ -550,7 +551,56 @@ pub(crate) fn rollup(http: &Http, path: &str, numbers: &[u64]) -> Result<Vec<(u6
         .collect())
 }
 
-pub(crate) fn details(http: &Http, repo: &str, number: u64) -> Result<RequestDetails> {
+const CURRENT_REVIEW_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { \
+    repository(owner: $owner, name: $name) { pullRequest(number: $number) { \
+    id number headRefOid reviewDecision } } }";
+
+#[derive(Deserialize)]
+struct ReviewDecisionData {
+    repository: Option<ReviewDecisionRepository>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewDecisionRepository {
+    pull_request: Option<ReviewDecisionPull>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewDecisionPull {
+    id: String,
+    number: u64,
+    head_ref_oid: String,
+    review_decision: Option<String>,
+}
+
+fn current_review_decision(
+    http: &Http,
+    path: &str,
+    number: u64,
+    head: &str,
+    node_id: &str,
+) -> Result<Option<ReviewDecision>> {
+    let (Some((owner, name)), Ok(n)) = (path.split_once('/'), i32::try_from(number)) else {
+        return Ok(None);
+    };
+    let data: ReviewDecisionData = match http.graphql(
+        CURRENT_REVIEW_QUERY,
+        &json!({ "owner": owner, "name": name, "number": n }),
+    ) {
+        Ok(data) => data,
+        Err(Error::Stopped) => return Err(Error::Stopped),
+        Err(_) => return Ok(None),
+    };
+    Ok(data
+        .repository
+        .and_then(|repo| repo.pull_request)
+        .filter(|pull| pull.id == node_id && pull.number == number && pull.head_ref_oid == head)
+        .and_then(|pull| review_decision(pull.review_decision.as_deref(), &[])))
+}
+
+pub(crate) fn details(http: &Http, repo: &str, path: &str, number: u64) -> Result<RequestDetails> {
     let pull: Pull = http.json(Method::Get, &format!("{repo}/pulls/{number}"), None)?;
     let summary = pull.summary();
     let head_sha = Some(pull.head.sha.clone()).filter(|s| !s.is_empty());
@@ -576,6 +626,7 @@ pub(crate) fn details(http: &Http, repo: &str, number: u64) -> Result<RequestDet
         comments: comments.incomplete,
         checks: false,
     };
+    let review_cap_hit = reviews.capped;
     let reviews = fold_reviews(reviews.items);
     let comments = comments
         .items
@@ -611,6 +662,26 @@ pub(crate) fn details(http: &Http, repo: &str, number: u64) -> Result<RequestDet
         checks.extend(statuses.items.into_iter().map(check_from_status));
     }
 
+    // The REST client may read by repository ID after a rename. Do not combine that PR
+    // with a different repository that later took the configured GraphQL owner/name.
+    let same_project = pull.number == number
+        && pull
+            .base
+            .repo
+            .as_ref()
+            .is_some_and(|repo| repo.full_name.eq_ignore_ascii_case(path));
+    let current_review_decision = if review_cap_hit
+        && same_project
+        && http.has_token()
+        && !http.graphql_paused()
+        && let Some(head) = head_sha.as_deref()
+        && let Some(node_id) = pull.node_id.as_deref().filter(|id| !id.is_empty())
+    {
+        current_review_decision(http, path, number, head, node_id)?
+    } else {
+        None
+    };
+
     Ok(RequestDetails {
         summary,
         body: pull.body.unwrap_or_default(),
@@ -621,6 +692,7 @@ pub(crate) fn details(http: &Http, repo: &str, number: u64) -> Result<RequestDet
         additions: pull.additions,
         deletions: pull.deletions,
         reviews,
+        current_review_decision,
         checks,
         comments,
         incomplete,

@@ -216,6 +216,11 @@ impl CanopyApp {
                         tab.show_file_version(&entry);
                     }
                 }
+                Action::FocusChangedLine(target) => {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        target.request(ctx, tab);
+                    }
+                }
                 Action::BlameFile => {
                     if let Some(tab) = self.tab() {
                         tab.blame_file();
@@ -661,9 +666,14 @@ impl CanopyApp {
                     self.apply(ctx, more);
                 }
                 Action::CheckUpdates => {
-                    self.settings.last_update_check = jiff::Timestamp::now().as_second();
-                    self.updater
-                        .start(ctx, self.settings.include_prereleases, true);
+                    if matches!(self.updater.install, updater::InstallState::Done { .. }) {
+                        self.settings_screen =
+                            Some(SettingsScreen::at(settings_screen::Section::Updates));
+                    } else {
+                        self.settings.last_update_check = jiff::Timestamp::now().as_second();
+                        self.updater
+                            .start(ctx, self.settings.include_prereleases, true);
+                    }
                 }
                 Action::InstallUpdate(available) => self.updater.install(ctx, &available),
                 Action::RestartInto(exe) => {
@@ -675,6 +685,10 @@ impl CanopyApp {
                     self.updater.state = UpdateState::UpToDate;
                 }
                 Action::CreateRequest { source } => self.create_request(ctx, &source),
+                Action::SubmitRequest {
+                    destination,
+                    request,
+                } => self.submit_request(ctx, &destination, request),
                 Action::Host(job) => {
                     if let Some(t) = self.tab() {
                         t.host_action(job);
@@ -1655,14 +1669,18 @@ mod tests {
         let mut app = test_app();
         app.apply(
             &ctx,
-            vec![Action::SetAppearance(AppearanceChoice::HighContrast(true))],
+            vec![Action::SetAppearance(AppearanceChoice::HighContrast(
+                settings::ContrastPref::On,
+            ))],
         );
-        assert!(app.settings.high_contrast);
+        assert_eq!(app.settings.contrast, settings::ContrastPref::On);
         assert!(theme::high_contrast());
         assert!(palette(&ctx).strict);
         app.apply(
             &ctx,
-            vec![Action::SetAppearance(AppearanceChoice::HighContrast(false))],
+            vec![Action::SetAppearance(AppearanceChoice::HighContrast(
+                settings::ContrastPref::Off,
+            ))],
         );
         assert!(!theme::high_contrast());
         assert!(!palette(&ctx).strict);

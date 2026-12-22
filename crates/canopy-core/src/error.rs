@@ -12,8 +12,9 @@ pub enum Error {
     #[error("{}", .0.message())]
     Git(#[from] git2::Error),
 
-    /// A `git` command line invocation failed. `stderr` holds git's own explanation.
-    #[error("git {command} failed: {stderr}")]
+    /// A `git` command line invocation failed. Display redacts credentials; internal
+    /// classification still has Git's original explanation.
+    #[error("git {command} failed: {}", crate::cli::redact_diagnostic(.stderr))]
     Cli {
         /// The sub-command, e.g. `push`.
         command: String,

@@ -629,6 +629,7 @@ pub(crate) fn details(http: &Http, project: &str, iid: u64) -> Result<RequestDet
         additions: None,
         deletions: None,
         reviews,
+        current_review_decision: None,
         checks,
         comments,
         incomplete,
