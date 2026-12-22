@@ -539,7 +539,7 @@ impl Repo {
         let unmerged = list(&["--unmerged"])?;
         let conflicted: std::collections::HashSet<&[u8]> = unmerged
             .split(|b| *b == 0)
-            .filter_map(|entry| entry.splitn(2, |b| *b == b'\t').nth(1))
+            .filter_map(|entry| entry.get(entry.iter().position(|b| *b == b'\t')? + 1..))
             .collect();
         let mut paths = Vec::new();
         for path in list(options)?.split(|b| *b == 0) {
