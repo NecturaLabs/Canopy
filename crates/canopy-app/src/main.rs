@@ -17,6 +17,7 @@ mod hostile;
 mod hosting;
 mod housekeeping;
 mod identity_worker;
+mod image_diff;
 mod keymap;
 mod lfs;
 mod logging;
@@ -62,7 +63,8 @@ OPTIONS:
                               merge, identity, settings-git, settings-git-pull, settings-git-commits, settings-git-config,
                               clear-identity, update-installed, update-running, trust-prompt,
                               trust-banner, trust-safety-off, privacy-trust-off, diff-options,
-                              settings-integrations, settings-integrations-custom, settings-accounts, settings-updates, settings-notifications,
+                              settings-integrations, settings-integrations-custom, settings-accounts,
+                              github-owned-repositories, github-owned-signed-out, settings-updates, settings-notifications,
                               settings-keyboard, settings-backup, settings-import-ignored,
                               settings-keyboard-capture, settings-keyboard-refused, settings-repository,
                               settings-repository-remotes, settings-repository-pull, settings-repository-diffs,

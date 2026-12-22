@@ -49,6 +49,13 @@ pub enum AppearanceChoice {
 /// Something the user asked for, collected during a frame and applied after it.
 #[derive(Debug, Clone)]
 pub enum Action {
+    BrowseAccountRepositories,
+    MoreAccountRepositories,
+    RefreshAccountRepositories,
+    ReviewAccountRepository {
+        generation: u64,
+        row: usize,
+    },
     /// Recheck Git and the tools needed by the repository shown in Settings.
     CheckPrograms(Option<PathBuf>),
     CleanStale,

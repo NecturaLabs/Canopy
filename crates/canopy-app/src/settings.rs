@@ -499,6 +499,8 @@ pub struct Settings {
     /// Digit grouping for counts shown in the interface.
     #[serde(deserialize_with = "known")]
     pub number_format: crate::number_format::NumberFormat,
+    /// Show the minimap in long, unfiltered History lists.
+    pub history_minimap: bool,
     /// Avatars next to authors.
     pub show_avatars: bool,
     /// Fetch account pictures after consent; initials remain when disabled.
@@ -637,6 +639,8 @@ pub struct Settings {
     pub file_manager: String,
     /// Load pull/merge requests from GitHub and GitLab.
     pub hosting_api: bool,
+    /// Offer on-demand browsing of GitHub repositories owned by the signed-in account.
+    pub browse_github_repositories: bool,
     /// Folders whose repositories Canopy trusts, and everything inside them: a repository outside
     /// them is read-only and downloads nothing on its own, because git runs the repository's own
     /// configuration and hooks (see `trust.rs`).
@@ -692,6 +696,7 @@ impl Default for Settings {
             relative_dates: true,
             iso_dates: false,
             number_format: crate::number_format::NumberFormat::default(),
+            history_minimap: true,
             show_avatars: true,
             download_avatars: true,
             style: Style::Standard,
@@ -744,6 +749,7 @@ impl Default for Settings {
             editor: String::new(),
             file_manager: String::new(),
             hosting_api: true,
+            browse_github_repositories: false,
             trusted_folders: Vec::new(),
             trust_safety: true,
             check_updates: true,
@@ -1436,6 +1442,25 @@ mod tests {
         let text = serde_json::to_string(&off).expect("serialize");
         let back: Settings = serde_json::from_str(&text).expect("parse");
         assert!(!back.check_message);
+    }
+
+    #[test]
+    fn history_minimap_defaults_on_and_round_trips_when_disabled() {
+        let old: Settings = serde_json::from_str(r#"{"iso_dates":true}"#).expect("legacy settings");
+        assert!(old.history_minimap);
+        assert!(old.iso_dates);
+        let off = Settings {
+            history_minimap: false,
+            ..old
+        };
+        let saved = serde_json::to_string(&off).expect("save settings");
+        let reopened: Settings = serde_json::from_str(&saved).expect("reopen settings");
+        assert!(!reopened.history_minimap);
+
+        let preferences = crate::settings_file::export(&off).expect("export settings");
+        let imported = crate::settings_file::import(&Settings::default(), &preferences)
+            .expect("import settings");
+        assert!(!imported.settings.history_minimap);
     }
 
     #[test]

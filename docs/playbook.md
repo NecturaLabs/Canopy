@@ -227,6 +227,10 @@ interruption during a live swap.
   waits for them (20 minute limit; build 1116 was once stuck for an hour on a hung aarch64 job,
   #144) and ships the archives that built. Releases are immutable in Canopy and app-updates: each
   is a draft until every file is attached, and nothing can be added after it is published.
+- The **Linux ARM64 validation** workflow, started by hand, checks the runner's architecture and
+  Rust host, runs the workspace tests, launches Canopy on the test compositor and runs the
+  installer's disposable fixture. It is a native ARM64 runner check, not a release gate.
+  Linux ARM64 and Intel macOS remain experimental release targets.
 - `NecturaLabs/app-updates` (public) holds `canopy/latest.json`, `beta.json`, `install.sh`,
   `install.ps1` and the releases `canopy-build-<n>`. The build each channel serves is the `version`
   in its manifest: `gh api -H 'Accept: application/vnd.github.raw'

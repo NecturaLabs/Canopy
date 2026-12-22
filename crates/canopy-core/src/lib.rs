@@ -25,6 +25,7 @@ mod gone;
 pub mod graph;
 pub mod identity;
 pub mod ignore;
+pub mod image_diff;
 mod integration_approval;
 pub mod leftovers;
 pub mod lfs;

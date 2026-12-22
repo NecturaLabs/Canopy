@@ -290,7 +290,7 @@ kit's helpers in `nectura-ui/src/kit/anim.rs`.
 | Token | Duration | Use |
 |---|---|---|
 | (none) | 0 | Selection, menu-item highlight, palette filtering and keyboard-opened menus change at once |
-| `ROW_MOVE` | 200ms | Existing Changes and History rows slide to their new positions after a data update |
+| `ROW_MOVE` | 200ms | Existing Changes, History and sidebar rows slide after a data update |
 | `ROW_IN` / `ROW_OUT` | 180 / 140ms | New rows fade in where they land; removed rows fade out behind the remaining rows |
 | `FAST` / `FAST_OUT` | 80 / 120ms | Hover in and out, press release, focus ring in |
 | `PRESS_IN` / `PRESS_MIN` | 50 / 100ms | A press eases in; it stays visible at least this long after the button goes up, so a quick click (or one that starts an operation) is seen |
@@ -303,9 +303,12 @@ kit's helpers in `nectura-ui/src/kit/anim.rs`.
 | `TOOLTIP_DELAY` / `TOOLTIP_SKIP` | 450 / 300ms | First tooltip delay (Settings' Tooltip delay: Quick 150ms, Normal, Slow 1s); no delay right after one closed |
 | `LOADING_DELAY` / `LOADING_MIN` | 150 / 400ms | Passive loading (skeleton rows, a field checking its value) appears late and stays a minimum time. A button's own operation (Fetch, Pull) is the user's action: its spinner starts at the click and crossfades in over `BASE` |
 
-In Changes and History, row motion starts only when repository data changes. Layout and
-interaction use the new positions immediately; only the painting moves, including the graph
-segments in History. Scrolling and resizing do not trigger row motion.
+In Changes, History and the sidebar's branch, remote branch, tag, stash and submodule lists, row
+motion starts only when repository data changes. The unfiltered History graph slides as a block,
+with its labels and hit targets, so adjacent lane segments stay joined. Other lists keep their
+hit targets in the final layout while the painting moves. Scrolling, resizing and opening or
+closing sidebar sections do not start row motion. Sidebar rows move within their own list;
+other sections move together with their headings.
 
 Curves are cubic Béziers (`EASE_OUT` by default); springs (`SWITCH`, `PRESS`, the indicator
 pair) use the exact damped solution and repaint only while moving. Buttons scale their content
@@ -602,6 +605,13 @@ Tab leaves the list. A click puts focus on the clicked row, so the arrows and Sh
 from it. A row's actions stay revealed while one of them has focus; a tree row's chevron
 is no Tab stop. Containers are named groups holding their parts in the order shown: a list, a tree,
 a menu, a radio group, a segmented control, a tab list, a select's open list, a callout, a dialog.
+Unfiltered History uses a focused header when scrolling hides the focused commit, keeping its
+identity by SHA across refreshes. Its offscreen menu only copies that commit's SHA or message. Arrow keys
+reveal the selection, even at either end of the list.
+In a long, unfiltered History pane, the minimap sits in its own gutter. Its outline shows the
+visible range. A click or drag scrolls without picking a commit or taking a Tab stop. The
+miniature graph combines nearby rows to keep painting bounded even for large histories.
+
 Linux's adapter drops two states, so there the name carries them: a disclosure's ", expanded" or
 ", collapsed", and a disabled control's ", unavailable" (roles it reports as read-only excepted);
 a disabled control's reason is its description everywhere. Overlays (the palette, the cheatsheet,

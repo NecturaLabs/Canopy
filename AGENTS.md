@@ -25,8 +25,10 @@ These come from the owner and override anything else in the repository.
   search for a typed request filter once the list is longer than a page (ADR 0023), and one
   signed-in GitHub query only when request details exceed the review history page limit; profile
   pictures on that host, GitHub's `avatars.githubusercontent.com`, and exact Gravatar/Libravatar
-  image hosts returned by GitLab (`canopy-hosting::avatars`, ADR 0008); Canopy's update check and
-  its download only when the user chooses Update; opt-in, scrubbed crash reports to Sentry.
+  image hosts returned by GitLab (`canopy-hosting::avatars`, ADR 0008); the GitHub CLI account's
+  owned repositories at `api.github.com`, behind their own off switch and only when the user asks
+  to browse them on Welcome (ADR 0025); Canopy's update check and its download only when the user
+  chooses Update; opt-in, scrubbed crash reports to Sentry.
   Every HTTP feature has an off switch and sends nothing before the user accepted the Terms and
   Privacy Policy and answered the crash question. Pictures are cached locally for 12 hours,
   including authors without one; a failed refresh keeps the previous picture. A failure that is

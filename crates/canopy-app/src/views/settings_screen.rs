@@ -1111,6 +1111,7 @@ fn synonyms(title: &str) -> &'static str {
         "Motion" => "animation animations reduce reduced motion",
         "Zoom" => "scale size bigger smaller font text",
         "Number format" => "digits thousands separator grouping comma dot counts",
+        "History minimap" => "commit graph overview navigation",
         "Author avatars" | "Download profile pictures" => {
             "avatar picture photo gravatar image profile"
         }
@@ -1141,6 +1142,7 @@ fn synonyms(title: &str) -> &'static str {
         "Clone protocol" => "ssh https url remote",
         "Self-hosted GitLab" => "gitlab host enterprise server",
         "Pull and merge requests" => "pr mr github gitlab api hosting offline",
+        "Browse my GitHub repositories" => "repository picker clone github account hosting offline",
         "Terminal" => "default console shell command line $terminal kitty alacritty",
         "Editor" => "default ide vscode code zed sublime vim open file $editor $visual",
         "File manager" => "default folder explorer finder nautilus files dolphin show reveal",
@@ -2902,6 +2904,20 @@ fn appearance(ui: &mut Ui, s: &mut Settings, preview: &mut Option<f32>) {
             Segmented::new(&mut s.number_format, &options)
                 .label("Number format")
                 .show(ui);
+        },
+    );
+    row(
+        ui,
+        "History minimap",
+        "Show a scrollable overview beside long commit lists.",
+        |ui| {
+            revert(
+                ui,
+                &mut s.history_minimap,
+                &DEFAULTS.history_minimap,
+                "History minimap",
+            );
+            switch(ui, &mut s.history_minimap, "History minimap");
         },
     );
     row(
@@ -5591,6 +5607,25 @@ fn integrations(
                 "Pull and merge requests",
             );
             switch(ui, &mut s.hosting_api, "Pull and merge requests");
+        },
+    );
+    row_explained(
+        ui,
+        "Browse my GitHub repositories",
+        "Lists your GitHub repositories on the start screen, to clone one.",
+        "Needs Pull and merge requests and a signed-in GitHub CLI. Canopy asks GitHub only when you open the list.",
+        |ui| {
+            revert(
+                ui,
+                &mut s.browse_github_repositories,
+                &DEFAULTS.browse_github_repositories,
+                "Browse my GitHub repositories",
+            );
+            switch(
+                ui,
+                &mut s.browse_github_repositories,
+                "Browse my GitHub repositories",
+            );
         },
     );
     heading(ui, "Tools");
@@ -9997,6 +10032,16 @@ mod tests {
             &mut Settings::default(),
         );
         assert_eq!(found.search.count(Section::Appearance), 1);
+    }
+
+    #[test]
+    fn history_minimap_is_searchable_in_appearance() {
+        let mut settings = Settings::default();
+        for query in ["history minimap", "commit graph overview"] {
+            let found = draw_screen(SettingsScreen::searching(query), &mut settings).search;
+            assert_eq!(found.count(Section::Appearance), 1, "{query}: {found:?}");
+            assert_eq!(found.total(), 1, "{query}: {found:?}");
+        }
     }
 
     /// #229: the Diagnostics rows are found by the words their new copy and synonyms use.
