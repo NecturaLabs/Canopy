@@ -14,7 +14,7 @@ use std::process::Command;
 
 use support::isolate_git;
 
-use canopy_core::{DiffSource, MissingObjects, Repo, Whitespace, WorktreeState};
+use canopy_core::{DiffSource, MissingObjects, Repo, SignatureStatus, Whitespace, WorktreeState};
 
 const LOCAL: MissingObjects = MissingObjects::Fail;
 
@@ -186,8 +186,126 @@ fn changes_and_worktrees(work: &Path) {
         assert_eq!(linked.head.expect("its commit").to_string(), topic);
     };
     linked(WorktreeState::Ready);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = work.with_file_name("linked");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let worktrees = repo.worktrees();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let found = worktrees.iter().find(|w| !w.main).expect("the linked one");
+        assert_eq!(found.branch.as_deref(), Some("topic"));
+        assert_eq!(found.head.expect("its commit").to_string(), topic);
+    }
     fs::remove_dir_all(work.with_file_name("linked")).expect("remove the folder");
     linked(WorktreeState::Missing);
+}
+
+/// Stops a cherry-pick and a revert in the linked worktree and a merge in the main one: git keeps
+/// some of their state in references, which are files only in the older format.
+fn stopped_operations(work: &Path) {
+    let repo = Repo::open(work).expect("opens");
+    let linked = work.with_file_name("linked");
+    let path = linked.canonicalize().expect("path");
+    let operation = || {
+        let removal = repo.worktree_removal(&path, &[]).expect("removal");
+        removal.operation
+    };
+    assert_eq!(operation(), None);
+    fs::write(linked.join("a.txt"), "one\nzwei\nthree\n").expect("write");
+    git(&linked, &["commit", "-qam", "feat: linked"]);
+    git(&linked, &["branch", "side"]);
+    git(&linked, &["reset", "-q", "--hard", "HEAD^"]);
+    fs::write(linked.join("a.txt"), "one\ndeux\nthree\n").expect("write");
+    git(&linked, &["commit", "-qam", "feat: other"]);
+    try_git(&linked, &["cherry-pick", "side"]).expect_err("conflicts");
+    // Resolved to what is there: nothing but the operation is left to warn about.
+    git(&linked, &["checkout", "-q", "--ours", "a.txt"]);
+    git(&linked, &["add", "a.txt"]);
+    assert_eq!(operation().as_deref(), Some("cherry-pick"));
+    git(&linked, &["cherry-pick", "--abort"]);
+    try_git(&linked, &["revert", "--no-edit", "side"]).expect_err("conflicts");
+    assert_eq!(operation().as_deref(), Some("revert"));
+    git(&linked, &["revert", "--abort"]);
+
+    // A locked worktree keeps its branch out of the cleanup list.
+    git(work, &["worktree", "lock", "../linked"]);
+    let far = i64::from(u32::MAX);
+    let stale = repo.stale_candidates(0, far).expect("candidates");
+    assert!(stale.iter().any(|c| c.name == "side"));
+    assert!(
+        stale
+            .iter()
+            .all(|c| c.name != "topic" && c.name != "linked")
+    );
+    git(work, &["worktree", "unlock", "../linked"]);
+
+    assert!(!repo.autostash_held());
+    fs::write(work.join("a.txt"), "one\nzwo\n3\n").expect("write");
+    git(work, &["commit", "-qam", "feat: here"]);
+    fs::write(work.join("b.txt"), "held\n").expect("write");
+    try_git(work, &["merge", "--autostash", "side"]).expect_err("conflicts");
+    assert!(repo.autostash_held());
+    git(work, &["merge", "--abort"]);
+    git(work, &["checkout", "-q", "b.txt"]);
+    git(work, &["reset", "-q", "--hard", "HEAD^"]);
+    fs::write(work.join("a.txt"), "one\ntwo\n3\n").expect("write");
+    git(&linked, &["reset", "-q", "--hard", "HEAD^"]);
+    git(work, &["branch", "-qD", "side"]);
+}
+
+/// A signed commit git cannot check here, without an allowed-signers file, is not an unsigned
+/// one. `header` is what the object format calls its signature.
+fn signature(work: &Path, header: &str) {
+    let commit = git(work, &["cat-file", "commit", "HEAD"]);
+    let block = "-----BEGIN SSH SIGNATURE-----\n AAAA\n -----END SSH SIGNATURE-----";
+    let mut signed = commit.replacen("\n\n", &format!("\n{header} {block}\n\n"), 1);
+    signed.push('\n');
+    let file = work.with_file_name("signed");
+    fs::write(&file, signed).expect("write");
+    let file = file.to_str().expect("UTF-8");
+    let oid = git(work, &["hash-object", "-t", "commit", "-w", file]);
+    let oid = git2::Oid::from_str_ext(&oid, format_of(&oid)).expect("an id");
+    let repo = Repo::open(work).expect("opens");
+    let status = repo.commit_signature(oid).expect("signature");
+    assert_eq!(status, SignatureStatus::Unavailable);
+}
+
+const fn format_of(oid: &str) -> git2::ObjectFormat {
+    if oid.len() == 64 {
+        git2::ObjectFormat::Sha256
+    } else {
+        git2::ObjectFormat::Sha1
+    }
+}
+
+/// One name that is not UTF-8 leaves only its own row out: a branch, and a worktree's folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn names_that_are_not_utf8_break_no_list() {
+    use std::os::unix::ffi::OsStrExt;
+    isolate_git!(names_that_are_not_utf8_break_no_list);
+    let root = tempfile::tempdir().expect("tempdir");
+    let work = clone_in(root.path(), &[]).expect("a repository");
+    git(&work, &["branch", "plain", "main"]);
+    let odd = |bytes| std::ffi::OsStr::from_bytes(bytes);
+    let mut tip = git(&work, &["rev-parse", "main"]);
+    tip.push('\n');
+    let heads = work.join(".git/refs/heads");
+    fs::write(heads.join(odd(b"caf\xe9")), tip).expect("branch");
+    git(&work, &["worktree", "add", "-q", "../second", "plain"]);
+    let worktrees = work.join(".git/worktrees");
+    let renamed = worktrees.join(odd(b"sec\xffond"));
+    fs::rename(worktrees.join("second"), &renamed).expect("rename");
+
+    let repo = Repo::open(&work).expect("opens");
+    let metrics = repo.branch_metrics().expect("metrics");
+    let main = metrics.iter().find(|m| m.name == "main").expect("main");
+    assert_eq!(main.unique_commits, 0, "the other branch has them too");
+    assert_eq!(metrics.len(), 3);
+    let far = i64::from(u32::MAX);
+    let stale = repo.stale_candidates(0, far).expect("candidates");
+    assert!(stale.iter().all(|c| c.name != "plain"), "it is checked out");
 }
 
 #[test]
@@ -200,6 +318,8 @@ fn a_reftable_repository_reads_as_git_reads_it() {
     };
     assert!(work.join(".git/reftable").is_dir());
     matches_git(&work);
+    stopped_operations(&work);
+    signature(&work, "gpgsig");
     changes_and_worktrees(&work);
 }
 
@@ -212,6 +332,8 @@ fn a_sha256_repository_reads_as_git_reads_it() {
     };
     assert_eq!(git(&work, &["rev-parse", "HEAD"]).len(), 64);
     matches_git(&work);
+    stopped_operations(&work);
+    signature(&work, "gpgsig-sha256");
     changes_and_worktrees(&work);
 }
 

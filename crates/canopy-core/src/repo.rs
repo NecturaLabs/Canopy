@@ -212,13 +212,11 @@ impl Repo {
     #[must_use]
     pub fn autostash_held(&self) -> bool {
         let dir = self.git.path();
-        [
-            "MERGE_AUTOSTASH",
-            "rebase-merge/autostash",
-            "rebase-apply/autostash",
-        ]
-        .iter()
-        .any(|file| dir.join(file).exists())
+        // The merge's is a reference: a file only where references are files.
+        self.git.find_reference("MERGE_AUTOSTASH").is_ok()
+            || ["rebase-merge/autostash", "rebase-apply/autostash"]
+                .iter()
+                .any(|file| dir.join(file).exists())
     }
 
     /// Whether a merge, rebase (a pull's, say), cherry-pick or revert stopped with conflicts to
@@ -830,7 +828,7 @@ impl Repo {
     fn commit_tree_diff(
         &self,
         oid: Oid,
-        opts: Option<&mut git2::DiffOptions>,
+        opts: Option<&mut diff::Options>,
     ) -> Result<(git2::Commit<'_>, git2::Diff<'_>)> {
         let commit = self.git.find_commit(oid)?;
         let tree = commit.tree()?;

@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use git2::{Repository, Status, StatusOptions, StatusShow};
+use git2::{Repository, Status, StatusShow};
 
 use crate::diff::mode_of;
 use crate::model::{ChangeKind, FileEntry, UntrackedDir, UntrackedListing, WorkingStatus};
@@ -82,14 +82,16 @@ pub fn collect_with(repo: &Repository, untracked_limit: usize) -> Result<Working
     }
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "made only by `options`, with the index write off"
+)]
+pub(crate) type Options = git2::StatusOptions;
+
 /// Status options that leave the index file alone. By default libgit2 writes the times it finds
 /// there, and here it only reads (ADR 0001).
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the one place that makes them, with the index write off"
-)]
-pub(crate) fn options() -> StatusOptions {
-    let mut opts = StatusOptions::new();
+pub(crate) fn options() -> Options {
+    let mut opts = Options::new();
     opts.update_index(false);
     opts
 }

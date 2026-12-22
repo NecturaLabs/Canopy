@@ -245,16 +245,17 @@ impl Repo {
             .map(|(_, id)| self.merged_branches(&id.to_string(), false))
             .transpose()?
             .unwrap_or_default();
-        let branches: Vec<_> = self
-            .git()
-            .branches(Some(BranchType::Local))?
-            .map(|item| {
-                let (branch, _) = item?;
-                let name = crate::branch_name(&branch)?
-                    .ok_or_else(|| Error::invalid("Non-UTF-8 branch name"))?;
-                Ok((name, branch.get().peel_to_commit()?.id()))
-            })
-            .collect::<Result<_>>()?;
+        let mut branches = Vec::new();
+        // Not listed, but a commit on one of these is not unique to another branch.
+        let mut unnamed = Vec::new();
+        for item in self.git().branches(Some(BranchType::Local))? {
+            let (branch, _) = item?;
+            let tip = branch.get().peel_to_commit()?.id();
+            match crate::branch_name(&branch)? {
+                Some(name) => branches.push((name, tip)),
+                None => unnamed.push(tip),
+            }
+        }
         let mut out = Vec::new();
         for (name, tip) in &branches {
             let branch = self.git().find_branch(name, BranchType::Local)?;
@@ -278,6 +279,9 @@ impl Repo {
                 if other != name {
                     walk.hide(*other_tip)?;
                 }
+            }
+            for tip in &unnamed {
+                walk.hide(*tip)?;
             }
             let mut unique_commits = 0;
             for id in walk {

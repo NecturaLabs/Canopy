@@ -669,15 +669,30 @@ fn prune_line(line: &str) -> Option<(&str, &str)> {
 /// real one is in the table.
 const REFTABLE_HEAD: &str = "refs/heads/.invalid";
 
+/// What git answers `args` about the worktree of the administrative folder `admin`: the line, or
+/// `None` when the answer is no. libgit2 opens a worktree only through its working folder, which
+/// can be gone or unreadable.
+fn admin_answer(admin: &Path, args: &[&str]) -> Result<Option<String>> {
+    let mut command = cli::command(Some(admin));
+    command.env("GIT_DIR", admin);
+    let out = cli::output_within(command, args, OWN_REFS_LIMIT)?;
+    match out.code {
+        Some(0) => Ok(Some(
+            String::from_utf8_lossy(&out.stdout).trim_end().to_owned(),
+        )),
+        Some(1) => Ok(None),
+        _ => Err(out.error(args)),
+    }
+}
+
 /// [`admin_head`] of a worktree whose references are in a reftable.
 fn reftable_head(admin: &Path) -> Option<(Option<String>, Option<Oid>)> {
-    let flags = git2::RepositoryOpenFlags::NO_SEARCH | git2::RepositoryOpenFlags::NO_DOTGIT;
-    let repo = Repository::open_ext(admin, flags, std::iter::empty::<&Path>()).ok()?;
-    let head = repo.find_reference("HEAD").ok()?;
-    let branch = head.symbolic_target().ok().flatten();
-    let branch = branch.and_then(|target| target.strip_prefix("refs/heads/"));
-    let tip = head.resolve().ok().and_then(|tip| tip.target());
-    Some((branch.map(str::to_owned), tip))
+    let target = admin_answer(admin, &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    let branch = target.and_then(|t| t.strip_prefix("refs/heads/").map(str::to_owned));
+    let tip = admin_answer(admin, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok()?;
+    let tip = tip.map(|tip| crate::parse_oid(&tip)).transpose().ok()?;
+    // Neither a branch nor a commit is not a `HEAD` git leaves behind.
+    (branch.is_some() || tip.is_some()).then_some((branch, tip))
 }
 
 /// The branch and commit a linked worktree's own `HEAD` file (`<admin>/HEAD`) names, or `None`
@@ -744,8 +759,16 @@ fn initialized_submodules(repo: &Repository, folder: &Path) -> Option<String> {
 }
 
 /// The operation in progress in the administrative folder `admin` of a linked worktree, which
-/// holds that folder's own rebase, bisect and merge state.
+/// holds that folder's own rebase, bisect and merge state. With references in a reftable, some of
+/// them are references instead of files.
 fn admin_operation(admin: &Path) -> Option<String> {
+    let reftable = admin.join("reftable").is_dir();
+    let is_ref = |name: &str| {
+        let args = ["rev-parse", "--verify", "--quiet", name];
+        reftable
+            && matches!(name, "CHERRY_PICK_HEAD" | "REVERT_HEAD")
+            && admin_answer(admin, &args).is_ok_and(|answer| answer.is_some())
+    };
     [
         ("rebase-merge", "rebase"),
         ("rebase-apply", "rebase"),
@@ -755,7 +778,7 @@ fn admin_operation(admin: &Path) -> Option<String> {
         ("REVERT_HEAD", "revert"),
     ]
     .into_iter()
-    .find(|(file, _)| admin.join(file).symlink_metadata().is_ok())
+    .find(|(name, _)| admin.join(name).symlink_metadata().is_ok() || is_ref(name))
     .map(|(_, what)| what.to_owned())
 }
 
