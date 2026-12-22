@@ -184,7 +184,9 @@ mono face is JetBrains Mono NL, the build without programming ligatures: a versi
 shows exact text, so `->`, `!=` or `::` draw as the characters typed and look like what copying
 them gives (`fonts::tests::code_text_has_no_ligatures`). Every family ends in Canopy CJK, a
 subset of Noto Sans CJK (everyday Han, kana and Hangul, 5.7 MB), so CJK file names, branches and
-messages draw in a matching sans instead of missing-glyph boxes.
+messages draw in a matching sans instead of missing-glyph boxes. No system font is read, so every
+symbol in Canopy's own text has to be in a bundled face; `crates/canopy-app/tests/ui_symbols.rs`
+fails on one that is not.
 Inter Regular, Medium and SemiBold distinguish body text, controls and headings; monospace is
 reserved for code and identifiers. Sizes scale with the interface zoom and display density.
 
@@ -400,7 +402,7 @@ in the density's metrics:
   follows the header and card contents; a manual resize takes precedence.
 - Commit metadata and the Changes file list take at most 40% of their available width, leaving
   the rest for the diff or request details. The request list starts at 45% of the pane (320 to
-  560 points, following the window) and goes to 60% or 800 points. The Changes file list and the
+  560 points, following the window; down to 240 in a pane under 660 points) and goes to 60% or 800 points. The Changes file list and the
   request list are resized with `kit::split::SplitHandle` (drag, the arrow keys while it has focus,
   a double-click resets it) and keep their width across restarts; the request list keeps only a
   width the user set, else it follows the window. Pane limits follow the current viewport.

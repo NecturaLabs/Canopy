@@ -194,7 +194,7 @@ fn patterns(
             note(ui, "Install Git LFS to list tracked patterns.", p.text_dim);
         }
         None => working(ui, "Reading the tracked patterns…"),
-        Some(Err(error)) => note(ui, error, p.danger),
+        Some(Err(error)) => failed(ui, "The tracked patterns could not be read.", error),
         Some(Ok(list)) if list.is_empty() => {
             note(ui, "No pattern is stored with Git LFS yet.", p.text_dim);
         }
@@ -289,7 +289,7 @@ fn locks(
     match &tab.lfs.locks {
         None if tab.lfs.is_missing() => note(ui, "Install Git LFS to list locks.", p.text_dim),
         None => working(ui, "Asking the LFS server for its locks…"),
-        Some(Err(error)) => note(ui, error, p.danger),
+        Some(Err(error)) => failed(ui, "The locks could not be read from the server.", error),
         Some(Ok(list)) if list.is_empty() => note(ui, "No file is locked.", p.text_dim),
         Some(Ok(list)) => {
             egui::ScrollArea::vertical()
@@ -390,6 +390,13 @@ fn locks(
     });
 }
 
+/// A list that could not be read: what failed in Canopy's words, then what git printed.
+fn failed(ui: &mut Ui, what: &str, error: &str) {
+    let p = palette(ui.ctx());
+    note(ui, what, p.danger);
+    note(ui, error, p.text_dim);
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -478,6 +485,38 @@ mod tests {
             &tab,
         );
         assert!(said.iter().any(|s| s.contains("Download")), "{said:?}");
+    }
+
+    /// What failed is said in words before git's own output.
+    #[test]
+    fn a_list_that_cannot_be_read_says_what_failed_and_why() {
+        let mut tab = tab();
+        tab.lfs.set(Arc::new(LfsInfo {
+            in_use: true,
+            files: Vec::new(),
+            missing: None,
+        }));
+        let why = "git lfs failed: missing protocol";
+        let serial = tab.lfs.next_patterns_serial();
+        tab.lfs.accept_patterns(serial, Err(why.into()));
+        let serial = tab.lfs.next_locks_serial();
+        tab.lfs.accept_locks(serial, Err(why.into()));
+        for (page, what) in [
+            (LfsPage::Patterns, "The tracked patterns could not be read."),
+            (
+                LfsPage::Locks,
+                "The locks could not be read from the server.",
+            ),
+        ] {
+            let said = draw_nodes(&mut LfsForm::new(PathBuf::from("fixture"), page), &tab);
+            let top = |text: &str| {
+                said.iter()
+                    .find(|s| s.value.as_deref() == Some(text))
+                    .and_then(|s| s.bounds)
+                    .map(|b| b.top())
+            };
+            assert!(top(what).is_some() && top(what) < top(why), "{said:?}");
+        }
     }
 
     #[test]

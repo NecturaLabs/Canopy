@@ -210,7 +210,10 @@ fn show_side(
                 picture.height,
                 size_label(picture.bytes)
             );
-            ui.label(RichText::new(&label).strong());
+            // The columns' justified layout would stretch its words.
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.label(RichText::new(caption(&label)).strong());
+            });
             ui.add_space(theme::SM);
             let handle = texture.get_or_insert_with(|| {
                 ui.ctx().load_texture(
@@ -274,6 +277,13 @@ fn show_side(
     }
 }
 
+/// `facts` ("PNG · 2.4 KiB") as a caption that wraps between the facts, never inside one.
+fn caption(facts: &str) -> String {
+    facts
+        .replace(' ', "\u{A0}")
+        .replace("\u{A0}·\u{A0}", "\u{A0}· ")
+}
+
 fn size_label(bytes: u32) -> String {
     const KIB: u32 = 1024;
     const MIB: u32 = KIB * KIB;
@@ -287,6 +297,19 @@ fn size_label(bytes: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caption_breaks_between_its_facts_only() {
+        let caption = caption("New · PNG · 200 × 120 · 2.4 KiB");
+        let parts: Vec<&str> = caption.split(' ').collect();
+        let facts = [
+            "New\u{A0}·",
+            "PNG\u{A0}·",
+            "200\u{A0}×\u{A0}120\u{A0}·",
+            "2.4\u{A0}KiB",
+        ];
+        assert_eq!(parts, facts);
+    }
 
     #[test]
     fn png_and_jpeg_use_their_signature_and_keep_original_dimensions() {

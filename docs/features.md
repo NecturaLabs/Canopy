@@ -386,7 +386,7 @@ last row says the host holds more.
 The list stays on screen while a search is on its way, and a result that comes after the text
 changed again is dropped. Without a sign-in (GitHub) everything stays on the loaded rows.
 
-The list starts at 45% of the pane (320 to 560 points) and follows the window until its width is
+The list starts at 45% of the pane (320 to 560 points, down to 240 in a pane under 660 points) and follows the window until its width is
 dragged or set with the arrow keys; it can be dragged to 60% of the pane or 800 points, and
 double-clicking the handle makes it follow the window again.
 
@@ -394,7 +394,7 @@ A request's header actions are one group of buttons of the same size. While it i
 all secondary, Check out first, because Merge… below is the one primary; otherwise Open on GitHub
 or GitLab leads as the primary. Copy link and More follow. Nothing says which sign-in is in use while it works (Settings → Hosting does); a missing
 sign-in, or one the host refused (expired, revoked or short of scope), shows as a warning under the
-actions with Open Accounts, which opens Settings → Accounts. The only credential is the signed-in GitHub CLI (`gh`) or GitLab CLI (`glab`); when it is not installed, signed out, short of the `repo` (GitHub) or `api` (GitLab) scope or failing, the warning says why, with the command that fixes it. The CLI's token is held in memory only (ADR 0017).
+actions with Open Accounts, which opens Settings → Accounts. The only credential is the signed-in GitHub CLI (`gh`) or GitLab CLI (`glab`); when it is not installed, signed out, short of the `repo` (GitHub) or `api` (GitLab) scope or failing, the warning says why, and the Accounts page has the command that fixes it. Approve, Merge and Comment are off until then. The CLI's token is held in memory only (ADR 0017).
 
 A request's details start with its summary line (commits, files changed, lines, conflict
 state) with the lines in the added and removed colours, as the commit and file diffs show them.

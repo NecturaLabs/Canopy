@@ -2391,13 +2391,11 @@ fn laid_out_row(
         if width < 620.0 {
             label(ui);
             ui.add_space(theme::XS);
+            // Every line of a wrapped control keeps clear of the scroll bar.
             ui.allocate_ui_with_layout(
-                vec2(width, 0.0),
+                vec2(width - theme::SM, 0.0),
                 Layout::right_to_left(Align::Center).with_main_wrap(true),
-                |ui| {
-                    ui.add_space(theme::SM);
-                    run_control(ui, control);
-                },
+                |ui| run_control(ui, control),
             );
         } else {
             // The text takes the room the control left last frame, so help stays on one line
@@ -2429,11 +2427,10 @@ fn laid_out_row(
                 );
                 let measured_text = text.response.rect.height() - lift;
                 let controls = ui.allocate_ui_with_layout(
-                    vec2(width - text_width - 2.0 * theme::SM, 0.0),
+                    // Keeps every line of the controls clear of the scroll bar.
+                    vec2(width - text_width - 3.0 * theme::SM, 0.0),
                     Layout::right_to_left(Align::Center).with_main_wrap(true),
                     |ui| {
-                        // Keeps controls clear of the scroll bar.
-                        ui.add_space(theme::SM);
                         run_control(ui, control);
                         // A wrapped control measures only its widest line: give it half the row
                         // again, so the next frame measures it on one line.
@@ -2443,7 +2440,7 @@ fn laid_out_row(
                         let used = if wrapped {
                             width * 0.5
                         } else {
-                            ui.min_rect().width()
+                            ui.min_rect().width() + theme::SM
                         };
                         if (used - control_width).abs() > 0.5 {
                             ui.data_mut(|d| d.insert_temp(key, used));
@@ -2524,13 +2521,22 @@ fn block(ui: &mut Ui, title: &str, text: &str) -> bool {
 /// Lays `add` out in a `width`-wide column, so a kit field sits where a right-to-left row puts
 /// it (a field lays itself out top-down from the left of what is left).
 fn fixed_width(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> Response) -> Response {
-    // A field's height, so a centred row centres the field with its neighbours.
-    ui.allocate_ui_with_layout(
-        vec2(width, Size::Md.height()),
-        Layout::top_down(Align::Min),
-        add,
-    )
-    .inner
+    // As tall as the field was last frame, so a centred row centres it with its neighbours.
+    let key = ui.id().with("fixed-width-height");
+    let height = ui
+        .data(|d| d.get_temp::<f32>(key))
+        .unwrap_or(Size::Md.height());
+    let slot =
+        ui.allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), |ui| {
+            let field = add(ui);
+            (ui.min_rect().height(), field)
+        });
+    let (used, field) = slot.inner;
+    if (used - height).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(key, used));
+        ui.ctx().request_discard("a settings field was measured");
+    }
+    field
 }
 
 /// Why `text` cannot be the first branch of a new repository: git must accept it as a branch
@@ -5580,9 +5586,13 @@ fn integrations(
         ) {
             s.clone_dir = dir.display().to_string();
         }
-        // The field is as wide as the other fields, so a path has room; its tooltip and an
-        // empty field's placeholder keep the path's last folder.
-        let width = FIELD_WIDTH;
+        // The field is as wide as the other fields where the button beside it leaves that room,
+        // so a path has room; its tooltip and an empty field's placeholder keep the path's last
+        // folder.
+        let width = ui
+            .available_size_before_wrap()
+            .x
+            .clamp(SELECT_MIN_WIDTH, FIELD_WIDTH);
         let shown = if s.clone_dir.trim().is_empty() {
             clone_parent.to_owned()
         } else {
