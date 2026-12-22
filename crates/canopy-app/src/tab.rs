@@ -418,8 +418,16 @@ impl Resolver {
         self.reveal = true;
     }
 
-    /// Sets the focused conflict's choice and moves on to the next unresolved one.
+    /// Sets the focused conflict's choice and moves on to the next unresolved one. The ancestor
+    /// of a conflict that has none is no choice: it would drop both sides.
     pub fn choose(&mut self, choice: canopy_core::Choice) {
+        let region = match &self.file {
+            Some(Ok(file)) => file.regions().nth(self.focus),
+            _ => None,
+        };
+        if choice == canopy_core::Choice::Base && region.is_none_or(|r| r.base.is_none()) {
+            return;
+        }
         if let Some(slot) = self.choices.get_mut(self.focus) {
             *slot = Some(choice);
             if self.choices.iter().any(Option::is_none) {
@@ -9261,6 +9269,21 @@ mod perf {
                 crate::views::changes::show(ui, tab, &mut actions);
             }
         });
+    }
+
+    /// Taking the ancestor of a conflict that has none would drop both sides.
+    #[test]
+    fn the_ancestor_is_no_choice_where_there_is_none() {
+        for (ancestor, chosen) in [
+            ("", None),
+            ("||||||| base\nb\n", Some(canopy_core::Choice::Base)),
+        ] {
+            let mut r = Resolver::new("f".into());
+            let text = format!("<<<<<<< HEAD\na\n{ancestor}=======\nc\n>>>>>>> topic\n");
+            r.reload(None, Ok(Arc::new(ConflictFile::parse(&text))));
+            r.choose(canopy_core::Choice::Base);
+            assert_eq!(r.choices, [chosen]);
+        }
     }
 
     #[test]

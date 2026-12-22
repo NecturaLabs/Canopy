@@ -748,6 +748,53 @@ fn finishing_needs_git_2_38() {
     assert_eq!(flow_finish_requirement(Some((3, 0))), None);
 }
 
+/// The `PATH` of a system whose git says it is 2.37, and the folder that must outlive its use.
+#[cfg(unix)]
+fn older_git() -> (String, tempfile::TempDir) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().expect("tempdir");
+    let real = std::env::var("PATH").expect("PATH");
+    let script = bin.path().join("git");
+    let text = format!(
+        "#!/bin/sh\nfor a; do [ \"$a\" = --version ] && echo 'git version 2.37.0' && exit; done\n\
+         PATH='{real}' exec git \"$@\"\n"
+    );
+    fs::write(&script, text).expect("write the stand-in");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+    (format!("{}:{real}", bin.path().display()), bin)
+}
+
+/// Git before 2.38 has no `merge-tree --write-tree`: a squash merge is not marked, and the other
+/// checks still answer.
+#[cfg(unix)]
+#[test]
+fn an_older_git_leaves_squash_merges_unmarked() {
+    isolate_git!(
+        an_older_git_leaves_squash_merges_unmarked,
+        "",
+        &[("PATH", older_git().0.as_str())]
+    );
+    assert_eq!(canopy_core::cli::version_number(), Some((2, 37)));
+
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    git(p, &["branch", "merged"]);
+    git(p, &["switch", "-q", "-c", "squashed"]);
+    commit_file(p, "s.txt", "s\n", "feat: s");
+    git(p, &["switch", "-q", "main"]);
+    git(p, &["merge", "-q", "--squash", "squashed"]);
+    git(p, &["commit", "-q", "-m", "feat: squashed"]);
+    let rows = repo.merged_branches("main", true).expect("merged");
+    let reasons: Vec<_> = rows.iter().map(|b| (b.name.as_str(), b.reason)).collect();
+    assert_eq!(
+        reasons,
+        [
+            ("merged", Some(MergedReason::Reachable)),
+            ("squashed", None)
+        ]
+    );
+}
+
 /// The bases the cleanup fixture's branches are compared with.
 fn bases() -> Vec<String> {
     vec!["main".to_owned(), "origin/main".to_owned()]
