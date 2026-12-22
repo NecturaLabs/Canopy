@@ -66,7 +66,7 @@ impl Swept {
                 topic: Topic::Update,
                 title: "Interrupted update undone",
                 body: format!(
-                    "Canopy was stopped while updating {}.\nThe previous version is back in place.",
+                    "Canopy was stopped while updating {}.\nThe previous version is back on disk. Restart Canopy to use it.",
                     self.update.root.display()
                 ),
             });
@@ -484,7 +484,7 @@ mod tests {
         assert_eq!(notices[0].body, "/opt/canopy holds the files of an update");
         assert_eq!(
             notices[1].body,
-            "Canopy was stopped while updating /opt/canopy.\nThe previous version is back in place."
+            "Canopy was stopped while updating /opt/canopy.\nThe previous version is back on disk. Restart Canopy to use it."
         );
         assert!(
             notices[2].body.starts_with("/opt/canopy/.lock is held by"),

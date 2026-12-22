@@ -152,6 +152,24 @@ to that restart status without requesting another manifest. Use **Restart now** 
 check that the new build opens with its embedded notes and retains the test repository and
 preferences.
 
+### Recovery from a partial swap on Linux
+
+Use both signed fixture builds from the check above, installed into separate disposable homes.
+Record hashes for the older installation's files and receipt. Leave an unrelated file in its
+install folder. Construct the interrupted state under that folder while neither build is running:
+put the old entries aside in `.previous.*` and list the new entry names in its `.staged` record,
+one per line. Put the new entries in `.staging.*/new`, then move only the new `bin` into the
+install folder. Put the PID of a fixture process that has exited in `.lock/pid`.
+
+Launch the newer binary from the install folder on the private display. After recovery, the
+old build and receipt should match their recorded hashes. The unrelated file should remain,
+and `.previous.*`, `.staging.*` and `.lock` should be gone.
+In Notifications, look for **Interrupted update undone** and its restart instruction. The
+running process can still be the newer build even though the old build is back on disk. Relaunch,
+confirm the older build is running, then retry the signed update from **Settings → Updates** and
+restart into the newer build. This exercises recovery from a constructed disk state, not an
+interruption during a live swap.
+
 ## Releasing, and the app-updates repository
 
 - Release enforcement uses mandatory Linux workspace tests on the exact commit, in a read-only
