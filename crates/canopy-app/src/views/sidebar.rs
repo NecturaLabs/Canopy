@@ -644,15 +644,7 @@ pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground
                             actions.push(Action::OpenUrl(f.branch_url(&upstream.branch)));
                         }
                         if m.item(icon::GIT_PULL_REQUEST, format!("Create {}…", f.kind.request_noun())).show(m.ui).clicked() {
-                            if tab.forge().is_some_and(|(remote, _)| remote == &upstream.remote) {
-                                actions.push(Action::CreateRequest { source: name.clone() });
-                            } else {
-                                // Only the selected host is attached to the tab's API worker.
-                                let target = snap.remotes.iter()
-                                    .find(|remote| remote.name == upstream.remote)
-                                    .and_then(|remote| remote.default_branch.as_deref());
-                                actions.push(Action::OpenUrl(f.new_request_url(&upstream.branch, target)));
-                            }
+                            actions.push(Action::CreateRequest { source: name.clone() });
                         }
                         m.separator();
                     }

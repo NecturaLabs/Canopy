@@ -2056,16 +2056,36 @@ impl RepoTab {
                 .iter()
                 .find(|(name, forge)| pin.matches(name, forge));
         }
-        let upstream_remote = self
-            .snap
-            .as_ref()
-            .and_then(|s| s.current_branch())
-            .and_then(|b| b.upstream.as_deref())
-            .and_then(|u| u.split('/').next());
+        // By its configured name, which may hold slashes, not by the tracking ref's first part.
+        let upstream_remote = self.snap.as_ref().and_then(|s| {
+            let upstream = s.branch_upstreams.get(&s.current_branch()?.name)?;
+            Some(&upstream.remote)
+        });
         upstream_remote
             .and_then(|r| self.forges.iter().find(|(n, _)| n == r))
             .or_else(|| self.forges.iter().find(|(n, _)| n == "origin"))
             .or_else(|| self.forges.first())
+    }
+
+    /// The page that opens a request from `source` when its upstream is on another remote than
+    /// the hosting one (a fork): the API takes a bare branch name for the hosting project's own,
+    /// so a request sent there would be refused or take a branch of the same name.
+    pub fn request_page_elsewhere(&self, source: &str) -> Option<String> {
+        let snap = self.snap.as_ref()?;
+        let upstream = snap.branch_upstreams.get(source)?;
+        if self
+            .forge()
+            .is_some_and(|(remote, _)| *remote == upstream.remote)
+        {
+            return None;
+        }
+        let target = snap
+            .remotes
+            .iter()
+            .find(|remote| remote.name == upstream.remote)
+            .and_then(|remote| remote.default_branch.as_deref());
+        let forge = self.forge_of(&upstream.remote)?;
+        Some(forge.new_request_url(&upstream.branch, target))
     }
 
     /// `branch` is the main forge remote's default branch (`refs/remotes/<r>/HEAD`).
@@ -7344,8 +7364,19 @@ mod tests {
         let primary = make("origin", "https://github.com/example/default.git");
         let review = make("review", "https://gitlab.com/example/chosen.git");
         let audit = make("audit", "https://gitlab.com/example/upstream.git");
-        let snapshot = |remotes, upstream| RepoSnapshot {
+        let snapshot = |remotes, upstream: Option<String>| RepoSnapshot {
             remotes,
+            branch_upstreams: upstream
+                .iter()
+                .filter_map(|upstream| upstream.split_once('/'))
+                .map(|(remote, branch)| {
+                    let upstream = canopy_core::BranchUpstream {
+                        remote: remote.into(),
+                        branch: branch.into(),
+                    };
+                    ("topic".to_owned(), upstream)
+                })
+                .collect(),
             branches: vec![BranchInfo {
                 name: "topic".into(),
                 is_head: true,

@@ -21,6 +21,7 @@ impl CanopyApp {
             .snap
             .as_ref()
             .and_then(|s| s.branches.iter().find(|b| b.name == source));
+        let elsewhere = t.request_page_elsewhere(source);
         // The request's head is the branch on the remote: a local `topic` tracking
         // `origin/feature/topic` opens a request from `feature/topic`.
         let source = t
@@ -31,8 +32,9 @@ impl CanopyApp {
             .map_or_else(|| source.to_owned(), |upstream| upstream.branch.clone());
         let head_commit = local.and_then(|b| b.target);
         let has_token = t.requests.has_credential() == Some(true);
-        if !self.settings.hosting_api || !has_token {
-            let url = forge.new_request_url(&source, target.as_deref());
+        if elsewhere.is_some() || !self.settings.hosting_api || !has_token {
+            let url =
+                elsewhere.unwrap_or_else(|| forge.new_request_url(&source, target.as_deref()));
             if let Err(e) = crate::platform::open_url(&url) {
                 self.toasts.push(
                     ctx,
@@ -127,6 +129,70 @@ mod tests {
     use crate::hosting::HostWorker;
     use crate::ui::legal::{PRIVACY_VERSION, TERMS_VERSION};
     use canopy_core::forge::Forge;
+
+    /// A branch on the hosting remote gets the form, with its name there; one on a fork gets the
+    /// fork's page, since the API would take its name for a branch of the hosting project.
+    #[test]
+    fn a_request_from_a_fork_opens_the_forks_page_and_not_the_form() {
+        let mut snapshot = canopy_core::RepoSnapshot::default();
+        for (name, remote, branch) in [
+            ("topic", "team/fork", "feature/topic"),
+            ("side", "upstream", "feature/side"),
+        ] {
+            snapshot.branches.push(canopy_core::BranchInfo {
+                name: name.into(),
+                target: None,
+                is_head: name == "topic",
+                upstream: Some(format!("{remote}/{branch}")),
+                ahead: 0,
+                behind: 0,
+                worktree: None,
+            });
+            snapshot.branch_upstreams.insert(
+                name.into(),
+                canopy_core::BranchUpstream {
+                    remote: remote.into(),
+                    branch: branch.into(),
+                },
+            );
+            snapshot.remotes.push(canopy_core::RemoteInfo {
+                name: remote.into(),
+                url: None,
+                default_branch: Some("main".into()),
+            });
+        }
+        let forge = |url: &str| Forge::parse(url, &[]).expect("forge");
+        let fork = forge("https://github.com/me/app.git");
+        let project = forge("https://github.com/acme/app.git");
+        let mut tab = test_tab(snapshot);
+        tab.forges = vec![
+            ("upstream".into(), project.clone()),
+            ("team/fork".into(), fork.clone()),
+        ];
+        assert_eq!(
+            tab.forge().map(|(remote, _)| remote.as_str()),
+            Some("team/fork"),
+            "Automatic follows the current branch's remote, slash and all"
+        );
+        tab.set_hosting_remote(Some(&settings::HostingRemote::new("upstream", &project)));
+        assert_eq!(tab.forge().map(|(_, f)| f), Some(&project));
+        assert_eq!(
+            tab.request_page_elsewhere("topic"),
+            Some(fork.new_request_url("feature/topic", Some("main")))
+        );
+        assert_eq!(tab.request_page_elsewhere("side"), None);
+        assert_eq!(tab.request_page_elsewhere("unpublished"), None);
+
+        tab.requests.cli = Some(Ok(crate::hosting::demo_account()));
+        let mut app = test_app();
+        app.settings.hosting_api = true;
+        app.tabs.push(tab);
+        app.create_request(&egui::Context::default(), "side");
+        assert!(matches!(
+            app.dialogs.current(),
+            Some(Dialog::NewRequest { request, .. }) if request.source == "feature/side"
+        ));
+    }
 
     #[test]
     fn a_new_request_stays_bound_to_the_repository_and_forge_shown_in_its_form() {
