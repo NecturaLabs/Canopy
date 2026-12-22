@@ -1,11 +1,7 @@
 name: Linux ARM64 validation
 
-# Run the first native validation on its draft branch. After this file is on the
-# default branch, maintainers can request another run without pushing that branch.
-# This is separate from CI's required Tests job and does not promote a release target.
+# Started by hand. Separate from CI's required Tests job; it does not promote a release target.
 on:
-  push:
-    branches: [dot/canopy-96-linux-arm64]
   workflow_dispatch:
 
 permissions: {}
@@ -63,13 +59,3 @@ jobs:
         run: python3 tools/stall-check.py --require
       - name: Test the installer in its disposable fixture
         run: sh packaging/test-install.sh
-      # Exercise the archived release only on this evidence branch. A removed historical
-      # archive must not break later opt-in validation of source builds.
-      - name: Install tools for the published build's private X11 session
-        if: github.ref == 'refs/heads/dot/canopy-96-linux-arm64'
-        run: sudo apt-get install -y --no-install-recommends xvfb xauth xdotool xclip libxkbcommon-x11-0
-      - name: Install, launch, exercise keyboard workflows and reinstall the published ARM64 build
-        if: github.ref == 'refs/heads/dot/canopy-96-linux-arm64'
-        # Two installs (250s each), four Xvfb journeys (155s each), plus download and Wayland checks.
-        timeout-minutes: 23
-        run: tools/test-published-linux-arm64.sh
