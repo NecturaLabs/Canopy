@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Usage: tools/mock-hosting.py [port]
+"""Usage: tools/mock-hosting.py [port] [--gitlab] [--avatar-authors FILE] [--avatar-delay SECONDS]
 
 A stand-in for the GitHub REST API with a few canned pull requests, so the pull request view can
 be developed and screenshotted without a network or a token. Point Canopy at it with
@@ -7,20 +7,29 @@ CANOPY_HOSTING_API_BASE=http://127.0.0.1:<port> (development builds and --screen
 Every repository gets the same pull requests. POST /graphql answers the request list's checks and
 reviews (the rollup query) in GitHub's GraphQL shape; other POST/PUT/PATCH requests succeed and
 are logged.
+``--gitlab`` serves the same requests as read-only GitLab merge requests and counts detail loads.
+``--avatar-authors`` reads a JSON object of commit IDs to fixture author emails. Unmapped commits
+return no author picture when a mapping is supplied. ``--avatar-delay`` holds image replies
+without holding the pull request routes.
 """
+import argparse
 import json
 import re
-import sys
+import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from threading import Lock
+from urllib.parse import parse_qs, unquote, urlsplit
 
 NOW = datetime.now(timezone.utc)
 
 
 def ago(**kw):
     return (NOW - timedelta(**kw)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+LABEL_COLOURS = {"ui": "FFF3AF", "enhancement": "203579", "security": "not-a-colour"}
 
 
 def pull(number, title, user, head, base="main", draft=False, state="open", merged=None, labels=(), hours=1):
@@ -32,7 +41,7 @@ def pull(number, title, user, head, base="main", draft=False, state="open", merg
         "base": {"ref": base, "sha": "0" * 40, "repo": repo},
         "created_at": ago(hours=hours + 30), "updated_at": ago(hours=hours),
         "html_url": f"https://github.com/NecturaLabs/demo/pull/{number}",
-        "labels": [{"name": l} for l in labels],
+        "labels": [{"name": label, "color": LABEL_COLOURS.get(label)} for label in labels],
         "body": None, "mergeable": True, "commits": 3, "changed_files": 7,
         "additions": 214, "deletions": 38,
     }
@@ -85,11 +94,21 @@ class Handler(BaseHTTPRequestHandler):
         parts = path.strip("/").split("/")
         if len(parts) == 4 and parts[3] == "commits":
             sha = parse_qs(urlsplit(self.path).query).get("sha", [""])[0]
+            authors = self.server.avatar_authors
+            email = authors.get(sha) if authors is not None else "maya.chen@example.com"
+            if email is None:
+                # What the providers send for a commit whose author has no account.
+                return self.reply([{"sha": sha, "author": None, "committer": None,
+                                    "commit": {"author": {"email": "nobody@example.invalid"},
+                                               "committer": {"email": "nobody@example.invalid"}}}])
             picture = {"avatar_url": f"http://127.0.0.1:{self.server.server_port}/avatar.png"}
             return self.reply([{"sha": sha, "author": picture, "committer": picture,
-                                "commit": {"author": {"email": "maya.chen@example.com"},
-                                           "committer": {"email": "maya.chen@example.com"}}}])
+                                "commit": {"author": {"email": email},
+                                           "committer": {"email": email}}}])
         if path == "/avatar.png":
+            if self.server.avatar_delay:
+                self.log_message("holding avatar.png for %.1fs", self.server.avatar_delay)
+                time.sleep(self.server.avatar_delay)
             # A bundled PNG fixture; never fetch a real person's picture for the demo.
             body = (Path(__file__).resolve().parent.parent / "assets" / "icon-512.png").read_bytes()
             self.send_response(200)
@@ -151,7 +170,96 @@ class Handler(BaseHTTPRequestHandler):
     do_PUT = do_PATCH = do_POST
 
 
+def merge_request(pull_request, project, *, reads=None):
+    """Translate the shared fixture into the fields used by GitLab's REST adapter."""
+    iid = pull_request["number"]
+    return {
+        "iid": iid,
+        "title": pull_request["title"],
+        "author": {"username": pull_request["user"]["login"]},
+        "state": "opened",
+        "draft": pull_request["draft"],
+        "source_branch": pull_request["head"]["ref"],
+        "target_branch": pull_request["base"]["ref"],
+        "created_at": pull_request["created_at"],
+        "updated_at": pull_request["updated_at"],
+        "web_url": f"https://gitlab.com/{project}/-/merge_requests/{iid}",
+        "description": f"Fixture detail for request {iid}; load {reads}." if reads is not None else None,
+        "detailed_merge_status": "mergeable",
+        "changes_count": str(pull_request["changed_files"]),
+        "sha": pull_request["head"]["sha"],
+    }
+
+
+class GitLabHandler(Handler):
+    project_pattern = re.compile(r"/projects/([^/]+(?:/[^/]+)+)/merge_requests(?:/(\d+)(/notes|/approvals)?)?")
+    counts = {}
+    counts_lock = Lock()
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path == "/user":
+            return self.reply({"id": 1, "username": "canopy-fixture"})
+        match = self.project_pattern.fullmatch(unquote(url.path))
+        if not match:
+            return self.reply({"message": "Not found"}, 404)
+        project, iid, suffix = match.groups()
+        if iid is None:
+            states = parse_qs(url.query).get("state", ["opened"])
+            return self.reply(
+                [merge_request(pr, project) for pr in PULLS] if states[0] in {"opened", "all"} else []
+            )
+        pr = next((pr for pr in PULLS if str(pr["number"]) == iid), None)
+        if not pr:
+            return self.reply({"message": "Not found"}, 404)
+        if suffix == "/approvals":
+            return self.reply({"approved_by": []})
+        if suffix == "/notes":
+            return self.reply([])
+        key = (project, iid)
+        with self.counts_lock:
+            reads = self.counts.get(key, 0) + 1
+            self.counts[key] = reads
+        return self.reply(merge_request(pr, project, reads=reads))
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if urlsplit(self.path).path != "/graphql":
+            return self.reply({"message": "This fixture is read-only"}, 405)
+        return self.reply({"data": {"project": {"mergeRequests": {"nodes": []}}}})
+
+    do_PUT = do_PATCH = do_POST
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Local GitHub and GitLab API fixture")
+    parser.add_argument("port", nargs="?", type=int, default=8787)
+    parser.add_argument("--gitlab", action="store_true", help="serve the GitLab fixture")
+    parser.add_argument("--avatar-authors", type=Path, help="JSON mapping of fixture commit IDs to emails")
+    parser.add_argument("--avatar-delay", type=float, default=0, metavar="SECONDS",
+                        help="delay image responses by up to 15 seconds")
+    args = parser.parse_args()
+    if not 0 <= args.avatar_delay <= 15:
+        parser.error("--avatar-delay must be between 0 and 15 seconds")
+    authors = None
+    if args.avatar_authors:
+        try:
+            authors = json.loads(args.avatar_authors.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            parser.error(f"cannot read --avatar-authors: {error}")
+        if not isinstance(authors, dict) or any(
+            not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha)
+            or not isinstance(email, str) or not email.strip()
+            for sha, email in authors.items()
+        ):
+            parser.error("--avatar-authors must map commit IDs to nonempty email strings")
+    forge, handler = ("GitLab", GitLabHandler) if args.gitlab else ("GitHub", Handler)
+    with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
+        server.avatar_authors = authors
+        server.avatar_delay = args.avatar_delay
+        print(f"mock {forge} API on http://127.0.0.1:{server.server_port}", flush=True)
+        server.serve_forever()
+
+
 if __name__ == "__main__":
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8787
-    print(f"mock GitHub API on http://127.0.0.1:{port}", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    main()

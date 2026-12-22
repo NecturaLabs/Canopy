@@ -954,6 +954,20 @@ fn a_branch_updates_from_the_base_its_kind_or_remote_names() {
 }
 
 #[test]
+fn base_comparison_reports_the_resolved_ref_namespace() {
+    isolate_git!(base_comparison_reports_the_resolved_ref_namespace);
+    let (dir, repo, _remote) = cleanup_fixture();
+    let p = dir.path();
+    git(p, &["branch", "topic/base", "main"]);
+    let local = repo.compare_base("topic/base").expect("local branch");
+    let remote = repo
+        .compare_base("origin/main")
+        .expect("remote-tracking branch");
+    assert!(!local.remote_tracking);
+    assert!(remote.remote_tracking);
+}
+
+#[test]
 fn updating_from_the_base_merges_or_rebases_what_the_base_gained() {
     isolate_git!(updating_from_the_base_merges_or_rebases_what_the_base_gained);
     for strategy in [PullStrategy::Merge, PullStrategy::Rebase] {
@@ -969,7 +983,7 @@ fn updating_from_the_base_merges_or_rebases_what_the_base_gained() {
         let preview = repo.compare_base("origin/main").expect("preview");
         assert_eq!((preview.ahead, preview.behind), (2, 1), "{preview:?}");
         assert_eq!(preview.conflicts, Some(Vec::new()));
-        repo.update_from_base(strategy, preview.tip.expect("tip"), |_| {})
+        repo.update_from_base("origin/main", strategy, preview.tip.expect("tip"), |_| {})
             .expect("update");
 
         assert_eq!(
@@ -994,6 +1008,50 @@ fn updating_from_the_base_merges_or_rebases_what_the_base_gained() {
             }
         );
         assert!(p.join("base.txt").exists() && p.join("mine.txt").exists());
+        if strategy == PullStrategy::Merge {
+            assert_eq!(
+                git(p, &["log", "-1", "--format=%s"]).trim(),
+                "Merge remote-tracking branch 'origin/main' into feature/open",
+                "the message git writes, not a commit ID"
+            );
+        }
+    }
+}
+
+#[test]
+fn updating_from_a_base_that_moved_since_takes_the_commit_that_was_shown() {
+    isolate_git!(updating_from_a_base_that_moved_since_takes_the_commit_that_was_shown);
+    let (dir, repo, _remote) = cleanup_fixture();
+    let p = dir.path();
+    git(p, &["switch", "-q", "main"]);
+    commit_file(p, "base.txt", "base\n", "feat: base moved");
+    let shown = repo.compare_base("main").expect("preview").tip;
+    commit_file(p, "later.txt", "later\n", "feat: base moved again");
+    git(p, &["switch", "-q", "feature/open"]);
+    repo.update_from_base("main", PullStrategy::Merge, shown.expect("tip"), |_| {})
+        .expect("update");
+    assert!(p.join("base.txt").exists() && !p.join("later.txt").exists());
+}
+
+/// Git prefers a tag to a branch of the same name; the branch menu means the branch.
+#[test]
+fn merging_or_rebasing_onto_a_branch_ignores_a_tag_of_the_same_name() {
+    isolate_git!(merging_or_rebasing_onto_a_branch_ignores_a_tag_of_the_same_name);
+    for rebase in [false, true] {
+        let (dir, repo, _remote) = cleanup_fixture();
+        let p = dir.path();
+        git(p, &["switch", "-q", "main"]);
+        git(p, &["switch", "-q", "-c", "twin"]);
+        commit_file(p, "twin.txt", "twin\n", "feat: the branch");
+        git(p, &["tag", "twin", "main"]);
+        git(p, &["switch", "-q", "feature/open"]);
+        if rebase {
+            repo.rebase("twin").expect("rebase");
+        } else {
+            repo.merge("twin", canopy_core::MergeMode::Default)
+                .expect("merge");
+        }
+        assert!(p.join("twin.txt").exists(), "rebase: {rebase}");
     }
 }
 
@@ -1011,6 +1069,7 @@ fn updating_from_the_base_fast_forwards_a_branch_that_only_fell_behind() {
     let preview = repo.compare_base("origin/main").expect("preview");
     assert_eq!((preview.ahead, preview.behind), (0, 1));
     repo.update_from_base(
+        "origin/main",
         PullStrategy::FastForwardOnly,
         preview.tip.expect("tip"),
         |_| {},
@@ -1035,6 +1094,7 @@ fn a_fast_forward_only_update_refuses_diverged_branches() {
     assert!(preview.diverged());
     let before = git(p, &["rev-parse", "HEAD"]);
     repo.update_from_base(
+        "origin/main",
         PullStrategy::FastForwardOnly,
         preview.tip.expect("tip"),
         |_| {},

@@ -1,5 +1,6 @@
 //! GitLab REST API v4 (gitlab.com and self-hosted): merge requests.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
@@ -11,8 +12,8 @@ use crate::error::{Error, Result, head_changed, map_head_conflict};
 use crate::http::{DetailPageOrder, Http, Method, encode, shorten, status, visible_name};
 use crate::model::{
     Check, CheckState, Comment, DetailsIncomplete, ListPage, MergeMethod, NewRequest,
-    RequestDetails, RequestQuery, RequestState, RequestSummary, Review, ReviewDecision, Rollup,
-    SearchOrder, StateFilter,
+    RequestDetails, RequestLabel, RequestQuery, RequestState, RequestSummary, Review,
+    ReviewDecision, Rollup, SearchOrder, StateFilter, label_rgb,
 };
 use crate::preview::description_preview;
 
@@ -40,6 +41,48 @@ struct Pipeline {
     web_url: Option<String>,
 }
 
+/// Current instances return label details on request; older ones may still return names.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Label {
+    Name(String),
+    Detail {
+        #[serde(default)]
+        name: Value,
+        #[serde(default)]
+        color: Value,
+    },
+    Unknown(serde::de::IgnoredAny),
+}
+
+/// GitLab keeps a colour as it was typed, so `f0a` stands for `ff00aa`.
+fn six_digits(hex: &str) -> Cow<'_, str> {
+    const SHORT: usize = 3;
+    if hex.len() == SHORT {
+        hex.chars().flat_map(|digit| [digit, digit]).collect()
+    } else {
+        Cow::Borrowed(hex)
+    }
+}
+
+impl Label {
+    fn request_label(&self) -> Option<RequestLabel> {
+        let (name, colour) = match self {
+            Self::Name(name) => (name.as_str(), None),
+            Self::Detail { name, color } => (
+                name.as_str()?,
+                color
+                    .as_str()
+                    .and_then(|hex| hex.strip_prefix('#'))
+                    .and_then(|hex| label_rgb(&six_digits(hex))),
+            ),
+            Self::Unknown(_) => return None,
+        };
+        let name = visible_name(name);
+        (!name.is_empty()).then_some(RequestLabel { name, colour })
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct Mr {
@@ -57,7 +100,7 @@ struct Mr {
     updated_at: Option<String>,
     web_url: String,
     /// Names, or objects with a `name` when `with_labels_details` is set.
-    labels: Vec<Value>,
+    labels: Vec<Label>,
     /// The description; the list carries it too.
     description: Option<String>,
     user_notes_count: Option<u64>,
@@ -103,13 +146,7 @@ impl Mr {
             labels: self
                 .labels
                 .iter()
-                .filter_map(|l| match l {
-                    Value::String(s) => Some(s.as_str()),
-                    Value::Object(o) => o.get("name").and_then(Value::as_str),
-                    _ => None,
-                })
-                .map(visible_name)
-                .filter(|name| !name.is_empty())
+                .filter_map(Label::request_label)
                 .collect(),
             description: description_preview(self.description.as_deref().unwrap_or_default()),
             comment_count: self.user_notes_count,
@@ -276,7 +313,7 @@ fn state_page(
     page: usize,
 ) -> Result<Vec<RequestSummary>> {
     let path = format!(
-        "{project}/merge_requests?state={state}&order_by=updated_at&sort=desc&per_page={per_page}&page={page}"
+        "{project}/merge_requests?state={state}&order_by=updated_at&sort=desc&per_page={per_page}&page={page}&with_labels_details=true"
     );
     let mrs: Vec<Mr> = http.json(Method::Get, &path, None)?;
     Ok(mrs.iter().map(Mr::summary).collect())
@@ -369,7 +406,7 @@ fn search_state_page(
         SearchOrder::Oldest => ("created_at", "asc"),
     };
     let mut path = format!(
-        "{project}/merge_requests?state={state}&order_by={order_by}&sort={sort}&per_page={PER_PAGE}&page={page}"
+        "{project}/merge_requests?state={state}&order_by={order_by}&sort={sort}&per_page={PER_PAGE}&page={page}&with_labels_details=true"
     );
     let words = search_words(&query.text);
     if !words.is_empty() {
@@ -525,6 +562,7 @@ pub(crate) fn rollup(http: &Http, path: &str, iids: &[u64]) -> Result<Vec<(u64, 
 
 pub(crate) fn details(http: &Http, project: &str, iid: u64) -> Result<RequestDetails> {
     let mr_path = format!("{project}/merge_requests/{iid}");
+    // This endpoint names the labels without their colours, whatever is asked for.
     let mr: Mr = http.json(Method::Get, &mr_path, None)?;
     let summary = mr.summary();
 
@@ -599,6 +637,7 @@ pub(crate) fn details(http: &Http, project: &str, iid: u64) -> Result<RequestDet
         additions: None,
         deletions: None,
         reviews,
+        current_review_decision: None,
         checks,
         comments,
         incomplete,
@@ -772,16 +811,36 @@ mod tests {
 
     #[test]
     fn labels_are_cleaned_and_blank_ones_dropped() {
-        let mr = Mr {
-            labels: vec![
-                json!("\u{2800}"),
-                json!("good\u{2800}first\u{200B} issue"),
-                json!({"name": "\u{202E}"}),
-                json!({"name": "ui\u{200B}"}),
-            ],
-            ..Mr::default()
-        };
-        assert_eq!(mr.summary().labels, ["good first issue", "ui"]);
+        let mr: Mr = serde_json::from_value(json!({
+            "labels": [
+                "\u{2800}", "good\u{2800}first\u{200B} issue",
+                {"name": "\u{202E}", "color": "#123456"},
+                {"name": "ui\u{200B}", "color": "missing hash", "description_html": "<b>ignored</b>"},
+                {"name": "ui", "color": ["malformed"]},
+                {"name": "ui", "color": "#aBcDeF", "text_color": "#fff"},
+                {"name": "short", "color": "#f0A"},
+                {"name": "long", "color": "#ff00aa80"},
+                100
+            ]
+        }))
+        .expect("GitLab supports legacy names and objects");
+        assert_eq!(
+            mr.summary().labels,
+            [
+                RequestLabel::from("good first issue"),
+                RequestLabel::from("ui"),
+                RequestLabel::from("ui"),
+                RequestLabel {
+                    name: "ui".into(),
+                    colour: Some([0xab, 0xcd, 0xef])
+                },
+                RequestLabel {
+                    name: "short".into(),
+                    colour: Some([0xff, 0x00, 0xaa])
+                },
+                RequestLabel::from("long"),
+            ]
+        );
     }
 
     #[test]

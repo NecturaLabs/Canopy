@@ -24,6 +24,33 @@ pub struct FlowPush {
     pub delete_remote: bool,
 }
 
+/// The exact branch state shown before requesting a worker-owned approval.
+#[derive(Debug, Clone)]
+pub struct IntegrationRequest {
+    pub head_ref: String,
+    pub head_tip: Oid,
+    pub other_ref: String,
+    pub other_tip: Oid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntegrationChoice {
+    Merge(canopy_core::MergeMode),
+    Rebase,
+}
+
+impl IntegrationChoice {
+    fn ordinary_op(self, target: String) -> Op {
+        match self {
+            Self::Merge(mode) => Op::Merge(target, mode),
+            Self::Rebase => Op::Rebase(target),
+        }
+    }
+}
+
+// A reopened worker cannot accept a ticket from its predecessor, even if the path is the same.
+static NEXT_INTEGRATION_TICKET: AtomicU64 = AtomicU64::new(1);
+
 /// The reply belongs only to the Finish form that submitted this request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FlowFinishRequest(u64);
@@ -38,6 +65,12 @@ impl FlowFinishRequest {
 /// A request to change the repository. Each one is followed by a refresh.
 #[derive(Debug, Clone)]
 pub enum Op {
+    /// Consumes one approval prepared by this worker before running the existing integration.
+    ApprovedIntegration {
+        ticket: u64,
+        choice: IntegrationChoice,
+        display_target: String,
+    },
     /// `git flow init`: write the configuration and create the development branch.
     FlowInit(canopy_core::FlowConfig),
     /// Start a git-flow branch of `kind` called `name` from `base` (the kind's own when `None`).
@@ -271,6 +304,11 @@ pub enum Op {
         name: String,
         url: String,
     },
+    PublishRepository {
+        branch: String,
+        name: String,
+        url: String,
+    },
     RemoveRemote(String),
     /// Point a remote at another URL (never one carrying credentials).
     SetRemoteUrl {
@@ -315,6 +353,11 @@ impl Op {
     /// What finishing this operation means for the tab, whatever its label says.
     pub fn kind(&self) -> OpKind {
         match self {
+            Self::ApprovedIntegration {
+                choice,
+                display_target,
+                ..
+            } => choice.ordinary_op(display_target.clone()).kind(),
             Self::FlowFinish { request, .. } => OpKind::FlowFinish(*request),
             Self::Commit { .. } => OpKind::Commit,
             Self::Merge(target, canopy_core::MergeMode::Squash) => OpKind::Squash(target.clone()),
@@ -334,7 +377,7 @@ impl Op {
             }
             Self::CreateBranch { .. } => OpKind::Branch,
             Self::AddWorktree { .. } => OpKind::Worktree,
-            Self::AddRemote { .. } => OpKind::Publish,
+            Self::AddRemote { .. } | Self::PublishRepository { .. } => OpKind::Publish,
             Self::LfsPull
             | Self::LfsFetch
             | Self::LfsTrack { .. }
@@ -348,6 +391,11 @@ impl Op {
     /// Present-tense label shown while the operation runs.
     pub fn label(&self) -> String {
         match self {
+            Self::ApprovedIntegration {
+                choice,
+                display_target,
+                ..
+            } => choice.ordinary_op(display_target.clone()).label(),
             Self::FlowInit(_) => "Initialising git-flow".into(),
             Self::FlowStart { kind, name, .. } => {
                 format!("Starting {} {name}", kind.label().to_lowercase())
@@ -466,6 +514,7 @@ impl Op {
             Self::ForcePush(_) => "Force pushing".into(),
             Self::Push => "Pushing".into(),
             Self::AddRemote { name, .. } => format!("Adding remote {name}"),
+            Self::PublishRepository { branch, .. } => format!("Publishing {branch}"),
             Self::RemoveRemote(r) => format!("Removing remote {r}"),
             Self::SetRemoteUrl { name, .. } => format!("Changing the URL of {name}"),
             Self::DeleteRemoteBranch { remote, branch } => format!("Deleting {remote}/{branch}"),
@@ -573,6 +622,8 @@ pub enum Job {
     Signature(Oid),
     /// Diff of one file.
     Diff(DiffKey),
+    /// User-initiated retry for a local image whose partial-clone objects were missing.
+    RetryImageDiff(DiffKey),
     /// Who last changed each line of a file, as it is in `rev` or, without one, in the working
     /// tree; the serial ties the reply to the newest request.
     Blame {
@@ -615,6 +666,11 @@ pub enum Job {
     PushTarget,
     /// How the operations that follow have git behave (Settings → Git).
     Options(canopy_core::GitOptions),
+    /// Verify the branch facts the view shows, and keep the open-worktree identity on the worker.
+    PrepareIntegration {
+        serial: u64,
+        request: IntegrationRequest,
+    },
     /// A mutation.
     Op(Op),
 }
@@ -662,6 +718,17 @@ pub struct DiffKey {
     pub whitespace: Whitespace,
     /// Also send syntax highlighting.
     pub highlight: bool,
+}
+
+impl DiffKey {
+    pub(crate) fn image_candidate(&self) -> bool {
+        !self.conflicted
+            && (crate::image_diff::candidate(&self.path)
+                || self
+                    .old_path
+                    .as_deref()
+                    .is_some_and(crate::image_diff::candidate))
+    }
 }
 
 /// What the repository thread reports back. Large results are shared (`Arc`), so the UI can
@@ -721,7 +788,12 @@ pub enum Event {
         message: String,
         can_download: bool,
     },
+    IntegrationPrepared {
+        serial: u64,
+        result: Result<u64, String>,
+    },
     Diff(DiffKey, Result<Arc<FileDiff>, String>),
+    ImageDiff(DiffKey, Arc<crate::image_diff::Preview>),
     Blame {
         serial: u64,
         result: Result<Arc<canopy_core::Blame>, String>,
@@ -761,6 +833,8 @@ pub enum Event {
     PullConfig(Result<canopy_core::PullConfig, String>),
     /// The answer to [`Job::Tools`].
     ToolsMissing(Vec<canopy_core::MissingTool>),
+    /// The repository could not be opened for a tool check.
+    ToolsUnavailable,
     /// The answer to [`Job::Lfs`].
     Lfs(Arc<LfsInfo>),
     /// The answer to [`Job::LfsLocks`]: git-lfs's own message when it cannot list them.
@@ -1223,6 +1297,11 @@ impl Worker {
         self.is_started() && self.jobs.send(Job::Op(op)).is_ok()
     }
 
+    /// Ask for a tool check without leaving Settings waiting on a closed job queue.
+    pub fn send_tool_check(&self) -> bool {
+        self.is_started() && self.jobs.send(Job::Tools).is_ok()
+    }
+
     /// Queues a job. A worker that has not started drops it, and says so (WARN): the shown tab is
     /// always loaded, and what runs for a background tab asks [`Worker::is_started`] first (its
     /// tab loads everything when it starts), so a job that gets here is a mistake in the caller.
@@ -1339,7 +1418,7 @@ impl Job {
             Self::Details(_) => "details",
             Self::ReviewCommitRange { .. } => "review-commit-range",
             Self::Signature(_) => "signature",
-            Self::Diff(_) => "diff",
+            Self::Diff(_) | Self::RetryImageDiff(_) => "diff",
             Self::Blame { .. } => "blame",
             Self::HeadMessage => "head-message",
             Self::MergeMessage => "merge-message",
@@ -1355,6 +1434,7 @@ impl Job {
             Self::LfsLocks(_) => "lfs-locks",
             Self::LfsPatterns(_) => "lfs-patterns",
             Self::PushTarget => "push-target",
+            Self::PrepareIntegration { .. } => "prepare-integration",
             Self::Options(_) => "options",
             Self::Op(_) => "operation",
         }
@@ -1382,8 +1462,12 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
     // The last diff sent. A refresh that finds the same content sends the same `Arc` again, so
     // the view keeps its layout and highlighting instead of rebuilding them on the UI thread.
     let mut last_diff: Option<(DiffKey, Arc<FileDiff>)> = None;
+    // The last image preview with the hash of its two files, so a refresh does not decode the
+    // same pictures again.
+    let mut last_image: Option<(DiffKey, u64, Arc<crate::image_diff::Preview>)> = None;
     // The repository is opened again for every batch; the options outlive it.
     let mut options = canopy_core::GitOptions::default();
+    let mut integration_approval: Option<(u64, canopy_core::IntegrationApproval)> = None;
     // Why the last download of the working tree status failed: later refreshes show it instead
     // of trying the network again, until the user retries.
     let mut status_failure: Option<canopy_core::StatusUnavailable> = None;
@@ -1394,7 +1478,8 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
     // The last (trusted, version of the list) this thread told the tab.
     let mut told_trust: Option<(bool, u64)> = None;
     while let Ok(first) = jobs.recv() {
-        // Coalesce queued refreshes: only the latest matters.
+        // Coalesce queued refreshes without losing the latest explicitly requested history limit.
+        // A zero asks for a refresh without changing that limit.
         let mut batch = vec![first];
         batch.extend(jobs.try_iter());
         let mut want_full = None;
@@ -1402,10 +1487,14 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
         let mut rest = Vec::new();
         for job in batch {
             match job {
-                Job::Refresh(n) => want_full = Some(n),
+                Job::Refresh(n) => {
+                    if n > 0 || want_full.is_none() {
+                        want_full = Some(n);
+                    }
+                }
                 Job::RetryDownloads => {
                     status_failure = None;
-                    want_full = Some(0);
+                    want_full = want_full.or(Some(0));
                 }
                 Job::RefreshStatus => want_status = true,
                 Job::WatchFailed(error) => emit(Event::WatchFailed(error)),
@@ -1420,6 +1509,13 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                 // An operation in the batch will not run: say so, so that whoever waits for its
                 // end (the tab, the limit on background fetches) is not left waiting.
                 for job in &rest {
+                    if let Job::PrepareIntegration { serial, .. } = job {
+                        integration_approval = None;
+                        emit(Event::IntegrationPrepared {
+                            serial: *serial,
+                            result: Err(e.to_string()),
+                        });
+                    }
                     if let Job::Op(op) = job {
                         emit(Event::OpFinished {
                             label: op.label(),
@@ -1427,6 +1523,9 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                             announce: op.announce(),
                             result: Err(e.to_string()),
                         });
+                    }
+                    if matches!(job, Job::Tools) {
+                        emit(Event::ToolsUnavailable);
                     }
                 }
                 // The failure reaches the user once. An operation's answer is its own error (a
@@ -1476,9 +1575,31 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
         let rest = coalesce_reads(rest);
         let mut mutated = false;
         for job in rest {
+            let retry_image = matches!(job, Job::RetryImageDiff(_));
             let kind = job.kind();
             let started = Instant::now();
             match job {
+                Job::PrepareIntegration { serial, request } => {
+                    integration_approval = None;
+                    let result = if allowed() {
+                        canopy_core::IntegrationApproval::capture(
+                            &repo,
+                            request.head_ref,
+                            request.head_tip,
+                            request.other_ref,
+                            request.other_tip,
+                        )
+                        .map(|approval| {
+                            let ticket = NEXT_INTEGRATION_TICKET.fetch_add(1, Ordering::Relaxed);
+                            integration_approval = Some((ticket, approval));
+                            ticket
+                        })
+                        .map_err(|error| error.to_string())
+                    } else {
+                        Err(read_only_message(&repo.programs()))
+                    };
+                    emit(Event::IntegrationPrepared { serial, result });
+                }
                 Job::MergedBranches {
                     serial,
                     bases,
@@ -1656,7 +1777,51 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         }
                     }
                 }
-                Job::Diff(key) => {
+                Job::Diff(key) | Job::RetryImageDiff(key) => {
+                    if key.image_candidate() {
+                        let read = |missing| {
+                            repo.image_sides(
+                                key.source,
+                                &key.path,
+                                key.old_path.as_deref(),
+                                missing,
+                            )
+                        };
+                        let result = if retry_image {
+                            read_downloading(&emit, &allowed, read)
+                        } else {
+                            read(MissingObjects::Fail)
+                        };
+                        match result {
+                            Ok(Some(sides)) => {
+                                let hash = crate::image_diff::fingerprint(&sides);
+                                let preview = match &last_image {
+                                    Some((last, same, preview))
+                                        if *last == key && *same == hash =>
+                                    {
+                                        Arc::clone(preview)
+                                    }
+                                    _ => Arc::new(crate::image_diff::Preview::from_sides(sides)),
+                                };
+                                if !preview.use_regular_diff() {
+                                    last_diff = None;
+                                    last_image = Some((key.clone(), hash, Arc::clone(&preview)));
+                                    emit(Event::ImageDiff(key, preview));
+                                    continue;
+                                }
+                            }
+                            Ok(None) => {} // Git LFS keeps its normal pointer diff.
+                            Err(error) => {
+                                let retryable = error.can_download();
+                                emit(Event::Diff(key.clone(), Err(error.to_string())));
+                                if retryable {
+                                    emit(Event::DiffNotDownloaded(key));
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    last_image = None;
                     let result = if key.conflicted {
                         repo.conflict_view(&key.path)
                     } else {
@@ -1798,7 +1963,11 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         result: result.map(Arc::new).map_err(|e| e.to_string()),
                     });
                 }
-                Job::Tools => emit(Event::ToolsMissing(repo.missing_tools())),
+                Job::Tools => {
+                    // Git LFS may have been installed since: the next LFS read looks again.
+                    lfs_missing = None;
+                    emit(Event::ToolsMissing(repo.missing_tools()));
+                }
                 Job::Lfs { known } => {
                     let in_use = known || repo.uses_lfs();
                     let mut info = LfsInfo {
@@ -1856,6 +2025,13 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                     let kind = op.kind();
                     // Asked again now: trust may have been withdrawn since the batch began.
                     if !allowed() {
+                        if let Op::ApprovedIntegration { ticket, .. } = &op
+                            && integration_approval
+                                .as_ref()
+                                .is_some_and(|(candidate, _)| candidate == ticket)
+                        {
+                            integration_approval = None;
+                        }
                         tracing::info!(operation = %label, "operation refused: repository not trusted");
                         let announce = op.announce();
                         emit(Event::OpFinished {
@@ -1865,6 +2041,21 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                             result: Err(read_only_message(&repo.programs())),
                         });
                         continue;
+                    }
+                    if let Op::ApprovedIntegration { ticket, choice, .. } = &op {
+                        match consume_integration(&mut integration_approval, *ticket, &path, &repo)
+                        {
+                            Ok(target) => op = choice.ordinary_op(target),
+                            Err(error) => {
+                                emit(Event::OpFinished {
+                                    label,
+                                    kind,
+                                    announce: true,
+                                    result: Err(error.to_string()),
+                                });
+                                continue;
+                            }
+                        }
                     }
                     let stage_all = matches!(op, Op::StageAll);
                     let announce = op.announce();
@@ -1975,7 +2166,7 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                     match &result {
                         Ok(_) => tracing::info!(operation = %label, ms, "operation succeeded"),
                         Err(e) => {
-                            tracing::warn!(operation = %label, ms, error = %canopy_core::cli::redact_url(e), "operation failed");
+                            tracing::warn!(operation = %label, ms, error = %canopy_core::cli::redact_diagnostic(e), "operation failed");
                         }
                     }
                     let stash_conflict = integrates
@@ -2164,12 +2355,20 @@ fn coalesce_reads(jobs: Vec<Job>) -> Vec<Job> {
             Job::Lfs { .. } => keep[i] = !std::mem::replace(&mut lfs_seen, true),
             Job::LfsLocks(_) => keep[i] = !std::mem::replace(&mut lfs_locks_seen, true),
             Job::LfsPatterns(_) => keep[i] = !std::mem::replace(&mut lfs_patterns_seen, true),
-            Job::Diff(key) => {
+            Job::Diff(key) | Job::RetryImageDiff(key) => {
                 let source = std::mem::discriminant(&key.source);
-                if diff_sources.contains(&source) {
-                    keep[i] = false;
-                } else {
-                    diff_sources.push(source);
+                match diff_sources.iter_mut().find(|(kind, _)| *kind == source) {
+                    None => diff_sources.push((source, i)),
+                    // A refresh queued behind the user's Retry of the same image must not
+                    // cancel its download.
+                    Some((_, newest))
+                        if matches!(job, Job::RetryImageDiff(_))
+                            && matches!(&jobs[*newest], Job::Diff(later) if later == key) =>
+                    {
+                        keep[*newest] = false;
+                        *newest = i;
+                    }
+                    Some(_) => keep[i] = false,
                 }
             }
             _ => {}
@@ -2185,9 +2384,9 @@ fn coalesce_reads(jobs: Vec<Job>) -> Vec<Job> {
         .collect()
 }
 
-/// `e` as it may appear in a log: git's own words, with credentials in URLs removed.
+/// `e` as it may appear in a log: git's own words, with credentials removed.
 fn redacted(e: &canopy_core::Error) -> String {
-    canopy_core::cli::redact_url(&e.to_string())
+    canopy_core::cli::redact_diagnostic(&e.to_string())
 }
 
 /// After a fetch of `remote` (every remote when `None`) that asked git to prune as `prune` says:
@@ -2443,11 +2642,34 @@ fn snapshot_completing(
             }
         });
         if let Some(u) = &snap.status_unavailable {
-            tracing::warn!(reason = %canopy_core::cli::redact_url(&u.message), "status not downloaded");
+            tracing::warn!(reason = %canopy_core::cli::redact_diagnostic(&u.message), "status not downloaded");
         }
         *failure = snap.status_unavailable.clone().filter(|u| u.can_download);
     }
     Ok(snap)
+}
+
+fn consume_integration(
+    pending: &mut Option<(u64, canopy_core::IntegrationApproval)>,
+    ticket: u64,
+    path: &Path,
+    batch_repo: &Repo,
+) -> canopy_core::Result<String> {
+    let expired =
+        || canopy_core::Error::Invalid("The confirmation has expired. Open it again.".into());
+    if pending.as_ref().is_none_or(|(asked, _)| *asked != ticket) {
+        return Err(expired());
+    }
+    let (_, approval) = pending.take().ok_or_else(expired)?;
+    let latest = Repo::open(path)?;
+    approval.verify(batch_repo)?;
+    approval.verify(&latest)?;
+    if !trusted_now(&latest) {
+        return Err(canopy_core::Error::Invalid(read_only_message(
+            &latest.programs(),
+        )));
+    }
+    Ok(approval.target(&latest))
 }
 
 #[cfg(test)]
@@ -2548,13 +2770,15 @@ fn perform_op(
             base,
             strategy,
             tip,
-        } => repo.update_from_base(strategy, tip, progress).map(|out| {
-            if out.trim().is_empty() {
-                format!("Updated from {base}")
-            } else {
-                out
-            }
-        }),
+        } => repo
+            .update_from_base(&base, strategy, tip, progress)
+            .map(|out| {
+                if out.trim().is_empty() {
+                    format!("Updated from {base}")
+                } else {
+                    out
+                }
+            }),
         Op::CleanStale {
             candidates,
             older_than_days,
@@ -2679,6 +2903,9 @@ fn perform_op(
         Op::RenameBranch { old, new } => done(repo.rename_branch(&old, &new)),
         Op::DeleteBranch { name, force: true } => done(repo.force_delete_branch(&name)),
         Op::DeleteBranch { name, force: false } => done(repo.delete_merged_branch(&name)),
+        Op::ApprovedIntegration { .. } => Err(canopy_core::Error::Invalid(
+            "Canopy couldn’t verify this confirmation. Close it and try again.".into(),
+        )),
         Op::Merge(t, mode) => repo.merge(&t, mode),
         Op::Rebase(t) => repo.rebase(&t),
         Op::ContinueOrAbort { state, abort } => repo.continue_or_abort(state, abort),
@@ -2734,6 +2961,9 @@ fn perform_op(
         Op::Push => repo.push(progress),
         Op::ForcePush(asked) => repo.force_push(&asked, progress),
         Op::AddRemote { name, url } => done(repo.add_remote(&name, &url)),
+        Op::PublishRepository { branch, name, url } => {
+            repo.publish_repository(&branch, &name, &url, progress, allowed)
+        }
         Op::RemoveRemote(r) => done(repo.remove_remote(&r)),
         Op::SetRemoteUrl { name, url } => done(repo.set_remote_url(&name, &url)),
         Op::DeleteRemoteBranch { remote, branch } => {
@@ -3016,6 +3246,88 @@ mod tests {
             &["commit", "-q", "--allow-empty", "-m", "first"],
         );
         dir
+    }
+
+    #[test]
+    fn history_page_requests_survive_no_limit_refreshes_in_the_same_batch() {
+        if !in_isolated_git_env(
+            "worker::tests::history_page_requests_survive_no_limit_refreshes_in_the_same_batch",
+        ) {
+            return;
+        }
+        let repo = committed_repo();
+        for _ in 1..6 {
+            git(
+                repo.path(),
+                &["commit", "-q", "--allow-empty", "-m", "next"],
+            );
+        }
+        for (case, jobs, expected) in [
+            (
+                "watch after page",
+                vec![Job::Refresh(4), Job::Refresh(0)],
+                4,
+            ),
+            (
+                "watch before page",
+                vec![Job::Refresh(0), Job::Refresh(4)],
+                4,
+            ),
+            (
+                "retry after page",
+                vec![Job::Refresh(4), Job::RetryDownloads],
+                4,
+            ),
+            (
+                "retry before page",
+                vec![Job::RetryDownloads, Job::Refresh(4)],
+                4,
+            ),
+            (
+                "later explicit decrease",
+                vec![
+                    Job::Refresh(4),
+                    Job::Refresh(0),
+                    Job::Refresh(2),
+                    Job::RetryDownloads,
+                ],
+                2,
+            ),
+            (
+                "no explicit limit",
+                vec![Job::Refresh(0), Job::RetryDownloads],
+                6,
+            ),
+        ] {
+            // Queue the entire batch before the worker starts, independent of watcher timing.
+            let (send, job_rx) = crossbeam_channel::unbounded();
+            for job in jobs {
+                send.send(job).expect("queued work");
+            }
+            drop(send);
+            let (events, receive) = crossbeam_channel::unbounded();
+            let lane = crate::read_limit::Lane::new(Arc::new(crate::read_limit::Limiter::new(1)));
+            super::run(
+                repo.path().to_path_buf(),
+                job_rx,
+                events,
+                egui::Context::default(),
+                &lane,
+            );
+            let counts: Vec<_> = receive
+                .try_iter()
+                .filter_map(|event| match event {
+                    super::Event::Snapshot(snap) => Some(snap.commits.len()),
+                    super::Event::Failed(error) => panic!("{case}: {error}"),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                counts,
+                [expected],
+                "{case}: keep the requested cutoff in one snapshot"
+            );
+        }
     }
 
     /// Whether a read (a snapshot or a status) arrives within `within`.
@@ -3704,6 +4016,27 @@ mod read_tests {
         );
     }
 
+    /// A refresh of the same image queued behind Retry does not cancel its download; another
+    /// selection does.
+    #[test]
+    fn a_refresh_does_not_replace_a_queued_image_retry() {
+        let retry = |path| match diff(DiffSource::Unstaged, path) {
+            Job::Diff(key) => Job::RetryImageDiff(key),
+            other => other,
+        };
+        let kept = coalesce_reads(vec![
+            diff(DiffSource::Unstaged, "a.png"),
+            retry("a.png"),
+            diff(DiffSource::Unstaged, "a.png"),
+        ]);
+        assert!(
+            matches!(kept.as_slice(), [Job::RetryImageDiff(_)]),
+            "{kept:?}"
+        );
+        let kept = coalesce_reads(vec![retry("a.png"), diff(DiffSource::Unstaged, "b.png")]);
+        assert!(matches!(kept.as_slice(), [Job::Diff(_)]), "{kept:?}");
+    }
+
     #[test]
     fn a_burst_of_selections_keeps_only_the_last_details_and_diff() {
         let jobs = vec![
@@ -4115,6 +4448,106 @@ mod read_tests {
         let made = partial_clone(filter);
         crate::trust::add_for_tests(made.0.path().to_path_buf());
         made
+    }
+
+    #[test]
+    fn a_tools_check_answers_even_when_the_repository_is_gone() {
+        let root = tempfile::tempdir().expect("root");
+        let worker = Worker::spawn(root.path().join("gone"), &egui::Context::default());
+        worker.send(Job::Tools);
+        let events = events_until(&worker, |event| {
+            matches!(event, Event::ToolsUnavailable | Event::ToolsMissing(_))
+        });
+        assert!(matches!(events.last(), Some(Event::ToolsUnavailable)));
+    }
+
+    #[test]
+    fn approved_integration_uses_a_fresh_single_use_worker_ticket() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::create_dir(root.path().join("home")).expect("home");
+        std::fs::write(root.path().join("home").join("gitconfig"), "").expect("configuration");
+        let path = root.path().join("repo");
+        std::fs::create_dir(&path).expect("repository path");
+        git(&path, &["init", "-q", "-b", "main"]);
+        git(&path, &["config", "user.name", "Worker test"]);
+        git(&path, &["config", "user.email", "worker@example.invalid"]);
+        git(&path, &["commit", "-qm", "base", "--allow-empty"]);
+        let head = git(&path, &["rev-parse", "HEAD"]);
+        git(&path, &["checkout", "-qb", "topic"]);
+        git(&path, &["commit", "-qm", "topic", "--allow-empty"]);
+        let topic = git(&path, &["rev-parse", "HEAD"]);
+        git(&path, &["checkout", "-q", "main"]);
+
+        let ctx = egui::Context::default();
+        let worker = Worker::spawn(path.clone(), &ctx);
+        let ask = |worker: &Worker, serial| {
+            worker.send(Job::PrepareIntegration {
+                serial,
+                request: IntegrationRequest {
+                    head_ref: "refs/heads/main".into(),
+                    head_tip: Oid::from_str(&head).expect("head oid"),
+                    other_ref: "refs/heads/topic".into(),
+                    other_tip: Oid::from_str(&topic).expect("topic oid"),
+                },
+            });
+            let events = events_until(
+                worker,
+                |event| matches!(event, Event::IntegrationPrepared { serial: got, .. } if *got == serial),
+            );
+            let Some(Event::IntegrationPrepared { result, .. }) = events.last() else {
+                panic!("integration preview missing");
+            };
+            result.clone()
+        };
+        let confirm = |worker: &Worker, ticket| {
+            worker.send(Job::Op(Op::ApprovedIntegration {
+                ticket,
+                choice: IntegrationChoice::Merge(canopy_core::MergeMode::NoFastForward),
+                display_target: "topic".into(),
+            }));
+            let events = events_until(worker, |event| matches!(event, Event::OpFinished { .. }));
+            let Some(Event::OpFinished { result, .. }) = events.last() else {
+                panic!("integration result missing");
+            };
+            result.clone()
+        };
+        assert!(ask(&worker, 1).is_err(), "untrusted preview");
+        crate::trust::add_for_tests(root.path().to_path_buf());
+        let replaced_ticket = ask(&worker, 2).expect("first ticket");
+        let old_ticket = ask(&worker, 3).expect("second ticket");
+        assert!(
+            confirm(&worker, replaced_ticket).is_err(),
+            "a newer confirmation replaces an older one"
+        );
+        let replacement = Worker::spawn(path.clone(), &ctx);
+        confirm(&replacement, old_ticket).expect_err("ticket belongs to the original worker");
+        assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+
+        git(&path, &["branch", "-f", "topic", &head]);
+        assert!(confirm(&worker, old_ticket).is_err(), "moved tip");
+        git(&path, &["branch", "-f", "topic", &topic]);
+        assert!(
+            confirm(&worker, old_ticket).is_err(),
+            "ticket consumed on refusal"
+        );
+        assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+        let untrusted_ticket = ask(&replacement, 4).expect("ticket before trust is withdrawn");
+        crate::trust::remove_for_tests(root.path());
+        confirm(&replacement, untrusted_ticket).expect_err("trust was withdrawn");
+        assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+        crate::trust::add_for_tests(root.path().to_path_buf());
+        let new_ticket = ask(&replacement, 5).expect("new ticket");
+        confirm(&replacement, new_ticket).expect("merge the approved commit");
+        assert_eq!(git(&path, &["rev-parse", "HEAD^2"]), topic);
+        assert_eq!(
+            git(&path, &["log", "-1", "--format=%s"]),
+            "Merge branch 'topic'",
+            "the merge message names the branch, not a commit ID"
+        );
+        assert!(
+            confirm(&replacement, new_ticket).is_err(),
+            "ticket consumed after success"
+        );
     }
 
     /// A clone whose `main` and fetched `origin/main` diverged by one commit each, in `root`.
@@ -5384,6 +5817,60 @@ mod read_tests {
         worker.send(Job::Details(oldest));
         let events = events_until(&worker, |e| matches!(e, Event::Details(_)));
         assert!(matches!(events.last(), Some(Event::Details(d)) if d.oid == oldest));
+    }
+
+    #[test]
+    fn local_png_diff_arrives_from_the_worker_and_nonimages_keep_the_text_diff() {
+        if !in_isolated_git_env(
+            "worker::read_tests::local_png_diff_arrives_from_the_worker_and_nonimages_keep_the_text_diff",
+        ) {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        std::fs::create_dir(dir.join("home")).unwrap();
+        std::fs::write(dir.join("home/gitconfig"), "").unwrap();
+        let repo = dir.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(
+            repo.join("logo.png"),
+            include_bytes!("../../../assets/icon-64.png"),
+        )
+        .unwrap();
+        std::fs::write(repo.join("notes.png"), "first\n").unwrap();
+        git(&repo, &["add", "logo.png", "notes.png"]);
+        git(&repo, &["commit", "-qm", "Initial"]);
+        std::fs::write(
+            repo.join("logo.png"),
+            include_bytes!("../../../assets/icon-256.png"),
+        )
+        .unwrap();
+        std::fs::write(repo.join("notes.png"), "second\n").unwrap();
+
+        let worker = worker_with_canopys_choices(repo);
+        let mut key = DiffKey {
+            source: DiffSource::Unstaged,
+            path: "logo.png".into(),
+            old_path: None,
+            conflicted: false,
+            context: 3,
+            whitespace: Whitespace::Show,
+            highlight: false,
+        };
+        let is_diff = |e: &Event| matches!(e, Event::Diff(..) | Event::ImageDiff(..));
+        worker.send(Job::Diff(key.clone()));
+        let events = events_until(&worker, is_diff);
+        assert!(
+            matches!(events.last(), Some(Event::ImageDiff(k, image)) if *k == key && image.has_picture())
+        );
+        "notes.png".clone_into(&mut key.path);
+        worker.send(Job::Diff(key.clone()));
+        let events = events_until(&worker, is_diff);
+        assert!(
+            matches!(events.last(), Some(Event::Diff(k, Ok(diff))) if *k == key && !diff.hunks.is_empty())
+        );
     }
 
     /// #36: a diff that failed because a partial clone could not download its blobs is reported
