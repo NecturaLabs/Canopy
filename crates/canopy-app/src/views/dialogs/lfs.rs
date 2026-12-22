@@ -150,7 +150,10 @@ fn files(ui: &mut Ui, tab: &RepoTab, can: bool, why: &str, actions: &mut Vec<Act
     if missing > LISTED_FILES {
         note(
             ui,
-            format!("and {} more", missing - LISTED_FILES),
+            format!(
+                "and {} more",
+                crate::number_format::count(ui, missing - LISTED_FILES)
+            ),
             p.text_faint,
         );
     }

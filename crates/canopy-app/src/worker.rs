@@ -3047,7 +3047,11 @@ fn applied_message(out: &str, files: usize) -> String {
             if files == 1 { "" } else { "s" }
         ),
         [one] => format!("Applied {one}."),
-        many => format!("Applied {} commits: {}.", many.len(), many.join("; ")),
+        many => format!(
+            "Applied {} commits: {}.",
+            crate::number_format::count_in_message(many.len()),
+            many.join("; ")
+        ),
     }
 }
 

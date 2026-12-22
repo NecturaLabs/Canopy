@@ -1420,6 +1420,7 @@ fn hunk_header(
         .unwrap_or_default();
     let n = picked.len();
     let lines_word = if n == 1 { "line" } else { "lines" };
+    let lines = format!("{} {lines_word}", crate::number_format::count(ui, n));
     let buttons: Vec<(Option<HunkAction>, &str, String)> = match (cx.source, n) {
         (DiffSource::Unstaged, 0) => vec![
             (Some(HunkAction::Stage), icon::PLUS, "Stage hunk".into()),
@@ -1439,12 +1440,12 @@ fn hunk_header(
             (
                 Some(HunkAction::Stage),
                 icon::PLUS,
-                format!("Stage {n} {lines_word}"),
+                format!("Stage {lines}"),
             ),
             (
                 Some(HunkAction::Discard),
                 icon::ARROW_COUNTER_CLOCKWISE,
-                format!("Discard {n} {lines_word}…"),
+                format!("Discard {lines}…"),
             ),
         ],
         (DiffSource::Staged, _) => vec![
@@ -1452,7 +1453,7 @@ fn hunk_header(
             (
                 Some(HunkAction::Unstage),
                 icon::MINUS,
-                format!("Unstage {n} {lines_word}"),
+                format!("Unstage {lines}"),
             ),
         ],
         (DiffSource::Commit(_), _) => Vec::new(),
@@ -1532,7 +1533,7 @@ fn hunk_header(
                             )
                         } else {
                             (
-                                format!("Discard {n} selected {lines_word} of {path}?"),
+                                format!("Discard {lines} of {path}?"),
                                 format!("Discard {lines_word}"),
                             )
                         };

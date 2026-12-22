@@ -494,6 +494,11 @@ fn clamp(text: &str) -> (Cow<'_, str>, bool) {
     (Cow::Owned(shown), true)
 }
 
+/// Whether a card and the center show all of `text`.
+pub fn fits_card(text: &str) -> bool {
+    !clamp(text).1
+}
+
 /// The first `limit` characters of `text`, back to the last space when that keeps most of
 /// them, and whether any were left out.
 fn cut_chars(text: &str, limit: usize) -> (&str, bool) {

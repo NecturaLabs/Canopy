@@ -689,13 +689,16 @@ fn discard_one(entry: &FileEntry, delete_untracked: bool) -> Action {
 }
 
 /// The confirmation before every unstaged change in `files` is thrown away.
-fn discard_all(files: &[FileEntry], delete_untracked: bool) -> Action {
+fn discard_all(ui: &Ui, files: &[FileEntry], delete_untracked: bool) -> Action {
     let n = files.len();
     Action::Confirm {
         title: if n == 1 {
             "Discard changes to 1 file?".to_owned()
         } else {
-            format!("Discard changes to all {n} files?")
+            format!(
+                "Discard changes to all {} files?",
+                crate::number_format::count(ui, n)
+            )
         },
         body: if !files.iter().any(FileEntry::is_submodule) {
             "Every unstaged change is thrown away, untracked files included. This cannot be \
@@ -806,7 +809,7 @@ fn list(
                         .show(m.ui)
                         .clicked()
                     {
-                        actions.push(discard_all(files, delete_untracked(tab)));
+                        actions.push(discard_all(ui, files, delete_untracked(tab)));
                     }
                 });
             }
@@ -1495,6 +1498,16 @@ mod tests {
         }
     }
 
+    fn discard_all_of(files: &[FileEntry], delete_untracked: bool) -> Action {
+        let mut action = None;
+        egui::Context::default()
+            .run_ui(egui::RawInput::default(), |ui| {
+                action = Some(discard_all(ui, files, delete_untracked));
+            })
+            .drop_without_applying_deltas();
+        action.expect("a confirmation")
+    }
+
     /// Mop-up D24: the titles ask a question naming what goes, the answers are verb + object.
     #[test]
     fn discarding_asks_about_the_files_by_name() {
@@ -1510,14 +1523,14 @@ mod tests {
             )
         );
         assert_eq!(
-            confirm_of(discard_all(&[entry("a"), entry("b")], false)),
+            confirm_of(discard_all_of(&[entry("a"), entry("b")], false)),
             (
                 "Discard changes to all 2 files?".to_owned(),
                 "Discard all changes".to_owned()
             )
         );
         assert_eq!(
-            confirm_of(discard_all(&[entry("a")], false)).0,
+            confirm_of(discard_all_of(&[entry("a")], false)).0,
             "Discard changes to 1 file?"
         );
     }
@@ -1537,15 +1550,15 @@ mod tests {
         assert_eq!(body_of(discard_one(&sub, false)), submodule_discard(false));
         assert!(body_of(discard_one(&sub, true)).contains("untracked files are deleted"));
         assert!(
-            body_of(discard_all(&[entry("a"), sub.clone()], true))
+            body_of(discard_all_of(&[entry("a"), sub.clone()], true))
                 .contains("untracked files included, inside submodules too")
         );
         assert!(
-            body_of(discard_all(&[entry("a"), sub], false))
+            body_of(discard_all_of(&[entry("a"), sub], false))
                 .contains("untracked files inside them stay")
         );
         assert!(!body_of(discard_one(&entry("a"), true)).contains("submodule"));
-        assert!(!body_of(discard_all(&[entry("a")], true)).contains("Submodules"));
+        assert!(!body_of(discard_all_of(&[entry("a")], true)).contains("Submodules"));
     }
 
     fn entry(path: &str) -> FileEntry {

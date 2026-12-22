@@ -42,11 +42,11 @@ fn strategy_for(preview: &canopy_core::PullPreview, mode: PullMode) -> Option<Pu
     }
 }
 
-fn commits(n: usize) -> String {
+fn commits(ui: &Ui, n: usize) -> String {
     if n == 1 {
         "1 commit".to_owned()
     } else {
-        format!("{n} commits")
+        format!("{} commits", crate::number_format::count(ui, n))
     }
 }
 
@@ -95,14 +95,14 @@ pub(super) fn show(
                     let ahead = if pv.ahead == 0 {
                         String::new()
                     } else {
-                        format!(" and has {} of its own", commits(pv.ahead))
+                        format!(" and has {} of its own", commits(ui, pv.ahead))
                     };
                     note(
                         ui,
                         format!(
                             "{} has {} that {branch} lacks{ahead}.",
                             form.base,
-                            commits(pv.behind),
+                            commits(ui, pv.behind),
                         ),
                         p.text_dim,
                     );
