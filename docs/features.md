@@ -200,6 +200,7 @@ was local; SSH, a release build from main and native Windows/macOS were not chec
 | Create (from any commit), checkout, rename, delete | Done | Yes | Yes | Yes |
 | Delete with `git branch -d`, forcing only after Git refuses and you confirm | Done | ? | ? | ? |
 | Checkout remote branch as tracking branch | Done | Yes | Yes | Yes |
+| The local branch menu opens its configured upstream branch on GitHub or GitLab, even if the remote name contains a slash or Git stores the tracking ref under another name. If the upstream remote is not selected for Hosting, creating a pull or merge request opens the form in your browser. A form opened in Canopy refuses to submit if the hosting destination changes. | Unreleased (#416) | ? | ? | ? |
 | Ahead/behind badges | Done | Yes | Yes | Yes |
 | Sidebar marks the branch, remote branch, tag, stash or worktree you clicked while History shows its commit (the checked-out branch on opening), apart from the checked-out branch (accent check) | Done | Yes | Yes | Yes |
 | Sidebar rows sit indented under their section header; a new tab opens only Branches (Worktrees, Remotes, Tags, Stashes and Submodules start closed) and keeps the sections you open or close, saved per repository (its worktrees share them) and restored when reopened; Add remote… is in the palette and the local-only card | Done | Yes | ? | ? |

@@ -712,6 +712,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
         }
         "new-request" => Dialog::NewRequest {
             kind: ForgeKind::GitHub,
+            destination: None,
             request: NewRequest {
                 title: "Add settings search".into(),
                 body: String::new(),

@@ -680,6 +680,10 @@ impl CanopyApp {
                     self.updater.state = UpdateState::UpToDate;
                 }
                 Action::CreateRequest { source } => self.create_request(ctx, &source),
+                Action::SubmitRequest {
+                    destination,
+                    request,
+                } => self.submit_request(ctx, &destination, request),
                 Action::Host(job) => {
                     if let Some(t) = self.tab() {
                         t.host_action(job);
