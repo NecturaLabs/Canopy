@@ -1,6 +1,7 @@
 //! Creating pull and merge requests and checking them out.
 
 use super::*;
+use canopy_hosting::RequestState;
 
 impl CanopyApp {
     /// Opens the new pull/merge request dialog, or the provider's page when the API is off or
@@ -67,7 +68,13 @@ impl CanopyApp {
             let rows = t.requests.list.as_ref().and_then(|list| list.as_ref().ok());
             rows.is_some_and(|rows| {
                 rows.iter().any(|row| {
-                    row.source_branch == source && row.title.ends_with(sent.title.trim())
+                    // GitLab marks a draft in its title.
+                    let title = row.title.strip_prefix("Draft: ").unwrap_or(&row.title);
+                    row.state == RequestState::Open
+                        && !row.from_fork
+                        && row.source_branch == source
+                        && row.target_branch == sent.target
+                        && title == sent.title.trim()
                 })
             })
         };
@@ -138,7 +145,6 @@ mod tests {
     use crate::hosting::HostWorker;
     use crate::ui::legal::{PRIVACY_VERSION, TERMS_VERSION};
     use canopy_core::forge::Forge;
-    use canopy_hosting::RequestState;
 
     /// A branch on the hosting remote gets the form, with its name there; one on a fork gets the
     /// fork's page, since the API would take its name for a branch of the hosting project.
@@ -299,15 +305,20 @@ mod tests {
         assert_eq!(form_title(&mut app, "feature/topic"), "Changes");
 
         // Only a listed request with its branch and title is the one whose answer was lost.
-        for (title, shown) in [("Another change", "Changes"), ("Changes", "")] {
+        for (title, state, target, shown) in [
+            ("More Changes", RequestState::Open, "main", "Changes"),
+            ("Changes", RequestState::Closed, "main", "Changes"),
+            ("Changes", RequestState::Open, "stable", "Changes"),
+            ("Draft: Changes", RequestState::Open, "main", ""),
+        ] {
             let row = RequestSummary {
                 number: 7,
                 title: title.into(),
                 author: "maya".into(),
-                state: RequestState::Open,
+                state,
                 draft: false,
                 source_branch: "feature/topic".into(),
-                target_branch: "main".into(),
+                target_branch: target.into(),
                 from_fork: false,
                 created_at: 0,
                 updated_at: 0,
@@ -318,7 +329,11 @@ mod tests {
                 rollup: None,
             };
             app.tabs[0].requests.list = Some(Ok(vec![row].into()));
-            assert_eq!(form_title(&mut app, "feature/topic"), shown, "{title}");
+            assert_eq!(
+                form_title(&mut app, "feature/topic"),
+                shown,
+                "{title} {state:?} {target}"
+            );
         }
     }
 }
