@@ -1763,21 +1763,60 @@ fn local_image_reads_refuse_link_files_and_directories() {
     fs::write(&image, include_bytes!("../../../assets/icon-64.png")).unwrap();
     std::os::unix::fs::symlink(image, root.join("link.png")).unwrap();
     std::os::unix::fs::symlink(outside.path(), root.join("external")).unwrap();
-    for path in ["link.png", "external/external.png"] {
-        assert_eq!(
-            repo.image_sides(DiffSource::Unstaged, path, None, MissingObjects::Fail)
-                .unwrap()
-                .unwrap()
-                .new,
-            ImageSide::Unreadable
-        );
-    }
+    // A link is never followed: its own diff shows where it points.
+    assert_eq!(
+        repo.image_sides(DiffSource::Unstaged, "link.png", None, MissingObjects::Fail)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        repo.image_sides(
+            DiffSource::Unstaged,
+            "external/external.png",
+            None,
+            MissingObjects::Fail
+        )
+        .unwrap()
+        .unwrap()
+        .new,
+        ImageSide::Unreadable
+    );
     git(root, &["add", "link.png"]);
     assert_eq!(
         repo.image_sides(DiffSource::Staged, "link.png", None, MissingObjects::Fail)
-            .unwrap()
-            .unwrap()
-            .new,
-        ImageSide::Unreadable
+            .unwrap(),
+        None
     );
+    let diff = repo
+        .file_diff(
+            &DiffSource::Staged,
+            "link.png",
+            None,
+            3,
+            canopy_core::Whitespace::default(),
+            MissingObjects::Fail,
+        )
+        .unwrap();
+    assert!(format!("{diff:?}").contains("external.png"), "{diff:?}");
+}
+
+/// `git add -N` records an image Git does not have yet: the old side is absent, as `git diff`
+/// shows a new file.
+#[test]
+fn an_intent_to_add_image_has_no_old_side() {
+    isolate_git!(an_intent_to_add_image_has_no_old_side);
+
+    let (dir, repo) = fixture();
+    fs::write(
+        dir.path().join("new.png"),
+        include_bytes!("../../../assets/icon-64.png"),
+    )
+    .unwrap();
+    git(dir.path(), &["add", "-N", "new.png"]);
+    let sides = repo
+        .image_sides(DiffSource::Unstaged, "new.png", None, MissingObjects::Fail)
+        .unwrap()
+        .unwrap();
+    assert_eq!(sides.old, ImageSide::Absent);
+    assert!(matches!(sides.new, ImageSide::Bytes(_)));
 }

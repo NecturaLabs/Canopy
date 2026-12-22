@@ -793,7 +793,7 @@ pub enum Event {
         result: Result<u64, String>,
     },
     Diff(DiffKey, Result<Arc<FileDiff>, String>),
-    ImageDiff(DiffKey, Box<crate::image_diff::Preview>),
+    ImageDiff(DiffKey, Arc<crate::image_diff::Preview>),
     Blame {
         serial: u64,
         result: Result<Arc<canopy_core::Blame>, String>,
@@ -1462,6 +1462,9 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
     // The last diff sent. A refresh that finds the same content sends the same `Arc` again, so
     // the view keeps its layout and highlighting instead of rebuilding them on the UI thread.
     let mut last_diff: Option<(DiffKey, Arc<FileDiff>)> = None;
+    // The last image preview with the hash of its two files, so a refresh does not decode the
+    // same pictures again.
+    let mut last_image: Option<(DiffKey, u64, Arc<crate::image_diff::Preview>)> = None;
     // The repository is opened again for every batch; the options outlive it.
     let mut options = canopy_core::GitOptions::default();
     let mut integration_approval: Option<(u64, canopy_core::IntegrationApproval)> = None;
@@ -1791,10 +1794,19 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         };
                         match result {
                             Ok(Some(sides)) => {
-                                let preview = crate::image_diff::Preview::from_sides(sides);
+                                let hash = crate::image_diff::fingerprint(&sides);
+                                let preview = match &last_image {
+                                    Some((last, same, preview))
+                                        if *last == key && *same == hash =>
+                                    {
+                                        Arc::clone(preview)
+                                    }
+                                    _ => Arc::new(crate::image_diff::Preview::from_sides(sides)),
+                                };
                                 if !preview.use_regular_diff() {
                                     last_diff = None;
-                                    emit(Event::ImageDiff(key, Box::new(preview)));
+                                    last_image = Some((key.clone(), hash, Arc::clone(&preview)));
+                                    emit(Event::ImageDiff(key, preview));
                                     continue;
                                 }
                             }
@@ -2344,10 +2356,18 @@ fn coalesce_reads(jobs: Vec<Job>) -> Vec<Job> {
             Job::LfsPatterns(_) => keep[i] = !std::mem::replace(&mut lfs_patterns_seen, true),
             Job::Diff(key) | Job::RetryImageDiff(key) => {
                 let source = std::mem::discriminant(&key.source);
-                if diff_sources.contains(&source) {
-                    keep[i] = false;
-                } else {
-                    diff_sources.push(source);
+                match diff_sources.iter_mut().find(|(kind, _)| *kind == source) {
+                    None => diff_sources.push((source, i)),
+                    // A refresh queued behind the user's Retry of the same image must not
+                    // cancel its download.
+                    Some((_, newest))
+                        if matches!(job, Job::RetryImageDiff(_))
+                            && matches!(&jobs[*newest], Job::Diff(later) if later == key) =>
+                    {
+                        keep[*newest] = false;
+                        *newest = i;
+                    }
+                    Some(_) => keep[i] = false,
                 }
             }
             _ => {}
@@ -3991,6 +4011,27 @@ mod read_tests {
             ),
             "{kept:?}"
         );
+    }
+
+    /// A refresh of the same image queued behind Retry does not cancel its download; another
+    /// selection does.
+    #[test]
+    fn a_refresh_does_not_replace_a_queued_image_retry() {
+        let retry = |path| match diff(DiffSource::Unstaged, path) {
+            Job::Diff(key) => Job::RetryImageDiff(key),
+            other => other,
+        };
+        let kept = coalesce_reads(vec![
+            diff(DiffSource::Unstaged, "a.png"),
+            retry("a.png"),
+            diff(DiffSource::Unstaged, "a.png"),
+        ]);
+        assert!(
+            matches!(kept.as_slice(), [Job::RetryImageDiff(_)]),
+            "{kept:?}"
+        );
+        let kept = coalesce_reads(vec![retry("a.png"), diff(DiffSource::Unstaged, "b.png")]);
+        assert!(matches!(kept.as_slice(), [Job::Diff(_)]), "{kept:?}");
     }
 
     #[test]

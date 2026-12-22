@@ -96,7 +96,9 @@ fn decode(bytes: &[u8]) -> Result<Picture, &'static str> {
 fn side(source: ImageSide) -> Side {
     match source {
         ImageSide::Absent => Side::Absent,
-        ImageSide::Unreadable => Side::Omitted("This side is not a readable regular file."),
+        ImageSide::Unreadable | ImageSide::Pointer => {
+            Side::Omitted("This side is not a readable regular file.")
+        }
         ImageSide::TooLarge => Side::Omitted("This image is larger than the preview limit."),
         ImageSide::Bytes(bytes) => match decode(&bytes) {
             Ok(picture) => Side::Picture(picture),
@@ -110,6 +112,14 @@ fn side(source: ImageSide) -> Side {
             Err(reason) => Side::Omitted(reason),
         },
     }
+}
+
+/// Identifies the two files, to tell an unchanged pair without keeping their bytes.
+pub(crate) fn fingerprint(sides: &ImageSides) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    sides.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl Preview {
@@ -252,6 +262,13 @@ fn show_side(
                 egui::Image::from_texture(&*handle)
                     .fit_to_exact_size(size)
                     .alt_text(label),
+            );
+            // Where a white or transparent picture ends on a pane of the same colour.
+            painter.rect_stroke(
+                rect,
+                rounding,
+                egui::Stroke::new(1.0, p.s().border),
+                egui::StrokeKind::Inside,
             );
         }
     }

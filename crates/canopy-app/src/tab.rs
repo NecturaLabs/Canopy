@@ -1218,7 +1218,7 @@ pub struct RepoTab {
     /// "Stage selected" (see [`Self::stage_targets`]).
     pub marked: BTreeSet<String>,
     pub diff: Option<Arc<FileDiff>>,
-    pub(crate) image_diff: Option<(crate::image_diff::Preview, crate::image_diff::Textures)>,
+    pub(crate) image_diff: Option<(Arc<crate::image_diff::Preview>, crate::image_diff::Textures)>,
     /// Row layout of `diff` for the diff view, rebuilt only when the diff or layout changes.
     pub diff_layout: Option<crate::views::diff::DiffLayout>,
     pub diff_error: Option<String>,
@@ -3226,7 +3226,12 @@ impl RepoTab {
                         self.diff_error = None;
                         self.line_sel = None;
                         self.highlights = None;
-                        self.image_diff = Some((*preview, crate::image_diff::Textures::default()));
+                        let shown = self.image_diff.take();
+                        self.image_diff = Some(match shown {
+                            // Unchanged: its textures are already on the graphics card.
+                            Some((old, textures)) if Arc::ptr_eq(&old, &preview) => (old, textures),
+                            _ => (preview, crate::image_diff::Textures::default()),
+                        });
                     }
                     self.clear_obsolete_refusal();
                 }
@@ -5131,7 +5136,7 @@ mod tests {
             ..old.clone()
         };
         let preview = || {
-            Box::new(crate::image_diff::Preview::from_sides(ImageSides {
+            Arc::new(crate::image_diff::Preview::from_sides(ImageSides {
                 old: ImageSide::Absent,
                 new: ImageSide::Bytes(include_bytes!("../../../assets/icon-64.png").to_vec()),
             }))

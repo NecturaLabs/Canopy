@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use git2::{ErrorCode, FileMode, Oid, Tree};
+use git2::{ErrorCode, FileMode, IndexEntryExtendedFlag, Oid, Tree};
 
 use crate::{DiffSource, MissingObjects, Repo, Result, diff, lfs, paths};
 
@@ -10,7 +10,7 @@ use crate::{DiffSource, MissingObjects, Repo, Result, diff, lfs, paths};
 const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 
 /// One side of an image diff, without guessing a raster format from its name.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub enum ImageSide {
     /// The file did not exist on this side.
     Absent,
@@ -18,12 +18,14 @@ pub enum ImageSide {
     Bytes(Vec<u8>),
     /// Reading this side would exceed the encoded byte limit.
     TooLarge,
-    /// Not a readable regular file (including a symbolic link).
+    /// Not a readable regular file.
     Unreadable,
+    /// A symbolic link or a submodule: what it points to is text, never an image.
+    Pointer,
 }
 
 /// The old and new sides of a local image preview.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct ImageSides {
     pub old: ImageSide,
     pub new: ImageSide,
@@ -31,7 +33,7 @@ pub struct ImageSides {
 
 impl Repo {
     /// Reads the raw sides of a selected image path without applying filters.
-    /// `None` leaves Git LFS paths to the ordinary diff. Only `MissingObjects::Download`
+    /// `None` leaves Git LFS paths, symbolic links and submodules to the ordinary diff. Only `MissingObjects::Download`
     /// permits Git to fetch missing partial-clone objects; normal previews use `Fail`.
     pub fn image_sides(
         &self,
@@ -75,6 +77,9 @@ impl Repo {
                     )
                 }
             };
+            if old == ImageSide::Pointer || new == ImageSide::Pointer {
+                return Ok(None);
+            }
             Ok(Some(ImageSides { old, new }))
         })
     }
@@ -85,6 +90,10 @@ impl Repo {
         let Some(item) = index.get_path(path, 0) else {
             return Ok(ImageSide::Absent);
         };
+        // `git add -N` leaves an empty entry that stands for a file Git does not have yet.
+        if IndexEntryExtendedFlag::from_bits_truncate(item.flags_extended).is_intent_to_add() {
+            return Ok(ImageSide::Absent);
+        }
         let mode = i32::try_from(item.mode).unwrap_or_default();
         self.image_from_blob(item.id, mode)
     }
@@ -118,6 +127,9 @@ impl Repo {
     }
 
     fn image_from_blob(&self, id: Oid, mode: i32) -> Result<ImageSide> {
+        if mode == i32::from(FileMode::Link) || mode == i32::from(FileMode::Commit) {
+            return Ok(ImageSide::Pointer);
+        }
         if mode != i32::from(FileMode::Blob) && mode != i32::from(FileMode::BlobExecutable) {
             return Ok(ImageSide::Unreadable);
         }
@@ -137,7 +149,22 @@ impl Repo {
 
     fn image_from_workdir(&self, path: &str) -> ImageSide {
         let Ok(full) = paths::safe_join(self.workdir(), path) else {
-            return ImageSide::Unreadable;
+            // The path is refused when it goes through a link. When only its last part is one,
+            // the file itself is a link.
+            let folder = match Path::new(path).parent().and_then(Path::to_str) {
+                Some("") => Some(self.workdir().to_path_buf()),
+                Some(folder) => paths::safe_join(self.workdir(), folder).ok(),
+                None => None,
+            };
+            let is_link = folder
+                .zip(Path::new(path).file_name())
+                .and_then(|(folder, name)| std::fs::symlink_metadata(folder.join(name)).ok())
+                .is_some_and(|meta| meta.is_symlink());
+            return if is_link {
+                ImageSide::Pointer
+            } else {
+                ImageSide::Unreadable
+            };
         };
         let meta = match std::fs::symlink_metadata(&full) {
             Ok(meta) if meta.is_file() => meta,
