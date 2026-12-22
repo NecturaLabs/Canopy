@@ -282,6 +282,11 @@ pub struct Resolver {
     pub layout: crate::views::resolve::Layout,
     /// What the current side is called when git labels it only `HEAD`: the checked-out branch.
     pub current: Option<String>,
+    /// The code's syntax colours, once the highlighter threads have them.
+    pub colours: Option<Arc<crate::highlight::ConflictColours>>,
+    /// The request `colours` answers or will answer: its number, and the texts written by hand
+    /// it was made with.
+    colours_asked: Option<(u64, Vec<Option<String>>)>,
 }
 
 impl Resolver {
@@ -298,6 +303,8 @@ impl Resolver {
             show_base: false,
             layout: crate::views::resolve::Layout::default(),
             current: None,
+            colours: None,
+            colours_asked: None,
         }
     }
 
@@ -386,6 +393,11 @@ impl Resolver {
         self.focus = self.focus.min(choices.len().saturating_sub(1));
         self.choices = choices;
         self.kind = kind;
+        // Unchanged, as after most operations: its colours stay.
+        if !matches!((&self.file, &file), (Some(Ok(old)), Ok(new)) if old == new) {
+            self.colours = None;
+            self.colours_asked = None;
+        }
         self.file = Some(file);
         self.layout = crate::views::resolve::Layout::default();
     }
@@ -1184,6 +1196,8 @@ pub struct RepoTab {
     insights_serial: u64,
     pub insights: Option<Result<Arc<crate::worker::Insights>, String>>,
     blame_serial: u64,
+    /// Numbers the requests for a conflicted file's colours.
+    colours_serial: u64,
     /// The blame being shown: of this file, as of this commit (`None`: the working tree), and
     /// what the worker read; the result is `None` while it is read.
     pub blame: Option<BlameRead>,
@@ -1454,6 +1468,7 @@ impl RepoTab {
             insights_serial: 0,
             insights: None,
             blame_serial: 0,
+            colours_serial: 0,
             blame: None,
             ignore_query: None,
             merged: None,
@@ -1807,6 +1822,36 @@ impl RepoTab {
                 self.send_blame(path, rev);
             }
         }
+    }
+
+    /// Asks for the syntax colours of the file being resolved when those it has, or waits for,
+    /// are not of what it shows now.
+    pub fn colour_conflict(&mut self) {
+        let Some(r) = &mut self.resolver else { return };
+        if !self.highlight_diff {
+            r.colours = None;
+            r.colours_asked = None;
+            return;
+        }
+        let Some(Ok(file)) = &r.file else { return };
+        let edits = r.choices.iter().map(|choice| match choice {
+            Some(canopy_core::Choice::Custom(text)) => Some(text),
+            _ => None,
+        });
+        if let Some((_, asked)) = &r.colours_asked
+            && edits.clone().eq(asked.iter().map(Option::as_ref))
+        {
+            return;
+        }
+        let edits: Vec<Option<String>> = edits.map(Option::<&String>::cloned).collect();
+        self.colours_serial = self.colours_serial.wrapping_add(1);
+        self.worker.send(Job::ColourConflict {
+            serial: self.colours_serial,
+            path: r.path.clone(),
+            file: Arc::clone(file),
+            edits: edits.clone(),
+        });
+        r.colours_asked = Some((self.colours_serial, edits));
     }
 
     /// The number of the latest blame request.
@@ -2693,7 +2738,7 @@ impl RepoTab {
                 .as_ref()
                 .is_none_or(|r| r.path != sel.entry.path)
             {
-                let next = self
+                let mut next = self
                     .parked_resolvers
                     .iter()
                     .position(|r| r.path == sel.entry.path)
@@ -2701,6 +2746,8 @@ impl RepoTab {
                         || Resolver::new(sel.entry.path.clone()),
                         |i| self.parked_resolvers.remove(i),
                     );
+                // Another file's request may have replaced the one it waited for.
+                next.colours_asked = None;
                 if let Some(left) = self.resolver.replace(next).filter(Resolver::has_draft) {
                     self.parked_resolvers.push(left);
                 }
@@ -3285,6 +3332,13 @@ impl RepoTab {
                 Event::Conflict { path, kind, file } => {
                     if let Some(r) = self.resolver.as_mut().filter(|r| r.path == path) {
                         r.reload(kind, file);
+                    }
+                }
+                Event::ConflictColours { serial, colours } => {
+                    if let Some(r) = self.resolver.as_mut()
+                        && matches!(&r.colours_asked, Some((asked, _)) if *asked == serial)
+                    {
+                        r.colours = Some(colours);
                     }
                 }
                 Event::MergeMessage(message) => {
@@ -5004,6 +5058,64 @@ mod tests {
         assert_eq!(r.choices, vec![Some(Choice::Theirs)]);
         assert_eq!(r.editing, Some((0, "unfinished".into())));
         assert!(tab.parked_resolvers.is_empty(), "b had no draft to park");
+    }
+
+    /// The colours of a conflicted file are asked for once, again for a text written by hand and
+    /// for a changed file, and only the last request's are taken.
+    #[test]
+    fn a_conflicts_colours_are_asked_for_when_what_it_shows_changes() {
+        let (worker, events, jobs) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        tab.resolver = Some(Resolver::new("a.rs".into()));
+        let asked = |tab: &mut RepoTab| {
+            tab.colour_conflict();
+            let jobs = jobs.try_iter();
+            jobs.filter_map(|job| match job {
+                Job::ColourConflict { serial, edits, .. } => Some((serial, edits)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(asked(&mut tab), [], "nothing is read yet");
+        let read = |tab: &mut RepoTab, text: &str| {
+            let file = Ok(Arc::new(ConflictFile::parse(text)));
+            tab.resolver.as_mut().expect("resolver").reload(None, file);
+        };
+        read(&mut tab, TWO);
+        assert_eq!(asked(&mut tab), [(1, vec![None, None])]);
+        assert_eq!(asked(&mut tab), [], "once");
+        let r = tab.resolver.as_mut().expect("resolver");
+        r.choose(Choice::Ours);
+        assert_eq!(asked(&mut tab), [], "a side is coloured already");
+        let r = tab.resolver.as_mut().expect("resolver");
+        r.choose(Choice::Custom("mine".into()));
+        let edits = vec![None, Some("mine".to_owned())];
+        assert_eq!(asked(&mut tab), [(2, edits)]);
+
+        let answer = |tab: &mut RepoTab, serial| {
+            let colours = Arc::new(crate::highlight::ConflictColours::new(
+                Arc::default(),
+                &ConflictFile::parse(TWO),
+                Vec::new(),
+            ));
+            let sent = events.send(Event::ConflictColours { serial, colours });
+            sent.expect("colours");
+            tab.poll(&[]);
+            tab.resolver.as_ref().is_some_and(|r| r.colours.is_some())
+        };
+        assert!(!answer(&mut tab, 1), "an older request's");
+        assert!(answer(&mut tab, 2));
+        read(&mut tab, TWO);
+        assert_eq!(asked(&mut tab), [], "the same text keeps its colours");
+        assert!(tab.resolver.as_ref().is_some_and(|r| r.colours.is_some()));
+        read(&mut tab, &TWO.replace("\n2\n", "\n3\n"));
+        assert!(tab.resolver.as_ref().is_some_and(|r| r.colours.is_none()));
+        assert_eq!(asked(&mut tab).len(), 1, "a changed file");
+        tab.highlight_diff = false;
+        assert_eq!(asked(&mut tab), []);
+        tab.highlight_diff = true;
+        assert_eq!(asked(&mut tab).len(), 1, "turned back on");
     }
 
     /// A parked draft goes when its file stops being conflicted (snapshot or status), but not

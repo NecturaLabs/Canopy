@@ -645,6 +645,13 @@ pub enum Job {
     SquashMessage(String),
     /// A conflicted file, parsed for the resolver.
     Conflict(String),
+    /// Colours a conflicted file by language, with the texts written by hand for its conflicts.
+    ColourConflict {
+        serial: u64,
+        path: String,
+        file: Arc<canopy_core::ConflictFile>,
+        edits: Vec<Option<String>>,
+    },
     /// What the configuration asks a pull to do on the current branch (`Repo::pull_config`).
     PullConfig,
     /// The programs the repository needs that the system lacks (`Repo::missing_tools`).
@@ -859,6 +866,11 @@ pub enum Event {
         path: String,
         kind: Option<canopy_core::ConflictKind>,
         file: Result<Arc<canopy_core::ConflictFile>, String>,
+    },
+    /// The colours asked for with this serial, from the highlighter threads.
+    ConflictColours {
+        serial: u64,
+        colours: Arc<crate::highlight::ConflictColours>,
     },
     OpStarted {
         label: String,
@@ -1425,6 +1437,7 @@ impl Job {
             Self::CommitTemplate => "commit-template",
             Self::SquashMessage(_) => "squash-message",
             Self::Conflict(_) => "conflict",
+            Self::ColourConflict { .. } => "colour-conflict",
             Self::PullConfig => "pull-config",
             Self::Insights(_) => "repository insights",
             Self::FileHistory { .. } => "file-history",
@@ -1459,6 +1472,8 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
     let diff_generation = Arc::new(AtomicU64::new(0));
     // The newest blame asked for; a highlight request made for an older one is stale.
     let blame_wanted = Arc::new(AtomicU64::new(0));
+    // The conflict colours asked for last: older requests stop.
+    let colours_wanted = Arc::new(AtomicU64::new(0));
     // The last diff sent. A refresh that finds the same content sends the same `Arc` again, so
     // the view keeps its layout and highlighting instead of rebuilding them on the UI thread.
     let mut last_diff: Option<(DiffKey, Arc<FileDiff>)> = None;
@@ -2019,6 +2034,30 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         .map(Arc::new)
                         .map_err(|e| e.to_string());
                     emit(Event::Conflict { path, kind, file });
+                }
+                Job::ColourConflict {
+                    serial,
+                    path,
+                    file,
+                    edits,
+                } => {
+                    colours_wanted.store(serial, Ordering::Relaxed);
+                    let wanted = Arc::clone(&colours_wanted);
+                    let events = events.clone();
+                    let ctx = ctx.clone();
+                    crate::highlight::request(crate::highlight::Request {
+                        diff: Arc::new(crate::highlight::conflict_file(&path, &file, &edits)),
+                        stale: Box::new(move || wanted.load(Ordering::Relaxed) != serial),
+                        deliver: Box::new(move |highlights| {
+                            let colours =
+                                crate::highlight::ConflictColours::new(highlights, &file, edits);
+                            let _ = events.send(Event::ConflictColours {
+                                serial,
+                                colours: Arc::new(colours),
+                            });
+                            ctx.request_repaint();
+                        }),
+                    });
                 }
                 Job::Op(mut op) => {
                     let label = op.label();

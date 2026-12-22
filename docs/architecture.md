@@ -142,7 +142,7 @@ thread.
 | `build_info.rs` | The build number and short commit hash embedded by `build.rs`, and the release notes the release workflow embeds. |
 | `crash_reports.rs` | Opt-in, scrubbed crash reports to Sentry, and what a report may carry (`DATA_VERSION`). |
 | `logging.rs` | Structured per-run JSON-lines logs, timed spans, local crash files and the diagnostics Settings copies. |
-| `highlight.rs` | Syntax highlighting of diffs and blame (`syntect`; a blamed file is one hunk of added lines, `whole_file`) on two shared highlighter threads, cached per file revision; stale requests are abandoned. |
+| `highlight.rs` | Syntax highlighting of diffs, blame and conflicts (`syntect`; a blamed file is one hunk of added lines, `whole_file`; a conflicted one a diff of its sides, `conflict_file`) on two shared highlighter threads, cached per file revision; stale requests are abandoned. |
 | `hostile.rs` | Test only (Unix): one hostile repository per program source (hooks, filters, merge driver, submodule update command, `core.sshCommand`, credential helper, `gpg.program`). Ordinary git runs the program, the repository thread of an untrusted repository refuses the action and starts nothing, a trusted one runs it as in a terminal. |
 | `keymap.rs` | Every keyboard shortcut in one table (`BINDINGS`) that dispatches keys and renders the cheatsheet and Settings → Keyboard; the keys the user changed (`Settings::keybindings`) are applied on top of it each frame (`apply_saved`) and Settings → Keyboard listens for a new key with `capture_key`; see `docs/keybindings.md`. |
 | `number_format.rs` | Formats integer counts. The app sets the selected format once per frame so views use the same preference. |
