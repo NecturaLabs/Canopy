@@ -644,14 +644,15 @@ fn is_transfer_chatter(line: &str) -> bool {
 }
 
 /// Formats a success notice from Git's ref lines and non-chatter output, then removes recognized
-/// credentials from Git's text. A commit's subject is the user's own and stays as written.
+/// credentials from Git's text. A commit's subject is the user's own: only real tokens go.
 /// `subject` and `branch` are from before the operation.
 fn success_body(kind: &OpKind, out: &str, subject: &str, branch: Option<&str>) -> String {
     let changes = RefChanges::parse(out);
     let body = match kind {
         OpKind::Commit if !subject.is_empty() => {
+            let subject = canopy_core::cli::redact_known_tokens(subject);
             return match out.trim() {
-                "" => subject.to_owned(),
+                "" => subject,
                 id => format!("{subject} ({id})"),
             };
         }
@@ -4219,6 +4220,13 @@ mod tests {
                 "{kind:?}: {out}"
             );
         }
+        // A commit's subject is the user's text, not git's: it is shown as written.
+        for subject in ["Basic layout", "Accept password=empty in the form"] {
+            assert_eq!(
+                success_body(&OpKind::Commit, "abc1234", subject, Some("main")),
+                format!("{subject} (abc1234)")
+            );
+        }
     }
 
     /// The unstaged change to `a.rs`, open in the diff pane.
@@ -4236,13 +4244,6 @@ mod tests {
                 new_mode: None,
             },
             conflicted: false,
-        }
-        // A commit's subject is the user's text, not git's: it is shown as written.
-        for subject in ["Basic layout", "Accept password=empty in the form"] {
-            assert_eq!(
-                success_body(&OpKind::Commit, "abc1234", subject, Some("main")),
-                format!("{subject} (abc1234)")
-            );
         }
     }
 

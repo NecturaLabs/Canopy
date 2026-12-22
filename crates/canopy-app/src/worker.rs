@@ -2153,7 +2153,7 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                     match &result {
                         Ok(_) => tracing::info!(operation = %label, ms, "operation succeeded"),
                         Err(e) => {
-                            tracing::warn!(operation = %label, ms, error = %canopy_core::cli::redact_url(e), "operation failed");
+                            tracing::warn!(operation = %label, ms, error = %canopy_core::cli::redact_diagnostic(e), "operation failed");
                         }
                     }
                     let stash_conflict = integrates
@@ -2363,9 +2363,9 @@ fn coalesce_reads(jobs: Vec<Job>) -> Vec<Job> {
         .collect()
 }
 
-/// `e` as it may appear in a log: git's own words, with credentials in URLs removed.
+/// `e` as it may appear in a log: git's own words, with credentials removed.
 fn redacted(e: &canopy_core::Error) -> String {
-    canopy_core::cli::redact_url(&e.to_string())
+    canopy_core::cli::redact_diagnostic(&e.to_string())
 }
 
 /// After a fetch of `remote` (every remote when `None`) that asked git to prune as `prune` says:
@@ -2621,7 +2621,7 @@ fn snapshot_completing(
             }
         });
         if let Some(u) = &snap.status_unavailable {
-            tracing::warn!(reason = %canopy_core::cli::redact_url(&u.message), "status not downloaded");
+            tracing::warn!(reason = %canopy_core::cli::redact_diagnostic(&u.message), "status not downloaded");
         }
         *failure = snap.status_unavailable.clone().filter(|u| u.can_download);
     }

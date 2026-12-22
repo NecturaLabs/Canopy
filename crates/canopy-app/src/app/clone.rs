@@ -26,7 +26,7 @@ impl CanopyApp {
                     thread_ctx.request_repaint();
                 };
                 let result = clone_repository(&url, &dest, recurse, |l| {
-                    send(CloneMsg::Progress(canopy_core::cli::redact_url(l)));
+                    send(CloneMsg::Progress(canopy_core::cli::redact_diagnostic(l)));
                 });
                 send(match result {
                     Ok((path, None)) => CloneMsg::Done(Ok(path)),
@@ -88,7 +88,7 @@ fn clone_repository(
     match canopy_core::ops::clone(url, dest, recurse_submodules, progress) {
         Ok(()) => Ok((dest.to_path_buf(), None)),
         Err(e) => {
-            let message = canopy_core::cli::redact_url(&e.to_string());
+            let message = canopy_core::cli::redact_diagnostic(&e.to_string());
             // Git removes a clone that failed, but keeps one whose submodules could not be
             // downloaded. It is never deleted: the repository is usable and git's message says
             // what is missing.
