@@ -3,14 +3,13 @@
 use std::path::PathBuf;
 
 use canopy_core::Oid;
-use canopy_core::forge::Forge;
 use canopy_core::identity::Scope;
-use canopy_hosting::{NewRequest, RequestSummary};
+use canopy_hosting::RequestSummary;
 
-use crate::hosting::HostJob;
+use crate::hosting::{HostJob, HostTarget};
 use crate::keymap::Command;
 use crate::settings::{ContrastPref, DiffPrefs};
-use crate::tab::View;
+use crate::tab::{RepoTab, View};
 use crate::ui::motion::MotionPref;
 use crate::ui::theme::{Density, Style, ThemeId};
 use crate::views::dialogs::Dialog;
@@ -45,13 +44,6 @@ pub enum AppearanceChoice {
     Translucent(bool),
     HighContrast(ContrastPref),
     Motion(MotionPref),
-}
-
-/// The tab and provider shown when the new request dialog was opened.
-#[derive(Debug, Clone)]
-pub struct RequestDestination {
-    pub repo: PathBuf,
-    pub forge: Forge,
 }
 
 /// Something the user asked for, collected during a frame and applied after it.
@@ -89,9 +81,11 @@ pub enum Action {
         repo: PathBuf,
         closed: std::collections::BTreeSet<String>,
     },
-    /// The request list's filters and sort for the repository identified like the sidebar's.
+    /// A request view drawn for this worktree and parsed hosting project.
     RememberRequestView {
-        repo: PathBuf,
+        path: PathBuf,
+        forge: Option<canopy_core::forge::Forge>,
+        pinned: bool,
         view: crate::request_view::RequestView,
     },
     RepositoryInsights(PathBuf),
@@ -258,13 +252,11 @@ pub enum Action {
     CreateRequest {
         source: String,
     },
-    /// Submit a new request only to the destination captured when the form opened.
-    SubmitRequest {
-        destination: RequestDestination,
-        request: NewRequest,
-    },
     /// Run a pull/merge request API action.
-    Host(HostJob),
+    Host {
+        target: Option<Box<HostTarget>>,
+        job: HostJob,
+    },
     /// Load the next page of the pull/merge request list.
     LoadMoreRequests,
     CheckoutRequest(RequestSummary),
@@ -301,6 +293,14 @@ pub enum Remember {
 }
 
 impl Action {
+    /// Capture the visible tab's request target before this action is queued for dispatch.
+    pub fn host(tab: &RepoTab, job: HostJob) -> Self {
+        Self::Host {
+            target: tab.host_target(),
+            job,
+        }
+    }
+
     pub(crate) fn install_tool(guide: canopy_core::ToolGuide) -> Self {
         Self::OpenUrl(tool_install_guide(guide).1.to_owned())
     }

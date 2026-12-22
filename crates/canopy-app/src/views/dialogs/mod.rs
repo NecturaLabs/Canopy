@@ -9,7 +9,7 @@ use canopy_hosting::NewRequest;
 
 use crate::action::Action;
 use crate::askpass::{Prompt, PromptKind};
-use crate::hosting::HostJob;
+use crate::hosting::{HostJob, HostTarget};
 use crate::settings::{CloneProtocol, Settings};
 use crate::tab::RepoTab;
 use crate::ui::art;
@@ -281,8 +281,8 @@ pub enum Dialog {
         fetch: bool,
     },
     NewRequest {
+        target: Option<Box<HostTarget>>,
         kind: ForgeKind,
-        destination: Option<crate::action::RequestDestination>,
         request: NewRequest,
         /// Branches on the remote, for the target picker.
         branches: Vec<String>,
@@ -366,6 +366,7 @@ pub enum Dialog {
     },
     /// Confirm a pull/merge request action (merge, close).
     ConfirmHost {
+        target: Option<Box<HostTarget>>,
         title: String,
         body: String,
         confirm: String,
@@ -1583,8 +1584,8 @@ pub fn show(
             })
         }
         Dialog::NewRequest {
+            target,
             kind,
-            destination,
             request,
             branches,
         } => {
@@ -1653,7 +1654,7 @@ pub fn show(
                 result
             };
             answer(result, || {
-                if let Some(destination) = destination.as_ref().filter(|_| valid(request)) {
+                if valid(request) {
                     let mut r = request.clone();
                     #[expect(
                         clippy::assigning_clones,
@@ -1662,9 +1663,9 @@ pub fn show(
                     {
                         r.title = r.title.trim().to_owned();
                     }
-                    Outcome::Run(vec![Action::SubmitRequest {
-                        destination: destination.clone(),
-                        request: r,
+                    Outcome::Run(vec![Action::Host {
+                        target: target.clone(),
+                        job: HostJob::Create(r),
                     }])
                 } else {
                     Outcome::Keep
@@ -1941,6 +1942,7 @@ pub fn show(
             })
         }
         Dialog::ConfirmHost {
+            target,
             title,
             body,
             confirm,
@@ -1949,7 +1951,12 @@ pub fn show(
         } => {
             let result = confirmation(salt, title, body, confirm, *danger, icon::GIT_MERGE, |_| {})
                 .show(ctx);
-            answer(result, || Outcome::Run(vec![Action::Host(job.clone())]))
+            answer(result, || {
+                Outcome::Run(vec![Action::Host {
+                    target: target.clone(),
+                    job: job.clone(),
+                }])
+            })
         }
         Dialog::Credential {
             prompt,
@@ -3783,6 +3790,70 @@ mod tests {
         }
     }
 
+    #[test]
+    fn confirming_host_dialogs_carries_the_original_target() {
+        use super::Outcome;
+        use crate::action::Action;
+        use crate::hosting::{HostJob, HostWorker};
+        use canopy_core::forge::{Forge, ForgeKind};
+        use canopy_hosting::NewRequest;
+        use std::path::Path;
+
+        let path = Path::new("fixture");
+        let forge = Forge::parse("https://github.com/example/app.git", &[]).expect("forge");
+        let (host, _, jobs) = HostWorker::detached(forge.clone());
+        let target = host.target(path, &forge).expect("bound");
+        let dialogs = [
+            (
+                Dialog::ConfirmHost {
+                    target: Some(target.clone()),
+                    title: "Close pull request #7?".into(),
+                    body: "Close the request without merging.".into(),
+                    confirm: "Close".into(),
+                    danger: true,
+                    job: HostJob::SetOpen(7, false),
+                },
+                "Close",
+            ),
+            (
+                Dialog::NewRequest {
+                    target: Some(target),
+                    kind: ForgeKind::GitHub,
+                    request: NewRequest {
+                        title: "Add documentation".into(),
+                        body: String::new(),
+                        source: "docs".into(),
+                        target: "main".into(),
+                        draft: false,
+                    },
+                    branches: vec!["main".into()],
+                },
+                "Create PR",
+            ),
+        ];
+        for (dialog, button) in dialogs {
+            let Outcome::Run(actions) = click_button(dialog, button) else {
+                panic!("no action after clicking {button}");
+            };
+            let [
+                Action::Host {
+                    target: Some(target),
+                    job,
+                },
+            ] = actions.as_slice()
+            else {
+                panic!("expected a bound host action, got {actions:?}");
+            };
+            assert!(target.matches(path, &forge, &host));
+            assert!(!target.matches(Path::new("another"), &forge, &host));
+            assert!(matches!(
+                (button, job),
+                ("Close", HostJob::SetOpen(7, false)) | ("Create PR", HostJob::Create(_))
+            ));
+            assert!(jobs.is_empty(), "a dialog only asks for an action");
+        }
+    }
+
     /// A risky merge's confirmation ("Merge anyway", danger) keeps both answers on one line
     /// and in view at the confirmation width, down to the smallest window.
     #[test]
@@ -3791,6 +3862,7 @@ mod tests {
             let ctx = egui::Context::default();
             crate::ui::fonts::install(&ctx);
             let mut dialog = Dialog::ConfirmHost {
+                target: None,
                 title: "Merge pull request #428 anyway?".into(),
                 body: "Checks failed and a reviewer requested changes.".into(),
                 confirm: "Merge anyway".into(),

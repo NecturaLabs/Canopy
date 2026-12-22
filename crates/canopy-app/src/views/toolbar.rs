@@ -327,10 +327,12 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
                 ui,
                 tab.view,
                 changes,
-                forge.map_or_else(
-                    || Err(snap.map(|s| s.remotes.as_slice())),
-                    |(_, f)| Ok((f.kind, open_requests)),
-                ),
+                forge
+                    .map(|(_, f)| (Some(f.kind), open_requests))
+                    .or_else(|| {
+                        (snap.is_some() && tab.hosting_remote_unavailable()).then_some((None, 0))
+                    })
+                    .ok_or_else(|| snap.map(|s| s.remotes.as_slice())),
                 narrow_window || squeezed,
                 actions,
             );
@@ -940,22 +942,22 @@ fn local_status(ui: &mut Ui) {
 
 /// The History / Changes / Requests switcher (design spec 4.8 ViewTabs): the kit's view tabs with
 /// counts on the strong badge, each view's shortcut in its tooltip, Requests off (saying why)
-/// without a GitHub or GitLab remote (`Err` holds the repository's remotes, `None` until they are
-/// loaded), and when `compact` only the active view named.
+/// without a GitHub or GitLab remote (`Err` holds the repository's remotes). A saved remote that
+/// no longer matches stays reachable through Requests (`Ok` with no forge), without starting a request.
 fn view_tabs(
     ui: &mut Ui,
     view: View,
     changes: usize,
-    requests: Result<(ForgeKind, usize), Option<&[RemoteInfo]>>,
+    requests: Result<(Option<ForgeKind>, usize), Option<&[RemoteInfo]>>,
     compact: bool,
     actions: &mut Vec<Action>,
 ) {
-    let (kind, n) = requests.unwrap_or((ForgeKind::GitHub, 0));
+    let (kind, n) = requests.unwrap_or((Some(ForgeKind::GitHub), 0));
     let reason = requests.err().map(requests_reason);
     let requests_label = match (compact, kind) {
-        (true, _) => "Requests",
-        (false, ForgeKind::GitHub) => "Pull requests",
-        (false, ForgeKind::GitLab) => "Merge requests",
+        (true, _) | (false, None) => "Requests",
+        (false, Some(ForgeKind::GitHub)) => "Pull requests",
+        (false, Some(ForgeKind::GitLab)) => "Merge requests",
     };
     let options = [
         (View::History, icon::GRAPH, "History"),
@@ -1292,7 +1294,7 @@ mod tests {
                 ui,
                 View::Requests,
                 123,
-                Ok((ForgeKind::GitLab, 123)),
+                Ok((Some(ForgeKind::GitLab), 123)),
                 false,
                 &mut Vec::new(),
             );
@@ -1302,6 +1304,27 @@ mod tests {
             let text = text_rect(&shapes, label).expect("view label");
             assert!(control.contains_rect(text), "{label} overflows its control");
         }
+    }
+
+    #[test]
+    fn the_request_view_remains_reachable_to_repair_a_saved_remote() {
+        let ctx = context();
+        let mut actions = Vec::new();
+        let draw = |ui: &mut Ui, actions: &mut Vec<Action>| {
+            view_tabs(ui, View::History, 0, Ok((None, 0)), false, actions);
+        };
+        let (_, nodes) = frame(&ctx, Vec::new(), |ui| draw(ui, &mut actions));
+        let requests = node(&nodes, Role::RadioButton, "Requests");
+        assert!(
+            !requests.is_disabled(),
+            "Requests can open its repair screen"
+        );
+        let at = node_rect(requests).center();
+        frame(&ctx, click(at), |ui| draw(ui, &mut actions));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::SetView(View::Requests)]
+        ));
     }
 
     /// usersim F6: the tools after the switcher stay put as the Changes and Requests counts come
@@ -1317,7 +1340,7 @@ mod tests {
                         ui,
                         View::History,
                         changes,
-                        Ok((ForgeKind::GitHub, requests)),
+                        Ok((Some(ForgeKind::GitHub), requests)),
                         false,
                         &mut Vec::new(),
                     );

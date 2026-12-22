@@ -65,6 +65,25 @@ pub fn show(
 ) -> Option<(Rect, Id)> {
     state_banner::show(ui, tab, actions);
     let Some((_, forge)) = tab.forge().cloned() else {
+        if tab.hosting_remote_unavailable() {
+            empty(
+                ui,
+                art::local_only(),
+                "Saved hosting remote unavailable",
+                "The saved remote was removed or now points to another project.",
+                Some((
+                    "Open Remotes and hosting".into(),
+                    Action::SettingsGroup(
+                        crate::views::settings_screen::Section::Repository(
+                            crate::views::settings_screen::RepositorySection::Remotes,
+                        ),
+                        "Hosting",
+                    ),
+                )),
+                actions,
+            );
+            return None;
+        }
         let local = tab.snap.as_ref().is_some_and(|s| s.remotes.is_empty());
         let (body, button) = no_forge(local);
         empty(
@@ -768,9 +787,11 @@ fn tab_noun(tab: &RepoTab) -> &'static str {
 
 /// Queues the request view for the repository's saved settings.
 fn remember_view(tab: &RepoTab, actions: &mut Vec<Action>) {
-    if let Some(repo) = tab.sidebar_key() {
+    if tab.sidebar_key().is_some() {
         actions.push(Action::RememberRequestView {
-            repo: repo.to_path_buf(),
+            path: tab.path.clone(),
+            forge: tab.forge().map(|(_, forge)| forge.clone()),
+            pinned: tab.hosting_remote_is_pinned(),
             view: tab.request_view.clone(),
         });
     }
@@ -2050,6 +2071,7 @@ fn action_bar(
                     .clicked()
                 {
                     actions.push(Action::OpenDialog(Dialog::ConfirmHost {
+                        target: tab.host_target(),
                         title: format!(
                             "Close {} {}?",
                             kind.request_abbrev(),
@@ -2073,7 +2095,7 @@ fn action_bar(
                     .show(menu.ui)
                     .clicked()
                 {
-                    actions.push(Action::Host(HostJob::SetOpen(r.number, true)));
+                    actions.push(Action::host(tab, HostJob::SetOpen(r.number, true)));
                 }
             }
             RequestState::Merged => {
@@ -2281,7 +2303,7 @@ pub(crate) fn approve_action(tab: &RepoTab, request: &RequestSummary) -> Option<
         && loaded
         && tab.requests.busy.is_none()
         && tab.running.is_none())
-    .then(|| Action::Host(HostJob::Approve(request.number)))
+    .then(|| Action::host(tab, HostJob::Approve(request.number)))
 }
 
 /// Shared by the pointer and keyboard paths; both confirm the reviewed head before merging.
@@ -2306,6 +2328,7 @@ pub(crate) fn merge_confirmation(
         format!("{}. ", said.join("; "))
     };
     Some(Dialog::ConfirmHost {
+        target: tab.host_target(),
         title: format!(
             "Merge {} {}?",
             kind.request_abbrev(),
@@ -2583,10 +2606,10 @@ fn comment_box(ui: &mut Ui, tab: &mut RepoTab, number: u64, actions: &mut Vec<Ac
             .show(ui)
             .clicked();
         if (clicked || submitted) && can {
-            actions.push(Action::Host(HostJob::Comment(
-                number,
-                tab.requests.comment.trim().to_owned(),
-            )));
+            actions.push(Action::host(
+                tab,
+                HostJob::Comment(number, tab.requests.comment.trim().to_owned()),
+            ));
         }
     });
 }

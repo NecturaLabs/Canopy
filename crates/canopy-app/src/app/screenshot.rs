@@ -721,8 +721,8 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             d
         }
         "new-request" => Dialog::NewRequest {
+            target: None,
             kind: ForgeKind::GitHub,
-            destination: None,
             request: NewRequest {
                 title: "Add settings search".into(),
                 body: String::new(),
@@ -810,6 +810,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             remote: "origin".into(),
         },
         "confirm-host" => Dialog::ConfirmHost {
+            target: None,
             title: "Approve pull request #428?".into(),
             body: "GitHub records your approval of Add settings search under your account.".into(),
             confirm: "Approve".into(),
@@ -817,6 +818,7 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
             job: HostJob::Approve(428),
         },
         "confirm-merge-risky" => Dialog::ConfirmHost {
+            target: None,
             title: "Merge pull request #428 anyway?".into(),
             body: "Checks failed on Add settings search and a reviewer requested changes. Merging now puts it on main as it is.".into(),
             confirm: "Merge anyway".into(),
