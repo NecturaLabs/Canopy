@@ -856,6 +856,15 @@ fn filter_choices(ui: &mut Ui, view: &mut RequestView, authors: &[String]) {
     }
 }
 
+/// Keep the visible thumb out of the pane splitter's hit area without taking room from its lane.
+fn request_list_scroll() -> egui::style::ScrollStyle {
+    let mut scroll = theme::solid_scroll();
+    let gap = split::HIT / 2.0 + theme::XS;
+    scroll.bar_outer_margin += gap;
+    scroll.floating_allocated_width += gap;
+    scroll
+}
+
 /// The rows of the list: the requests that pass the view's filters, in its order, each as tall
 /// as its text needs.
 fn rows(
@@ -901,7 +910,7 @@ fn rows(
     // handle never covers a status glyph or a label chip, as in the notification center.
     let out = ui
         .scope(|ui| {
-            ui.spacing_mut().scroll = theme::solid_scroll();
+            ui.spacing_mut().scroll = request_list_scroll();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .id_salt("requests-rows")
@@ -1511,11 +1520,57 @@ fn unselected(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec
     }
 }
 
+const DETAIL_SCROLL: &str = "request-details";
+
+fn detail_scroll_scope(
+    repo: &std::path::Path,
+    kind: ForgeKind,
+    selected_remote: Option<&(String, canopy_core::forge::Forge)>,
+    number: u64,
+) -> Id {
+    let remote = selected_remote.map(|(name, forge)| {
+        (
+            name.as_str(),
+            forge.host.as_str(),
+            forge.port,
+            forge.path.as_str(),
+        )
+    });
+    Id::new((repo, kind, remote, number))
+}
+
+/// A different request starts at its header, not at the previous request's action buttons.
+/// Refreshing or loading details for the same selection does not reset the scroll.
+fn reset_detail_scroll(ui: &Ui, selection: Option<Id>) {
+    let changed = ui.data_mut(|data| {
+        let slot = ui.id().with("request-details-selection");
+        if data.get_temp::<Id>(slot) == selection {
+            return false;
+        }
+        if let Some(selection) = selection {
+            data.insert_temp(slot, selection);
+        } else {
+            data.remove::<Id>(slot);
+        }
+        true
+    });
+    if changed {
+        // Reset the whole state so a scrollbar drag or kinetic scroll cannot carry over either.
+        let scroll = ui.make_persistent_id(egui::IdSalt::new(DETAIL_SCROLL));
+        egui::scroll_area::State::default().store(ui.ctx(), scroll);
+    }
+}
+
 fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Action>) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     let ground = theme::surfaces(ui.ctx()).pane;
-    let Some(number) = tab.requests.selected else {
+    let selected = tab.requests.selected;
+    reset_detail_scroll(
+        ui,
+        selected.map(|number| detail_scroll_scope(&tab.path, kind, tab.forge(), number)),
+    );
+    let Some(number) = selected else {
         unselected(ui, tab, kind, actions);
         return;
     };
@@ -1538,6 +1593,7 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
     }
     let now = jiff::Timestamp::now().as_second();
     let out = egui::ScrollArea::vertical()
+        .id_salt(DETAIL_SCROLL)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             egui::Frame::new()
@@ -2555,6 +2611,109 @@ mod tests {
         tab.requests.list = Some(Ok(Arc::from([summary(state)])));
         tab.requests.details = Some(Ok(Arc::new(details(state))));
         tab
+    }
+
+    #[test]
+    fn changing_requests_resets_detail_scroll_but_a_details_refresh_keeps_it() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut tab = loaded_tab(RequestState::Open);
+        let mut first = details(RequestState::Open);
+        first.body = "Fixture content.\n\n".repeat(12);
+        let mut second = first.clone();
+        second.summary.number = 8;
+        tab.requests.list = Some(Ok(Arc::from([
+            first.summary.clone(),
+            second.summary.clone(),
+        ])));
+        tab.requests.details = Some(Ok(Arc::new(first.clone())));
+        let draw = |tab: &mut RepoTab, set_offset| {
+            let mut scroll_id = None;
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(244.0, 224.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    detail(ui, tab, ForgeKind::GitHub, &mut Vec::new());
+                    scroll_id = Some(ui.make_persistent_id(egui::IdSalt::new(DETAIL_SCROLL)));
+                },
+            );
+            frame.textures_delta.clear();
+            let scroll = scroll_id.expect("detail frame");
+            let mut state = egui::scroll_area::State::load(&ctx, scroll).expect("scroll");
+            let offset = state.offset.y;
+            if let Some(y) = set_offset {
+                state.offset.y = y;
+                state.store(&ctx, scroll);
+            }
+            offset
+        };
+        assert_eq!(draw(&mut tab, Some(80.0)), 0.0);
+        first.head_sha = Some("9876543".into());
+        tab.requests.details = Some(Ok(Arc::new(first)));
+        assert_eq!(
+            draw(&mut tab, None),
+            80.0,
+            "refresh keeps the reading position"
+        );
+
+        tab.select_request(8);
+        assert_eq!(
+            draw(&mut tab, None),
+            0.0,
+            "a different request starts at its header"
+        );
+        tab.requests.details = Some(Ok(Arc::new(second)));
+        assert_eq!(
+            draw(&mut tab, None),
+            0.0,
+            "loaded details do not restore the old scroll"
+        );
+    }
+
+    #[test]
+    fn detail_scroll_scope_distinguishes_repos_and_hosted_projects() {
+        use canopy_core::forge::Forge;
+
+        let remote = (
+            "origin".to_owned(),
+            Forge {
+                kind: ForgeKind::GitLab,
+                host: "gitlab.example.invalid".into(),
+                port: Some(8443),
+                path: "team/project".into(),
+            },
+        );
+        let repo = std::path::Path::new("fixture");
+        let scope =
+            |remote: &(String, Forge)| detail_scroll_scope(repo, remote.1.kind, Some(remote), 7);
+        let original = scope(&remote);
+        let mut changed = remote.clone();
+        changed.0 = "upstream".into();
+        assert_ne!(original, scope(&changed));
+        changed = remote.clone();
+        changed.1.kind = ForgeKind::GitHub;
+        assert_ne!(original, scope(&changed));
+        changed = remote.clone();
+        changed.1.host = "forge.example.invalid".into();
+        assert_ne!(original, scope(&changed));
+        changed = remote.clone();
+        changed.1.port = None;
+        assert_ne!(original, scope(&changed));
+        changed = remote.clone();
+        changed.1.path = "team/other".into();
+        assert_ne!(original, scope(&changed));
+        assert_ne!(
+            original,
+            detail_scroll_scope(
+                std::path::Path::new("other"),
+                ForgeKind::GitLab,
+                Some(&remote),
+                7
+            )
+        );
     }
 
     /// #143: the summary line reads "8 commits · 8 files changed · +607 −98", with the lines in
@@ -4448,7 +4607,7 @@ mod tests {
     /// every part of a row ends at least a handle, its margin and a gutter short of it.
     #[test]
     fn the_scroll_bar_is_visible_and_keeps_its_lane_clear_of_every_row() {
-        let solid = theme::solid_scroll();
+        let solid = request_list_scroll();
         // The handle at its widest (hovered), its margin and a gutter: the least a row may leave.
         let clear = solid.bar_width + solid.bar_inner_margin + theme::XS;
         for (size, density) in [vec2(420.0, 600.0), vec2(320.0, 480.0), vec2(800.0, 900.0)]
@@ -4485,6 +4644,10 @@ mod tests {
                 handle.height() >= theme::SCROLL_HANDLE_MIN,
                 "{size:?}: a handle of {} is hard to grab",
                 handle.height()
+            );
+            assert!(
+                handle.right() <= right - split::HIT / 2.0,
+                "{size:?}, {density:?}: the visible scroll bar overlaps the split handle"
             );
             // What a row paints: its text, and its label chips (the row's own band, a hover or a
             // selection, is taller than a line and ends at the list's edge by design).
@@ -4575,6 +4738,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dragging_the_request_scrollbar_does_not_grab_the_resize_handle() {
+        let ctx = kit::testkit::ctx();
+        let mut tab = overflowing(70);
+        tab.forges = vec![(
+            "origin".to_owned(),
+            canopy_core::forge::Forge::parse("https://github.com/acme/widgets.git", &[])
+                .expect("a GitHub remote"),
+        )];
+        tab.requests.selected = Some(1);
+        let size = vec2(1200.0, 700.0);
+        let mut time = 0.0;
+        let mut frame = |events, tab: &mut RepoTab| {
+            time += 0.05;
+            let mut panel = Rect::NOTHING;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    panel = show(ui, tab, true, &mut Vec::new())
+                        .expect("request list")
+                        .0;
+                },
+            );
+            output.textures_delta.clear();
+            (panel, output.shapes)
+        };
+        frame(Vec::new(), &mut tab);
+        let (panel, shapes) = frame(Vec::new(), &mut tab);
+        let solid = request_list_scroll();
+        let lane = panel.right() - solid.floating_allocated_width;
+        let (fills, _) = kit::testkit::painted_colors(&shapes);
+        let thumb = fills
+            .iter()
+            .map(|(r, _)| *r)
+            .find(|r| {
+                r.left() >= lane
+                    && r.right() <= panel.right()
+                    && r.width() <= solid.bar_width + 0.5
+                    && r.height() >= theme::SCROLL_HANDLE_MIN
+                    && r.bottom() < panel.bottom()
+            })
+            .expect("the visible scrollbar thumb");
+        let start = thumb.center();
+        let end = pos2(start.x, panel.bottom() - 30.0);
+        frame(kit::testkit::press(start), &mut tab);
+        frame(vec![egui::Event::PointerMoved(end)], &mut tab);
+        frame(kit::testkit::release(end), &mut tab);
+        let (after, shapes) = frame(Vec::new(), &mut tab);
+        let mut labels = Vec::new();
+        for shape in &shapes {
+            walk(&shape.shape, &mut labels);
+        }
+        assert!(
+            labels
+                .iter()
+                .any(|(line, _)| line.starts_with("#70 A title")),
+            "drag the thumb to show the end of the list",
+        );
+        assert!((after.width() - panel.width()).abs() < 0.5);
+        assert_eq!(tab.requests.selected, Some(1));
     }
 
     #[test]
