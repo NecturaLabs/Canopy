@@ -157,3 +157,22 @@ the two-column grid, and Space selected it and brought the full card into view. 
 were visible in History and Changes with contrast off and on. The contrast switch also
 responded to Space after keyboard focus reached it. This pass covered those three views only.
 It did not measure contrast ratios.
+
+## Request-list recovery
+
+In a disposable development profile, use a GitHub-shaped fixture remote so Canopy selects GitHub.
+Point the app's API traffic at the loopback mock with `CANOPY_HOSTING_API_BASE`, as shown in
+[the tools guide](../../tools/README.md). Use a stand-in for the GitHub CLI that returns a dummy
+sign-in and token, never a real credential. Keep the mock REST routes available
+and have only its GraphQL endpoint return HTTP 503. Open Requests: a row that has not been
+opened should say **Checks and reviews not loaded** on hover. The selected request can still
+show its own checks and reviews from Details.
+
+Restore the GraphQL response and click **Refresh** without switching repositories or
+restarting Canopy. Check that unopened rows now show the returned check and review states,
+not the earlier unknown state. Count the mock requests: one rollup call on initial load and
+one on refresh, not one per row.
+
+On Linux, this passed on `dev` (`8df64c79`) in Midnight and Daylight. Fixture #41 showed
+passing checks and review required; #37 showed failing checks and changes requested.
+This verifies recovery with a loopback fixture, not a signed-in GitHub or GitLab account.
