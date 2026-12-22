@@ -412,6 +412,25 @@ mod tests {
     use crate::ui::theme::ThemeId;
 
     #[test]
+    fn a_cleared_shortcut_survives_settings_export_and_import() {
+        use crate::keymap;
+        let mut current = Settings::default();
+        current
+            .keybindings
+            .insert("ToggleStage.Changes".to_owned(), keymap::UNBOUND.to_owned());
+        let exported = export(&current).expect("export profile");
+        let restored = import(&Settings::default(), &exported).expect("import profile");
+        assert_eq!(restored.ignored_shortcuts, 0);
+        assert_eq!(restored.settings.keybindings, current.keybindings);
+        assert!(
+            reset(&restored.settings)
+                .expect("reset profile")
+                .keybindings
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn number_format_round_trips_and_an_unknown_format_is_refused() {
         use crate::number_format::NumberFormat;
 

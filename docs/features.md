@@ -167,6 +167,9 @@ change when current settings change; Canopy never rewrites existing commits to f
 | Commit signing (GPG/SSH) | Planned | Yes | Yes | Yes |
 | Commit message checks: a subject or body line longer than 72 characters is reported under the fields (Settings → Git → Commits → Check commit messages, on by default); long URLs, indented and quoted lines are left alone, and a hint never blocks the commit or changes the draft | Done | ? | Yes | ? |
 
+In Changes, use **Focus first changed line** in the command palette to scroll to the first
+selectable line without changing the selection. Press Enter when the line has focus to select it.
+
 Unstaged diffs refuse actual symbolic links when `core.symlinks=false`, because libgit2 would
 otherwise read their targets as regular files. Git's ordinary-file link emulation still works.
 Link diffs label their target paths; a file turned into a link (or back) shows the old side removed
@@ -411,7 +414,7 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Keyboard-only use: one Tab stop per list with the arrows inside, Shift+F10 context menus, modal palette, cheatsheet and dialogs that give focus back | Done | ? | ? | ? |
 | A right-click on a commit or file row selects it before its menu opens (several marked files stay marked) | Done | Yes | ? | ? |
 | Native folder chooser without blocking the app | Done | ? | ? | ? |
-| Configurable keybindings: Settings → Keyboard changes any row's key (a key another row uses is refused, naming it, and the reason shows under the row), resets one or all (Reset all shortcuts is the page's first row), and keeps them in settings export and import; Change takes the shortcut as pressed (Ctrl+Shift+G), never a modifier alone; keys of a loaded or imported file that Canopy cannot use (no such row, or against a rule) are dropped, and an import says how many | Done | ? | ? | ? |
+| Configurable keybindings: Settings → Keyboard can change or clear a shortcut (a key another row uses is refused, naming it, and the reason shows under the row), resets one or all (Reset all shortcuts is the page's first row), and keeps them in settings export and import; Change takes the shortcut as pressed (Ctrl+Shift+G), never a modifier alone; keys of a loaded or imported file that Canopy cannot use (no such row, or against a rule) are dropped, and an import says how many | Done | ? | ? | ? |
 | Dark and light themes (Midnight and Daylight) | Done | Yes | Yes | ? |
 | Observatory theme (the previous Midnight) | Done | ? | ? | ? |
 | High contrast for every theme: match the system, turn it on, or turn it off. Match system checks the desktop preference at launch and when the window regains focus | Done | ? | ? | ? |

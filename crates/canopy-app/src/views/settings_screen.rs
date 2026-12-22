@@ -6579,21 +6579,26 @@ fn backup(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings, actions: &
 /// listens for its new key, and Reset where the user changed it.
 fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
     use crate::keymap::{self, Binding};
-    // The key a waiting row was given, or that Esc cancelled.
+    // The result of listening for a new key for this row.
     keymap::keep_capturing(ui.ctx());
     if let Some(taken) = keymap::take_capture()
         && let Some(id) = screen.rebinding.take()
-        && let keymap::Captured::Key(chord) = taken
         && let Some(binding) = keymap::binding_by_id(&id)
     {
-        if let Some(why) = keymap::rebind_problem(binding, chord) {
-            screen.key_note = Some((id, why));
-        } else {
-            screen.key_note = None;
-            if binding.chords == [chord] {
-                s.keybindings.remove(&id);
-            } else {
-                s.keybindings.insert(id, chord.to_text());
+        match taken {
+            keymap::Captured::Cancelled => {}
+            keymap::Captured::Refused(reason) => screen.key_note = Some((id, reason.to_owned())),
+            keymap::Captured::Key(chord) => {
+                if let Some(why) = keymap::rebind_problem(binding, chord) {
+                    screen.key_note = Some((id, why));
+                } else {
+                    screen.key_note = None;
+                    if binding.chords == [chord] {
+                        s.keybindings.remove(&id);
+                    } else {
+                        s.keybindings.insert(id, chord.to_text());
+                    }
+                }
             }
         }
     }
@@ -6657,13 +6662,31 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                             Keycap::new(keys.clone()).show(ui);
                             return;
                         }
+                        let shortcut_button = |ui: &mut Ui, button: Button, action: &str| {
+                            let response = button.show(ui);
+                            ui.ctx().accesskit_node_builder(response.id, |node| {
+                                let description = b.description;
+                                let shared = keymap::BINDINGS.iter().any(|other| {
+                                    other.section != b.section
+                                        && other.description == description
+                                        && keymap::is_remappable(other)
+                                });
+                                node.set_label(if shared {
+                                    format!("{action}: {description} ({})", section.title())
+                                } else {
+                                    format!("{action}: {description}")
+                                });
+                            });
+                            response
+                        };
                         // Right to left: Change is rightmost.
                         if waiting {
-                            if Button::new("Cancel")
-                                .ghost()
-                                .id_salt(("keys-cancel", &id))
-                                .show(ui)
-                                .clicked()
+                            if shortcut_button(
+                                ui,
+                                Button::new("Cancel").ghost().id_salt(("keys-cancel", &id)),
+                                "Cancel shortcut change",
+                            )
+                            .clicked()
                             {
                                 keymap::cancel_capture();
                                 screen.rebinding = None;
@@ -6675,25 +6698,53 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                             );
                             return;
                         }
-                        if Button::new(if keys.is_empty() { "Set" } else { "Change" })
-                            .icon(icon::KEYBOARD)
-                            .id_salt(("keys-change", &id))
-                            .show(ui)
-                            .clicked()
-                        {
+                        let (label, accessible_action) = if keys.is_empty() {
+                            ("Set", "Set shortcut")
+                        } else {
+                            ("Change", "Change shortcut")
+                        };
+                        let change = shortcut_button(
+                            ui,
+                            Button::new(label)
+                                .icon(icon::KEYBOARD)
+                                .id_salt(("keys-change", &id)),
+                            accessible_action,
+                        );
+                        if change.clicked() {
                             keymap::start_capture(ui.ctx());
                             screen.rebinding = Some(id.clone());
                             screen.key_note = None;
                         }
-                        if keymap::is_customised(b)
-                            && Button::new("Reset")
-                                .ghost()
-                                .id_salt(("keys-reset", &id))
-                                .show(ui)
-                                .clicked()
+                        if !keys.is_empty()
+                            && shortcut_button(
+                                ui,
+                                Button::new("Clear")
+                                    .ghost()
+                                    .tooltip("The action stays available without this shortcut.")
+                                    .id_salt(("keys-clear", &id)),
+                                "Clear shortcut",
+                            )
+                            .clicked()
                         {
-                            s.keybindings.remove(&id);
+                            s.keybindings.insert(id.clone(), keymap::UNBOUND.to_owned());
                             screen.key_note = None;
+                            change.request_focus();
+                        }
+                        if keymap::is_customised(b)
+                            && shortcut_button(
+                                ui,
+                                Button::new("Reset").ghost().id_salt(("keys-reset", &id)),
+                                "Reset shortcut",
+                            )
+                            .clicked()
+                        {
+                            if let Some(why) = keymap::reset_problem(b) {
+                                screen.key_note = Some((id.clone(), why));
+                            } else {
+                                s.keybindings.remove(&id);
+                                screen.key_note = None;
+                            }
+                            change.request_focus();
                         }
                         if keys.is_empty() {
                             ui.label(
@@ -11516,6 +11567,77 @@ mod tests {
             .insert("Fetch.Repository".to_owned(), "V".to_owned());
         let (reset_after, fetch_after) = places(&mut settings);
         assert_eq!((reset, fetch), (reset_after, fetch_after), "nothing moved");
+    }
+
+    #[test]
+    fn shortcut_buttons_name_the_binding_they_change() {
+        use crate::keymap;
+        use egui::accesskit::Role;
+
+        let ctx = crate::ui::kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let id = "FocusChangedLine.Changes";
+        let mut settings = Settings::default();
+        let mut screen = SettingsScreen::at(Section::Keyboard);
+        let mut frame = |keys: Option<&str>, waiting: bool| {
+            settings.keybindings.clear();
+            if let Some(keys) = keys {
+                settings.keybindings.insert(id.to_owned(), keys.to_owned());
+            }
+            keymap::apply_saved(&settings.keybindings);
+            if waiting {
+                keymap::start_capture(&ctx);
+                screen.rebinding = Some(id.to_owned());
+            }
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1000.0, 10_000.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| keyboard(ui, &mut screen, &mut settings),
+            );
+            out.textures_delta.clear();
+            keymap::cancel_capture();
+            keymap::apply_saved(&std::collections::BTreeMap::new());
+            out.platform_output
+                .accesskit_update
+                .expect("keyboard action nodes")
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == Role::Button)
+                .filter_map(|(_, node)| node.label().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        let defaults = frame(None, false);
+        let assigned = frame(Some("V"), false);
+        let capturing = frame(Some("V"), true);
+
+        for (labels, want) in [
+            (&defaults, "Set shortcut: Focus first changed line"),
+            (&defaults, "Change shortcut: Write the commit message"),
+            (&defaults, "Change shortcut: Stage all changes (Anywhere)"),
+            (&defaults, "Change shortcut: Stage all changes (Changes)"),
+            (&assigned, "Clear shortcut: Focus first changed line"),
+            (&assigned, "Reset shortcut: Focus first changed line"),
+            (
+                &capturing,
+                "Cancel shortcut change: Focus first changed line",
+            ),
+        ] {
+            assert!(labels.iter().any(|label| label == want), "missing {want}");
+        }
+        for labels in [&defaults, &assigned, &capturing] {
+            assert!(
+                !labels.iter().any(|label| matches!(
+                    label.as_str(),
+                    "Set" | "Change" | "Clear" | "Reset" | "Cancel"
+                )),
+                "shortcut buttons must identify their row"
+            );
+        }
     }
 
     /// #55: Change listens for the next key, a free key is saved under the row and moves the
