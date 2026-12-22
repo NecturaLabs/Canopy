@@ -672,8 +672,8 @@ overwriting. Repository state is never cached on disk; it is always read from th
 - The command palette builds its entries when it opens (or when a snapshot or request list
   arrives while it is open) and ranks them only when the query changes.
 - No per-frame allocation of large collections and no repository access per frame.
-  `cargo test --release -p canopy-app frame_cost -- --ignored --nocapture` renders the real views
-  over a synthetic huge repository and prints the CPU time per frame.
+  The optional headless frame benchmark below renders the real views over a large synthetic
+  snapshot and measures CPU frame cost.
 - `tools/mkfixture.sh <dir> big` creates a 5000-commit repository with regular merges for
   checking layout and scrolling.
 
@@ -744,5 +744,21 @@ repository's core calls, not UI worker jobs with 30 open repositories.
 | `file-diff` | 0.25 | 0.25 |
 <!-- /core-benchmark-budgets -->
 
-The UI frame budget, synthetic wide graph, and large-diff/many-file scenarios are separate
-follow-up work. The existing headless `frame_cost` test is not part of the core command.
+### Headless frame benchmark
+
+Run `python3 tools/benchmark-core.py --frames --report-only` to include the headless UI in the same
+release-mode run. It renders a 1440 × 900 viewport over 50,000 synthetic commits, 20,000 tags,
+roughly 5,000 changed files, a 50,000-line diff and a file with 400 conflicts. The five cases cover
+history, history with the diff in view, unified changes, split changes and the conflict resolver.
+The tab uses a detached worker, so this measures no Git work, network, native presentation or GPU
+rendering. The fixture is separate from the on-disk `big` fixture used for core reads; its graph is
+one lane wide.
+
+First is the first frame of that case, not a fresh process or empty global UI cache. Four settling
+frames are excluded, then the harness reports the median and nearest-rank p95 over 121 frames
+with scroll input. Supply a ceiling derived from an idle reference run, in milliseconds, using
+`--frames --frame-p95-limit-ms MS` without `--report-only`. The command names every case over that
+ceiling and exits non-zero. There is no default headless budget: the [30-tab stress
+test](stress-test.md) measures native frame cadence, so its limits do not apply to these CPU
+timings. Compare the same host and release configuration. A reference UI budget and workload
+coverage for a wide graph remain open.

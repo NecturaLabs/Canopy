@@ -8672,16 +8672,16 @@ mod perf {
         s
     }
 
-    /// Mean milliseconds per frame over `frames` frames, scrolling at `pointer`.
-    #[expect(clippy::cast_precision_loss, reason = "a frame count far below 2^52")]
+    /// Report one first frame and the median and nearest-rank p95 of warm scroll frames.
     fn measure(
+        name: &str,
         ctx: &egui::Context,
-        frames: usize,
         pointer: egui::Pos2,
         mut frame: impl FnMut(&mut egui::Ui),
-    ) -> f64 {
+    ) {
+        const SCROLL_SAMPLES: usize = 121;
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
-        let mut t = 0.0;
+        let mut t = ctx.input(|input| input.time);
         let mut run = |events: Vec<egui::Event>| {
             t += 1.0 / 60.0;
             let input = egui::RawInput {
@@ -8691,14 +8691,17 @@ mod perf {
                 events,
                 ..Default::default()
             };
+            let started = Instant::now();
             ctx.run_ui(input, &mut frame).drop_without_applying_deltas();
+            started.elapsed().as_nanos()
         };
-        for _ in 0..5 {
-            run(vec![egui::Event::PointerMoved(pointer)]);
+        let first = run(vec![egui::Event::PointerMoved(pointer)]);
+        for _ in 0..4 {
+            let _ = run(vec![egui::Event::PointerMoved(pointer)]);
         }
-        let started = Instant::now();
-        for _ in 0..frames {
-            run(vec![
+        let mut samples = [0; SCROLL_SAMPLES];
+        for sample in &mut samples {
+            *sample = run(vec![
                 egui::Event::PointerMoved(pointer),
                 egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
@@ -8708,7 +8711,10 @@ mod perf {
                 },
             ]);
         }
-        started.elapsed().as_secs_f64() * 1000.0 / frames as f64
+        samples.sort_unstable();
+        let median = samples[SCROLL_SAMPLES / 2];
+        let p95 = samples[(SCROLL_SAMPLES * 95).div_ceil(100) - 1];
+        println!("CANOPY_PERF {name} {first} {median} {p95}");
     }
 
     fn layout(ui: &mut egui::Ui, tab: &mut RepoTab, settings: &crate::settings::Settings) {
@@ -8738,12 +8744,14 @@ mod perf {
         );
         let settings = crate::settings::Settings::default();
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut tab = RepoTab::new(dir.path().to_path_buf(), &ctx, 2000, DiffPrefs::default());
+        let (worker, _events, _jobs) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(dir.path().to_path_buf(), 2000, DiffPrefs::default(), worker);
         let snap = snapshot();
         let file = snap.status.unstaged[0].clone();
+        tab.snap_index = SnapIndex::new(&snap);
         tab.snap = Some(snap.into());
         let diff = big_diff();
-        let frames = 120;
 
         // History: the graph table, sidebar and a commit with 3000 files and the big diff.
         tab.view = View::History;
@@ -8768,10 +8776,10 @@ mod perf {
             conflicted: false,
         });
         tab.diff = Some(diff.into());
-        let history = measure(&ctx, frames, egui::pos2(900.0, 200.0), |ui| {
+        measure("history", &ctx, egui::pos2(900.0, 200.0), |ui| {
             layout(ui, &mut tab, &settings);
         });
-        let history_diff = measure(&ctx, frames, egui::pos2(1100.0, 700.0), |ui| {
+        measure("history-diff", &ctx, egui::pos2(1100.0, 700.0), |ui| {
             layout(ui, &mut tab, &settings);
         });
 
@@ -8782,11 +8790,11 @@ mod perf {
             entry: file.clone(),
             conflicted: false,
         });
-        let unified = measure(&ctx, frames, egui::pos2(1100.0, 500.0), |ui| {
+        measure("changes-unified", &ctx, egui::pos2(1100.0, 500.0), |ui| {
             layout(ui, &mut tab, &settings);
         });
         tab.split_diff = true;
-        let split = measure(&ctx, frames, egui::pos2(1100.0, 500.0), |ui| {
+        measure("changes-split", &ctx, egui::pos2(1100.0, 500.0), |ui| {
             layout(ui, &mut tab, &settings);
         });
         tab.split_diff = false;
@@ -8802,14 +8810,8 @@ mod perf {
             entry: file,
             conflicted: true,
         });
-        let resolver = measure(&ctx, frames, egui::pos2(1100.0, 500.0), |ui| {
+        measure("resolver", &ctx, egui::pos2(1100.0, 500.0), |ui| {
             layout(ui, &mut tab, &settings);
         });
-
-        println!(
-            "frame cost (ms/frame, mean of {frames}): history {history:.2} | history+diff \
-             {history_diff:.2} | changes unified {unified:.2} | changes split {split:.2} | \
-             resolver {resolver:.2}"
-        );
     }
 }
