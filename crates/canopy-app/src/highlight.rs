@@ -213,35 +213,71 @@ pub fn whole_file<'a>(path: &str, lines: impl IntoIterator<Item = &'a str>) -> F
     }
 }
 
-/// A conflicted file as a diff: its first hunk is the file from top to bottom, with each
-/// conflict's current lines removed and its incoming lines added, so each side is parsed as the
-/// file it would be. Then two hunks per conflict: the ancestor's lines, and the text in `edits`
-/// written for it by hand.
+/// The hunks of [`conflict_file`], each the file from top to bottom.
+const WITH_SIDES: usize = 0;
+const WITH_ANCESTORS: usize = 1;
+const WITH_EDITS: usize = 2;
+
+/// The lines of the file's `segment` in one of those hunks: the common text, or what it has for
+/// conflict `k`.
+fn conflict_lines(
+    which: usize,
+    segment: &Segment,
+    k: usize,
+    edits: &[Option<String>],
+) -> Vec<(LineKind, String)> {
+    let of = |kind: LineKind, lines: &[String]| -> Vec<(LineKind, String)> {
+        lines.iter().map(|line| (kind, line.clone())).collect()
+    };
+    let region = match segment {
+        Segment::Common(lines) => return of(LineKind::Context, lines),
+        Segment::Conflict(region) => region,
+    };
+    if which == WITH_SIDES {
+        let mut both = of(LineKind::Removed, &region.ours);
+        both.extend(of(LineKind::Added, &region.theirs));
+        return both;
+    }
+    let choice = match edits.get(k) {
+        Some(Some(text)) if which == WITH_EDITS => Choice::Custom(text.clone()),
+        _ if which == WITH_ANCESTORS => Choice::Base,
+        _ => Choice::Ours,
+    };
+    of(LineKind::Added, &region.resolve(&choice))
+}
+
+/// Each segment's lines in hunk `which`, none where the file has nothing to show from it.
+fn conflict_segments<'a>(
+    which: usize,
+    file: &'a ConflictFile,
+    edits: &'a [Option<String>],
+) -> impl Iterator<Item = Vec<(LineKind, String)>> + 'a {
+    let wanted = match which {
+        WITH_ANCESTORS => file.regions().any(|region| region.base.is_some()),
+        WITH_EDITS => edits.iter().any(Option::is_some),
+        _ => true,
+    };
+    let mut k = 0;
+    let segments = file.segments.iter().filter(move |_| wanted);
+    segments.map(move |segment| {
+        let lines = conflict_lines(which, segment, k, edits);
+        k += usize::from(matches!(segment, Segment::Conflict(_)));
+        lines
+    })
+}
+
+/// A conflicted file as a diff of three hunks, each the file from top to bottom, so every
+/// version is parsed after the text before it. The first has each conflict's current lines
+/// removed and its incoming lines added; the second has the ancestor's lines, and the third the
+/// texts in `edits`, written by hand. The last two are empty where the file has none.
 pub fn conflict_file(path: &str, file: &ConflictFile, edits: &[Option<String>]) -> FileDiff {
-    fn of(kind: LineKind, lines: &[String]) -> impl Iterator<Item = (LineKind, &str)> {
-        lines.iter().map(move |line| (kind, line.as_str()))
-    }
-    let mut whole = Vec::new();
-    for segment in &file.segments {
-        match segment {
-            Segment::Common(lines) => whole.extend(of(LineKind::Context, lines)),
-            Segment::Conflict(region) => {
-                whole.extend(of(LineKind::Removed, &region.ours));
-                whole.extend(of(LineKind::Added, &region.theirs));
-            }
-        }
-    }
-    let mut hunks = vec![hunk(whole)];
-    for (k, region) in file.regions().enumerate() {
-        let base = region.base.as_deref().unwrap_or_default();
-        hunks.push(hunk(of(LineKind::Added, base)));
-        let edit = edits.get(k).and_then(Option::as_ref);
-        let edit = edit.map(|text| region.resolve(&Choice::Custom(text.clone())));
-        hunks.push(hunk(of(LineKind::Added, &edit.unwrap_or_default())));
-    }
+    let hunks = [WITH_SIDES, WITH_ANCESTORS, WITH_EDITS].map(|which| {
+        let lines: Vec<_> = conflict_segments(which, file, edits).flatten().collect();
+        hunk(lines.iter().map(|(kind, text)| (*kind, text.as_str())))
+    });
     FileDiff {
         path: path.to_owned(),
-        hunks,
+        hunks: hunks.into(),
         ..FileDiff::default()
     }
 }
@@ -268,8 +304,8 @@ impl<'a> LineSpans<'a> {
 pub struct ConflictColours {
     /// The highlights of what [`conflict_file`] made of the file.
     highlights: Arc<Highlights>,
-    /// Where each segment starts in the first hunk.
-    starts: Vec<usize>,
+    /// Where each segment starts in each hunk.
+    starts: [Vec<usize>; 3],
     /// The texts written by hand that were coloured too.
     edits: Vec<Option<String>>,
 }
@@ -280,19 +316,15 @@ impl ConflictColours {
         file: &ConflictFile,
         edits: Vec<Option<String>>,
     ) -> Self {
-        let mut at = 0;
-        let starts = file
-            .segments
-            .iter()
-            .map(|segment| {
-                let start = at;
-                at += match segment {
-                    Segment::Common(lines) => lines.len(),
-                    Segment::Conflict(region) => region.ours.len() + region.theirs.len(),
-                };
-                start
-            })
-            .collect();
+        let starts = [WITH_SIDES, WITH_ANCESTORS, WITH_EDITS].map(|which| {
+            conflict_segments(which, file, &edits)
+                .scan(0, |at, lines| {
+                    let start = *at;
+                    *at += lines.len();
+                    Some(start)
+                })
+                .collect()
+        });
         Self {
             highlights,
             starts,
@@ -300,18 +332,18 @@ impl ConflictColours {
         }
     }
 
-    /// `count` lines of `segment`, from its line `from` on.
-    fn within(&self, segment: usize, from: usize, count: usize) -> &[Vec<Span>] {
-        let start = self.starts.get(segment).map(|start| start + from);
+    /// `count` lines of `segment` in hunk `which`, from the segment's line `from` on.
+    fn within(&self, which: usize, segment: usize, from: usize, count: usize) -> &[Vec<Span>] {
+        let start = self.starts[which].get(segment).map(|start| start + from);
         start
-            .and_then(|start| self.highlights.lines.first()?.get(start..start + count))
+            .and_then(|start| self.highlights.lines.get(which)?.get(start..start + count))
             .unwrap_or_default()
     }
 
     /// `count` lines both sides share: those of `segment` from its line `from` on.
     pub fn common(&self, segment: usize, from: usize, count: usize) -> LineSpans<'_> {
         LineSpans {
-            first: self.within(segment, from, count),
+            first: self.within(WITH_SIDES, segment, from, count),
             second: &[],
         }
     }
@@ -324,23 +356,25 @@ impl ConflictColours {
         region: &ConflictRegion,
         choice: &Choice,
     ) -> LineSpans<'_> {
-        let ours = || self.within(segment, 0, region.ours.len());
-        let theirs = || self.within(segment, region.ours.len(), region.theirs.len());
-        // The two hunks of each conflict follow the file's.
-        let hunk = |i: usize| {
-            let lines = self.highlights.lines.get(1 + 2 * k + i);
-            lines.map_or(&[][..], Vec::as_slice)
-        };
+        let side = |from, lines: &[String]| self.within(WITH_SIDES, segment, from, lines.len());
+        let ours = side(0, &region.ours);
+        let theirs = side(region.ours.len(), &region.theirs);
+        let none = &[][..];
         let (first, second) = match choice {
-            Choice::Ours => (ours(), &[][..]),
-            Choice::Theirs => (theirs(), &[][..]),
-            Choice::OursThenTheirs => (ours(), theirs()),
-            Choice::TheirsThenOurs => (theirs(), ours()),
-            Choice::Base => (hunk(0), &[][..]),
-            Choice::Custom(text) => {
-                let coloured = self.edits.get(k).and_then(Option::as_ref) == Some(text);
-                (if coloured { hunk(1) } else { &[] }, &[][..])
+            Choice::Ours => (ours, none),
+            Choice::Theirs => (theirs, none),
+            Choice::OursThenTheirs => (ours, theirs),
+            Choice::TheirsThenOurs => (theirs, ours),
+            Choice::Base => {
+                let count = region.base.as_ref().map_or(0, Vec::len);
+                (self.within(WITH_ANCESTORS, segment, 0, count), none)
             }
+            Choice::Custom(text) if self.edits.get(k).and_then(Option::as_ref) == Some(text) => {
+                let count = region.resolve(choice).len();
+                (self.within(WITH_EDITS, segment, 0, count), none)
+            }
+            // Written since these colours were made.
+            Choice::Custom(_) => (none, none),
         };
         LineSpans { first, second }
     }
@@ -730,6 +764,23 @@ mod tests {
         // The comment the current side leaves open does not reach the common text after it.
         assert_eq!(first(colours.common(2, 0, 2), 0), Some(Token::Keyword));
         assert_eq!(first(colours.common(2, 1, 1), 0), Some(Token::Comment));
+
+        // Inside a comment that starts before the conflict, every version is a comment.
+        let text = "/*\n<<<<<<< a\none\n||||||| base\ntwo\n=======\nthree\n>>>>>>> t\n*/\n";
+        let file = ConflictFile::parse(text);
+        let edits = vec![Some("four".to_owned())];
+        let highlights = highlight(&conflict_file("x.rs", &file, &edits)).expect("rust");
+        let colours = ConflictColours::new(Arc::new(highlights), &file, edits);
+        let region = file.regions().next().expect("a conflict");
+        for choice in [
+            Choice::Ours,
+            Choice::Theirs,
+            Choice::Base,
+            Choice::Custom("four".into()),
+        ] {
+            let spans = colours.version(1, 0, region, &choice);
+            assert_eq!(first(spans, 0), Some(Token::Comment), "{choice:?}");
+        }
     }
 
     #[test]

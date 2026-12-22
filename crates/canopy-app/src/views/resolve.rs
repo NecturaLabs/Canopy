@@ -240,7 +240,11 @@ fn progress(ui: &mut Ui, r: &Resolver) {
     }
     let done = r.resolved();
     let color = if done == count { p.success } else { p.text_dim };
-    let text = RichText::new(format!("{done} of {count} resolved"));
+    let text = RichText::new(format!(
+        "{} of {} resolved",
+        crate::number_format::count(ui, done),
+        crate::number_format::count(ui, count)
+    ));
     let text = text.size(theme::metrics().meta_size).color(color);
     ui.add(egui::Label::new(text).extend());
 }
@@ -559,26 +563,33 @@ fn shown_line(line: &str, indent: usize) -> String {
 fn shown_spans(line: &str, spans: &[Span], shown: &str) -> Vec<Span> {
     /// What a tab is painted as takes this much more than the tab.
     const TAB_GROWS: usize = 3;
-    let bytes = line.as_bytes();
-    let tabs = |end: usize| {
-        let before = bytes.iter().take(end);
-        before.filter(|&&b| b == b'\t').count()
-    };
-    let dropped = (line.len() + TAB_GROWS * tabs(line.len())).saturating_sub(shown.len());
-    let at = |byte: u32| {
+    let tabs = |part: &str| part.matches('\t').count();
+    let dropped = (line.len() + TAB_GROWS * tabs(line)).saturating_sub(shown.len());
+    // The spans are in order, so the tabs before each are those before the last and a few more.
+    let (mut seen, mut before) = (0, 0);
+    let mut at = |byte: u32| {
         let byte = byte as usize;
-        let moved = (byte + TAB_GROWS * tabs(byte)).saturating_sub(dropped);
-        u32::try_from(moved.min(shown.len())).unwrap_or(u32::MAX)
+        before += tabs(line.get(seen..byte).unwrap_or_default());
+        seen = byte.max(seen);
+        let moved = (byte + TAB_GROWS * before).saturating_sub(dropped);
+        u32::try_from(moved).unwrap_or(u32::MAX)
     };
-    spans
-        .iter()
-        .map(|span| Span {
-            start: at(span.start),
-            end: at(span.end),
-            token: span.token,
-        })
-        .filter(|span| span.start < span.end)
-        .collect()
+    let mut moved = spans.to_vec();
+    for span in &mut moved {
+        span.start = at(span.start);
+        span.end = at(span.end);
+    }
+    keep_within(&mut moved, shown.len());
+    moved
+}
+
+/// Cuts `spans` to the first `len` bytes of their line.
+fn keep_within(spans: &mut Vec<Span>, len: usize) {
+    let len = u32::try_from(len).unwrap_or(u32::MAX);
+    for span in &mut *spans {
+        span.end = span.end.min(len);
+    }
+    spans.retain(|span| span.start < span.end);
 }
 
 /// Where a line too long for its box is cut: before the last whole word or number that fits,
@@ -700,8 +711,9 @@ fn code_lines(
     let hover = resp.hover_pos();
     for i in commit_detail::visible_rows(lines.len(), pitch, rect.min.y, clip.min.y, clip.max.y) {
         let mut text = shown_line(&lines[i], indent);
-        let spans = shown_spans(&lines[i], spans.line(i), &text);
+        let mut spans = shown_spans(&lines[i], spans.line(i), &text);
         text.truncate(text.trim_end().len());
+        keep_within(&mut spans, text.len());
         let layout = |text: &str, spans: &[Span]| {
             let job = super::diff::code_job(text, spans, color, syntax, &font);
             ui.painter().layout_job(job)
@@ -724,7 +736,7 @@ fn code_lines(
             let cut = cut_at_boundary(&text, fits);
             let mut shown: String = text.chars().take(cut).collect();
             shown.truncate(shown.trim_end().len());
-            let spans = shown_spans(&shown, &spans, &shown);
+            keep_within(&mut spans, shown.len());
             shown.push('…');
             layout(&shown, &spans)
         } else {
@@ -2337,7 +2349,8 @@ mod tests {
         assert_eq!(on(0), ["    ", "let", "1"]);
         assert_eq!(on(4), ["let", "1"]);
         // A line cut in a span keeps the part that is left.
-        let kept = shown_spans("le", &[span(0, 3, Token::Keyword)], "le");
+        let mut kept = vec![span(0, 3, Token::Keyword), span(3, 5, Token::Number)];
+        keep_within(&mut kept, 2);
         assert_eq!(kept, [span(0, 2, Token::Keyword)]);
     }
 
@@ -2348,9 +2361,15 @@ mod tests {
         let ctx = context();
         theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
         let mut r = resolver(
-            "fn a() {\n<<<<<<< a\n    let b = 1;\n=======\n    let c = 2;\n>>>>>>> b\n}\n",
+            "fn a() {\n<<<<<<< a\n    let b = 1; // note  \n=======\n    let c = 2;\n>>>>>>> b\n}\n",
         );
-        let keyword = theme::MIDNIGHT.syntax.keyword;
+        let syntax = theme::MIDNIGHT.syntax;
+        // A comment is coloured to its end, though the spaces after it are not drawn.
+        let whole = |text: &egui::epaint::TextShape| {
+            let last = text.galley.job.sections.last();
+            !text.galley.text().ends_with("note")
+                || last.is_some_and(|section| section.format.color == syntax.comment)
+        };
         let coloured = |r: &mut Resolver| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -2367,7 +2386,7 @@ mod tests {
             output.textures_delta.clear();
             let has_keyword = |text: &egui::epaint::TextShape| {
                 let mut sections = text.galley.job.sections.iter();
-                sections.any(|section| section.format.color == keyword)
+                sections.any(|section| section.format.color == syntax.keyword) && whole(text)
             };
             output
                 .shapes
@@ -2390,9 +2409,12 @@ mod tests {
             r.colours = Some(Arc::new(ConflictColours::new(highlights, file, edits)));
         };
         colour(&mut r, Vec::new());
-        assert_eq!(coloured(&mut r), ["fn a() {", "let b = 1;", "let c = 2;"]);
+        assert_eq!(
+            coloured(&mut r),
+            ["fn a() {", "let b = 1; // note", "let c = 2;"]
+        );
         r.choices = vec![Some(Choice::Ours)];
-        assert_eq!(coloured(&mut r), ["fn a() {", "let b = 1;"]);
+        assert_eq!(coloured(&mut r), ["fn a() {", "let b = 1; // note"]);
         let mine = "let mine = 3;\n".to_owned();
         r.choices = vec![Some(Choice::Custom(mine.clone()))];
         assert_eq!(coloured(&mut r), ["fn a() {"], "not coloured yet");

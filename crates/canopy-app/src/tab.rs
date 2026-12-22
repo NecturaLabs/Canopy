@@ -308,6 +308,11 @@ impl Resolver {
         }
     }
 
+    /// The colours it waits for are not coming: they are asked for when it is next drawn.
+    pub(crate) fn ask_for_colours_again(&mut self) {
+        self.colours_asked = None;
+    }
+
     /// Whether leaving this file would discard unsaved resolution work.
     pub fn has_draft(&self) -> bool {
         self.editing.is_some() || self.choices.iter().any(Option::is_some)
@@ -2747,7 +2752,7 @@ impl RepoTab {
                         |i| self.parked_resolvers.remove(i),
                     );
                 // Another file's request may have replaced the one it waited for.
-                next.colours_asked = None;
+                next.ask_for_colours_again();
                 if let Some(left) = self.resolver.replace(next).filter(Resolver::has_draft) {
                     self.parked_resolvers.push(left);
                 }
@@ -5116,6 +5121,9 @@ mod tests {
         assert_eq!(asked(&mut tab), []);
         tab.highlight_diff = true;
         assert_eq!(asked(&mut tab).len(), 1, "turned back on");
+        let r = tab.resolver.as_mut().expect("resolver");
+        r.ask_for_colours_again();
+        assert_eq!(asked(&mut tab).len(), 1, "a draft put back in a new tab");
     }
 
     /// A parked draft goes when its file stops being conflicted (snapshot or status), but not

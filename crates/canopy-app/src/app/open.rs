@@ -208,7 +208,9 @@ pub(super) fn restore_draft(ctx: &egui::Context, tab: &mut RepoTab) {
         tab.request_comments = draft.comments;
         tab.unsent_request = draft.request;
         tab.parked_resolvers = draft.parked_resolvers;
-        if let Some((file, resolver)) = draft.resolution {
+        if let Some((file, mut resolver)) = draft.resolution {
+            // The tab that asked for its colours is gone, and with it their answer.
+            resolver.ask_for_colours_again();
             tab.file = file;
             tab.resolver = Some(resolver);
         }
