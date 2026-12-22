@@ -444,6 +444,63 @@ mod tests {
         }
     }
 
+    #[test]
+    fn both_custom_bases_round_trip_through_a_preferences_file() {
+        for light in [false, true] {
+            let source = Settings {
+                theme: ThemeId::Custom,
+                high_contrast: true,
+                custom_theme: crate::ui::theme::CustomTheme {
+                    light,
+                    accent_hue: 60,
+                    accent_intensity: 120,
+                    tint_hue: 210,
+                    tint: 42,
+                },
+                ..Settings::default()
+            };
+            let exported = export(&source).expect("export the Custom theme");
+            let restored = import(&Settings::default(), &exported)
+                .expect("import the Custom theme")
+                .settings;
+            assert_eq!(restored.theme, ThemeId::Custom);
+            assert!(restored.high_contrast);
+            assert_eq!(restored.custom_theme, source.custom_theme);
+        }
+    }
+
+    #[test]
+    fn importing_an_out_of_range_custom_theme_normalizes_its_values() {
+        let file = serde_json::json!({
+            "format": FORMAT,
+            "version": VERSION,
+            "settings": {
+                "theme": "Custom",
+                "custom_theme": {
+                    "light": false,
+                    "accent_hue": 721,
+                    "accent_intensity": 200,
+                    "tint_hue": 723,
+                    "tint": 250
+                }
+            }
+        });
+        let settings = import(&Settings::default(), &file.to_string())
+            .expect("import accepts and normalizes out-of-range values")
+            .settings;
+        assert_eq!(settings.theme, ThemeId::Custom);
+        assert_eq!(
+            settings.custom_theme,
+            crate::ui::theme::CustomTheme {
+                light: false,
+                accent_hue: 1,
+                accent_intensity: 140,
+                tint_hue: 3,
+                tint: 100,
+            }
+        );
+    }
+
     /// A folder trusted on this machine. Settings keep only absolute folders, and `/srv/trusted`
     /// is not one on Windows.
     fn trusted_folder() -> PathBuf {

@@ -79,10 +79,12 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         Some(Ok(f)) if f.conflicts() == 0 => {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(icon::CHECK_CIRCLE)
-                        .size(m.icon_hero)
-                        .color(p.success),
+                commit_detail::without_icons(
+                    ui.label(
+                        RichText::new(icon::CHECK_CIRCLE)
+                            .size(m.icon_hero)
+                            .color(p.success),
+                    ),
                 );
                 ui.label(
                     RichText::new("No conflict markers left").font(theme::heading(m.subtitle_size)),
@@ -118,10 +120,12 @@ fn header(ui: &mut Ui, r: &mut Resolver, abs: &std::path::Path, actions: &mut Ve
         .show(ui, |ui| {
             ui.set_min_width((width - theme::LG * 2.0).max(0.0));
             ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(icon::GIT_DIFF)
-                        .size(m.icon_md)
-                        .color(p.warning),
+                commit_detail::without_icons(
+                    ui.label(
+                        RichText::new(icon::GIT_DIFF)
+                            .size(m.icon_md)
+                            .color(p.warning),
+                    ),
                 );
                 let (name, dir) = widgets::split_path(&r.path);
                 ui.label(
@@ -244,7 +248,9 @@ fn whole_file(ui: &mut Ui, r: &Resolver, error: Option<&str>, actions: &mut Vec<
     let (title, body) = whole_file_text(r.kind, error);
     ui.vertical_centered(|ui| {
         ui.add_space(40.0);
-        ui.label(RichText::new(icon::GIT_DIFF).size(m.icon_hero).color(p.warning));
+        commit_detail::without_icons(
+            ui.label(RichText::new(icon::GIT_DIFF).size(m.icon_hero).color(p.warning)),
+        );
         ui.label(RichText::new(title).font(theme::heading(m.subtitle_size)));
         if !body.is_empty() {
             ui.label(RichText::new(body).color(p.text_dim));
@@ -1234,6 +1240,109 @@ mod tests {
             "008ae4d (feat(retry): use backoff)"
         );
         assert_eq!(side_label("HEAD", &Choice::Theirs, Some("main")), "HEAD");
+    }
+
+    #[test]
+    fn the_resolver_keeps_decorative_status_icons_out_of_accessibility() {
+        let path = "src/conflicted.bin";
+        let error = "This file is not UTF-8";
+        for markers_removed in [false, true] {
+            let ctx = context();
+            theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+            ctx.enable_accesskit();
+            let (worker, _, _) = crate::worker::Worker::detached();
+            let mut tab = RepoTab::with_worker(
+                "resolver-fixture".into(),
+                100,
+                crate::settings::DiffPrefs::default(),
+                worker,
+            );
+            let mut resolver = Resolver::new(path.into());
+            resolver.reload(
+                Some(ConflictKind::BothModified),
+                if markers_removed {
+                    Ok(Arc::new(ConflictFile::parse(
+                        "Resolved in an external editor\n",
+                    )))
+                } else {
+                    Err(error.into())
+                },
+            );
+            tab.resolver = Some(resolver);
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1000.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| show(ui, &mut tab, &mut actions),
+            );
+            output.textures_delta.clear();
+            let painted = |glyph| {
+                output
+                    .shapes
+                    .iter()
+                    .filter(|shape| {
+                        matches!(
+                            &shape.shape, egui::Shape::Text(text) if text.galley.text() == glyph
+                        )
+                    })
+                    .count()
+            };
+            assert_eq!(painted(icon::GIT_DIFF), if markers_removed { 1 } else { 2 });
+            assert_eq!(painted(icon::CHECK_CIRCLE), usize::from(markers_removed));
+            let tree = output
+                .platform_output
+                .accesskit_update
+                .expect("resolver accessibility tree");
+            let exposed: Vec<_> = tree
+                .nodes
+                .iter()
+                .map(|(_, node)| node)
+                .filter(|node| !node.is_hidden())
+                .collect();
+            let named = |label| {
+                assert!(
+                    exposed
+                        .iter()
+                        .any(|node| node.label() == Some(label) || node.value() == Some(label)),
+                    "{label:?} must remain named"
+                );
+            };
+            named("conflicted.bin");
+            named("Open in editor");
+            if markers_removed {
+                named("No conflict markers left");
+                named("Mark resolved");
+            } else {
+                named("Canopy cannot show this file line by line");
+                named(error);
+                named("Keep current version");
+                named("Keep incoming version");
+            }
+            let private_only: Vec<_> = exposed
+                .iter()
+                .flat_map(|node| [node.label(), node.value()].into_iter().flatten())
+                .filter(|text| {
+                    !text.trim().is_empty()
+                        && text
+                            .trim()
+                            .chars()
+                            .all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c))
+                })
+                .collect();
+            assert!(
+                private_only.is_empty(),
+                "decorative glyphs must not be exposed: {private_only:?}"
+            );
+            assert!(
+                actions.is_empty(),
+                "rendering the resolver makes no choices"
+            );
+        }
     }
 
     /// What a whole-file choice for a conflict of `kind` shows: the button labels painted, and

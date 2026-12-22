@@ -950,6 +950,7 @@ fn details(kind: ForgeKind, number: u64, now: i64) -> Option<RequestDetails> {
                 state: (*state).to_owned(),
             })
             .collect(),
+        current_review_decision: None,
         checks: row.ci.checks(kind),
         comments: row
             .comments
