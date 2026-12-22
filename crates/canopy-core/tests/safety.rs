@@ -615,6 +615,75 @@ fn real_symlinks_never_read_the_target_when_core_symlinks_is_false() {
     assert!(matches!(err, Error::UnsafePath { .. }), "{err}");
 }
 
+#[cfg(windows)]
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the Windows fixture creates a directory junction with the OS"
+)]
+fn unstaged_diff_refuses_a_windows_directory_junction() {
+    use canopy_core::{DiffSource, Whitespace};
+    isolate_git!(unstaged_diff_refuses_a_windows_directory_junction);
+    let scratch = tempfile::tempdir().unwrap();
+    let work = scratch.path().join("worktree");
+    let outside = scratch.path().join("outside");
+    let folder = work.join("linked");
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir(&outside).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    configure(&work);
+    git(&work, &["config", "core.symlinks", "false"]);
+    fs::write(folder.join("example.txt"), "tracked text\n").unwrap();
+    git(&work, &["add", "--", "linked/example.txt"]);
+    git(&work, &["commit", "-qm", "Add tracked fixture"]);
+    fs::write(folder.join("example.txt"), "working text\n").unwrap();
+    fs::write(outside.join("example.txt"), "outside fixture text\n").unwrap();
+    let repo = Repo::open(&work).unwrap();
+    let diff = || {
+        repo.file_diff(
+            &DiffSource::Unstaged,
+            "linked/example.txt",
+            None,
+            3,
+            Whitespace::Show,
+            MissingObjects::Fail,
+        )
+    };
+    assert!(
+        !diff().unwrap().hunks.is_empty(),
+        "ordinary path is readable"
+    );
+
+    fs::remove_file(folder.join("example.txt")).unwrap();
+    fs::remove_dir(&folder).unwrap();
+    let out = Command::new("powershell.exe")
+        .current_dir(scratch.path())
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path 'worktree/linked' -Target (Join-Path (Get-Location).Path 'outside') | Out-Null",
+        ])
+        .output()
+        .expect("PowerShell creates a junction");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let rejected = diff();
+    fs::remove_dir(folder).expect("remove the junction, not its target");
+    assert!(
+        matches!(rejected, Err(Error::UnsafePath { .. })),
+        "the junction path should be refused"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("example.txt")).unwrap(),
+        "outside fixture text\n"
+    );
+}
+
 #[test]
 fn emulated_symlinks_keep_their_mode_and_diff_target_text() {
     use canopy_core::{DiffSource, LineKind, Whitespace};
