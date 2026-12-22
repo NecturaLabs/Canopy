@@ -863,20 +863,28 @@ impl Toasts {
         );
     }
 
-    /// The missing stock tool notice keeps its repository label in the center.
-    pub fn push_tool_install(
+    /// Keeps one missing-program notice while the center still holds it, including after restart.
+    pub fn push_missing_tool(
         &mut self,
         ctx: &egui::Context,
         title: String,
         body: String,
         repo: &Path,
-        guide: canopy_core::ToolGuide,
+        guide: Option<canopy_core::ToolGuide>,
     ) {
-        let offer = match guide {
+        let offer = guide.map(|guide| match guide {
             canopy_core::ToolGuide::GitLfs => Offer::InstallGitLfs,
             canopy_core::ToolGuide::OpenSsh => Offer::InstallOpenSsh,
             canopy_core::ToolGuide::GnuPg => Offer::InstallGnuPg,
-        };
+        });
+        if self.history.iter().any(|entry| {
+            entry.kind == ToastKind::Attention
+                && entry.title == title
+                && entry.offer == offer
+                && (offer.is_some() || entry.body == body)
+        }) {
+            return;
+        }
         self.notify(
             ctx,
             ToastKind::Attention,
@@ -884,7 +892,7 @@ impl Toasts {
             title,
             body,
             None,
-            Some(offer),
+            offer,
             repo.file_name()
                 .map(|name| name.to_string_lossy().into_owned()),
             true,
@@ -3084,12 +3092,12 @@ mod tests {
             ("gpg", ToolGuide::GnuPg, Offer::InstallGnuPg),
         ] {
             let mut before = Toasts::default();
-            before.push_tool_install(
+            before.push_missing_tool(
                 &ctx,
                 format!("{program} is not installed"),
                 "Required by this repository.".into(),
                 Path::new("workspace/showcase"),
-                guide,
+                Some(guide),
             );
             let mut after = Toasts::default();
             after.restore_json(&before.to_json());
@@ -3098,7 +3106,53 @@ mod tests {
             assert_eq!(after.history[0].offer, Some(offer));
             assert_eq!(after.history[0].kind, ToastKind::Attention);
             assert_eq!(after.history[0].source.as_deref(), Some("showcase"));
+            after.push_missing_tool(
+                &ctx,
+                format!("{program} is not installed"),
+                "Also required by this repository.".into(),
+                Path::new("workspace/another"),
+                Some(guide),
+            );
+            assert!(
+                after.items.is_empty(),
+                "a later check does not replay the card"
+            );
+            assert_eq!(after.history.len(), 1);
+            assert_eq!(after.unread, 1);
         }
+    }
+
+    #[test]
+    fn restored_missing_tool_notices_do_not_hide_a_different_signer() {
+        let ctx = egui::Context::default();
+        let repo = Path::new("workspace/showcase");
+        let check = |toasts: &mut Toasts, program: &str, guide| {
+            toasts.push_missing_tool(
+                &ctx,
+                format!("{program} is not installed"),
+                "This repository is configured to sign commits or tags.".into(),
+                repo,
+                guide,
+            );
+        };
+        let gnu = Some(canopy_core::ToolGuide::GnuPg);
+        let mut before = Toasts::default();
+        check(&mut before, "custom-signer", None);
+        check(&mut before, "gpg", gnu);
+        let mut after = Toasts::default();
+        after.restore_json(&before.to_json());
+        check(&mut after, "custom-signer", None);
+        check(&mut after, "gpg", gnu);
+        assert_eq!(after.counts(), (0, 2));
+        check(&mut after, "gpgsm", gnu);
+        assert_eq!(
+            after.counts(),
+            (1, 3),
+            "gpgsm shares the guide, not the notice"
+        );
+        assert!(after.history.iter().any(|entry| {
+            entry.title == "custom-signer is not installed" && entry.offer.is_none()
+        }));
     }
 
     #[test]
