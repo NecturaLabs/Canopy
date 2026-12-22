@@ -76,6 +76,10 @@ fn decode(bytes: &[u8]) -> Result<Picture, &'static str> {
     if width == 0 || height == 0 {
         return Err("This image is larger than the preview limit.");
     }
+    // The reader holds only its own buffers to the limit, not the picture it is read into.
+    if decoder.total_bytes() > DECODE_BYTES {
+        return Err("This image is larger than the preview limit.");
+    }
     // A camera saves a turned photo as it was read and says how to show it.
     let orientation = decoder
         .orientation()
@@ -344,6 +348,15 @@ mod tests {
         assert_eq!(picture.pixels.size, [2, 3]);
     }
 
+    /// The checksum at the end of a PNG chunk, over its name and data.
+    fn png_crc(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(u32::MAX, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+                (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+            })
+        })
+    }
+
     #[test]
     fn rejects_unsupported_corrupt_and_oversized_images_and_resizes_large_ones() {
         fn png_of_size(width: u32, height: u32) -> Vec<u8> {
@@ -363,6 +376,22 @@ mod tests {
         );
         assert_eq!(
             decode(&png_of_size(DECODE_SIDE + 1, 1)).unwrap_err(),
+            "This image is larger than the preview limit."
+        );
+        // 8192 by 8192 is accepted at 8 bits a channel, 256 MiB. At 16 it would take twice that:
+        // the size in the header is enough to refuse it, before any of it is read.
+        let mut deep = Cursor::new(Vec::new());
+        DynamicImage::new_rgba16(1, 1)
+            .write_to(&mut deep, ImageFormat::Png)
+            .unwrap();
+        let mut deep = deep.into_inner();
+        let (header, sum) = (12..29, 29..33);
+        deep[16..20].copy_from_slice(&DECODE_SIDE.to_be_bytes());
+        deep[20..24].copy_from_slice(&DECODE_SIDE.to_be_bytes());
+        let crc = png_crc(&deep[header]);
+        deep[sum].copy_from_slice(&crc.to_be_bytes());
+        assert_eq!(
+            decode(&deep).unwrap_err(),
             "This image is larger than the preview limit."
         );
         let image = decode(&png_of_size(TEXTURE_SIDE * 2, TEXTURE_SIDE)).unwrap();

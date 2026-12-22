@@ -13,6 +13,7 @@ use egui_phosphor::regular as icon;
 use canopy_core::{Choice, ConflictKind, ConflictRegion, Segment, Side};
 
 use crate::action::Action;
+use crate::highlight::{ConflictColours, LineSpans, Span};
 use crate::tab::{RepoTab, Resolver};
 use crate::ui::kit::field::CodeArea;
 use crate::ui::kit::git::ChangeBadge;
@@ -42,6 +43,7 @@ fn choice_label(c: &Choice) -> &'static str {
 
 /// Draws the resolver for the selected conflicted file.
 pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
+    tab.colour_conflict();
     let rebasing = tab
         .snap
         .as_ref()
@@ -238,7 +240,11 @@ fn progress(ui: &mut Ui, r: &Resolver) {
     }
     let done = r.resolved();
     let color = if done == count { p.success } else { p.text_dim };
-    let text = RichText::new(format!("{done} of {count} resolved"));
+    let text = RichText::new(format!(
+        "{} of {} resolved",
+        crate::number_format::count(ui, done),
+        crate::number_format::count(ui, count)
+    ));
     let text = text.size(theme::metrics().meta_size).color(color);
     ui.add(egui::Label::new(text).extend());
 }
@@ -553,6 +559,39 @@ fn shown_line(line: &str, indent: usize) -> String {
     expanded.chars().skip(skip).collect()
 }
 
+/// `spans` of `line` as spans of what [`shown_line`] made of it, `shown`.
+fn shown_spans(line: &str, spans: &[Span], shown: &str) -> Vec<Span> {
+    /// What a tab is painted as takes this much more than the tab.
+    const TAB_GROWS: usize = 3;
+    let tabs = |part: &str| part.matches('\t').count();
+    let dropped = (line.len() + TAB_GROWS * tabs(line)).saturating_sub(shown.len());
+    // The spans are in order, so the tabs before each are those before the last and a few more.
+    let (mut seen, mut before) = (0, 0);
+    let mut at = |byte: u32| {
+        let byte = byte as usize;
+        before += tabs(line.get(seen..byte).unwrap_or_default());
+        seen = byte.max(seen);
+        let moved = (byte + TAB_GROWS * before).saturating_sub(dropped);
+        u32::try_from(moved).unwrap_or(u32::MAX)
+    };
+    let mut moved = spans.to_vec();
+    for span in &mut moved {
+        span.start = at(span.start);
+        span.end = at(span.end);
+    }
+    keep_within(&mut moved, shown.len());
+    moved
+}
+
+/// Cuts `spans` to the first `len` bytes of their line.
+fn keep_within(spans: &mut Vec<Span>, len: usize) {
+    let len = u32::try_from(len).unwrap_or(u32::MAX);
+    for span in &mut *spans {
+        span.end = span.end.min(len);
+    }
+    spans.retain(|span| span.start < span.end);
+}
+
 /// Where a line too long for its box is cut: before the last whole word or number that fits,
 /// so a cut never leaves part of a name or a number looking whole ("25…" of "250"). A word
 /// longer than a quarter of what fits is cut where it must be.
@@ -609,11 +648,12 @@ enum Margin {
 
 /// Code lines, one per row, truncated to the width. The block reserves its full height but only
 /// the lines inside the visible area are laid out and painted, so a side with thousands of lines
-/// costs no more than a short one. `name` is what a screen reader calls it. Whether the lines
-/// were clicked.
+/// costs no more than a short one. `spans` has their syntax colours, over `color`. `name` is what
+/// a screen reader calls it. Whether the lines were clicked.
 fn code_lines(
     ui: &mut Ui,
     lines: &[String],
+    spans: LineSpans<'_>,
     color: egui::Color32,
     margin: Margin,
     name: &str,
@@ -632,6 +672,7 @@ fn code_lines(
         Margin::Dropped(indent) => (None, indent),
     };
     let font = code_font();
+    let syntax = &palette(ui.ctx()).syntax;
     let row_h = code_row_height(ui);
     let pitch = row_h + ui.spacing().item_spacing.y;
     let width = ui.available_width();
@@ -670,10 +711,14 @@ fn code_lines(
     let hover = resp.hover_pos();
     for i in commit_detail::visible_rows(lines.len(), pitch, rect.min.y, clip.min.y, clip.max.y) {
         let mut text = shown_line(&lines[i], indent);
+        let mut spans = shown_spans(&lines[i], spans.line(i), &text);
         text.truncate(text.trim_end().len());
-        let full = ui
-            .painter()
-            .layout_no_wrap(text.clone(), font.clone(), color);
+        keep_within(&mut spans, text.len());
+        let layout = |text: &str, spans: &[Span]| {
+            let job = super::diff::code_job(text, spans, color, syntax, &font);
+            ui.painter().layout_job(job)
+        };
+        let full = layout(&text, &spans);
         let elided = full.size().x > room;
         let galley = if elided {
             // The characters that fit beside an ellipsis, then back to a word boundary.
@@ -689,9 +734,11 @@ fn code_lines(
                     .count()
             });
             let cut = cut_at_boundary(&text, fits);
-            let shown: String = text.chars().take(cut).collect();
-            ui.painter()
-                .layout_no_wrap(format!("{}…", shown.trim_end()), font.clone(), color)
+            let mut shown: String = text.chars().take(cut).collect();
+            shown.truncate(shown.trim_end().len());
+            keep_within(&mut spans, shown.len());
+            shown.push('…');
+            layout(&shown, &spans)
         } else {
             full
         };
@@ -1069,6 +1116,11 @@ fn common(
     numbers: Numbers,
 ) {
     let p = palette(ui.ctx());
+    let colours = r.colours.clone();
+    let spans = |from: usize, count: usize| {
+        let colours = colours.as_deref();
+        colours.map_or_else(LineSpans::default, |c| c.common(i, from, count))
+    };
     if lines.len() > FOLD && !r.expanded.contains(&i) {
         let first = if i == 0 { &[][..] } else { &lines[..KEEP] };
         let last = if last_segment {
@@ -1080,6 +1132,7 @@ fn common(
             code_lines(
                 ui,
                 first,
+                spans(0, first.len()),
                 p.text,
                 Margin::Numbers(numbers),
                 &unchanged_name(numbers.first, first.len()),
@@ -1104,6 +1157,7 @@ fn common(
             code_lines(
                 ui,
                 last,
+                spans(lines.len() - last.len(), last.len()),
                 p.text,
                 Margin::Numbers(Numbers {
                     first: from,
@@ -1116,6 +1170,7 @@ fn common(
         code_lines(
             ui,
             lines,
+            spans(0, lines.len()),
             p.text,
             Margin::Numbers(numbers),
             &unchanged_name(numbers.first, lines.len()),
@@ -1125,8 +1180,8 @@ fn common(
 
 /// The button that picks (or, when it is already picked, clears) one choice: a check in front of
 /// the chosen one.
-fn choice_button(label: &str, on: bool, salt: impl std::hash::Hash + std::fmt::Debug) -> Button {
-    let b = Button::new(label).size(Size::Sm).id_salt(salt);
+fn choice_button(label: &str, on: bool, key: impl std::hash::Hash + std::fmt::Debug) -> Button {
+    let b = Button::new(label).size(Size::Sm).id_salt(key);
     if on { b.icon(icon::CHECK) } else { b }
 }
 
@@ -1144,6 +1199,8 @@ struct Version<'a> {
     title: &'a str,
     detail: &'a str,
     lines: &'a [String],
+    /// Their syntax colours, left out when dimmed.
+    spans: LineSpans<'a>,
     dimmed: bool,
     extent: Extent,
     /// Another version is above it, so its strip has a line on top.
@@ -1201,12 +1258,16 @@ impl Version<'_> {
                     crate::ui::points_i8(theme::SM),
                 ))
                 .show(ui, |ui| {
-                    let color = if self.dimmed { p.text_faint } else { p.text };
+                    let (color, spans) = if self.dimmed {
+                        (p.text_faint, LineSpans::default())
+                    } else {
+                        (p.text, self.spans)
+                    };
                     let room = ui.available_width();
                     let margin = Margin::Dropped(self.extent.indent);
                     if self.extent.width <= room {
                         ui.set_width(room);
-                        return code_lines(ui, self.lines, color, margin, self.name);
+                        return code_lines(ui, self.lines, spans, color, margin, self.name);
                     }
                     // The end of a line may be all that differs: it can be scrolled to. egui
                     // keeps the bar of a block that goes on below the view at the view's
@@ -1223,7 +1284,7 @@ impl Version<'_> {
                         })
                         .show(ui, |ui| {
                             ui.set_width(self.extent.width.ceil() + 1.0);
-                            code_lines(ui, self.lines, color, margin, self.name)
+                            code_lines(ui, self.lines, spans, color, margin, self.name)
                         });
                     if below {
                         ui.add_space(ui.spacing().scroll.allocated_width());
@@ -1231,7 +1292,11 @@ impl Version<'_> {
                     // A line that goes on says so where it is cut.
                     let seen = area.inner_rect;
                     if area.state.offset.x + seen.width() < area.content_size.x - 1.0 {
-                        super::diff::fade_edge(ui.painter(), seen.y_range(), seen.right(), s.pane);
+                        // The area is as tall as the room below it, not as its lines.
+                        let spacing = ui.spacing().item_spacing.y;
+                        let lines = code_height(self.lines.len(), code_row_height(ui), spacing);
+                        let rows = egui::Rangef::new(seen.top(), seen.top() + lines);
+                        super::diff::fade_edge(ui.painter(), rows, seen.right(), s.pane);
                     }
                     area.inner
                 })
@@ -1280,6 +1345,13 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
     let s = theme::surfaces(ui.ctx());
     let focused = r.focus == k;
     let choice = r.choices.get(k).cloned().flatten();
+    let colours = r.colours.clone();
+    let spans = |choice: &Choice| {
+        let colours: Option<&ConflictColours> = colours.as_deref();
+        colours.map_or_else(LineSpans::default, |c| {
+            c.version(segment, k, region, choice)
+        })
+    };
     // Where the keys act; with one conflict there is nothing to tell apart.
     let edge = if focused && count > 1 {
         p.accent
@@ -1337,6 +1409,7 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                         title,
                         detail: side_label(label, &side, r.current.as_deref()),
                         lines,
+                        spans: spans(&side),
                         dimmed: left_out,
                         extent,
                         below: stacked && side == Choice::Theirs,
@@ -1381,6 +1454,7 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                     title: "Ancestor",
                     detail: &region.base_label,
                     lines: base,
+                    spans: spans(&Choice::Base),
                     dimmed: choice.is_some() && !on,
                     extent: extents.base,
                     below: true,
@@ -1407,6 +1481,7 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                     title: "Result",
                     detail: choice_label(&c),
                     lines: &lines,
+                    spans: spans(&c),
                     dimmed: false,
                     extent,
                     below: true,
@@ -1946,7 +2021,7 @@ mod tests {
                     egui::CentralPanel::default().show(ui, |ui| {
                         let color = palette(ui.ctx()).text;
                         let margin = Margin::Dropped(Measure::of(lines).indent);
-                        code_lines(ui, lines, color, margin, "preview");
+                        code_lines(ui, lines, LineSpans::default(), color, margin, "preview");
                     });
                 },
             );
@@ -2212,6 +2287,139 @@ mod tests {
         assert!(on_screen > 0, "the bars of a conflict on screen");
         // Just below the 800 points: near enough to be drawn, not to be seen.
         assert_eq!(bars(54), (0, height));
+    }
+
+    /// The fade that says a line goes on covers the lines alone, not the edge of the conflict.
+    #[test]
+    fn the_fade_of_a_cut_line_ends_with_the_lines() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let long = "word ".repeat(60);
+        let mut r = resolver(&format!(
+            "<<<<<<< a\n{long}4\n=======\n{long}5\n>>>>>>> b\n"
+        ));
+        drawn(&ctx, &mut r, Vec::new());
+        let mut row = 0.0;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1000.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                row = code_row_height(ui);
+                egui::CentralPanel::default().show(ui, |ui| body(ui, &mut r));
+            },
+        );
+        output.textures_delta.clear();
+        let fades: Vec<f32> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds().height()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fades, [row, row], "one for each side, a line high");
+    }
+
+    /// Tabs widen and the shared indentation goes, and each colour stays on its word.
+    #[test]
+    fn colours_follow_their_words_into_the_shown_line() {
+        use crate::highlight::Token;
+        let line = "\tlet\ta = 1; ";
+        let span = |start, end, token| Span { start, end, token };
+        let spans = [
+            span(0, 1, Token::Comment),
+            span(1, 4, Token::Keyword),
+            span(9, 10, Token::Number),
+        ];
+        let on = |indent| {
+            let shown = shown_line(line, indent);
+            let word = |s: Span| {
+                shown
+                    .get(s.start as usize..s.end as usize)
+                    .map(str::to_owned)
+            };
+            let spans = shown_spans(line, &spans, &shown);
+            spans.into_iter().filter_map(word).collect::<Vec<_>>()
+        };
+        assert_eq!(on(0), ["    ", "let", "1"]);
+        assert_eq!(on(4), ["let", "1"]);
+        // A line cut in a span keeps the part that is left.
+        let mut kept = vec![span(0, 3, Token::Keyword), span(3, 5, Token::Number)];
+        keep_within(&mut kept, 2);
+        assert_eq!(kept, [span(0, 2, Token::Keyword)]);
+    }
+
+    /// The code of a conflict has its syntax colours: the lines around it, both versions and the
+    /// result. A version left out is dim and has none.
+    #[test]
+    fn a_conflict_is_coloured_by_language() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut r = resolver(
+            "fn a() {\n<<<<<<< a\n    let b = 1; // note  \n=======\n    let c = 2;\n>>>>>>> b\n}\n",
+        );
+        let syntax = theme::MIDNIGHT.syntax;
+        // A comment is coloured to its end, though the spaces after it are not drawn.
+        let whole = |text: &egui::epaint::TextShape| {
+            let last = text.galley.job.sections.last();
+            !text.galley.text().ends_with("note")
+                || last.is_some_and(|section| section.format.color == syntax.comment)
+        };
+        let coloured = |r: &mut Resolver| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1000.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| body(ui, r));
+                },
+            );
+            output.textures_delta.clear();
+            let has_keyword = |text: &egui::epaint::TextShape| {
+                let mut sections = text.galley.job.sections.iter();
+                sections.any(|section| section.format.color == syntax.keyword) && whole(text)
+            };
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) if has_keyword(&text) => {
+                        Some(text.galley.text().to_owned())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(coloured(&mut r).is_empty(), "plain until the colours come");
+        let colour = |r: &mut Resolver, edits: Vec<Option<String>>| {
+            let Some(Ok(file)) = &r.file else {
+                panic!("a file")
+            };
+            let diff = crate::highlight::conflict_file("a.rs", file, &edits);
+            let highlights = Arc::new(crate::highlight::highlight(&diff).expect("rust"));
+            r.colours = Some(Arc::new(ConflictColours::new(highlights, file, edits)));
+        };
+        colour(&mut r, Vec::new());
+        assert_eq!(
+            coloured(&mut r),
+            ["fn a() {", "let b = 1; // note", "let c = 2;"]
+        );
+        r.choices = vec![Some(Choice::Ours)];
+        assert_eq!(coloured(&mut r), ["fn a() {", "let b = 1; // note"]);
+        let mine = "let mine = 3;\n".to_owned();
+        r.choices = vec![Some(Choice::Custom(mine.clone()))];
+        assert_eq!(coloured(&mut r), ["fn a() {"], "not coloured yet");
+        colour(&mut r, vec![Some(mine)]);
+        assert_eq!(coloured(&mut r), ["fn a() {", "let mine = 3;"]);
     }
 
     /// Wide characters count for what they take, not one each.

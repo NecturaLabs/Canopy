@@ -645,6 +645,13 @@ pub enum Job {
     SquashMessage(String),
     /// A conflicted file, parsed for the resolver.
     Conflict(String),
+    /// Colours a conflicted file by language, with the texts written by hand for its conflicts.
+    ColourConflict {
+        serial: u64,
+        path: String,
+        file: Arc<canopy_core::ConflictFile>,
+        edits: Vec<Option<String>>,
+    },
     /// What the configuration asks a pull to do on the current branch (`Repo::pull_config`).
     PullConfig,
     /// The programs the repository needs that the system lacks (`Repo::missing_tools`).
@@ -859,6 +866,11 @@ pub enum Event {
         path: String,
         kind: Option<canopy_core::ConflictKind>,
         file: Result<Arc<canopy_core::ConflictFile>, String>,
+    },
+    /// The colours asked for with this serial, from the highlighter threads.
+    ConflictColours {
+        serial: u64,
+        colours: Arc<crate::highlight::ConflictColours>,
     },
     OpStarted {
         label: String,
@@ -1425,6 +1437,7 @@ impl Job {
             Self::CommitTemplate => "commit-template",
             Self::SquashMessage(_) => "squash-message",
             Self::Conflict(_) => "conflict",
+            Self::ColourConflict { .. } => "colour-conflict",
             Self::PullConfig => "pull-config",
             Self::Insights(_) => "repository insights",
             Self::FileHistory { .. } => "file-history",
@@ -1459,6 +1472,8 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
     let diff_generation = Arc::new(AtomicU64::new(0));
     // The newest blame asked for; a highlight request made for an older one is stale.
     let blame_wanted = Arc::new(AtomicU64::new(0));
+    // The conflict colours asked for last: older requests stop.
+    let colours_wanted = Arc::new(AtomicU64::new(0));
     // The last diff sent. A refresh that finds the same content sends the same `Arc` again, so
     // the view keeps its layout and highlighting instead of rebuilding them on the UI thread.
     let mut last_diff: Option<(DiffKey, Arc<FileDiff>)> = None;
@@ -2020,6 +2035,30 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         .map_err(|e| e.to_string());
                     emit(Event::Conflict { path, kind, file });
                 }
+                Job::ColourConflict {
+                    serial,
+                    path,
+                    file,
+                    edits,
+                } => {
+                    colours_wanted.store(serial, Ordering::Relaxed);
+                    let wanted = Arc::clone(&colours_wanted);
+                    let events = events.clone();
+                    let ctx = ctx.clone();
+                    crate::highlight::request(crate::highlight::Request {
+                        diff: Arc::new(crate::highlight::conflict_file(&path, &file, &edits)),
+                        stale: Box::new(move || wanted.load(Ordering::Relaxed) != serial),
+                        deliver: Box::new(move |highlights| {
+                            let colours =
+                                crate::highlight::ConflictColours::new(highlights, &file, edits);
+                            let _ = events.send(Event::ConflictColours {
+                                serial,
+                                colours: Arc::new(colours),
+                            });
+                            ctx.request_repaint();
+                        }),
+                    });
+                }
                 Job::Op(mut op) => {
                     let label = op.label();
                     let kind = op.kind();
@@ -2475,7 +2514,7 @@ fn read_only_message(programs: &[String]) -> String {
             .join(", ");
         let more = named.len().saturating_sub(NAMED_PROGRAMS);
         let more = if more > 0 {
-            format!(" and {more} more")
+            format!(" and {} more", crate::number_format::count_in_message(more))
         } else {
             String::new()
         };
@@ -2996,13 +3035,16 @@ fn exported_message(files: &[PathBuf], dir: &Path, merges: usize) -> String {
     let skipped = match merges {
         0 => String::new(),
         1 => " Skipped 1 merge commit: git writes no patch for a merge.".into(),
-        n => format!(" Skipped {n} merge commits: git writes no patch for a merge."),
+        n => format!(
+            " Skipped {} merge commits: git writes no patch for a merge.",
+            crate::number_format::count_in_message(n)
+        ),
     };
     match names.as_slice() {
         [only] => format!("Wrote {only} to {}.{skipped}", dir.display()),
         [first, .., last] => format!(
             "Wrote {} patches ({first} to {last}) to {}.{skipped}",
-            names.len(),
+            crate::number_format::count_in_message(names.len()),
             dir.display()
         ),
         [] => format!("Wrote no patches to {}.{skipped}", dir.display()),
@@ -3062,7 +3104,11 @@ fn left_out_message(folders: &[String]) -> String {
     let shown: Vec<&str> = folders.iter().take(3).map(String::as_str).collect();
     let more = folders.len() - shown.len();
     let names = if more > 0 {
-        format!("{} and {more} more", shown.join(", "))
+        format!(
+            "{} and {} more",
+            shown.join(", "),
+            crate::number_format::count_in_message(more)
+        )
     } else {
         shown.join(", ")
     };

@@ -134,7 +134,7 @@ impl PatchPlan {
         match (self.files, self.merges) {
             (0, _) => "Every commit in the range is a merge, and git writes no patch for a merge. Raise How many commits to include earlier ones.".into(),
             (_, 1) => "One merge commit in the range is skipped: git writes no patch for a merge.".into(),
-            (_, n) => format!("{n} merge commits in the range are skipped: git writes no patch for a merge."),
+            (_, n) => format!("{} merge commits in the range are skipped: git writes no patch for a merge.", crate::number_format::count_in_message(n)),
         }
     }
 }

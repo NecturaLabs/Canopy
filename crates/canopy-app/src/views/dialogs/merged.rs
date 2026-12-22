@@ -254,7 +254,8 @@ pub(super) fn show(
         })
         .footer(|f| {
             let word = if total == 1 { "branch" } else { "branches" };
-            f.cancel().confirm(format!("Delete {total} {word}"));
+            let shown = crate::number_format::count_in_message(total);
+            f.cancel().confirm(format!("Delete {shown} {word}"));
             if busy {
                 f.confirm_disabled("Wait for repository operations to finish");
             } else if total == 0 {

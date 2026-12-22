@@ -1507,7 +1507,8 @@ impl Repo {
             Some(r) => args.extend(["--", r]),
             None => args.push("--all"),
         }
-        cli::run_streaming(Some(self.workdir()), &args, progress)
+        let env = [crate::options::ALL_TAGS];
+        cli::run_streaming_env(Some(self.workdir()), &args, &env, progress)
     }
 
     /// Pulls into the current branch with exactly `strategy`: its options are always passed to

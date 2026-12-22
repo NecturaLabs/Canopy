@@ -4286,7 +4286,7 @@ fn git(
     row(
         ui,
         "Syntax highlighting",
-        "Colours code in diffs and blame by language.",
+        "Colours code in diffs, blame and conflicts by language.",
         |ui| {
             revert(
                 ui,
@@ -4353,7 +4353,10 @@ fn git(
             "Repository choices",
             &match overridden {
                 1 => "1 repository has settings of its own.".to_owned(),
-                n => format!("{n} repositories have settings of their own."),
+                n => format!(
+                    "{} repositories have settings of their own.",
+                    crate::number_format::count(ui, n)
+                ),
             },
             |ui| {
                 if confirm_button(
@@ -7367,7 +7370,18 @@ pub(crate) fn notice_body(findings: &[String]) -> String {
         .rev()
         .map(first)
         .find(|text| toast::fits_card(text));
-    fitting.unwrap_or(all)
+    fitting.unwrap_or_else(|| {
+        // Not even the first beside the count: it is cut, and the count stays whole.
+        let (Some(only), more @ 1..) = (findings.first(), findings.len() - 1) else {
+            return all;
+        };
+        let cut = |(at, _)| {
+            let kept = only.get(..at).unwrap_or_default().trim_end();
+            format!("{kept}…\n\nAnd {more} more.")
+        };
+        let mut cuts = only.char_indices().rev().map(cut);
+        cuts.find(|text| toast::fits_card(text)).unwrap_or(all)
+    })
 }
 
 #[cfg(test)]
@@ -12258,6 +12272,11 @@ mod tests {
             format!("{}\n\n{}\n\nAnd 2 more.", long[0], long[1])
         );
         assert!(toast::fits_card(&notice_body(&long)));
+        // One that fills a card by itself is cut for the count.
+        let one = [long[0].repeat(4), long[1].clone(), long[2].clone()];
+        let body = notice_body(&one);
+        assert!(body.ends_with("…\n\nAnd 2 more."), "{body}");
+        assert!(toast::fits_card(&body) && body.starts_with("Finding 1."));
     }
 
     /// #42: the notification center lists what the git configuration decides against the
