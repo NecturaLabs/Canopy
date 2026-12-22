@@ -475,10 +475,8 @@ impl CanopyApp {
                 ),
                 (
                     e(icon::ARCHIVE, "Stash changes…", "Stash", Some(C::Stash)),
-                    Action::OpenDialog(Dialog::Stash {
-                        message: String::new(),
-                        untracked: true,
-                    }),
+                    // Refused with the reason while a file is conflicted.
+                    Action::Command(C::Stash),
                 ),
                 (
                     e(
@@ -506,7 +504,7 @@ impl CanopyApp {
                         "Changes",
                         Some(C::UnstageAll),
                     ),
-                    Action::Op(Op::UnstageAll),
+                    changes::unstage_all(tab),
                 ),
                 (
                     e(icon::CLOUD, "Add remote…", "Remote", None),

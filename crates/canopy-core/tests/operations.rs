@@ -1605,6 +1605,102 @@ fn cherry_pick_and_revert() {
     assert!(!p.join("side.txt").exists());
 }
 
+/// Git stops on a pick or revert whose change the branch already has, and refuses to continue
+/// it: Canopy says so and leaves nothing in progress. A pick
+/// refused for another reason keeps git's words.
+#[test]
+fn an_empty_cherry_pick_or_revert_leaves_nothing_in_progress() {
+    isolate_git!(an_empty_cherry_pick_or_revert_leaves_nothing_in_progress);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    fs::write(p.join("extra.txt"), "extra\n").unwrap();
+    git(p, &["add", "."]);
+    git(p, &["commit", "-qm", "feat: extra"]);
+    let added = repo.head().unwrap().oid.unwrap();
+    git(p, &["commit", "-q", "--allow-empty", "-m", "later"]);
+    fs::write(p.join("untracked.txt"), "mine\n").unwrap();
+
+    let head = repo.head().unwrap().oid;
+    let error = repo.cherry_pick(added).unwrap_err().to_string();
+    assert_eq!(error, "This branch already has that change.");
+    assert_eq!(repo.snapshot(10).unwrap().state, RepoState::Clean);
+    assert_eq!(repo.head().unwrap().oid, head);
+
+    repo.revert(added).unwrap();
+    let head = repo.head().unwrap().oid;
+    let error = repo.revert(added).unwrap_err().to_string();
+    assert_eq!(error, "This branch already has that change.");
+    assert_eq!(repo.snapshot(10).unwrap().state, RepoState::Clean);
+    assert_eq!(repo.head().unwrap().oid, head);
+    assert_eq!(
+        fs::read_to_string(p.join("untracked.txt")).unwrap(),
+        "mine\n"
+    );
+
+    // The picked file is in the way, tracked and edited or untracked: git refuses.
+    fs::write(p.join("extra.txt"), "in the way\n").unwrap();
+    let error = repo.cherry_pick(added).unwrap_err().to_string();
+    assert!(error.contains("extra.txt"), "{error}");
+    fs::remove_file(p.join("extra.txt")).unwrap();
+    repo.cherry_pick(added).unwrap();
+    fs::write(p.join("extra.txt"), "edited\n").unwrap();
+    let error = repo.revert(added).unwrap_err().to_string();
+    assert!(error.contains("overwritten"), "{error}");
+    let left = fs::read_to_string(p.join("extra.txt")).unwrap();
+    assert_eq!(left, "edited\n");
+}
+
+/// A conflict resolved to what the branch already has leaves nothing to commit: continuing skips
+/// the commit, as git asks for.
+#[test]
+fn continuing_a_cherry_pick_resolved_to_nothing_skips_it() {
+    isolate_git!(continuing_a_cherry_pick_resolved_to_nothing_skips_it);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    fs::write(p.join("both.txt"), "base\n").unwrap();
+    git(p, &["add", "."]);
+    git(p, &["commit", "-qm", "base"]);
+    git(p, &["switch", "-qc", "side"]);
+    fs::write(p.join("both.txt"), "side\n").unwrap();
+    git(p, &["commit", "-qam", "side"]);
+    let side = repo.head().unwrap().oid.unwrap();
+    git(p, &["switch", "-q", "main"]);
+    fs::write(p.join("both.txt"), "here\n").unwrap();
+    git(p, &["commit", "-qam", "here"]);
+    let head = repo.head().unwrap().oid;
+
+    repo.cherry_pick(side).unwrap_err();
+    assert_eq!(repo.snapshot(10).unwrap().state, RepoState::CherryPick);
+    fs::write(p.join("both.txt"), "here\n").unwrap();
+    git(p, &["add", "both.txt"]);
+    repo.continue_or_abort(RepoState::CherryPick, false)
+        .unwrap();
+    assert_eq!(repo.snapshot(10).unwrap().state, RepoState::Clean);
+    assert_eq!(repo.head().unwrap().oid, head);
+}
+
+/// `HEAD` is detached during a rebase; the snapshot still names the branch being moved.
+#[test]
+fn a_rebase_in_progress_names_its_branch() {
+    isolate_git!(a_rebase_in_progress_names_its_branch);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    fs::write(p.join("both.txt"), "base\n").unwrap();
+    git(p, &["add", "."]);
+    git(p, &["commit", "-qm", "base"]);
+    git(p, &["switch", "-qc", "feat/side"]);
+    fs::write(p.join("both.txt"), "side\n").unwrap();
+    git(p, &["commit", "-qam", "side"]);
+    git(p, &["switch", "-q", "main"]);
+    fs::write(p.join("both.txt"), "here\n").unwrap();
+    git(p, &["commit", "-qam", "here"]);
+    git(p, &["switch", "-q", "feat/side"]);
+    assert_eq!(repo.snapshot(10).unwrap().rebasing, None);
+    repo.rebase("main").unwrap_err();
+    let snap = repo.snapshot(10).unwrap();
+    assert_eq!(snap.rebasing.as_deref(), Some("feat/side"));
+}
+
 #[test]
 fn push_and_fetch_against_a_local_remote() {
     isolate_git!(push_and_fetch_against_a_local_remote);

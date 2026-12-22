@@ -265,10 +265,25 @@ impl CanopyApp {
             C::Pull => actions.push(Action::Pull),
             C::Push => actions.push(Action::Push),
             C::NewBranch => actions.push(Action::OpenDialog(Dialog::new_branch_at(Start::Head))),
-            C::Stash => actions.push(Action::OpenDialog(Dialog::Stash {
-                message: String::new(),
-                untracked: true,
-            })),
+            C::Stash => {
+                let conflicted =
+                    |s: &std::sync::Arc<canopy_core::RepoSnapshot>| !s.status.conflicted.is_empty();
+                let snap = self.tabs.get(self.active).and_then(|t| t.snap.as_ref());
+                if snap.is_some_and(conflicted) {
+                    self.toasts.push(
+                        ctx,
+                        ToastKind::Info,
+                        Topic::Attention,
+                        "Changes cannot be stashed yet",
+                        toolbar::STASH_CONFLICTS,
+                    );
+                    return;
+                }
+                actions.push(Action::OpenDialog(Dialog::Stash {
+                    message: String::new(),
+                    untracked: true,
+                }));
+            }
             C::PopStash => {
                 if let Some(op) = self.tabs.get(self.active).and_then(toolbar::pop_latest) {
                     actions.push(Action::Op(op));
@@ -475,14 +490,10 @@ impl CanopyApp {
                 let path = sel.entry.path.clone();
                 if command == C::Discard {
                     if sel.source == canopy_core::DiffSource::Unstaged && !sel.conflicted {
-                        actions.push(Action::Confirm {
-                            title: format!("Discard changes to {path}?"),
-                            body: "Its unstaged changes are thrown away. This cannot be undone."
-                                .into(),
-                            confirm: "Discard changes".into(),
-                            danger: true,
-                            op: Op::Discard(vec![sel.entry]),
-                        });
+                        actions.push(changes::discard_one(
+                            &sel.entry,
+                            changes::delete_untracked(t),
+                        ));
                     }
                 } else if sel.source == canopy_core::DiffSource::Staged {
                     actions.push(Action::Op(Op::Unstage(vec![path])));
@@ -549,8 +560,10 @@ impl CanopyApp {
                 }
             }
             C::UnstageAll => {
-                if view == Some(View::Changes) {
-                    actions.push(Action::Op(Op::UnstageAll));
+                if let Some(tab) = self.tabs.get(self.active)
+                    && tab.view == View::Changes
+                {
+                    actions.push(changes::unstage_all(tab));
                 }
             }
         }

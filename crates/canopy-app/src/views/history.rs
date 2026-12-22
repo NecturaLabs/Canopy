@@ -1332,7 +1332,10 @@ fn row_key(oid: Oid) -> egui::Id {
 fn hard_reset(oid: Oid) -> Action {
     Action::Confirm {
         title: format!("Hard reset the current branch to {}?", short_id(oid)),
-        body: "Every uncommitted change is thrown away. This cannot be undone.".into(),
+        body:
+            "Commits after it leave this branch, and every uncommitted change is thrown away. This \
+               cannot be undone."
+                .into(),
         confirm: "Hard reset".into(),
         danger: true,
         op: Op::Reset {

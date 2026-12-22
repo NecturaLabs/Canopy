@@ -221,7 +221,7 @@ was local; SSH, a release build from main and native Windows/macOS were not chec
 | A branch checked out in another worktree opens it (double-click or Open worktree) instead of a checkout Git would refuse | Done | Yes | Yes | ? |
 | Merge into current | Done | Yes | Yes | Yes |
 | Rebase current onto | Done | Yes | Yes | Yes |
-| Merge, rebase, cherry-pick in progress: continue and abort | Done | Yes | Yes | Yes |
+| Merge, rebase, cherry-pick in progress: continue and abort; Unstage all asks first, a rebase names its branch | Done | Yes | Yes | Yes |
 | Interactive rebase editor | Planned | Yes | Yes | Yes |
 | **Review commits after this…** in History: a read-only, oldest-first preview on the checked-out branch, up to 200 commits. Merges, shallow or missing local history and stale checkouts stop the preview rather than showing an incomplete list. Does not start an editor or a rebase | Done (#79, preview only) | Yes | ? | ? |
 | Merge modes: fast-forward when possible, no fast-forward, fast-forward only, squash | Done | ? | ? | ? |
@@ -300,12 +300,12 @@ remote its upstream is on. A remote base is compared as last fetched, so fetch f
 | Feature | Canopy v0.1 | Fork | GitKraken | Sourcetree |
 |---|---|---|---|---|
 | Checkout commit (detached) | Done | Yes | Yes | Yes |
-| Cherry-pick | Done | Yes | Yes | Yes |
+| Cherry-pick; one whose change the branch already has says so and leaves nothing in progress (revert too) | Done | Yes | Yes | Yes |
 | Revert | Done | Yes | Yes | Yes |
 | Reset current branch (soft, mixed, hard) | Done | Yes | Yes | Yes |
 | Copy SHA or message | Done | Yes | Yes | Yes |
 | Tags: lightweight and annotated, delete, push | Done | Yes | Yes | Yes |
-| Stash: save (message, untracked), apply, pop, drop; an apply or pop that conflicts stops for you in Changes (a Needs your attention notice) and keeps the stash | Done | Yes | Yes | Yes |
+| Stash: save (message, untracked), apply, pop, drop; an apply or pop that conflicts stops for you in Changes (a Needs your attention notice) and keeps the stash; not offered while a file is conflicted | Done | Yes | Yes | Yes |
 | Pop and drop act on the stash you picked, by its commit, even if the list changed | Done | ? | ? | ? |
 | Patches: Export as patch… in a commit's menu writes the commit, or it and up to 49 commits before it along first parents (How many commits), as numbered .patch files with their authors, skipping merge commits, which git has no patch for; Apply patch… in the palette applies a file or a folder of them as commits, stopping in "Applying patches" for conflicts | Done | Yes | ? | Yes |
 

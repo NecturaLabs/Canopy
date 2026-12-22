@@ -1761,6 +1761,8 @@ pub enum Split {
 pub struct PaneSplit {
     pub split: Split,
     pub handle: Option<egui::Id>,
+    /// Where cards side by side begin, under a banner that is a card of its own.
+    pub top: f32,
 }
 
 impl PaneSplit {
@@ -1771,6 +1773,7 @@ impl PaneSplit {
         (theme::style() == theme::Style::Deeper).then(|| Self {
             split: Split::Vertical(list.right()),
             handle: Some(handle),
+            top: list.top(),
         })
     }
 }
@@ -1909,10 +1912,22 @@ fn content_pane(
                     egui::Rect::from_min_max(card.min, egui::pos2(card.right(), y - gap / 2.0)),
                     egui::Rect::from_min_max(egui::pos2(card.left(), y + gap / 2.0), card.max),
                 ],
-                Some(Split::Vertical(x)) => vec![
-                    egui::Rect::from_min_max(card.min, egui::pos2(x - gap / 2.0, card.bottom())),
-                    egui::Rect::from_min_max(egui::pos2(x + gap / 2.0, card.top()), card.max),
-                ],
+                Some(Split::Vertical(x)) => {
+                    let banner = split.map(|s| s.top).filter(|top| *top > card.top() + gap);
+                    let top = banner.map_or(card.top(), |top| top + gap / 2.0);
+                    let mut cards = vec![
+                        egui::Rect::from_min_max(
+                            egui::pos2(card.left(), top),
+                            egui::pos2(x - gap / 2.0, card.bottom()),
+                        ),
+                        egui::Rect::from_min_max(egui::pos2(x + gap / 2.0, top), card.max),
+                    ];
+                    if let Some(y) = banner {
+                        let max = egui::pos2(card.right(), y - gap / 2.0);
+                        cards.push(egui::Rect::from_min_max(card.min, max));
+                    }
+                    cards
+                }
                 None => vec![card],
             };
             let mut shapes = Vec::new();
@@ -1931,6 +1946,15 @@ fn content_pane(
             wide.set(below, egui::Shape::Vec(shapes));
             if let Some(split) = split {
                 split_gutter(ui, &wide, &cards, radius, split);
+                if let Some(banner) = cards.get(2) {
+                    let below = egui::Rect::from_min_max(cards[0].min, card.max);
+                    let under = PaneSplit {
+                        split: Split::Horizontal(split.top),
+                        handle: None,
+                        top: split.top,
+                    };
+                    split_gutter(ui, &wide, &[*banner, below], radius, under);
+                }
             }
             // The card that holds the keyboard (the table or list) gets the focus edge and a lit
             // top.
@@ -1956,6 +1980,7 @@ fn history_split(
     ctx.read_response(handle).map(|r| PaneSplit {
         split: Split::Horizontal(r.rect.center().y),
         handle: Some(handle),
+        top: r.rect.center().y,
     })
 }
 
@@ -2650,6 +2675,7 @@ mod tests {
                     Some(PaneSplit {
                         split: Split::Vertical(at),
                         handle: None,
+                        top: card.top(),
                     })
                 });
             },
@@ -2674,6 +2700,59 @@ mod tests {
             gutter.top() <= card.top() + 1.0 && gutter.bottom() >= card.bottom() - 1.0,
             "{gutter:?} spans the pane {card:?}"
         );
+    }
+
+    /// A banner above cards side by side is a card of its own: the gutter between them stops
+    /// under it instead of cutting its text in two.
+    #[test]
+    fn a_side_by_side_split_leaves_the_banner_above_it_whole() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(
+            &ctx,
+            ThemeId::Midnight,
+            theme::Appearance {
+                style: theme::Style::Deeper,
+                ..theme::Appearance::STILL
+            },
+        );
+        let (at, top) = (500.0, 120.0);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                content_pane(ui, true, |_| {
+                    Some(PaneSplit {
+                        split: Split::Vertical(at),
+                        handle: None,
+                        top,
+                    })
+                });
+            },
+        );
+        output.textures_delta.clear();
+        let ground = theme::surfaces(&ctx).bg;
+        let gap = theme::metrics().pane_gutter;
+        let gutters: Vec<egui::Rect> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r) if r.fill == ground => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        let between = |r: &&egui::Rect| (r.width() - gap).abs() < 0.5;
+        let below = |r: &&egui::Rect| (r.height() - gap).abs() < 0.5;
+        let upright = gutters.iter().find(between).expect("between the cards");
+        assert!((upright.center().x - at).abs() < 0.5, "{gutters:?}");
+        assert!(upright.top() >= top, "{upright:?} cuts the banner");
+        let level = gutters.iter().find(below).expect("under the banner");
+        assert!((level.center().y - top).abs() < 0.5, "{gutters:?}");
     }
 
     #[test]

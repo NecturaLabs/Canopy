@@ -1362,7 +1362,9 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
     let p = palette(ui.ctx());
     let s = theme::surfaces(ui.ctx());
     let focused = r.focus == k;
-    let choice = r.choices.get(k).cloned().flatten();
+    // While its text is being written, no version is the chosen one.
+    let editing = r.editing.as_ref().is_some_and(|(open, _)| *open == k);
+    let choice = r.choices.get(k).cloned().flatten().filter(|_| !editing);
     let colours = r.colours.clone();
     let spans = |choice: &Choice| {
         let colours: Option<&ConflictColours> = colours.as_deref();
@@ -1517,12 +1519,12 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
         });
     });
     if let Some(picked) = picked {
-        if r.editing.as_ref().is_some_and(|(open, _)| *open == k) {
+        if editing {
             r.close_editor();
         }
         if let Some(slot) = r.choices.get_mut(k) {
             // The choice that is already made is taken back.
-            *slot = Some(picked).filter(|picked| slot.as_ref() != Some(picked));
+            *slot = Some(picked).filter(|picked| editing || slot.as_ref() != Some(picked));
         }
         r.focus = k;
     }
@@ -2473,6 +2475,37 @@ mod tests {
             let shown = texts.iter().filter(|(text, _)| text == "3").count();
             assert_eq!(shown, 1, "ancestor shown: {show_base}");
         }
+    }
+
+    /// While a text is written for a conflict, the version chosen before is not shown as chosen,
+    /// and a click on it chooses it instead of taking the choice back.
+    #[test]
+    fn no_version_is_chosen_while_a_text_is_written() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut r = resolver(&text(1, 1));
+        r.choices = vec![Some(Choice::Ours)];
+        r.edit(0);
+        r.focus_editor = false;
+        drawn(&ctx, &mut r, Vec::new());
+        let texts = drawn(&ctx, &mut r, Vec::new());
+        let accept = texts.iter().find(|(text, _)| text == "Accept current");
+        let pos = accept
+            .unwrap_or_else(|| panic!("offered: {texts:?}"))
+            .1
+            .center();
+        drawn(&ctx, &mut r, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let click = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            drawn(&ctx, &mut r, vec![click]);
+        }
+        assert!(r.editing.is_none());
+        assert_eq!(r.choices, [Some(Choice::Ours)]);
     }
 
     /// The keys act on the conflict whose code was clicked, and a conflict is no Tab stop of its

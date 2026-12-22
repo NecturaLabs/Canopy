@@ -575,6 +575,8 @@ pub struct RepoSnapshot {
     pub head: HeadInfo,
     /// In-progress operation.
     pub state: RepoState,
+    /// The branch being rebased: `HEAD` is detached meanwhile.
+    pub rebasing: Option<String>,
     /// The candidate or result read by the trusted worker for an ordinary checkout bisect.
     pub bisect: Option<crate::BisectView>,
     /// The ordinary bisect session the trusted worker observed.

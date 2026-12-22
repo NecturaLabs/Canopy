@@ -1168,12 +1168,49 @@ impl Repo {
         let Some(cmd) = state.command() else {
             return Err(Error::invalid("Nothing to continue or abort."));
         };
-        let flag = if abort { "--abort" } else { "--continue" };
+        // Git refuses to continue a cherry-pick or revert that changes nothing: that is a skip.
+        let flag = if abort {
+            "--abort"
+        } else if matches!(cmd, "cherry-pick" | "revert") && self.nothing_staged()? {
+            "--skip"
+        } else {
+            "--continue"
+        };
         if cmd == "rebase" {
             self.rebase_cmd(&[flag])
         } else {
             self.conflicting_cmd(&[cmd, flag])
         }
+    }
+
+    /// Whether the index, without conflicts, is what `HEAD` has.
+    fn nothing_staged(&self) -> Result<bool> {
+        if self.index_conflicted()? {
+            return Ok(false);
+        }
+        let args = ["diff", "--cached", "--quiet"];
+        Ok(cli::run_unchecked(self.workdir(), &args)?.code == Some(0))
+    }
+
+    /// Runs the cherry-pick or revert in `args`. When git stopped only because the branch
+    /// already has that change, whatever it left in progress is ended and the error says so.
+    fn replay(&self, args: &[&str]) -> Result<String> {
+        /// Git ran the command and had nothing to commit, or conflicts; other failures are 128.
+        const STOPPED: Option<i32> = Some(1);
+        let clean = self.state() == RepoState::Clean;
+        let style = self.conflict_override();
+        let mut all: Vec<&str> = style.iter().map(String::as_str).collect();
+        all.extend_from_slice(args);
+        let (code, result) = cli::run_coded(self.workdir(), &all)?;
+        if !clean || code != STOPPED || !self.nothing_staged()? {
+            return result;
+        }
+        let cmd = args.first().copied().unwrap_or_default();
+        // A cherry-pick stays in progress, a revert does not.
+        if self.state() != RepoState::Clean {
+            self.git_cmd(&[cmd, "--skip"])?;
+        }
+        Err(Error::invalid("This branch already has that change."))
     }
 
     fn mainline_args(&self, oid: Oid) -> Result<Vec<String>> {
@@ -1192,7 +1229,7 @@ impl Repo {
         let tail = self.mainline_args(oid)?;
         let mut args = vec!["cherry-pick"];
         args.extend(tail.iter().map(String::as_str));
-        self.conflicting_cmd(&args)
+        self.replay(&args)
     }
 
     /// Commits the inverse of `oid`.
@@ -1200,7 +1237,7 @@ impl Repo {
         let tail = self.mainline_args(oid)?;
         let mut args = vec!["revert", "--no-edit"];
         args.extend(tail.iter().map(String::as_str));
-        self.conflicting_cmd(&args)
+        self.replay(&args)
     }
 
     /// `oids` without repeats, ancestors before their descendants whatever their dates (a
