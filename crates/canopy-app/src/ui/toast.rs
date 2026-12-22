@@ -30,6 +30,7 @@ use super::kit::toast::{ACTIONS_GAP, COLUMN_GAP, Choice, TITLE_GAP, ToastCard, b
 use super::kit::{Button, KitResponse, Size, paint};
 use super::motion;
 use super::theme;
+use crate::number_format;
 use crate::settings::NotificationPrefs;
 use crate::worker::Pin;
 
@@ -1473,7 +1474,13 @@ impl Toasts {
                                                             // How many times it came, in the dim
                                                             // text after the title.
                                                             job.append(
-                                                                &format!("  {}\u{d7}", e.count),
+                                                                &format!(
+                                                                    "  {}×",
+                                                                    number_format::in_view(ui)
+                                                                        .integer(i128::from(
+                                                                            e.count
+                                                                        )),
+                                                                ),
                                                                 0.0,
                                                                 egui::TextFormat::simple(
                                                                     egui::FontId::proportional(
@@ -3453,6 +3460,98 @@ mod tests {
             restored.history.iter().map(|e| e.count).collect::<Vec<_>>(),
             [3, 1, 1, 1, 11]
         );
+    }
+
+    #[test]
+    fn notification_center_repeat_count_follows_number_format() {
+        use crate::number_format::{self, NumberFormat};
+
+        let ctx = crate::ui::kit::testkit::ctx();
+        let mut toasts = Toasts::default();
+        toasts.set_prefs(NotificationPrefs {
+            cards: false,
+            ..Default::default()
+        });
+        toasts.push(&ctx, ToastKind::Error, Topic::Error, "Single notice", "");
+        for _ in 0..1_234 {
+            toasts.push(&ctx, ToastKind::Error, Topic::Error, "Repeated notice", "");
+        }
+
+        let mut restored = Toasts::default();
+        restored.restore_json(&toasts.to_json());
+        assert_eq!(
+            restored.history.iter().map(|e| e.count).collect::<Vec<_>>(),
+            [1_234, 1]
+        );
+        for (format, exact) in [
+            (None, "Repeated notice  1,234×"),
+            (Some(NumberFormat::Plain), "Repeated notice  1234×"),
+            (Some(NumberFormat::Comma), "Repeated notice  1,234×"),
+            (Some(NumberFormat::Dot), "Repeated notice  1.234×"),
+        ] {
+            if let Some(format) = format {
+                number_format::set_for_frame(&ctx, format);
+            }
+            let titles = notification_texts(&ctx, |ui| {
+                ui.set_max_width(CENTER_WIDTH);
+                let _ = restored.center(ui);
+            });
+            assert_eq!(
+                titles
+                    .iter()
+                    .filter(|t| t.starts_with("Repeated notice") || t.starts_with("Single notice"))
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                [exact, "Single notice"],
+                "{format:?}"
+            );
+        }
+        assert_eq!(restored.history[0].count, 1_234);
+    }
+
+    #[test]
+    fn notification_bell_keeps_its_visual_cap_in_every_number_format() {
+        use crate::number_format::{self, NumberFormat};
+
+        let ctx = crate::ui::kit::testkit::ctx();
+        let mut toasts = Toasts::default();
+        toasts.set_prefs(NotificationPrefs {
+            cards: false,
+            ..Default::default()
+        });
+        for i in 0..HISTORY + 5 {
+            toasts.push(
+                &ctx,
+                ToastKind::Error,
+                Topic::Error,
+                format!("Notice {i}"),
+                "",
+            );
+        }
+        assert_eq!(toasts.history.len(), HISTORY);
+        assert_eq!(toasts.unread, HISTORY, "one unread per retained notice");
+        for format in NumberFormat::ALL {
+            number_format::set_for_frame(&ctx, format);
+            let texts = notification_texts(&ctx, |ui| {
+                let _ = toasts.bell(ui);
+            });
+            assert!(texts.iter().any(|t| t == "99+"), "{format:?}: {texts:?}");
+        }
+    }
+
+    fn notification_texts(ctx: &egui::Context, mut show: impl FnMut(&mut Ui)) -> Vec<String> {
+        // Give the scroll area a settled layout before inspecting its painted labels.
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = crate::ui::kit::testkit::frame(ctx, Vec::new(), &mut show)
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+        }
+        texts
     }
 
     /// A center kept before notices were grouped has no `count` (nor `unread`): each entry is
