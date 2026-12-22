@@ -586,8 +586,8 @@ build's `tokens.json` is deleted at start from its old folder, and the move leav
 `avatars/` in the cache folder the profile pictures. The data folder is created and marked but
 holds nothing yet. At start, `storage::migrate` moves what the two folders of earlier builds held
 (`eframe::storage_dir("canopy")` and the one named after the app id) a file at a time, never
-overwriting. If the destination cannot publish the file without replacing another one, Canopy
-keeps the source and reports the error. Repository state is never cached on disk; it is always read from the repository.
+overwriting. A file that cannot be moved stays where it was, the log says why, and the next start
+tries again. Repository state is never cached on disk; it is always read from the repository.
 
 ## Error handling
 

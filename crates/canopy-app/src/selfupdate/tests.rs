@@ -1799,7 +1799,7 @@ if ($Version -ne 413 -or $Sha256 -cne '{archive_sha}') {{
     [Console]::Error.WriteLine('Unexpected build or archive checksum.')
     exit 1
 }}
-[Console]::Error.WriteLine('warning: fixture received the pinned build and checksum')
+Write-Host 'warning: fixture received the pinned build and checksum' -ForegroundColor Yellow
 exit 0
 "#
     );

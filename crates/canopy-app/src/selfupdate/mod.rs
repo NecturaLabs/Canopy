@@ -1402,10 +1402,16 @@ pub fn install_with_installer(
         return Err(format!("the installer failed: {said}"));
     }
     progress(Phase::Finishing);
-    let notes = tail(&output.stderr)
-        .lines()
-        .filter(|l| l.starts_with("warning:"))
-        .map(|l| l.trim_start_matches("warning:").trim().to_owned())
+    // install.sh warns on standard error, install.ps1 on standard output.
+    let notes = [&output.stderr, &output.stdout]
+        .into_iter()
+        .flat_map(|said| {
+            tail(said)
+                .lines()
+                .filter_map(|line| line.strip_prefix("warning:"))
+                .map(|note| note.trim().to_owned())
+                .collect::<Vec<_>>()
+        })
         .collect();
     Ok(Installed {
         exe: installer_target().filter(|p| p.is_file()),
