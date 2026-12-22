@@ -190,6 +190,9 @@ fn patterns(
 ) {
     let p = palette(ui.ctx());
     match &tab.lfs.patterns {
+        None if tab.lfs.is_missing() => {
+            note(ui, "Install Git LFS to list tracked patterns.", p.text_dim);
+        }
         None => working(ui, "Reading the tracked patterns…"),
         Some(Err(error)) => note(ui, error, p.danger),
         Some(Ok(list)) if list.is_empty() => {
@@ -275,13 +278,16 @@ fn locks(
     actions: &mut Vec<Action>,
 ) {
     let p = palette(ui.ctx());
-    note(
-        ui,
-        "Locks live on the Git LFS server. This list asks it each time it opens or refreshes.",
-        p.text_dim,
-    );
-    ui.add_space(theme::SM);
+    if !tab.lfs.is_missing() {
+        note(
+            ui,
+            "Locks live on the Git LFS server. This list asks it each time it opens or refreshes.",
+            p.text_dim,
+        );
+        ui.add_space(theme::SM);
+    }
     match &tab.lfs.locks {
+        None if tab.lfs.is_missing() => note(ui, "Install Git LFS to list locks.", p.text_dim),
         None => working(ui, "Asking the LFS server for its locks…"),
         Some(Err(error)) => note(ui, error, p.danger),
         Some(Ok(list)) if list.is_empty() => note(ui, "No file is locked.", p.text_dim),
@@ -373,8 +379,11 @@ fn locks(
         if Button::new("Refresh")
             .secondary()
             .icon(icon::ARROWS_CLOCKWISE)
+            .enabled(can)
+            .disabled_reason(why)
             .show(ui)
             .clicked()
+            && can
         {
             actions.push(Action::LfsLists);
         }
@@ -484,26 +493,52 @@ mod tests {
                 install: vec!["Install git-lfs with your package manager.".into()],
             }),
         }));
-        let said = draw_nodes(
-            &mut LfsForm::new(PathBuf::from("fixture"), LfsPage::Files),
-            &tab,
-        );
-        // The reason is in the dialog's text (see `LfsState::unavailable`); what a screen reader
-        // hears of the actions is that they cannot run, and why. Linux's adapter does not say a
-        // button is disabled, so there the name says it.
-        let suffix = if cfg!(all(unix, not(target_os = "macos"))) {
-            ", unavailable"
-        } else {
-            ""
-        };
-        for action in ["Download", "Fetch objects only"] {
-            let name = format!("{action}{suffix}");
-            let node = said
-                .iter()
-                .find(|s| s.label.as_deref() == Some(name.as_str()))
-                .unwrap_or_else(|| panic!("{name} in {said:?}"));
-            assert!(node.disabled, "{node:?}");
-            assert_eq!(node.description, tab.lfs.unavailable(), "{node:?}");
+        for (page, actions, still_visible, misleading) in [
+            (
+                LfsPage::Files,
+                &["Download", "Fetch objects only"][..],
+                "a.bin",
+                "",
+            ),
+            (
+                LfsPage::Patterns,
+                &["Track"][..],
+                "Tracked patterns",
+                "Reading the tracked patterns",
+            ),
+            (
+                LfsPage::Locks,
+                &["Lock", "Refresh"][..],
+                "Locks",
+                "Asking the LFS server",
+            ),
+        ] {
+            let mut form = LfsForm::new(PathBuf::from("fixture"), page);
+            form.pattern = "*.bin".into();
+            form.lock_path = "a.bin".into();
+            let said = draw_nodes(&mut form, &tab);
+            let suffix = if cfg!(all(unix, not(target_os = "macos"))) {
+                ", unavailable"
+            } else {
+                ""
+            };
+            let labels: Vec<&str> = said.iter().filter_map(|s| s.label.as_deref()).collect();
+            assert!(labels.contains(&still_visible), "{said:?}");
+            if !misleading.is_empty() {
+                assert!(
+                    !labels.iter().any(|label| label.contains(misleading)),
+                    "{said:?}"
+                );
+            }
+            for action in actions {
+                let name = format!("{action}{suffix}");
+                let node = said
+                    .iter()
+                    .find(|s| s.label.as_deref() == Some(name.as_str()))
+                    .unwrap_or_else(|| panic!("{name} in {said:?}"));
+                assert!(node.disabled, "{node:?}");
+                assert_eq!(node.description, tab.lfs.unavailable(), "{node:?}");
+            }
         }
     }
 }
