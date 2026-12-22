@@ -8311,6 +8311,7 @@ mod tests {
         let data = SettingsData {
             tabs: &[tab],
             update: &UpdateState::Idle,
+            install: &InstallState::Idle,
             identity: IdentityView {
                 repo: Some(repo),
                 identity: None,
