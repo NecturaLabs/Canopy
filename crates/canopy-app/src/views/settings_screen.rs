@@ -644,7 +644,10 @@ pub fn show(
             };
             let (close, title) = header_bar(ui, header, corner, screen, sidebar, repo.is_some());
             result.close |= close;
-            let body = content.with_min_y(header.bottom());
+            // Above the card's rounded corners: the scroll fades are square and would cover them.
+            let body = content
+                .with_min_y(header.bottom())
+                .with_max_y(content.bottom() - f32::from(r));
             let mut child = ui.new_child(
                 UiBuilder::new()
                     .id_salt("settings-body")
@@ -783,10 +786,7 @@ const PAGE_FADE: f32 = theme::XL + theme::XS;
 /// Fades the page into `ground` at its top and bottom where more of it lies beyond, over the
 /// kit's own scroll fade.
 fn page_fade<R>(ui: &Ui, page: &egui::scroll_area::ScrollAreaOutput<R>, ground: Color32) {
-    // Clear of the card's rounded corners, which a square fade would paint over.
-    let rect = page
-        .inner_rect
-        .shrink2(vec2(f32::from(theme::metrics().radius_lg), 0.0));
+    let rect = page.inner_rect;
     let above = page.state.offset.y;
     let below = page.content_size.y - rect.height() - page.state.offset.y;
     let painter = ui.painter_at(rect);
