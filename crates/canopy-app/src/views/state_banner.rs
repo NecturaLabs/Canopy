@@ -63,7 +63,7 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
                 ui,
                 state.label(),
                 &snap.head.label(),
-                conflicts_left(conflicts),
+                conflicts_left(ui.ctx(), conflicts),
             );
             let mut banner =
                 Banner::new(Tone::Warning, title).id_salt("repository-operation-state");
@@ -362,11 +362,11 @@ fn untrusted(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
 }
 
 /// The banner's body: how many conflicted files are left.
-fn conflicts_left(conflicts: usize) -> String {
+fn conflicts_left(ctx: &egui::Context, conflicts: usize) -> String {
     match conflicts {
         0 => "No conflicts left".to_owned(),
         1 => "1 conflict left".to_owned(),
-        n => format!("{n} conflicts left"),
+        n => format!("{} conflicts left", crate::number_format::count_in(ctx, n)),
     }
 }
 
@@ -583,8 +583,9 @@ mod tests {
 
     #[test]
     fn the_body_counts_the_conflicts_left() {
-        assert_eq!(conflicts_left(0), "No conflicts left");
-        assert_eq!(conflicts_left(1), "1 conflict left");
-        assert_eq!(conflicts_left(3), "3 conflicts left");
+        let ctx = egui::Context::default();
+        assert_eq!(conflicts_left(&ctx, 0), "No conflicts left");
+        assert_eq!(conflicts_left(&ctx, 1), "1 conflict left");
+        assert_eq!(conflicts_left(&ctx, 1234), "1,234 conflicts left");
     }
 }
