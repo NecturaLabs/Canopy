@@ -52,7 +52,7 @@ use crate::ui::theme::{
     ThemeId, palette,
 };
 use crate::ui::widgets::{elide_middle, field_placeholder, forge_icon};
-use crate::updater::{self, UpdateState, Updater};
+use crate::updater::{self, InstallState, UpdateState, Updater};
 use crate::views::dialogs::Dialog;
 use crate::worker::Op;
 
@@ -505,6 +505,7 @@ pub struct SettingsData<'a> {
     /// The open repositories' tabs: Accounts lists the hosts of their GitHub/GitLab remotes.
     pub tabs: &'a [crate::tab::RepoTab],
     pub update: &'a UpdateState,
+    pub install: &'a InstallState,
     pub identity: IdentityView<'a>,
 }
 
@@ -599,7 +600,8 @@ pub fn show(
                 sw: 0,
                 se: 0,
             };
-            result.close |= header_bar(ui, header, corner, screen, sidebar, repo.is_some());
+            let (close, title) = header_bar(ui, header, corner, screen, sidebar, repo.is_some());
+            result.close |= close;
             let body = content.with_min_y(header.bottom());
             let mut child = ui.new_child(
                 UiBuilder::new()
@@ -661,6 +663,9 @@ pub fn show(
                 },
             );
             page_fade(&child, &page, s.pane);
+            if let Some(mut title) = title {
+                header_title(&mut title, screen, !words.is_empty());
+            }
             // The ring goes over the chrome painted inside the card.
             paint::rim(
                 ui.painter(),
@@ -809,7 +814,7 @@ impl Page<'_, '_> {
             Section::Accounts => {
                 sign_in_changed.append(&mut accounts(ui, screen, settings, data.tabs, actions));
             }
-            Section::Updates => updates(ui, settings, data.update, actions),
+            Section::Updates => updates(ui, settings, data.update, data.install, actions),
             Section::Privacy => {
                 let parent = screen.clone_parent(settings);
                 let open_accounts = privacy(
@@ -1353,9 +1358,8 @@ fn search_id() -> egui::Id {
     egui::Id::new("settings-search")
 }
 
-/// The strip over the section: its name (or, in a narrow screen, the section select; while
-/// searching, the number of results), the search field and the close button. Returns whether
-/// close was clicked.
+/// Draws the header's controls before the body. The wide header's title is drawn after the
+/// results so it uses the count from the same frame.
 fn header_bar(
     ui: &mut Ui,
     rect: Rect,
@@ -1363,37 +1367,21 @@ fn header_bar(
     screen: &mut SettingsScreen,
     sidebar: bool,
     has_repo: bool,
-) -> bool {
-    let p = palette(ui.ctx());
+) -> (bool, Option<Ui>) {
     let s = theme::surfaces(ui.ctx());
-    let m = theme::metrics();
     if theme::style() == Style::Standard {
         ui.painter().rect_filled(rect, corner, s.panel);
     }
     paint::seam_h(ui.painter(), rect.x_range(), rect.bottom() - 0.5, s.border);
+    let inner = rect.shrink2(vec2(theme::MD, 0.0));
     let mut ui = ui.new_child(
         UiBuilder::new()
             .id_salt("settings-header")
-            .max_rect(rect.shrink2(vec2(theme::MD, 0.0)))
+            .max_rect(inner)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let searching = !screen.search.words().is_empty();
-    if sidebar {
-        let title = if searching {
-            match screen.search.total() {
-                0 => "No results".to_owned(),
-                1 => "1 result".to_owned(),
-                n => format!("{n} results"),
-            }
-        } else {
-            screen.section.label().1.to_owned()
-        };
-        ui.label(
-            RichText::new(title)
-                .font(theme::heading(m.body_size))
-                .color(p.text),
-        );
-    } else {
+    if !sidebar {
+        let searching = !screen.search.words().is_empty();
         let names: Vec<(Section, String)> = Section::shown(has_repo)
             .into_iter()
             .map(|s| (s, section_name(s, s.label().1)))
@@ -1413,7 +1401,7 @@ fn header_bar(
             screen.search.jump = Some(screen.section);
         }
     }
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    let controls = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         // Drawn before the search field, so Tab goes from the search straight to the results.
         let close = IconButton::new(icon::X, "Close settings (Esc)")
             .size(Size::Sm)
@@ -1422,8 +1410,36 @@ fn header_bar(
             .clicked();
         search_field(ui, screen);
         close
-    })
-    .inner
+    });
+    let title = sidebar.then(|| {
+        ui.new_child(
+            UiBuilder::new()
+                .id_salt("title")
+                .max_rect(inner.with_max_x(controls.response.rect.left() - theme::SM))
+                .layout(Layout::left_to_right(Align::Center)),
+        )
+    });
+    (controls.inner, title)
+}
+
+fn header_title(ui: &mut Ui, screen: &SettingsScreen, searching: bool) {
+    let title = if searching {
+        match screen.search.total() {
+            0 => "No results".to_owned(),
+            1 => "1 result".to_owned(),
+            n => format!("{n} results"),
+        }
+    } else {
+        screen.section.label().1.to_owned()
+    };
+    ui.add(
+        egui::Label::new(
+            RichText::new(title)
+                .font(theme::heading(theme::metrics().body_size))
+                .color(palette(ui.ctx()).text),
+        )
+        .truncate(),
+    );
 }
 
 /// The search field: the find shortcut puts the caret in it, Escape clears it (then closes
@@ -4205,12 +4221,7 @@ fn repository(
         RepositorySection::Remotes => {
             repo_remotes(ui, screen, path, facts.as_deref(), actions);
             heading(ui, "Hosting");
-            if block(
-                ui,
-                "Pull and merge requests",
-                "hosting account sign in github gitlab",
-            ) && let Some(tab) = data.tabs.iter().find(|t| t.path == path)
-            {
+            if let Some(tab) = data.tabs.iter().find(|t| t.path == path) {
                 hosting_account(ui, screen, s, tab);
             }
         }
@@ -4898,18 +4909,23 @@ fn hosting_account(
     s: &Settings,
     tab: &crate::tab::RepoTab,
 ) {
-    let p = palette(ui.ctx());
-    let m = theme::metrics();
+    const TITLE: &str = "Pull and merge requests";
+    const SEARCH: &str = "hosting account sign in github gitlab";
+
     let Some((remote, forge)) = tab.forge() else {
         let text = if tab.snap.is_some() {
             "No remote of this repository is on GitHub or GitLab, so there are no pull or merge requests to load."
         } else {
             "Reading the repository's remotes…"
         };
-        help_label(ui, text);
-        row_end(ui);
+        if block(ui, TITLE, SEARCH) {
+            help_label(ui, text);
+            row_end(ui);
+        }
         return;
     };
+    let p = palette(ui.ctx());
+    let m = theme::metrics();
     let host = forge.authority();
     let cli = format!("{} CLI", forge.kind.name());
     let plural = format!("{}s", forge.kind.request_noun());
@@ -4982,9 +4998,9 @@ fn hosting_account(
         .collect();
     row_layout(
         ui,
-        "Pull and merge requests",
+        TITLE,
         None,
-        "",
+        SEARCH,
         &|ui: &mut Ui| {
             ui.label(RichText::new(&text).size(m.meta_size).color(color));
             help_label(ui, &format!("{} remote {remote}.", forge.kind.name()));
@@ -6236,9 +6252,15 @@ fn trusted_folder_list(ui: &mut Ui, s: &mut Settings) {
     }
 }
 
-fn updates(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &mut Vec<Action>) {
+fn updates(
+    ui: &mut Ui,
+    s: &mut Settings,
+    update: &UpdateState,
+    install: &InstallState,
+    actions: &mut Vec<Action>,
+) {
     if block(ui, "Version", "Canopy") {
-        update_status(ui, s, update, actions);
+        update_status(ui, s, update, install, actions);
     }
     if !Updater::enabled() {
         return;
@@ -6277,7 +6299,13 @@ fn updates(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &mut Ve
 }
 
 /// The running version, the last check's answer and the update actions.
-fn update_status(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &mut Vec<Action>) {
+fn update_status(
+    ui: &mut Ui,
+    s: &mut Settings,
+    update: &UpdateState,
+    install: &InstallState,
+    actions: &mut Vec<Action>,
+) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     if !Updater::enabled() {
@@ -6287,12 +6315,29 @@ fn update_status(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &
         );
         return;
     }
+    let installed = match install {
+        InstallState::Done { build, installed } => Some((*build, installed.exe.as_ref())),
+        _ => None,
+    };
     ui.horizontal_wrapped(|ui| {
         ui.label(
             RichText::new(format!("Canopy {}", crate::build_info::label()))
                 .font(FontId::new(m.lead_size, theme::medium()))
                 .color(p.text),
         );
+        if let Some((build, exe)) = installed {
+            let instruction = if exe.is_some() {
+                "Restart to use it."
+            } else {
+                "Reopen Canopy to use it."
+            };
+            ui.label(
+                RichText::new(format!("Build {build} installed. {instruction}"))
+                    .size(m.meta_size)
+                    .color(p.accent),
+            );
+            return;
+        }
         let (text, color) = match update {
             UpdateState::Idle => (String::new(), p.text_dim),
             UpdateState::Checking => ("Checking…".to_owned(), p.text_dim),
@@ -6311,15 +6356,26 @@ fn update_status(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &
     });
     ui.add_space(theme::SM);
     ui.horizontal_wrapped(|ui| {
-        if Button::new("Check now")
-            .icon(icon::ARROWS_CLOCKWISE)
-            .loading(*update == UpdateState::Checking)
-            .show(ui)
-            .clicked()
+        if let Some((_, Some(exe))) = installed
+            && Button::new("Restart now")
+                .primary()
+                .icon(icon::ARROW_CLOCKWISE)
+                .show(ui)
+                .clicked()
+        {
+            actions.push(Action::RestartInto(exe.clone()));
+        }
+        if installed.is_none()
+            && Button::new("Check now")
+                .icon(icon::ARROWS_CLOCKWISE)
+                .loading(*update == UpdateState::Checking)
+                .show(ui)
+                .clicked()
         {
             actions.push(Action::CheckUpdates);
         }
-        if matches!(update, UpdateState::Available(_))
+        if installed.is_none()
+            && matches!(update, UpdateState::Available(_))
             && Button::new("What's new")
                 .primary()
                 .icon(icon::SPARKLE)
@@ -7582,6 +7638,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -7686,6 +7743,7 @@ mod tests {
                             &SettingsData {
                                 tabs: &[],
                                 update: &UpdateState::Idle,
+                                install: &InstallState::Idle,
                                 identity: IdentityView {
                                     repo: None,
                                     identity: None,
@@ -7807,6 +7865,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -7910,6 +7969,7 @@ mod tests {
                             &SettingsData {
                                 tabs: &[],
                                 update: &UpdateState::Idle,
+                                install: &InstallState::Idle,
                                 identity: IdentityView {
                                     repo: None,
                                     identity: None,
@@ -7950,6 +8010,15 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, ThemeId::Midnight, theme::Appearance::STILL);
+        let tab = repo.map(|path| {
+            let (worker, _events, _jobs) = crate::worker::Worker::detached();
+            crate::tab::RepoTab::with_worker(
+                path.to_path_buf(),
+                100,
+                crate::settings::DiffPrefs::default(),
+                worker,
+            )
+        });
         for _ in 0..3 {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -7962,8 +8031,9 @@ mod tests {
                         &mut screen,
                         settings,
                         &SettingsData {
-                            tabs: &[],
+                            tabs: tab.as_slice(),
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo,
                                 identity: None,
@@ -8006,6 +8076,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -8054,6 +8125,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -8097,6 +8169,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -8208,6 +8281,111 @@ mod tests {
     }
 
     #[test]
+    fn settings_search_counts_the_rows_it_draws() {
+        fn painted(shape: &egui::Shape, clip: Rect, labels: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) if clip.intersects(text.visual_bounding_rect()) => {
+                    labels.push(text.galley.text().to_owned());
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        painted(shape, clip, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let ctx = crate::ui::kit::testkit::ctx();
+        let repo = Path::new("fixture");
+        let url = "https://github.com/acme/demo.git";
+        let (worker, _events, _jobs) = crate::worker::Worker::detached();
+        let mut tab = crate::tab::RepoTab::with_worker(
+            repo.to_path_buf(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        tab.snap = Some(Arc::new(canopy_core::RepoSnapshot::default()));
+        tab.forges = vec![("origin".into(), Forge::parse(url, &[]).unwrap())];
+        let data = SettingsData {
+            tabs: &[tab],
+            update: &UpdateState::Idle,
+            install: &InstallState::Idle,
+            identity: IdentityView {
+                repo: Some(repo),
+                identity: None,
+                error: None,
+            },
+        };
+        let mut settings = Settings::default();
+        let mut number_rows = vec!["Number format", "Logs and crash files"];
+        if Updater::enabled() {
+            number_rows.push("Check for updates");
+        }
+        for (query, rows) in [
+            ("hosting remote", vec!["origin", "Pull and merge requests"]),
+            ("number", number_rows),
+        ] {
+            let mut screen = SettingsScreen::searching(query);
+            screen.facts.repo.asked = true;
+            screen.facts.repo.path = Some(repo.to_path_buf());
+            screen.facts.repo.facts = Some(Arc::new(GitFacts {
+                remotes: vec![crate::repo_config::Remote {
+                    name: "origin".into(),
+                    url: url.into(),
+                }],
+                ..GitFacts::default()
+            }));
+            screen.facts.repo.read_at = Some(Instant::now());
+            let mut draw = |events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(1440.0, 1000.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        show(ui.ctx(), &mut screen, &mut settings, &data, &mut Vec::new());
+                    },
+                );
+                output.textures_delta.clear();
+                let mut labels = Vec::new();
+                for clipped in &output.shapes {
+                    painted(&clipped.shape, clipped.clip_rect, &mut labels);
+                }
+                labels
+            };
+            draw(Vec::new());
+            draw(Vec::new());
+            let labels = draw(Vec::new());
+            for row in &rows {
+                assert_eq!(
+                    labels.iter().filter(|label| label.as_str() == *row).count(),
+                    1,
+                    "{query}: expected one {row:?} row, found {labels:?}"
+                );
+            }
+            let header = if rows.len() == 1 {
+                "1 result".to_owned()
+            } else {
+                format!("{} results", rows.len())
+            };
+            assert!(labels.contains(&header), "{query}: {labels:?}");
+
+            let mut input =
+                crate::ui::kit::testkit::key_with(egui::Key::A, egui::Modifiers::COMMAND);
+            input.push(egui::Event::Text("qqqzzz".into()));
+            let changed = draw(input);
+            assert!(changed.iter().any(|s| s == "No results"), "{changed:?}");
+            assert!(!changed.contains(&header), "{changed:?}");
+        }
+    }
+
+    #[test]
     fn repository_search_keeps_the_scope_and_finds_the_right_page() {
         let repo = Path::new("/work/canopy");
         let mut settings = Settings::default();
@@ -8264,6 +8442,7 @@ mod tests {
                     &SettingsData {
                         tabs: &[],
                         update: &UpdateState::Idle,
+                        install: &InstallState::Idle,
                         identity: IdentityView {
                             repo: Some(repo),
                             identity: None,
@@ -9037,6 +9216,70 @@ mod tests {
     }
 
     #[test]
+    fn updates_shows_the_installed_build_until_it_is_running() {
+        use crate::ui::kit::testkit;
+
+        let ctx = testkit::ctx();
+        let mut settings = Settings::default();
+        let mut actions = Vec::new();
+        let path = PathBuf::from("fixture/canopy");
+        let installed = |exe| InstallState::Done {
+            build: 9101,
+            installed: crate::selfupdate::Installed { exe, notes: vec![] },
+        };
+        let done = installed(Some(path.clone()));
+        let nodes = testkit::spoken(&ctx, |ui| {
+            update_status(
+                ui,
+                &mut settings,
+                &UpdateState::UpToDate,
+                &done,
+                &mut actions,
+            );
+        });
+        let contains = |nodes: &[testkit::Spoken], text| {
+            nodes.iter().any(|n| {
+                n.label.as_deref().is_some_and(|l| l.contains(text))
+                    || n.value.as_deref().is_some_and(|v| v.contains(text))
+            })
+        };
+        assert!(contains(&nodes, "Build 9101 installed. Restart to use it."));
+        assert!(!contains(&nodes, "Up to date"));
+        assert!(!contains(&nodes, "Check now"));
+        let restart = nodes
+            .iter()
+            .find(|n| n.label.as_deref() == Some("Restart now"))
+            .and_then(|n| n.bounds)
+            .expect("restart button");
+        testkit::click(&ctx, restart.center(), |ui| {
+            update_status(
+                ui,
+                &mut settings,
+                &UpdateState::UpToDate,
+                &done,
+                &mut actions,
+            );
+        });
+        assert!(matches!(actions.as_slice(), [Action::RestartInto(exe)] if *exe == path));
+
+        let manual = installed(None);
+        let nodes = testkit::spoken(&ctx, |ui| {
+            update_status(
+                ui,
+                &mut settings,
+                &UpdateState::UpToDate,
+                &manual,
+                &mut Vec::new(),
+            );
+        });
+        assert!(contains(
+            &nodes,
+            "Build 9101 installed. Reopen Canopy to use it."
+        ));
+        assert!(!contains(&nodes, "Restart now"));
+    }
+
+    #[test]
     fn number_format_is_found_by_searching_for_thousands_grouping() {
         let found = draw_screen(
             SettingsScreen::searching("thousands"),
@@ -9164,6 +9407,7 @@ mod tests {
                             &SettingsData {
                                 tabs: &[],
                                 update: &UpdateState::Idle,
+                                install: &InstallState::Idle,
                                 identity: IdentityView {
                                     repo: None,
                                     identity: None,
@@ -10216,6 +10460,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo,
                                 identity: None,
@@ -11349,6 +11594,7 @@ mod tests {
                             &SettingsData {
                                 tabs: &[],
                                 update: &UpdateState::Idle,
+                                install: &InstallState::Idle,
                                 identity: IdentityView {
                                     repo,
                                     identity: None,
@@ -11474,6 +11720,7 @@ mod tests {
                 let data = SettingsData {
                     tabs: &[],
                     update: &UpdateState::Idle,
+                    install: &InstallState::Idle,
                     identity: IdentityView {
                         repo: None,
                         identity: None,
