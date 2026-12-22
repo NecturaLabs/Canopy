@@ -492,25 +492,11 @@ impl Repo {
     /// folders (relative, ending in `/`) so the caller can ask what to do with them; staging one
     /// on purpose is [`Self::stage`] with its path.
     pub fn stage_all_except_repositories(&self) -> Result<Vec<String>> {
-        /// Files staged by one command: well inside the shortest command line (Windows').
-        const FILES_AT_ONCE: usize = 100;
         let status = crate::status::collect_with(self.git(), usize::MAX)?;
         if !status.conflicted.is_empty() {
-            // Staging a conflicted file records it as resolved, conflict markers and all, and
-            // `git add` does so even when a pathspec excludes it: name the others instead.
-            let (repositories, folders): (Vec<_>, Vec<_>) = status
-                .untracked_dirs
-                .into_iter()
-                .partition(|d| d.repository);
-            let files = status.unstaged.into_iter();
-            let paths: Vec<String> = files
-                .flat_map(|f| f.old_path.into_iter().chain([f.path]))
-                .chain(folders.into_iter().map(|d| d.path))
-                .collect();
-            for some in paths.chunks(FILES_AT_ONCE) {
-                self.stage(some)?;
-            }
-            return Ok(repositories.into_iter().map(|d| d.path).collect());
+            self.stage_all_but_conflicts()?;
+            let folders = status.untracked_dirs.into_iter();
+            return Ok(folders.filter(|d| d.repository).map(|d| d.path).collect());
         }
         let repositories: Vec<String> = status
             .untracked_dirs
@@ -534,6 +520,51 @@ impl Repo {
         args.extend(excludes.iter().map(String::as_str));
         self.git_cmd(&args)?;
         Ok(repositories)
+    }
+
+    /// The paths `git ls-files` lists with `options`, but no conflicted file and no untracked
+    /// repository (a folder, with a slash at its end), each ending in NUL. They go from git to git
+    /// as bytes, so any name works.
+    fn paths_but_conflicts(&self, options: &[&str]) -> Result<Vec<u8>> {
+        let list = |options: &[&str]| {
+            let mut args = vec!["ls-files", "-z"];
+            args.extend(options);
+            let out = cli::run_unchecked(self.workdir(), &args)?;
+            if out.code == Some(0) {
+                Ok(out.stdout)
+            } else {
+                Err(out.error(&args))
+            }
+        };
+        let unmerged = list(&["--unmerged"])?;
+        let conflicted: std::collections::HashSet<&[u8]> = unmerged
+            .split(|b| *b == 0)
+            .filter_map(|entry| entry.splitn(2, |b| *b == b'\t').nth(1))
+            .collect();
+        let mut paths = Vec::new();
+        for path in list(options)?.split(|b| *b == 0) {
+            if !path.is_empty() && !path.ends_with(b"/") && !conflicted.contains(path) {
+                paths.extend_from_slice(path);
+                paths.push(0);
+            }
+        }
+        Ok(paths)
+    }
+
+    /// Stages every change but the conflicted files: staging one records it as resolved, conflict
+    /// markers and all, and `git add` does so even when a pathspec excludes it.
+    fn stage_all_but_conflicts(&self) -> Result<()> {
+        let changed = ["--modified", "--deleted", "--others", "--exclude-standard"];
+        let paths = self.paths_but_conflicts(&changed)?;
+        let args = [
+            "update-index",
+            "-z",
+            "--add",
+            "--remove",
+            "--replace",
+            "--stdin",
+        ];
+        cli::run_with_input(self.workdir(), &args, &paths).map(drop)
     }
 
     /// Removes files from the index, keeping the working tree. Paths are literal, never globs.
@@ -560,7 +591,9 @@ impl Repo {
     /// reset without paths would end it.
     pub fn unstage_all(&self) -> Result<()> {
         if self.is_unborn() {
-            return self.git_cmd(&["rm", "--cached", "-r", "-q", "."]).map(drop);
+            let paths = self.paths_but_conflicts(&["--cached"])?;
+            let args = ["update-index", "-z", "--force-remove", "--stdin"];
+            return cli::run_with_input(self.workdir(), &args, &paths).map(drop);
         }
         let conflicted = crate::status::collect_with(self.git(), usize::MAX)?.conflicted;
         if let Some(bad) = conflicted.iter().find(|f| f.path.contains('\u{FFFD}')) {

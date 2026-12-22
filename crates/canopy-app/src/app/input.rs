@@ -9,11 +9,10 @@ use crate::views::diff::FocusChangedLine;
 pub(super) struct InputFixes {
     /// The logical key each held physical key was pressed as.
     held: std::collections::HashMap<egui::Key, egui::Key>,
-    /// The dialog on screen: its kind, and what the start-up one asks.
-    dialog: Option<(
-        std::mem::Discriminant<Dialog>,
-        Option<crate::ui::legal::Pending>,
-    )>,
+    /// The dialog on screen: its kind, and what tells it from another of that kind.
+    dialog: Option<(std::mem::Discriminant<Dialog>, String)>,
+    /// Where the pointer was last released: a touch has no position afterwards.
+    released: Option<egui::Pos2>,
     /// Where and when a click closed a dialog, or brought the next one.
     closed_by_click: Option<(Instant, egui::Pos2)>,
     /// The press of a dropped click is gone; its release goes too.
@@ -34,21 +33,19 @@ impl InputFixes {
         raw: &mut egui::RawInput,
     ) {
         let dialog = dialog.map(|dialog| {
-            let step = match dialog {
-                Dialog::Consent { step, .. } => Some(*step),
-                _ => None,
+            let which = match dialog {
+                Dialog::Consent { step, .. } => format!("{step:?}"),
+                Dialog::Credential { serial, .. } => serial.to_string(),
+                Dialog::Confirm { title, .. } => title.clone(),
+                _ => String::new(),
             };
-            (std::mem::discriminant(dialog), step)
+            (std::mem::discriminant(dialog), which)
         });
-        let before = std::mem::replace(&mut self.dialog, dialog);
-        if before.is_some() && before != dialog {
-            self.closed_by_click = ctx.input(|i| {
-                let released = i.pointer.primary_released();
-                i.pointer
-                    .latest_pos()
-                    .filter(|_| released)
-                    .map(|at| (Instant::now(), at))
-            });
+        if self.dialog != dialog {
+            if self.dialog.is_some() && ctx.input(|i| i.pointer.primary_released()) {
+                self.closed_by_click = self.released.map(|at| (Instant::now(), at));
+            }
+            self.dialog = dialog;
         }
         let double_click =
             Duration::from_secs_f64(ctx.options(|o| o.input_options.max_double_click_delay));
@@ -98,6 +95,8 @@ impl InputFixes {
                         }
                     } else if std::mem::take(&mut self.dropping) {
                         continue;
+                    } else {
+                        self.released = Some(*pos);
                     }
                 }
                 _ => {}
@@ -924,8 +923,17 @@ mod tests {
             updated: false,
             reading: None,
         };
+        let confirm = |title: &str| Dialog::Confirm {
+            title: title.into(),
+            body: String::new(),
+            confirm: String::new(),
+            danger: false,
+            op: Op::StageAll,
+            repo: PathBuf::new(),
+        };
         for (next, second, passes) in [
             (None, at, 0),
+            (Some(confirm("Another question")), at, 0),
             (Some(consent(Pending::CrashReports)), at, 0),
             (Some(consent(Pending::Terms)), at, 2),
             (None, away, 2),

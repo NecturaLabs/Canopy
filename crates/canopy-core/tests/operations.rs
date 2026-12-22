@@ -1489,6 +1489,72 @@ fn stage_all_and_unstage_all_leave_conflicts_alone() {
     }
 }
 
+/// During a conflict Stage all takes the names git takes: one that is not UTF-8, and a tracked
+/// file in an ignored folder. A deletion and a new folder too, but no repository of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn stage_all_during_a_conflict_takes_every_other_change() {
+    use std::os::unix::ffi::OsStrExt;
+    isolate_git!(stage_all_during_a_conflict_takes_every_other_change);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    fs::create_dir(p.join("out")).unwrap();
+    fs::write(p.join("out/kept.txt"), "one\n").unwrap();
+    fs::write(p.join("gone.txt"), "one\n").unwrap();
+    git(p, &["add", "."]);
+    fs::write(p.join(".gitignore"), "out/\n").unwrap();
+    git(p, &["add", "."]);
+    git(p, &["commit", "-qm", "files"]);
+    conflicting_branches(p);
+    repo.merge("other", MergeMode::Default).unwrap_err();
+    fs::write(p.join("out/kept.txt"), "two\n").unwrap();
+    fs::remove_file(p.join("gone.txt")).unwrap();
+    fs::write(p.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt")), "x\n").unwrap();
+    fs::create_dir(p.join("new")).unwrap();
+    fs::write(p.join("new/file.txt"), "x\n").unwrap();
+    git(p, &["init", "-q", "nested"]);
+    fs::write(p.join("nested/file.txt"), "x\n").unwrap();
+
+    assert_eq!(repo.stage_all_except_repositories().unwrap(), ["nested/"]);
+    assert_eq!(
+        git(p, &["status", "--porcelain"])
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "UU a.txt",
+            "A  \"caf\\351.txt\"",
+            "D  gone.txt",
+            "A  new/file.txt",
+            "M  out/kept.txt",
+            "?? nested/",
+        ]
+    );
+}
+
+/// The same on a branch with no commit yet, where git needs another command.
+#[test]
+fn unstage_all_before_the_first_commit_leaves_conflicts_alone() {
+    isolate_git!(unstage_all_before_the_first_commit_leaves_conflicts_alone);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    conflicting_branches(p);
+    let other = git(p, &["rev-parse", "other"]);
+    git(p, &["switch", "-q", "--orphan", "empty"]);
+    fs::write(p.join("new.txt"), "x\n").unwrap();
+    let other = canopy_core::Oid::from_str(other.trim()).unwrap();
+    repo.cherry_pick(other).unwrap_err();
+    repo.stage_all_except_repositories().unwrap();
+    assert_eq!(
+        git(p, &["status", "--porcelain"]).trim(),
+        "DU a.txt\nA  new.txt"
+    );
+    repo.unstage_all().unwrap();
+    assert_eq!(
+        git(p, &["status", "--porcelain"]).trim(),
+        "DU a.txt\n?? new.txt"
+    );
+}
+
 #[test]
 fn merge_conflict_is_reported_and_abortable() {
     isolate_git!(merge_conflict_is_reported_and_abortable);

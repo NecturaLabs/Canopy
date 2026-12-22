@@ -139,16 +139,17 @@ pub(super) fn keep_draft(ctx: &egui::Context, tab: &RepoTab) {
         })
     });
     let comments = tab.request_comment_drafts();
-    if !tab.commit_summary.is_empty()
-        || !tab.commit_body.is_empty()
+    let (summary, body) = tab.message_without_amend();
+    if !summary.is_empty()
+        || !body.is_empty()
         || resolution.is_some()
         || !tab.parked_resolvers.is_empty()
         || !comments.is_empty()
         || tab.unsent_request.is_some()
     {
         let draft = RepositoryDraft {
-            summary: tab.commit_summary.clone(),
-            body: tab.commit_body.clone(),
+            summary,
+            body,
             merge_prefill: tab.merge_prefill.clone(),
             template_prefill: tab.template_prefill.clone(),
             resolution,

@@ -1,6 +1,6 @@
 //! State of one open repository: the latest snapshot, selections and in-flight work.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -274,8 +274,9 @@ pub struct Resolver {
     pub reveal: bool,
     /// The conflict being edited by hand, with its text.
     pub editing: Option<(usize, String)>,
-    /// The text of an editor that another choice closed, for when it is opened again.
-    pub put_aside: Option<(usize, String)>,
+    /// What was written for each conflict in an editor that something else closed, for when it is
+    /// opened again.
+    pub put_aside: BTreeMap<usize, String>,
     /// The editor was just opened and takes the keyboard when it is next drawn.
     pub focus_editor: bool,
     /// The repository is not trusted: nothing here can be chosen, as nothing can be saved.
@@ -305,7 +306,7 @@ impl Resolver {
             focus: 0,
             reveal: false,
             editing: None,
-            put_aside: None,
+            put_aside: BTreeMap::new(),
             focus_editor: false,
             read_only: false,
             expanded: HashSet::new(),
@@ -324,7 +325,9 @@ impl Resolver {
 
     /// Whether leaving this file would discard unsaved resolution work.
     pub fn has_draft(&self) -> bool {
-        self.editing.is_some() || self.choices.iter().any(Option::is_some)
+        self.editing.is_some()
+            || !self.put_aside.is_empty()
+            || self.choices.iter().any(Option::is_some)
     }
 
     /// Conflicts in the file (0 while loading or for whole-file conflicts).
@@ -367,17 +370,28 @@ impl Resolver {
         if let Some((k, text)) = self.editing.take()
             && self.edit_start(k).is_some_and(|start| start != text)
         {
-            self.put_aside = Some((k, text));
+            self.put_aside.insert(k, text);
         }
     }
 
-    /// Opens the editor on conflict `k`, with the text it was closed with, if any.
+    /// Opens the editor on conflict `k`, with the text it was closed with, if any. The conflict
+    /// whose editor this closes is unresolved if something was written there: its earlier choice
+    /// is not what the user wants any more.
     pub fn edit(&mut self, k: usize) {
         let Some(start) = self.edit_start(k).filter(|_| !self.read_only) else {
             return;
         };
-        let aside = self.put_aside.take().filter(|(i, _)| *i == k);
-        self.editing = Some(aside.unwrap_or((k, start)));
+        if let Some(open) = self.editing.as_ref().map(|(open, _)| *open)
+            && open != k
+        {
+            self.close_editor();
+            if self.put_aside.contains_key(&open)
+                && let Some(slot) = self.choices.get_mut(open)
+            {
+                *slot = None;
+            }
+        }
+        self.editing = Some((k, self.put_aside.remove(&k).unwrap_or(start)));
         self.focus_editor = true;
     }
 
@@ -449,7 +463,7 @@ impl Resolver {
         self.choices = choices;
         self.kind = kind;
         if !matches!((&self.file, &file), (Some(Ok(old)), Ok(new)) if old == new) {
-            self.put_aside = None;
+            self.put_aside.clear();
         }
         // Unchanged, as after most operations: its colours stay.
         if !matches!((&self.file, &file), (Some(Ok(old)), Ok(new)) if old == new) {
@@ -1657,11 +1671,16 @@ impl RepoTab {
     /// Amend was turned off: the last commit's message goes, unless it was edited, and what was
     /// there before comes back.
     pub fn restore_message(&mut self) {
-        let Some((amended, before)) = self.amend_prefill.take() else {
-            return;
-        };
-        if amended.0 == self.commit_summary && amended.1 == self.commit_body {
-            (self.commit_summary, self.commit_body) = before;
+        (self.commit_summary, self.commit_body) = self.message_without_amend();
+        self.amend_prefill = None;
+    }
+
+    /// The subject and body to keep for later: not the last commit's, which Amend filled in.
+    pub fn message_without_amend(&self) -> (String, String) {
+        let written = (self.commit_summary.clone(), self.commit_body.clone());
+        match &self.amend_prefill {
+            Some((amended, before)) if *amended == written => before.clone(),
+            _ => written,
         }
     }
 
@@ -3688,6 +3707,7 @@ impl RepoTab {
                                 // Nothing is committed yet: prefill the message and show the
                                 // staged result for review.
                                 self.amend = false;
+                                self.restore_message();
                                 self.worker.send(Job::SquashMessage(target.clone()));
                                 self.view = View::Changes;
                             }
@@ -5118,6 +5138,29 @@ mod tests {
         r.edit_focused();
         assert_eq!(r.choices, [Some(Choice::Ours)]);
         assert_eq!(r.editing, None);
+    }
+
+    /// Opening another conflict's editor keeps the text of the first, which is then unresolved.
+    #[test]
+    fn each_conflict_keeps_its_own_text() {
+        use canopy_core::{Choice, ConflictFile};
+        let mut r = Resolver::new("a.txt".into());
+        let one = "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
+        let file = ConflictFile::parse(&format!("{one}between\n{one}"));
+        r.reload(None, Ok(Arc::new(file)));
+        r.choices = vec![Some(Choice::Theirs), Some(Choice::Ours)];
+        r.edit(0);
+        r.editing = Some((0, "first".into()));
+        r.edit(1);
+        assert_eq!(r.editing, Some((1, "a".into())));
+        assert_eq!(r.choices, [None, Some(Choice::Ours)]);
+        r.editing = Some((1, "second".into()));
+        r.edit(0);
+        assert_eq!(r.editing, Some((0, "first".into())));
+        r.editing = None;
+        assert!(r.has_draft(), "the second text is kept");
+        r.edit(1);
+        assert_eq!(r.editing, Some((1, "second".into())));
     }
 
     #[test]

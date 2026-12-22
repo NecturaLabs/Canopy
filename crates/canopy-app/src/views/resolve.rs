@@ -158,7 +158,11 @@ fn whole(ui: &mut Ui, r: &Resolver, actions: &mut Vec<Action>) {
                         .color(p.text_dim),
                 );
                 ui.add_space(theme::SM);
-                if Button::new("Mark resolved").primary().show(ui).clicked() {
+                let mark = Button::new("Mark resolved")
+                    .primary()
+                    .enabled(!r.read_only)
+                    .disabled_reason(READ_ONLY);
+                if mark.show(ui).clicked() {
                     actions.push(Action::Op(Op::Stage(vec![r.path.clone()])));
                 }
             });
@@ -383,6 +387,8 @@ fn whole_file(ui: &mut Ui, r: &Resolver, error: Option<&str>, actions: &mut Vec<
             for (side, label) in whole_file_sides(r.kind) {
                 let choice = Button::new(label)
                     .size(Size::Lg)
+                    .enabled(!r.read_only)
+                    .disabled_reason(READ_ONLY)
                     .id_salt(("whole-file", side_name(side)))
                     .show(ui);
                 used += choice.rect.width() + if used > 0.0 { theme::SM } else { 0.0 };
@@ -1511,7 +1517,9 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
         });
     });
     if let Some(picked) = picked {
-        r.close_editor();
+        if r.editing.as_ref().is_some_and(|(open, _)| *open == k) {
+            r.close_editor();
+        }
         if let Some(slot) = r.choices.get_mut(k) {
             // The choice that is already made is taken back.
             *slot = Some(picked).filter(|picked| slot.as_ref() != Some(picked));
@@ -1634,6 +1642,7 @@ fn other_ways(ui: &mut Ui, r: &mut Resolver, k: usize, count: usize, picked: &mu
 
 /// The field for a text of one's own while conflict `k` is edited by hand.
 fn hand_edit(ui: &mut Ui, r: &mut Resolver, k: usize) {
+    let read_only = r.read_only;
     let Some((_, text)) = r.editing.as_mut().filter(|(i, _)| *i == k) else {
         return;
     };
@@ -1657,6 +1666,8 @@ fn hand_edit(ui: &mut Ui, r: &mut Resolver, k: usize) {
             ui.horizontal(|ui| {
                 apply |= Button::new("Use this text")
                     .primary()
+                    .enabled(!read_only)
+                    .disabled_reason(READ_ONLY)
                     .size(Size::Sm)
                     .show(ui)
                     .clicked();
@@ -1667,13 +1678,13 @@ fn hand_edit(ui: &mut Ui, r: &mut Resolver, k: usize) {
                     .clicked();
             });
         });
-    if apply {
+    if apply && !read_only {
         let text = text.clone();
         if let Some(slot) = r.choices.get_mut(k) {
             *slot = Some(Choice::Custom(text));
         }
     }
-    if apply || cancel {
+    if (apply && !read_only) || cancel {
         r.editing = None;
     }
 }
