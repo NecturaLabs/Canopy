@@ -520,9 +520,14 @@ fn move_dir(from: &Path, to: &Path, report: &mut Migration) {
 }
 
 fn move_file(from: &Path, to: &Path, report: &mut Migration) {
-    if fs::symlink_metadata(to).is_ok() {
-        report.kept += 1;
-        return;
+    if let Ok(there) = fs::symlink_metadata(to) {
+        // An empty file is a name that a move claimed and never filled ([`publish`]).
+        let unfilled = there.is_file() && there.len() == 0;
+        let holds = fs::metadata(from).is_ok_and(|source| source.len() > 0);
+        if !(unfilled && holds && fs::remove_file(to).is_ok()) {
+            report.kept += 1;
+            return;
+        }
     }
     if let Some(parent) = to.parent()
         && let Err(e) = create_private_dir(parent)
@@ -1010,6 +1015,27 @@ mod tests {
         assert_eq!(read(&to), "theme");
         assert!(!from.exists());
         assert_eq!(names(), ["app.ron"]);
+    }
+
+    /// Canopy was stopped between claiming the new name and filling it.
+    #[test]
+    fn a_move_that_was_interrupted_is_finished_by_the_next_start() {
+        let root = tempfile::tempdir().expect("tmp");
+        let from = root.path().join("old/app.ron");
+        let to = root.path().join("new/app.ron");
+        write(&from, "theme");
+        write(&to, "");
+        let mut report = Migration::default();
+        move_file(&from, &to, &mut report);
+        assert_eq!(read(&to), "theme");
+        assert!(!from.exists());
+        assert_eq!((report.moved, report.kept), (1, 0));
+
+        // With nothing to bring, the file that is there stays.
+        write(&from, "");
+        write(&to, "");
+        move_file(&from, &to, &mut report);
+        assert!(from.exists() && to.exists());
     }
 
     /// People keep these folders on another disk or in a dotfiles repository through a link.

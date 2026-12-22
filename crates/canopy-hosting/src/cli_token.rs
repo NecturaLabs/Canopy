@@ -394,11 +394,15 @@ fn github_account_with(
     };
     let only_active = flags.contains(&"--active");
     let mut accounts = status_accounts(&status.text, HOST);
-    // Every account is listed then, and one that no longer works fails the whole command.
-    if !only_active {
-        accounts.retain(|account| account.active);
+    // A CLI that knows one account per host lists it without saying that it is active, and has
+    // no --user to ask for it by.
+    let only_one =
+        !only_active && matches!(accounts.as_slice(), [account] if account.active.is_none());
+    // Every account is listed otherwise, and one that no longer works fails the whole command.
+    if !only_active && !only_one {
+        accounts.retain(|account| account.active == Some(true));
     }
-    if (only_active && !status.success) || accounts.is_empty() {
+    if ((only_active || only_one) && !status.success) || accounts.is_empty() {
         if accounts.is_empty()
             && SIGNED_OUT_WORDS
                 .iter()
@@ -416,7 +420,7 @@ fn github_account_with(
     let mut accounts = accounts.into_iter();
     let active = accounts
         .next()
-        .filter(|account| account.active)
+        .filter(|account| only_one || account.active == Some(true))
         .ok_or_else(|| failed("GitHub CLI did not confirm an active github.com account"))?;
     if accounts.next().is_some() {
         return Err(failed(
@@ -440,7 +444,10 @@ fn github_account_with(
             scope,
         });
     }
-    let mut args = vec!["auth", "token", "--hostname", HOST, "--user", &user];
+    let mut args = vec!["auth", "token", "--hostname", HOST];
+    if !only_one {
+        args.extend(["--user", &user]);
+    }
     if flags.contains(&"--no-refresh") {
         args.push("--no-refresh");
     }
@@ -574,8 +581,9 @@ struct StatusReport {
 /// One account the CLI listed for the host.
 #[derive(Default)]
 struct Account {
-    /// `Active account: true`: the one `gh auth token` answers for.
-    active: bool,
+    /// `Active account: true`: the one `gh auth token` answers for. `None` when the CLI does
+    /// not say, as before `gh` 2.40, which keeps one account per host.
+    active: Option<bool>,
     report: StatusReport,
 }
 
@@ -594,7 +602,10 @@ struct Account {
 /// taken for this one's. Of several accounts on the host, the active one counts, else the first.
 fn parse_status(text: &str, host: &str) -> StatusReport {
     let accounts = status_accounts(text, host);
-    let chosen = accounts.iter().position(|a| a.active).unwrap_or(0);
+    let chosen = accounts
+        .iter()
+        .position(|a| a.active == Some(true))
+        .unwrap_or(0);
     accounts
         .into_iter()
         .nth(chosen)
@@ -621,7 +632,7 @@ fn status_accounts(text: &str, host: &str) -> Vec<Account> {
                     .nth(1)
                     .map(str::to_owned);
                 accounts.push(Account {
-                    active: false,
+                    active: None,
                     report: StatusReport {
                         signed_in: true,
                         user,
@@ -638,7 +649,9 @@ fn status_accounts(text: &str, host: &str) -> Vec<Account> {
         {
             let value = value.trim();
             match key.trim().to_lowercase().as_str() {
-                "active account" => account.active = value.eq_ignore_ascii_case("true"),
+                "active account" => {
+                    account.active = Some(value.eq_ignore_ascii_case("true"));
+                }
                 "token scopes" => {
                     let scopes: Vec<String> = value
                         .split(',')
@@ -1021,6 +1034,33 @@ esac
         let on = AtomicBool::new(false);
         github_account_with(&on, fake.path().as_os_str(), CLI_TIMEOUT).expect_err("off");
         assert!(!fake.dir.path().join("args.log").exists());
+    }
+
+    /// Before 2.40 the CLI kept one account per host: it never says "Active account" and has no
+    /// `--user`.
+    #[test]
+    fn a_github_cli_with_one_account_per_host_is_asked_for_that_account() {
+        let run = |listed: &str| {
+            let fake = Fake::new(&format!(
+                r#"
+case " $* " in *" --active "*) echo "unknown flag: --active" >&2; exit 1;; esac
+case " $* " in *" --no-refresh "*) echo "unknown flag: --no-refresh" >&2; exit 1;; esac
+case " $* " in *" --user "*) echo "unknown flag: --user" >&2; exit 1;; esac
+case "$2" in
+status) {listed} ;;
+token) echo "{TOKEN}";;
+esac
+"#
+            ));
+            let on = AtomicBool::new(true);
+            github_account_with(&on, fake.path().as_os_str(), CLI_TIMEOUT)
+        };
+        let one = "echo '  ✓ Logged in to github.com as octocat (/home/o/.config/gh/hosts.yml)'; echo '  ✓ Token scopes: gist, read:org, repo'";
+        let login = run(one).expect("the one account");
+        assert_eq!(login.account.user.as_deref(), Some("octocat"));
+        assert_eq!(login.token, TOKEN);
+        run(&format!("{one}; {one}")).expect_err("two accounts and neither is active");
+        run(&format!("{one}; exit 1")).expect_err("the account does not work");
     }
 
     /// An older CLI cannot refresh a token, so it is asked without the flags it does not know;

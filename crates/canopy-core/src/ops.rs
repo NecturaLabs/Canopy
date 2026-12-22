@@ -1,7 +1,6 @@
 //! Operations that change a repository. All of them run the `git` executable (see [`crate::cli`])
 //! so hooks, signing, filters and credentials behave as they do in a terminal.
 
-use std::borrow::Cow;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -383,6 +382,12 @@ fn resolves_to_same_path(
     }
     Ok(None)
 }
+
+/// Where branches live, local before remote-tracking, and what git calls each in a merge message.
+const BRANCH_KINDS: [(&str, &str); 2] = [
+    ("refs/heads/", "branch"),
+    ("refs/remotes/", "remote-tracking branch"),
+];
 
 /// An untracked path `git reset --hard` would remove while restoring a tracked file, or an ignored
 /// one it would remove in either mode. Returning it lets Discard refuse before the first mutation.
@@ -992,9 +997,22 @@ impl Repo {
     /// `git stash list`, so the edits vanish from the tree until the next commit restores them.
     /// A squash over files it changes is refused instead, as git refuses it without autostash.
     pub fn merge(&self, target: &str, mode: MergeMode) -> Result<String> {
-        let target = &self.branch_rev(target);
+        let full = self.branch_ref(target);
+        let target = full.as_deref().map_or(target, |full| self.branch_rev(full));
+        let squash = matches!(mode, MergeMode::Squash);
+        // Handed a full ref, git would write all of it into the message.
+        let title = match &full {
+            Some(full) if target == full && !squash => {
+                let tip = self.git().refname_to_id(full)?;
+                Some(self.merge_title(full, tip)?)
+            }
+            _ => None,
+        };
         let mut args = vec!["merge", "--no-edit", mode.flag()];
-        if matches!(mode, MergeMode::Squash) {
+        if let Some(title) = &title {
+            args.extend(["-m", title]);
+        }
+        if squash {
             let known = cli::version_number().is_some_and(|v| v >= cli::MERGE_AUTOSTASH_SINCE);
             args.extend(known.then_some("--no-autostash"));
         } else {
@@ -1007,31 +1025,57 @@ impl Repo {
     /// Rebases the current branch onto `onto`, stashing uncommitted changes around it when
     /// [`crate::GitOptions::autostash`] says so.
     pub fn rebase(&self, onto: &str) -> Result<String> {
-        let onto = &self.branch_rev(onto);
+        let full = self.branch_ref(onto);
+        let onto = full.as_deref().map_or(onto, |full| self.branch_rev(full));
         let mut args = Vec::new();
         args.extend(self.autostash_flag(true));
         args.extend(["--", onto]);
         self.rebase_cmd(&args)
     }
 
-    /// How to name the branch `name` to git: as it is, so git's own messages read
-    /// "Merge branch 'topic'", or as its full ref when git would take the name for something else
-    /// (a tag of the same name). A name that is no branch stays as it is.
-    fn branch_rev<'a>(&self, name: &'a str) -> Cow<'a, str> {
+    /// The full ref of the branch `name` (a name or a full ref), a local one before a
+    /// remote-tracking one. Git itself would take a tag of the same name first. `None` when it
+    /// is no branch.
+    pub(crate) fn branch_ref(&self, name: &str) -> Option<String> {
+        let full = BRANCH_KINDS.iter().any(|(at, _)| name.starts_with(at));
+        full.then(|| name.to_owned())
+            .into_iter()
+            .chain(BRANCH_KINDS.iter().map(|(at, _)| format!("{at}{name}")))
+            .find(|full| self.git().find_reference(full).is_ok())
+    }
+
+    /// How to name the branch with the full ref `full` to git: by its own name, so git's
+    /// messages read "Merge branch 'topic'", or as `full` when git would take that name for
+    /// something else (a tag, or a commit ID).
+    pub(crate) fn branch_rev<'a>(&self, full: &'a str) -> &'a str {
         let git = self.git();
-        let hidden = ["refs/heads/", "refs/remotes/"]
+        let short = BRANCH_KINDS
             .iter()
-            .map(|prefix| format!("{prefix}{name}"))
-            .find_map(|full| {
-                let tip = git.find_reference(&full).ok()?.peel_to_commit().ok()?.id();
-                Some((full, tip))
-            })
-            .filter(|(_, tip)| {
-                git.revparse_single(name)
-                    .and_then(|object| object.peel_to_commit())
-                    .map_or(true, |commit| commit.id() != *tip)
-            });
-        hidden.map_or(Cow::Borrowed(name), |(full, _)| Cow::Owned(full))
+            .find_map(|(at, _)| full.strip_prefix(at))
+            .unwrap_or(full);
+        let commit = |rev: &str| Some(git.revparse_single(rev).ok()?.peel_to_commit().ok()?.id());
+        let same_ref = git
+            .resolve_reference_from_short_name(short)
+            .is_ok_and(|found| found.name().ok() == Some(full));
+        if same_ref && commit(short) == commit(full) {
+            short
+        } else {
+            full
+        }
+    }
+
+    /// The first line git writes for a merge of the ref `full` into the checked-out branch, for
+    /// a merge that names `tip` to git some other way.
+    fn merge_title(&self, full: &str, tip: Oid) -> Result<String> {
+        let (kind, name) = BRANCH_KINDS
+            .iter()
+            .chain(&[("refs/tags/", "tag")])
+            .find_map(|(at, kind)| Some((*kind, full.strip_prefix(at)?)))
+            .unwrap_or(("branch", full));
+        let line = format!("{tip}\t\t{kind} '{name}' of .\n");
+        let args = ["fmt-merge-msg", "--no-log"];
+        let (_, title) = cli::run_answer(self.workdir(), &args, line.as_bytes(), &[0])?;
+        Ok(String::from_utf8_lossy(&title).trim().to_owned())
     }
 
     /// Continues or aborts the operation in progress.
@@ -1547,18 +1591,15 @@ impl Repo {
     ) -> Result<String> {
         let conflicts = self.conflict_override();
         let mut args: Vec<&str> = conflicts.iter().map(String::as_str).collect();
-        // While the base is still where the user saw it, git gets its name for the merge message.
-        let named = self.branch_rev(base);
-        let unmoved = self
-            .git()
-            .revparse_single(&named)
-            .and_then(|object| object.peel_to_commit())
-            .is_ok_and(|commit| commit.id() == tip);
-        let tip = if unmoved {
-            named.into_owned()
-        } else {
-            tip.to_string()
+        let title = match strategy {
+            PullStrategy::Rebase | PullStrategy::RebaseMerges => None,
+            // Without the base's name (it is gone since), git names the commit.
+            _ => self
+                .base_ref(base)
+                .and_then(|full| self.merge_title(&full, tip))
+                .ok(),
         };
+        let tip = tip.to_string();
         match strategy {
             PullStrategy::Rebase | PullStrategy::RebaseMerges => {
                 args.push("rebase");
@@ -1577,6 +1618,9 @@ impl Repo {
             | PullStrategy::FastForwardOnly => {
                 args.extend(["merge", "--no-edit"]);
                 args.extend(self.pull_autostash_flag(false)?);
+                if let Some(title) = &title {
+                    args.extend(["-m", title]);
+                }
                 args.push(match strategy {
                     PullStrategy::MergeNoFastForward => "--no-ff",
                     PullStrategy::FastForwardOnly => "--ff-only",
