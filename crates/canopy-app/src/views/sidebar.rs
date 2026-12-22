@@ -1,12 +1,15 @@
 //! The left sidebar: branches, worktrees, remotes, tags, stashes and submodules.
 
+use std::collections::{HashMap, HashSet};
+
 use egui::accesskit::Role;
-use egui::{FontId, RichText, Ui};
+use egui::{Color32, FontId, Id, RichText, Ui};
 use egui_phosphor::regular as icon;
 
 use crate::action::Action;
 use crate::keymap::Command;
 use crate::tab::{RepoTab, SidebarItem};
+use crate::ui::kit::anim::Flip;
 use crate::ui::kit::chip::Badge;
 use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::progress::Skeleton;
@@ -19,7 +22,7 @@ use crate::ui::theme::{self, palette};
 use crate::ui::widgets::forge_icon;
 use crate::views::commit_detail::virtual_rows;
 use crate::views::dialogs::Dialog;
-use crate::worker::Op;
+use crate::worker::{IntegrationRequest, Op};
 use canopy_core::{MergeMode, SubmoduleState, WorktreeState};
 
 /// Gap between a row's label and its badges, and between two badges.
@@ -130,7 +133,7 @@ fn no_remotes(ui: &mut Ui, actions: &mut Vec<Action>) {
 
 struct Row<'a> {
     /// Identifies the row across frames (hover, context menu); rows come and go while scrolling.
-    id: egui::Id,
+    id: Id,
     glyph: &'a str,
     label: &'a str,
     /// The row last clicked, while History shows its commit.
@@ -166,7 +169,7 @@ fn row(ui: &mut Ui, r: &Row<'_>, list: Option<(Roving, usize)>) -> egui::Respons
         .layout_no_wrap(
             r.label.to_owned(),
             FontId::new(m.body_size, theme::semibold()),
-            egui::Color32::PLACEHOLDER,
+            Color32::PLACEHOLDER,
         )
         .size()
         .x;
@@ -207,8 +210,231 @@ fn row(ui: &mut Ui, r: &Row<'_>, list: Option<(Roving, usize)>) -> egui::Respons
     row.show(ui)
 }
 
+/// A branch as it was when a drag passed over it or started from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DropBranch {
+    name: String,
+    reference: String,
+    tip: canopy_core::Oid,
+}
+
+impl DropBranch {
+    fn local(branch: &canopy_core::BranchInfo) -> Option<Self> {
+        Some(Self {
+            name: branch.name.clone(),
+            reference: format!("refs/heads/{}", branch.name),
+            tip: branch.target?,
+        })
+    }
+
+    fn remote(branch: &canopy_core::RemoteBranchInfo) -> Option<Self> {
+        let name = branch.full_name();
+        Some(Self {
+            reference: format!("refs/remotes/{name}"),
+            name,
+            tip: branch.target?,
+        })
+    }
+
+    fn is_remote(&self) -> bool {
+        self.reference.starts_with("refs/remotes/")
+    }
+}
+
+#[derive(Clone)]
+struct BranchDrag {
+    repo: std::path::PathBuf,
+    source: DropBranch,
+    head: Option<(String, canopy_core::Oid)>,
+}
+
+fn branch_drop(
+    tab: &RepoTab,
+    snap: &canopy_core::RepoSnapshot,
+    drag: &BranchDrag,
+    target: &DropBranch,
+) -> Result<(Action, String), &'static str> {
+    use crate::tab::RepoTrust;
+    use canopy_core::RepoState;
+    if drag.repo != tab.path {
+        return Err("Drop on a branch in the same worktree.");
+    }
+    if tab.trust != RepoTrust::Trusted {
+        return Err("Trust this repository before merging or rebasing.");
+    }
+    if tab.running.is_some() || snap.state != RepoState::Clean {
+        return Err("Finish the current Git operation first.");
+    }
+    let head = snap.head.branch.as_ref().zip(snap.head.oid);
+    let Some((head_name, head_tip)) = head else {
+        return Err("Check out a branch first.");
+    };
+    if drag.head.as_ref() != Some(&(head_name.clone(), head_tip)) {
+        return Err("The checked-out branch changed. Start the drag again.");
+    }
+    let source = &drag.source;
+    if source.reference == target.reference {
+        return Err("Choose a different branch.");
+    }
+    let current_source = if source.is_remote() {
+        snap.remote_branches
+            .iter()
+            .find(|branch| {
+                source
+                    .name
+                    .strip_prefix(branch.remote.as_str())
+                    .and_then(|name| name.strip_prefix('/'))
+                    == Some(branch.branch.as_str())
+            })
+            .and_then(DropBranch::remote)
+    } else {
+        snap.branches
+            .iter()
+            .find(|branch| branch.name == source.name)
+            .and_then(DropBranch::local)
+    };
+    if current_source.as_ref() != Some(source) {
+        return Err("The branch changed. Start the drag again.");
+    }
+    let head_ref = format!("refs/heads/{head_name}");
+    let (other, rebase) = if source.reference == head_ref {
+        (target, true)
+    } else if target.reference == head_ref {
+        (source, false)
+    } else {
+        return Err("One of the branches must be checked out.");
+    };
+    let rebase_only = target.is_remote();
+    let label = if rebase {
+        format!("Drop to review rebase of {head_name} onto {}", other.name)
+    } else {
+        format!("Drop to review merge of {} into {head_name}", other.name)
+    };
+    Ok((
+        Action::BranchDrop {
+            repo: tab.path.clone(),
+            request: IntegrationRequest {
+                head_ref,
+                head_tip,
+                other_ref: other.reference.clone(),
+                other_tip: other.tip,
+            },
+            head: head_name.clone(),
+            other: other.name.clone(),
+            rebase,
+            rebase_only,
+        },
+        label,
+    ))
+}
+
+fn branch_drag_response(response: egui::Response, available: bool) -> egui::Response {
+    if available {
+        // Keep the row's click and focus senses, adding only pointer dragging.
+        response.interact(egui::Sense::DRAG)
+    } else {
+        response
+    }
+}
+
+fn branch_drag_row(
+    ui: &Ui,
+    response: &egui::Response,
+    tab: &RepoTab,
+    snap: &canopy_core::RepoSnapshot,
+    branch: impl FnOnce() -> Option<DropBranch>,
+    actions: &mut Vec<Action>,
+    drop_hint: &mut Option<String>,
+) {
+    let started = response.drag_started()
+        && ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
+    if !started && response.dnd_hover_payload::<BranchDrag>().is_none() {
+        return;
+    }
+    let Some(branch) = branch() else { return };
+    if started {
+        response.dnd_set_drag_payload(BranchDrag {
+            repo: tab.path.clone(),
+            source: branch.clone(),
+            head: snap.head.branch.clone().zip(snap.head.oid),
+        });
+    }
+    let Some(drag) = response.dnd_hover_payload::<BranchDrag>() else {
+        return;
+    };
+    match branch_drop(tab, snap, &drag, &branch) {
+        Ok((action, hint)) => {
+            let p = palette(ui.ctx());
+            ui.painter().rect_stroke(
+                response.rect,
+                0.0,
+                egui::Stroke::new(1.0, p.focus),
+                egui::StrokeKind::Inside,
+            );
+            *drop_hint = Some(hint);
+            if response.dnd_release_payload::<BranchDrag>().is_some()
+                && ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary))
+            {
+                actions.push(action);
+            }
+        }
+        Err(reason) => *drop_hint = Some(reason.to_owned()),
+    }
+}
+
+fn drag_feedback(ui: &Ui, repo: &std::path::Path, hint: Option<&str>) {
+    let Some(drag) = egui::DragAndDrop::payload::<BranchDrag>(ui.ctx()) else {
+        return;
+    };
+    let Some(pointer) = ui.ctx().pointer_hover_pos() else {
+        return;
+    };
+    let p = palette(ui.ctx());
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        Id::new("branch-drag"),
+    ));
+    let text = hint.map_or_else(|| drag.source.name.clone(), str::to_owned);
+    let galley = painter.layout_no_wrap(
+        text,
+        FontId::proportional(theme::metrics().body_size),
+        p.text,
+    );
+    let size = galley.size() + egui::vec2(2.0 * theme::SM, 2.0 * theme::XS);
+    let bounds = ui.ctx().content_rect();
+    let start =
+        (pointer + egui::vec2(theme::MD, theme::MD)).min((bounds.max - size).max(bounds.min));
+    let rect = egui::Rect::from_min_size(start, size);
+    painter.rect_filled(rect, theme::XS, p.standard.panel);
+    painter.rect_stroke(
+        rect,
+        theme::XS,
+        egui::Stroke::new(1.0, p.focus),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(start + egui::vec2(theme::SM, theme::XS), galley, p.text);
+    let clip = ui.clip_rect();
+    if drag.repo == repo && clip.contains(pointer) {
+        let edge = theme::LG;
+        let top = (pointer.y - clip.top()) / edge;
+        let bottom = (clip.bottom() - pointer.y) / edge;
+        let distance = (1.0 - top).clamp(0.0, 1.0) - (1.0 - bottom).clamp(0.0, 1.0);
+        if distance != 0.0 {
+            let dt = ui.input(|input| input.stable_dt).min(0.05);
+            ui.scroll_with_delta(egui::vec2(0.0, distance * dt * 300.0));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 /// Draws the sidebar.
 pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
+    let ground = theme::surfaces(ui.ctx()).panel;
+    show_on(ui, tab, actions, ground);
+}
+
+/// Draws the same sidebar over a different surface, such as the compact navigation popover.
+pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground: Color32) {
     let row_h = RowKind::Sidebar.height();
     let Some(snap) = tab.snap.clone() else {
         // The first load: placeholder rows, after a moment so a quick load never flashes them.
@@ -224,14 +450,22 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     };
     // The row clicked this frame, picked once the sections are drawn.
     let mut pick = None;
+    let mut drop_hint = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(theme::XS);
 
-        // Branches.
-        let unborn = snap.head.branch.as_ref().filter(|name| {
-            snap.head.oid.is_none() && !snap.branches.iter().any(|branch| &branch.name == *name)
+        let unborn = snap.head.branch.as_deref().filter(|name| {
+            snap.head.oid.is_none() && !snap.branches.iter().any(|branch| branch.name == *name)
         });
+        let motion = ui.id().with(("sidebar-motion", &tab.path));
+        let state_id = motion.with("topology");
+        let lane_paint = LanePaint { motion, row_h, ground };
+        let mut motion_state: SidebarMotion =
+            ui.data_mut(|d| std::mem::take(d.get_temp_mut_or_default(state_id)));
+        motion_state.observe(ui, tab, &snap, unborn);
+
+        // Branches.
         let (branches_open, branches_header) = section_with_action(
             ui,
             tab,
@@ -283,11 +517,14 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             let mut toggles: Vec<(String, bool)> = Vec::new();
             ui.scope(|ui| {
             if shown.len() + first > 0 { a11y::group(ui, if tree.is_empty() { Role::List } else { Role::Tree }, "Branches"); }
+            motion_state.show_lane(ui, lane_paint, MotionLane::Branches, shown.len() + first, |ui, flip| {
             if let Some(name) = unborn {
                 let label = format!("{name} (no commits yet)");
-                let _ = row(ui, &Row { id: ui.id().with("unborn-branch"), glyph: icon::CHECK_CIRCLE, label: &label, selected: false, current: true, ahead: 0, behind: 0, hint: Some("Current branch; make the first commit to create it"), detail: None, spoken: None }, Some((list, 0)));
+                flip.item(ui, MotionRow::Branch(name).key(), None, |ui| {
+                    let _ = row(ui, &Row { id: ui.id().with("unborn-branch"), glyph: icon::CHECK_CIRCLE, label: &label, selected: false, current: true, ahead: 0, behind: 0, hint: Some("Current branch; make the first commit to create it"), detail: None, spoken: None }, Some((list, 0)));
+                });
             }
-            virtual_rows(ui, shown.len(), row_h, |ui, vi| {
+            animated_rows(ui, shown.len(), row_h, flip, |i| Some(branch_motion_key(&tree[shown[i].node], &snap.branches)), |ui, vi| {
                 let at = vi + first;
                 let (node, parent) = (&tree[shown[vi].node], shown[vi].parent);
                 let (b, depth, leaf) = match node {
@@ -373,7 +610,8 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                     && let Some(parent) = parent {
                         list.focus(ui.ctx(), parent + first);
                     }
-                let resp = shown_row.response;
+                let resp = branch_drag_response(shown_row.response, b.target.is_some());
+                branch_drag_row(ui, &resp, tab, &snap, || DropBranch::local(b), actions, &mut drop_hint);
                 if b.is_head {
                     // Announced as the current branch, apart from being selected.
                     ui.ctx().accesskit_node_builder(resp.id, |n| n.set_aria_current(egui::accesskit::AriaCurrent::True));
@@ -397,14 +635,13 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                 let remotes: Vec<String> = snap.remotes.iter().map(|r| r.name.clone()).collect();
                 let worktree = worktree.cloned();
                 // The branch's page on GitHub/GitLab, through its upstream remote.
-                let upstream_forge = b.upstream.as_deref().and_then(|u| {
-                    let (remote, rest) = u.split_once('/')?;
-                    Some((tab.forge_of(remote)?.clone(), rest.to_owned()))
+                let upstream_forge = snap.branch_upstreams.get(&name).and_then(|upstream| {
+                    Some((tab.forge_of(&upstream.remote)?, upstream))
                 });
                 menu::context(&resp, |m| {
-                    if let Some((f, remote_branch)) = &upstream_forge {
+                    if let Some((f, upstream)) = upstream_forge {
                         if m.item(forge_icon(f.kind), format!("Open on {}", f.kind.name())).show(m.ui).clicked() {
-                            actions.push(Action::OpenUrl(f.branch_url(remote_branch)));
+                            actions.push(Action::OpenUrl(f.branch_url(&upstream.branch)));
                         }
                         if m.item(icon::GIT_PULL_REQUEST, format!("Create {}…", f.kind.request_noun())).show(m.ui).clicked() {
                             actions.push(Action::CreateRequest { source: name.clone() });
@@ -465,6 +702,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                         actions.push(Action::Confirm { title: format!("Delete branch {name}?"), body: "Only the local branch is deleted. If it has commits that are not merged, Git refuses and Canopy asks before forcing it.".into(), confirm: "Delete branch".into(), danger: true, op: Op::DeleteBranch { name: name.clone(), force: false } });
                     }
                 });
+            });
             });
             });
             for (key, open) in toggles {
@@ -640,21 +878,26 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                 let branches: &[usize] = tab.snap_index.remote_branches.get(ri).map_or(&[], Vec::as_slice);
                 let base = at;
                 at += branches.len();
-                virtual_rows(ui, branches.len(), row_h, |ui, i| {
+                motion_state.show_lane(ui, lane_paint, MotionLane::Remote(&r.name), branches.len(), |ui, flip| {
+                animated_rows(ui, branches.len(), row_h, flip, |i| {
+                    let b = &snap.remote_branches[branches[i]];
+                    Some(MotionRow::RemoteBranch(&b.remote, &b.branch).key())
+                }, |ui, i| {
                     let b = &snap.remote_branches[branches[i]];
                     let selected = tab.sidebar_shows(|p| matches!(p, SidebarItem::RemoteBranch { remote, branch } if *remote == b.remote && *branch == b.branch), b.target);
                     let shown = TreeRow::new(("remote-branch", &b.remote, &b.branch), 1)
                         .indent(section_tree_indent())
                         .icon(icon::GIT_BRANCH)
                         .label(b.branch.clone())
-                        .selected(selected)
+                            .selected(selected)
                         .roving(list, base + i)
                         .show(ui);
                     // Left goes back up to the remote.
                     if shown.value == Some(TreeNav::Parent) {
                         list.focus(ui.ctx(), remote_at);
                     }
-                    let resp = shown.response;
+                    let resp = branch_drag_response(shown.response, b.target.is_some());
+                    branch_drag_row(ui, &resp, tab, &snap, || DropBranch::remote(b), actions, &mut drop_hint);
                     if resp.clicked()
                         && let Some(t) = b.target {
                             pick = Some(SidebarItem::RemoteBranch { remote: b.remote.clone(), branch: b.branch.clone() });
@@ -685,6 +928,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                         }
                     });
                 });
+                });
             }
             });
         }
@@ -696,7 +940,8 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             let list = Roving::new(ui.ctx(), ("sidebar-tags", &tab.path), snap.tags.len(), Some(0));
             ui.scope(|ui| {
             if !snap.tags.is_empty() { a11y::group(ui, Role::List, "Tags"); }
-            virtual_rows(ui, snap.tags.len(), row_h, |ui, i| {
+            motion_state.show_lane(ui, lane_paint, MotionLane::Tags, snap.tags.len(), |ui, flip| {
+            animated_rows(ui, snap.tags.len(), row_h, flip, |i| Some(MotionRow::Tag(&snap.tags[i].name).key()), |ui, i| {
                 let t = &snap.tags[i];
                 let selected = tab.sidebar_shows(|p| matches!(p, SidebarItem::Tag(n) if *n == t.name), t.target);
                 let resp = row(ui, &Row { id: ui.id().with(("tag", &t.name)), glyph: icon::TAG, label: &t.name, selected, current: false, ahead: 0, behind: 0, hint: t.message.as_deref(), detail: None, spoken: None }, Some((list, i)));
@@ -732,6 +977,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                 });
             });
             });
+            });
         }
 
         // Stashes.
@@ -739,7 +985,10 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             let list = Roving::new(ui.ctx(), ("sidebar-stashes", &tab.path), snap.stashes.len(), Some(0));
             ui.scope(|ui| {
             if !snap.stashes.is_empty() { a11y::group(ui, Role::List, "Stashes"); }
-            virtual_rows(ui, snap.stashes.len(), row_h, |ui, i| {
+            let duplicate_stashes = &motion_state.duplicate_stashes;
+            motion_state.lanes.entry(MotionLane::Stashes.key()).or_default().show(
+                ui, lane_paint, MotionLane::Stashes, snap.stashes.len(), |ui, flip| {
+            animated_rows(ui, snap.stashes.len(), row_h, flip, |i| stash_motion_key(duplicate_stashes, snap.stashes[i].oid), |ui, i| {
                 let s = &snap.stashes[i];
                 let label = s.message.trim_start_matches("On ").to_owned();
                 let selected = tab.sidebar_shows(|p| *p == SidebarItem::Stash(s.oid), Some(s.oid));
@@ -763,6 +1012,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                         actions.push(drop_stash(s));
                     }
                 });
+            });
             });
             });
         }
@@ -790,7 +1040,10 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                 let list = Roving::new(ui.ctx(), ("sidebar-submodules", &tab.path), submodules, Some(0));
                 ui.scope(|ui| {
                 a11y::group(ui, Role::List, "Submodules");
-                virtual_rows(ui, submodules, row_h, |ui, i| {
+                motion_state.show_lane(ui, lane_paint, MotionLane::Submodules, submodules, |ui, flip| {
+                animated_rows(ui, submodules, row_h, flip, |i| {
+                    Some(MotionRow::Submodule(&snap.submodules[tab.snap_index.submodules[i].0].path).key())
+                }, |ui, i| {
                     let (index, state) = tab.snap_index.submodules[i];
                     let sm = &snap.submodules[index];
                     let commit = sm.workdir_id.or(sm.index_id).map(canopy_core::short_id);
@@ -837,9 +1090,12 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                     });
                 });
                 });
+                });
             }
         }
+        ui.data_mut(|d| d.insert_temp(state_id, motion_state));
         ui.add_space(theme::LG);
+        drag_feedback(ui, &tab.path, drop_hint.as_deref());
     });
     if pick.is_some() {
         tab.sidebar_pick = pick;
@@ -853,6 +1109,256 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         }
         tab.sidebar_changed = false;
     }
+}
+
+/// The same identity drives painting and the membership check for removed rows.
+#[derive(Debug, Hash)]
+enum MotionRow<'a> {
+    Branch(&'a str),
+    BranchFolder(&'a str),
+    RemoteBranch(&'a str, &'a str),
+    Tag(&'a str),
+    Stash(canopy_core::Oid),
+    Submodule(&'a str),
+}
+
+impl MotionRow<'_> {
+    fn key(self) -> Id {
+        Id::new(self)
+    }
+}
+
+fn branch_motion_key(node: &crate::branch_tree::Node, branches: &[canopy_core::BranchInfo]) -> Id {
+    match node {
+        crate::branch_tree::Node::Folder { path, .. } => MotionRow::BranchFolder(path).key(),
+        crate::branch_tree::Node::Branch { index, .. } => {
+            MotionRow::Branch(&branches[*index].name).key()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash)]
+enum MotionLane<'a> {
+    Branches,
+    Remote(&'a str),
+    Tags,
+    Stashes,
+    Submodules,
+}
+
+impl MotionLane<'_> {
+    fn key(self) -> Id {
+        Id::new(self)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LanePaint {
+    motion: Id,
+    row_h: f32,
+    ground: Color32,
+}
+
+#[derive(Clone, Default)]
+struct LaneMotion {
+    rows: Vec<Id>,
+    revision: u64,
+    last_drawn: Option<u64>,
+}
+
+impl LaneMotion {
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        lane_paint: LanePaint,
+        lane: MotionLane<'_>,
+        count: usize,
+        paint: impl FnOnce(&mut Ui, &mut Flip),
+    ) {
+        let id = lane_paint.motion.with(lane);
+        let origin = ui.cursor().min;
+        let viewport = ui.clip_rect();
+        let frame = ui.ctx().cumulative_frame_nr();
+        let drawn_last_frame = self
+            .last_drawn
+            .is_some_and(|last| frame.saturating_sub(last) <= 1);
+        self.last_drawn = Some(frame);
+        if !drawn_last_frame {
+            // Discard old painted rows and ghosts when entering a list, including on reopen.
+            // No widgets run while resetting that one Flip.
+            let reduced = crate::ui::motion::reduced();
+            crate::ui::motion::set_reduced(true);
+            Flip::begin(ui, id, self.revision, origin).end(ui, |_| true);
+            crate::ui::motion::set_reduced(reduced);
+        }
+        let lane_clip = egui::Rect::from_x_y_ranges(
+            viewport.x_range(),
+            origin.y..=origin.y + crate::ui::count_f32(count) * lane_paint.row_h,
+        );
+        ui.set_clip_rect(viewport.intersect(lane_clip));
+        let mut flip = Flip::begin(ui, id, self.revision, origin).ground(lane_paint.ground);
+        paint(ui, &mut flip);
+        // A disclosure or scrolling can hide rows that are still in this list.
+        let listed = std::cell::OnceCell::new();
+        flip.end(ui, |key| {
+            listed
+                .get_or_init(|| self.rows.iter().copied().collect::<HashSet<_>>())
+                .contains(&key)
+        });
+        ui.set_clip_rect(viewport);
+    }
+}
+
+#[derive(Clone, Default)]
+struct SidebarMotion {
+    generation: Option<u64>,
+    lanes: HashMap<Id, LaneMotion>,
+    duplicate_stashes: HashSet<canopy_core::Oid>,
+    closed: HashSet<String>,
+    viewport: Option<egui::Rect>,
+}
+
+impl SidebarMotion {
+    fn observe(
+        &mut self,
+        ui: &Ui,
+        tab: &RepoTab,
+        snap: &canopy_core::RepoSnapshot,
+        unborn: Option<&str>,
+    ) {
+        // Compare the viewport relative to content, so scrolling or resizing cannot turn a row
+        // becoming visible into a new repository item. A disclosure can change later in this
+        // paint, so do not start row motion during a possible activation in the sidebar.
+        let viewport = ui.clip_rect().translate(-ui.cursor().min.to_vec2());
+        let may_disclose = ui.input(|i| {
+            i.pointer.any_released()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| ui.clip_rect().contains(p))
+                || [
+                    egui::Key::Space,
+                    egui::Key::Enter,
+                    egui::Key::ArrowLeft,
+                    egui::Key::ArrowRight,
+                ]
+                .into_iter()
+                .any(|key| i.key_pressed(key))
+        });
+        let same_view = self.viewport == Some(viewport) && self.closed == tab.collapsed;
+        self.viewport = Some(viewport);
+        if self.closed != tab.collapsed {
+            self.closed.clone_from(&tab.collapsed);
+        }
+        if self.generation == Some(tab.generation) {
+            return;
+        }
+        let should_animate = self.generation.is_some() && same_view && !may_disclose;
+        self.generation = Some(tab.generation);
+        let mut previous = std::mem::take(&mut self.lanes);
+        let mut update = |lane: MotionLane<'_>, rows: Vec<Id>| {
+            let key = lane.key();
+            let mut state = previous.remove(&key).unwrap_or_default();
+            if should_animate && state.rows != rows {
+                state.revision = state.revision.wrapping_add(1);
+            }
+            state.rows = rows;
+            self.lanes.insert(key, state);
+        };
+        update(
+            MotionLane::Branches,
+            unborn
+                .map(|name| MotionRow::Branch(name).key())
+                .into_iter()
+                .chain(
+                    tab.snap_index
+                        .branch_tree
+                        .iter()
+                        .map(|node| branch_motion_key(node, &snap.branches)),
+                )
+                .collect(),
+        );
+        for (i, remote) in snap.remotes.iter().enumerate() {
+            let branches = tab
+                .snap_index
+                .remote_branches
+                .get(i)
+                .map_or(&[][..], Vec::as_slice);
+            update(
+                MotionLane::Remote(&remote.name),
+                branches
+                    .iter()
+                    .map(|&i| {
+                        let branch = &snap.remote_branches[i];
+                        MotionRow::RemoteBranch(&branch.remote, &branch.branch).key()
+                    })
+                    .collect(),
+            );
+        }
+        update(
+            MotionLane::Tags,
+            snap.tags
+                .iter()
+                .map(|t| MotionRow::Tag(&t.name).key())
+                .collect(),
+        );
+        let mut stashes = HashSet::new();
+        self.duplicate_stashes.clear();
+        for stash in &snap.stashes {
+            if !stashes.insert(stash.oid) {
+                self.duplicate_stashes.insert(stash.oid);
+            }
+        }
+        update(
+            MotionLane::Stashes,
+            snap.stashes
+                .iter()
+                .map(|s| MotionRow::Stash(s.oid).key())
+                .collect(),
+        );
+        update(
+            MotionLane::Submodules,
+            tab.snap_index
+                .submodules
+                .iter()
+                .map(|(i, _)| MotionRow::Submodule(&snap.submodules[*i].path).key())
+                .collect(),
+        );
+    }
+
+    fn show_lane(
+        &mut self,
+        ui: &mut Ui,
+        lane_paint: LanePaint,
+        lane: MotionLane<'_>,
+        count: usize,
+        paint: impl FnOnce(&mut Ui, &mut Flip),
+    ) {
+        self.lanes
+            .entry(lane.key())
+            .or_default()
+            .show(ui, lane_paint, lane, count, paint);
+    }
+}
+
+fn stash_motion_key(duplicates: &HashSet<canopy_core::Oid>, oid: canopy_core::Oid) -> Option<Id> {
+    (!duplicates.contains(&oid)).then(|| MotionRow::Stash(oid).key())
+}
+
+fn animated_rows(
+    ui: &mut Ui,
+    count: usize,
+    row_h: f32,
+    flip: &mut Flip,
+    key: impl Fn(usize) -> Option<Id>,
+    mut row: impl FnMut(&mut Ui, usize),
+) {
+    virtual_rows(ui, count, row_h, |ui, i| {
+        if let Some(key) = key(i) {
+            flip.item(ui, key, None, |ui| row(ui, i));
+        } else {
+            row(ui, i);
+        }
+    });
 }
 
 /// The short word a merged branch's row shows after its name; the tooltip has the full check.
@@ -931,7 +1437,7 @@ mod tests {
             row(
                 ui,
                 &Row {
-                    id: egui::Id::new("row"),
+                    id: Id::new("row"),
                     glyph: icon::GIT_BRANCH,
                     label: "feature/auth",
                     selected: false,
@@ -1190,6 +1696,205 @@ mod tests {
             egui::Shape::Vec(v) => v.iter().for_each(|s| painted_text(s, out)),
             _ => {}
         }
+    }
+
+    #[test]
+    fn sidebar_snapshot_moves_rows_but_disclosure_lands_at_once() {
+        for reduced in [false, true] {
+            let ctx = egui::Context::default();
+            crate::ui::fonts::install(&ctx);
+            theme::apply(
+                &ctx,
+                theme::ThemeId::Midnight,
+                theme::Appearance {
+                    reduce_motion: reduced,
+                    ..theme::Appearance::STILL
+                },
+            );
+            let mut tab = branch_tab();
+            tab.collapsed.insert("worktrees".into());
+            tab.collapsed.remove("tags");
+            let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+            snap.tags.push(canopy_core::TagInfo {
+                name: "sample-version".into(),
+                target: Some(oid(1)),
+                message: None,
+            });
+
+            let positions = |tab: &mut RepoTab, time, texts: &mut Vec<_>| {
+                let mut frame = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(320.0, 700.0),
+                        )),
+                        time: Some(time),
+                        ..Default::default()
+                    },
+                    |ui| show(ui, tab, &mut Vec::new()),
+                );
+                frame.textures_delta.clear();
+                texts.clear();
+                let mut clips = Vec::new();
+                for painted in &frame.shapes {
+                    painted_text(&painted.shape, texts);
+                    clips.resize(texts.len(), painted.clip_rect);
+                }
+                clips
+            };
+            let y = |texts: &[(String, egui::Rect)], label: &str| {
+                texts
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(label))
+                    .unwrap_or_else(|| panic!("{label} should be painted: {texts:?}"))
+                    .1
+                    .top()
+            };
+            let mut before = Vec::new();
+            positions(&mut tab, 0.0, &mut before);
+            positions(&mut tab, 0.1, &mut before);
+            let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+            let mut branch = snap.branches[1].clone();
+            branch.name = "aardvark".into();
+            snap.branches.push(branch);
+            tab.snap_index = crate::tab::SnapIndex::new(tab.snap.as_deref().expect("snapshot"));
+            tab.generation += 1;
+            let mut changed = Vec::new();
+            positions(&mut tab, 1.0, &mut changed);
+            let mut moving = Vec::new();
+            positions(&mut tab, 1.06, &mut moving);
+            let mut settled = Vec::new();
+            positions(&mut tab, 2.0, &mut settled);
+            let (old, new) = (y(&before, "feature"), y(&settled, "feature"));
+            assert!(new > old, "the earlier branch makes room for the new row");
+            if reduced {
+                assert_eq!(y(&changed, "feature"), new);
+                assert_eq!(y(&moving, "feature"), new);
+            } else {
+                assert_eq!(y(&changed, "feature"), old);
+                let mid = y(&moving, "feature");
+                assert!(old < mid && mid < new, "feature: {old} -> {mid} -> {new}");
+            }
+            assert!(y(&before, "sample-version") < y(&settled, "sample-version"));
+            let tag_gap = |frame| y(frame, "sample-version") - y(frame, "Tags");
+            assert_eq!(tag_gap(&changed), tag_gap(&settled));
+            assert_eq!(tag_gap(&moving), tag_gap(&settled));
+
+            tab.collapsed.insert("branches".into());
+            positions(&mut tab, 3.0, &mut changed);
+            assert!(!changed.iter().any(|(name, _)| name == "feature"));
+            assert!(y(&changed, "sample-version") < y(&settled, "sample-version"));
+            tab.collapsed.remove("branches");
+            positions(&mut tab, 3.05, &mut changed);
+            assert_eq!(y(&changed, "feature"), y(&settled, "feature"));
+            assert_eq!(y(&changed, "sample-version"), y(&settled, "sample-version"));
+
+            // Without the branch again: rows sliding up from below stay inside their list.
+            let drop_branch = |tab: &mut RepoTab| {
+                let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+                snap.branches.retain(|branch| branch.name != "aardvark");
+                tab.snap_index = crate::tab::SnapIndex::new(tab.snap.as_deref().expect("snapshot"));
+                tab.generation += 1;
+            };
+            let with_branch = tab.snap.clone();
+            positions(&mut tab, 4.0, &mut changed);
+            drop_branch(&mut tab);
+            let clips = positions(&mut tab, 5.0, &mut changed);
+            let last = changed
+                .iter()
+                .position(|(name, _)| name == "wt")
+                .expect("the last branch");
+            assert!(
+                clips[last].bottom() <= y(&changed, "Worktrees"),
+                "{:?} reaches past its list",
+                clips[last]
+            );
+
+            // Changed while its list was closed: it opens as it is now, without old rows.
+            tab.snap = with_branch;
+            tab.snap_index = crate::tab::SnapIndex::new(tab.snap.as_deref().expect("snapshot"));
+            tab.generation += 1;
+            positions(&mut tab, 6.0, &mut changed);
+            positions(&mut tab, 7.0, &mut changed);
+            tab.collapsed.insert("branches".into());
+            positions(&mut tab, 8.0, &mut changed);
+            positions(&mut tab, 8.1, &mut changed);
+            drop_branch(&mut tab);
+            positions(&mut tab, 8.2, &mut changed);
+            tab.collapsed.remove("branches");
+            positions(&mut tab, 8.3, &mut changed);
+            assert!(!changed.iter().any(|(name, _)| name == "aardvark"));
+            assert_eq!(y(&changed, "feature"), old);
+        }
+    }
+
+    #[test]
+    fn sidebar_motion_does_not_pair_duplicate_stashes_or_replay_mixed_changes() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let mut tab = branch_tab();
+        tab.collapsed.insert("stashes".into());
+        let mut state = SidebarMotion::default();
+        let observe = |state: &mut SidebarMotion, tab: &RepoTab, width| {
+            let _ = crate::ui::kit::testkit::frame(&ctx, Vec::new(), |ui| {
+                ui.set_clip_rect(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 700.0),
+                ));
+                state.observe(ui, tab, tab.snap.as_deref().expect("snapshot"), None);
+            });
+        };
+        observe(&mut state, &tab, 320.0);
+        tab.generation += 1; // A watcher refresh with no sidebar topology change.
+        observe(&mut state, &tab, 320.0);
+        assert_eq!(state.lanes[&MotionLane::Stashes.key()].revision, 0);
+
+        let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+        snap.stashes = [oid(4), oid(4), oid(5)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, oid)| canopy_core::StashInfo {
+                index,
+                message: "On main: wip".into(),
+                oid,
+            })
+            .collect();
+        tab.generation += 1;
+        tab.collapsed.remove("stashes"); // Same frame as the snapshot.
+        observe(&mut state, &tab, 320.0);
+        assert_eq!(
+            state.lanes[&MotionLane::Stashes.key()].revision,
+            0,
+            "opening a list does not animate its contents"
+        );
+        assert_eq!(stash_motion_key(&state.duplicate_stashes, oid(4)), None);
+        assert_eq!(
+            stash_motion_key(&state.duplicate_stashes, oid(5)),
+            Some(MotionRow::Stash(oid(5)).key())
+        );
+
+        let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+        snap.stashes.remove(0);
+        tab.generation += 1;
+        observe(&mut state, &tab, 285.0);
+        assert_eq!(
+            state.lanes[&MotionLane::Stashes.key()].revision,
+            0,
+            "a concurrent resize settles immediately"
+        );
+        assert_eq!(
+            stash_motion_key(&state.duplicate_stashes, oid(4)),
+            Some(MotionRow::Stash(oid(4)).key())
+        );
+
+        let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+        snap.stashes.remove(0);
+        tab.generation += 1;
+        observe(&mut state, &tab, 285.0);
+        assert_eq!(
+            state.lanes[&MotionLane::Stashes.key()].revision,
+            1,
+            "a real removal in a stable viewport animates"
+        );
     }
 
     /// #215: a folder row is its chevron and name, no folder glyph; a merged, gone or
@@ -1656,6 +2361,86 @@ mod tests {
         tab
     }
 
+    #[test]
+    fn branch_drop_only_prepares_a_confirmation_for_the_original_head() {
+        let mut tab = branch_tab();
+        tab.trust = crate::tab::RepoTrust::Trusted;
+        let mut snap = (**tab.snap.as_ref().expect("snapshot")).clone();
+        snap.head.branch = Some("main".into());
+        snap.head.oid = Some(oid(1));
+        let main = DropBranch::local(&snap.branches[0]).expect("main");
+        let topic = DropBranch::local(&snap.branches[1]).expect("topic");
+        let linked = DropBranch::local(&snap.branches[2]).expect("linked");
+        let drag = |source: DropBranch| BranchDrag {
+            repo: tab.path.clone(),
+            source,
+            head: Some(("main".into(), oid(1))),
+        };
+        let toward_main = branch_drop(&tab, &snap, &drag(topic.clone()), &main).expect("merge");
+        assert!(
+            matches!(toward_main.0, Action::BranchDrop { rebase: false, request, .. } if request.head_tip == oid(1) && request.other_tip == oid(2))
+        );
+        let toward_topic = branch_drop(&tab, &snap, &drag(main.clone()), &topic).expect("rebase");
+        assert!(matches!(
+            toward_topic.0,
+            Action::BranchDrop { rebase: true, .. }
+        ));
+        branch_drop(&tab, &snap, &drag(main.clone()), &main).expect_err("invalid drop");
+        // As in Git, a branch that another worktree has checked out can be merged or rebased onto.
+        branch_drop(&tab, &snap, &drag(main.clone()), &linked).expect("rebase onto it");
+        branch_drop(&tab, &snap, &drag(linked.clone()), &main).expect("merge it");
+        branch_drop(&tab, &snap, &drag(topic.clone()), &linked).expect_err("invalid drop");
+        let wrong_path = BranchDrag {
+            repo: "/elsewhere".into(),
+            ..drag(main.clone())
+        };
+        branch_drop(&tab, &snap, &wrong_path, &topic).expect_err("invalid drop");
+        let remote = canopy_core::RemoteBranchInfo {
+            remote: "origin".into(),
+            branch: "develop".into(),
+            target: Some(oid(4)),
+        };
+        let remote_branch = DropBranch::remote(&remote).expect("remote");
+        snap.remote_branches.push(remote);
+        let to_remote =
+            branch_drop(&tab, &snap, &drag(main.clone()), &remote_branch).expect("remote rebase");
+        assert!(matches!(
+            to_remote.0,
+            Action::BranchDrop {
+                rebase: true,
+                rebase_only: true,
+                ..
+            }
+        ));
+        let from_remote =
+            branch_drop(&tab, &snap, &drag(remote_branch), &main).expect("remote merge");
+        assert!(matches!(
+            from_remote.0,
+            Action::BranchDrop { rebase: false, .. }
+        ));
+        let source = drag(topic);
+        for changed in [
+            BranchDrag {
+                head: Some(("main".into(), oid(9))),
+                ..drag(source.source.clone())
+            },
+            drag(DropBranch {
+                tip: oid(9),
+                ..source.source.clone()
+            }),
+        ] {
+            branch_drop(&tab, &snap, &changed, &main).expect_err("moved since the drag began");
+        }
+        tab.running = Some("Busy".into());
+        branch_drop(&tab, &snap, &source, &main).expect_err("invalid drop");
+        tab.running = None;
+        snap.state = canopy_core::RepoState::Merge;
+        branch_drop(&tab, &snap, &source, &main).expect_err("invalid drop");
+        snap.state = canopy_core::RepoState::Clean;
+        tab.trust = crate::tab::RepoTrust::Untrusted;
+        branch_drop(&tab, &snap, &source, &main).expect_err("invalid drop");
+    }
+
     /// The selected state of the row named `label`, and whether it is announced as current.
     fn row_state(nodes: &[egui::accesskit::Node], label: &str) -> (Option<bool>, bool) {
         let n = named(nodes, label).unwrap_or_else(|| panic!("{label}"));
@@ -1694,6 +2479,86 @@ mod tests {
         let nodes = sidebar_frame(&ctx, &mut tab, Vec::new(), &mut actions);
         crate::ui::motion::set_reduced(false);
         assert_eq!(row_state(&nodes, "feature"), (Some(false), false));
+    }
+
+    #[test]
+    fn small_pointer_movement_still_clicks_the_branch_without_starting_a_drag() {
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::ui::fonts::install(&ctx);
+        let mut tab = branch_tab();
+        let mut actions = Vec::new();
+        let _ = sidebar_frame(&ctx, &mut tab, Vec::new(), &mut actions);
+        let nodes = sidebar_frame(&ctx, &mut tab, Vec::new(), &mut actions);
+        let at = center(named(&nodes, "feature").expect("feature row"));
+        let one_pixel = at + egui::vec2(1.0, 0.0);
+        let down = Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        };
+        let up = Event::PointerButton {
+            pos: one_pixel,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        };
+        let _ = sidebar_frame(
+            &ctx,
+            &mut tab,
+            vec![Event::PointerMoved(at), down],
+            &mut actions,
+        );
+        let _ = sidebar_frame(
+            &ctx,
+            &mut tab,
+            vec![Event::PointerMoved(one_pixel)],
+            &mut actions,
+        );
+        assert!(!egui::DragAndDrop::has_payload_of_type::<BranchDrag>(&ctx));
+        let _ = sidebar_frame(&ctx, &mut tab, vec![up], &mut actions);
+        assert!(matches!(actions.as_slice(), [Action::Reveal(oid)] if *oid == self::oid(2)));
+    }
+
+    #[test]
+    fn dragging_a_branch_onto_the_checked_out_one_asks_to_merge_it() {
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::ui::fonts::install(&ctx);
+        let mut tab = branch_tab();
+        tab.trust = crate::tab::RepoTrust::Trusted;
+        let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+        snap.head.branch = Some("main".into());
+        snap.head.oid = Some(oid(1));
+        let mut actions = Vec::new();
+        let _ = sidebar_frame(&ctx, &mut tab, Vec::new(), &mut actions);
+        let nodes = sidebar_frame(&ctx, &mut tab, Vec::new(), &mut actions);
+        let from = center(named(&nodes, "feature").expect("feature row"));
+        let to = center(named(&nodes, "main").expect("main row"));
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [
+            vec![Event::PointerMoved(from), button(from, true)],
+            vec![Event::PointerMoved(from.lerp(to, 0.5))],
+            vec![Event::PointerMoved(to)],
+            vec![button(to, false)],
+        ] {
+            let _ = sidebar_frame(&ctx, &mut tab, events, &mut actions);
+        }
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [Action::BranchDrop { rebase: false, other, .. }] if other == "feature"
+            ),
+            "{actions:?}"
+        );
     }
 
     /// A branch checked out in another worktree looks like any branch (its folder is under

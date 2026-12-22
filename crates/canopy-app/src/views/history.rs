@@ -34,6 +34,66 @@ use crate::ui::{art, widgets};
 use crate::views::{commit_detail, dialogs::Dialog, diff, state_banner};
 use crate::worker::Op;
 
+use super::history_minimap as minimap;
+
+pub(crate) use minimap::KeepFocus;
+
+// egui reports pointer ownership from the prior layout pass. Do not override click-away
+// focus when a resize, zoom, row-density change, or new snapshot makes that hit stale.
+#[derive(Clone, Copy, PartialEq)]
+struct MinimapLayout {
+    content: Rect,
+    scale: f32,
+    row_height: f32,
+    generation: u64,
+    selected: Option<Oid>,
+    details_ready: bool,
+}
+
+impl MinimapLayout {
+    fn current(ctx: &egui::Context, tab: &RepoTab) -> Self {
+        Self {
+            content: ctx.content_rect(),
+            scale: ctx.pixels_per_point(),
+            row_height: RowKind::History.height(),
+            generation: tab.generation,
+            selected: tab.selected_commit,
+            details_ready: tab.details.is_some() || tab.details_error.is_some(),
+        }
+    }
+}
+
+pub(crate) fn keep_minimap_focus(
+    ctx: &egui::Context,
+    tab: &RepoTab,
+    enabled: bool,
+) -> Option<KeepFocus> {
+    let layout = tab.history_layout;
+    let showing_only_details = tab.selected_commit.is_some()
+        && (layout.expanded || (layout.compact && layout.compact_details));
+    let gutter = minimap::gutter_id(&tab.path);
+    let same_layout = ctx.data(|data| data.get_temp::<MinimapLayout>(gutter.with("layout")))
+        == Some(MinimapLayout::current(ctx, tab));
+    KeepFocus::for_gutter(
+        ctx,
+        gutter,
+        same_layout
+            && enabled
+            && tab.view == crate::tab::View::History
+            && !tab.history_filter_open
+            && tab.filtered.is_none()
+            && !showing_only_details,
+    )
+}
+
+fn viewport_parent(path: &std::path::Path) -> egui::Id {
+    egui::Id::new(("history-viewport", path))
+}
+
+fn scroll_id(path: &std::path::Path) -> egui::Id {
+    viewport_parent(path).with(egui::IdSalt::new("history-rows"))
+}
+
 /// Lanes past this many are clipped off the graph column.
 const MAX_LANES: u16 = 18;
 /// Left inset of a table cell's content (concept 1's `.h-row > span`).
@@ -461,6 +521,101 @@ fn paint_line(
     end
 }
 
+/// Graph edges share row boundaries, so the graph and its interactive rows move together.
+#[derive(Clone, Default)]
+struct GraphSlide {
+    generation: Option<u64>,
+    /// The first visible commit, whose place says whether the rows moved down.
+    first: Option<Oid>,
+    view: Option<(egui::Vec2, f32, f32)>,
+    started: Option<f64>,
+}
+
+fn graph_slide(
+    ui: &Ui,
+    motion_id: egui::Id,
+    tab: &RepoTab,
+    commits: &[canopy_core::CommitSummary],
+    view: Option<(egui::Vec2, f32, f32)>,
+) -> f32 {
+    use crate::ui::motion;
+
+    let now = ui.input(|i| i.time);
+    let duration = f64::from(motion::time(motion::ROW_MOVE));
+    let offset = ui.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<GraphSlide>(motion_id.with("graph-block"));
+        let stable_view = view.is_some() && state.view == view;
+        if duration <= 0.0 || !stable_view {
+            state.started = None;
+        }
+        if !stable_view || state.generation != Some(tab.generation) {
+            // Only commits that arrive above the first visible one push the graph down. Older
+            // commits loaded below, a branch further down and a commit taken off the top move
+            // nothing there, and steady frames need no scan.
+            let visible = view.map_or(&[][..], |(size, scroll, row_h)| {
+                &commits[commit_detail::visible_rows(
+                    commits.len(),
+                    row_h,
+                    0.0,
+                    scroll,
+                    scroll + size.y,
+                )]
+            });
+            let lower = |first| visible.iter().skip(1).any(|commit| commit.oid == first);
+            if stable_view && duration > 0.0 && state.first.is_some_and(lower) {
+                state.started = Some(now);
+            }
+            state.generation = Some(tab.generation);
+            state.first = visible.first().map(|commit| commit.oid);
+        }
+        state.view = view;
+        let (Some(start), Some((_, _, row_h))) = (state.started, view) else {
+            return 0.0;
+        };
+        let elapsed = now - start;
+        if elapsed >= duration {
+            state.started = None;
+            return 0.0;
+        }
+        let progress = nectura_ui::to_f32(elapsed / duration).clamp(0.0, 1.0);
+        -row_h * (1.0 - motion::EASE_OUT.at(progress))
+    });
+    if offset != 0.0 {
+        ui.ctx().request_repaint();
+    }
+    offset
+}
+
+#[derive(Clone, Copy)]
+struct FocusedCommit {
+    selected: Option<Oid>,
+    row: usize,
+    oid: Oid,
+    widget: egui::Id,
+    generation: u64,
+    reveal_selection: bool,
+}
+
+impl FocusedCommit {
+    fn for_snapshot(
+        mut self,
+        generation: u64,
+        commits: &[canopy_core::CommitSummary],
+    ) -> Option<Self> {
+        if commits
+            .get(self.row)
+            .is_none_or(|commit| commit.oid != self.oid)
+        {
+            if self.generation == generation {
+                return None;
+            }
+            self.row = commits.iter().position(|commit| commit.oid == self.oid)?;
+        }
+        self.generation = generation;
+        Some(self)
+    }
+}
+
 fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<Action>) -> bool {
     let p = palette(ui.ctx());
     let s = p.s();
@@ -496,11 +651,33 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     let row_spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     let outer = ui.available_rect_before_wrap();
-    let mut full = outer;
-    full.max.x -= theme::LG;
     let header = PaneHeader::new(HeaderKind::Table).top_of_pane(!tab.history_filter_open);
-    let view_h = (full.height() - header.height()).max(row_h);
-    let scroll_id = ui.make_persistent_id(egui::IdSalt::new("history-rows"));
+    let view_h = (outer.height() - header.height()).max(row_h);
+    let total_rows = row_count + usize::from(snap.truncated && filtered.is_none());
+    let loaded_h = crate::ui::count_f32(row_count) * row_h;
+    let gutter_id = minimap::gutter_id(&tab.path);
+    let gutter = (settings.history_minimap && !tab.history_filter_open && filtered.is_none())
+        .then(|| minimap::track(outer, outer.top() + header.height(), view_h, loaded_h))
+        .flatten()
+        .map(|rect| rect.intersect(ui.clip_rect()))
+        .filter(Rect::is_positive);
+    let viewport = gutter.map(|rect| minimap::Viewport::new(rect, view_h, loaded_h));
+    let layout_id = gutter_id.with("layout");
+    let stamp = viewport.map(|_| MinimapLayout::current(ui.ctx(), tab));
+    ui.data_mut(|data| {
+        if let Some(layout) = stamp {
+            data.insert_temp(layout_id, layout);
+        } else {
+            data.remove::<MinimapLayout>(layout_id);
+        }
+    });
+    let mut full = outer;
+    if let Some(gutter) = gutter {
+        full.max.x = minimap::list_right(gutter);
+    }
+    let list_right = full.right();
+    full.max.x -= theme::LG;
+    let scroll_id = scroll_id(&tab.path);
     let mut offset =
         egui::scroll_area::State::load(ui.ctx(), scroll_id).map_or(0.0, |s| s.offset.y);
     if tab.scroll_to_selected || tab.reveal_selected {
@@ -518,8 +695,13 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
             }
         }
     }
-    let total_rows = row_count + usize::from(snap.truncated && filtered.is_none());
-    offset = offset.min((crate::ui::count_f32(total_rows) * row_h - view_h).max(0.0));
+    if let Some(offset_from_gutter) = viewport.and_then(|view| view.scroll(ui, gutter_id, offset)) {
+        offset = offset_from_gutter;
+    }
+    offset = offset.clamp(
+        0.0,
+        (crate::ui::count_f32(total_rows) * row_h - view_h).max(0.0),
+    );
     tab.scroll_to_selected = false;
     tab.reveal_selected = false;
     let first = crate::ui::saturate_usize((offset / row_h).floor());
@@ -577,6 +759,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     let (hdr, _) =
         ui.allocate_exact_size(vec2(outer.width(), header.height()), egui::Sense::hover());
     header.paint(ui.painter(), hdr);
+    let header_clip = hdr.intersect(ui.clip_rect());
     for (x, t, shown) in [
         (full.min.x + GRAPH_LABEL_X, "Graph", show_graph),
         (desc_x + CELL_PAD, "Description", true),
@@ -597,20 +780,166 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
         .id_salt("history-rows")
         .vertical_scroll_offset(offset);
     let mut wanted_pictures = Vec::new();
+    let focus_id = egui::Id::new(("history-focus", &tab.path));
+    let proxy_id = focus_id.with("offscreen");
+    let previously_focused = ui.data(|data| data.get_temp::<FocusedCommit>(focus_id));
+    let mut active_row = None;
+    let mut proxy_move = None;
     let motion = egui::Id::new(("history-motion", &tab.path));
     let generation = tab.generation;
+    let slide_y = graph_slide(
+        ui,
+        motion,
+        tab,
+        &snap.commits,
+        show_graph.then_some((vec2(outer.width(), view_h), offset, row_h)),
+    );
     // One Tab stop for the commits: the selected one; the arrows move the selection and focus.
     let roving = Roving::new(ui.ctx(), ("history-rows", &tab.path), row_count, None);
-    let list = area.show_rows(ui, row_h, total_rows, |ui, range| {
+    let list_bounds = outer.with_min_y(hdr.bottom()).with_max_x(list_right);
+    let mut list_ui = ui.new_child(
+        UiBuilder::new()
+            .id(viewport_parent(&tab.path))
+            .max_rect(list_bounds),
+    );
+    list_ui.set_clip_rect(ui.clip_rect().intersect(list_bounds));
+    let list = area.show_rows(&mut list_ui, row_h, total_rows, |ui, range| {
+        let mut moved;
+        let ui = if show_graph {
+            // One translated layout keeps nodes, edges, labels and hit targets together.
+            // show_rows includes one extra row below the viewport, enough for this slide.
+            moved = ui.new_child(
+                UiBuilder::new()
+                    .id_salt("history-graph-block")
+                    .max_rect(ui.max_rect().translate(vec2(0.0, slide_y)))
+                    .layout(*ui.layout()),
+            );
+            moved.set_clip_rect(ui.clip_rect());
+            &mut moved
+        } else {
+            ui
+        };
         ui.spacing_mut().item_spacing.y = 0.0;
         a11y::group(ui, Role::List, "Commits");
-        // Rows keep their place on screen as commits arrive or go (a fetch, a commit, a branch
-        // switch): they slide to their new rows instead of jumping.
-        let origin = ui.max_rect().min - vec2(0.0, crate::ui::count_f32(range.start) * row_h);
-        let mut flip = Flip::begin(ui, motion, generation, origin).ground(s.pane);
+        let proxy_focused = ui.memory(|memory| memory.has_focus(proxy_id));
+        // The menu takes keyboard focus from its anchor; keep that exact anchor alive while it is open.
+        let proxy_popup = ui.data(|data| data.get_temp::<egui::Id>(proxy_id));
+        let proxy_menu_open =
+            proxy_popup.is_some_and(|popup| egui::Popup::is_id_open(ui.ctx(), popup));
+        let offscreen = previously_focused
+            .filter(|f| {
+                filtered.is_none()
+                    && !tab.history_filter_open
+                    && (proxy_focused
+                        || proxy_menu_open
+                        || ui.memory(|memory| memory.has_focus(f.widget)))
+            })
+            .and_then(|f| f.for_snapshot(generation, &snap.commits));
+        let restore = offscreen
+            .filter(|_| proxy_focused && !proxy_menu_open)
+            .and_then(|f| {
+                let target = if f.reveal_selection || tab.selected_commit != f.selected {
+                    tab.selected_commit
+                } else {
+                    Some(f.oid)
+                };
+                range.clone().find(|&ri| {
+                    commit_at(ri)
+                        .and_then(|i| snap.commits.get(i))
+                        .is_some_and(|c| Some(c.oid) == target)
+                })
+            });
+        let mut uses_proxy = false;
+        if let Some(ri) = restore {
+            roving.focus(ui.ctx(), ri);
+        } else if let Some(f) =
+            offscreen.filter(|f| proxy_focused || proxy_menu_open || !range.contains(&f.row))
+        {
+            // The viewport can move without moving the keyboard's logical commit.
+            uses_proxy = true;
+            active_row = Some(f);
+            let commit = &snap.commits[f.row];
+            // This is the list's only tab stop while the selected commit is outside the viewport.
+            let mut header_ui = ui.new_child(
+                UiBuilder::new()
+                    .id_salt("history-header-focus")
+                    .max_rect(hdr),
+            );
+            header_ui.set_clip_rect(header_clip);
+            let response =
+                header_ui.interact(hdr, proxy_id, egui::Sense::focusable_noninteractive());
+            let popup = egui::Popup::default_response_id(&response);
+            ui.data_mut(|data| data.insert_temp(proxy_id, popup));
+            if !proxy_focused && !proxy_menu_open {
+                response.request_focus();
+            }
+            let name = format!(
+                "History, {}",
+                commit_name(
+                    commit,
+                    snap.refs.get(&f.oid).map_or(&[], Vec::as_slice),
+                    snap.bisect_marks.get(&f.oid).copied(),
+                    &widgets::relative_time_format(commit.author.time, now, settings.iso_dates),
+                )
+            );
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, &name));
+            if response.has_focus() && crate::ui::kit::focus_visible(ui.ctx()) {
+                // The header is outside the scrolling clip; draw the proxy's ring inside its own bounds.
+                paint::focus_ring(
+                    &ui.ctx().layer_painter(ui.layer_id()),
+                    hdr.shrink(theme::XS),
+                    egui::CornerRadius::ZERO,
+                    p.focus,
+                    s.pane,
+                );
+            }
+            if response.has_focus() && !egui::Popup::is_any_open(ui.ctx()) {
+                ui.memory_mut(|memory| {
+                    memory.set_focus_lock_filter(
+                        proxy_id,
+                        egui::EventFilter {
+                            vertical_arrows: true,
+                            ..Default::default()
+                        },
+                    );
+                });
+                proxy_move = ui.input_mut(|input| {
+                    if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                        Some(-1)
+                    } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                        Some(1)
+                    } else {
+                        None
+                    }
+                });
+                if proxy_move.is_some() {
+                    // On the first Arrow after handoff egui may already have queued directional focus.
+                    ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+                }
+            }
+            menu::context(&response, |m| {
+                // The detail pane can show a different commit. Keep offscreen actions read-only
+                // and visibly name the exact OID rather than exposing the full row action menu.
+                m.heading(&format!("Offscreen commit {}", short_id(f.oid)));
+                if m.item(icon::COPY, "Copy SHA").show(m.ui).clicked() {
+                    actions.push(Action::Copy(f.oid.to_string()));
+                }
+                if m.item(icon::TEXT_ALIGN_LEFT, "Copy message")
+                    .show(m.ui)
+                    .clicked()
+                {
+                    actions.push(Action::Copy(commit.summary.clone()));
+                }
+            });
+        }
+        let mut flip = (!show_graph).then(|| {
+            let origin = ui.max_rect().min - vec2(0.0, crate::ui::count_f32(range.start) * row_h);
+            Flip::begin(ui, motion.with("filtered"), generation, origin).ground(s.pane)
+        });
         for ri in range {
             let Some(ci) = commit_at(ri).filter(|_| ri < row_count) else {
-                flip.item(ui, load_more_key(), None, |ui| {
+                {
                     let (rect, _) =
                         ui.allocate_exact_size(vec2(full.width(), row_h), egui::Sense::hover());
                     let mut slot = ui.new_child(
@@ -630,7 +959,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                     {
                         actions.push(Action::LoadMore);
                     }
-                });
+                }
                 continue;
             };
             let Some(c) = snap.commits.get(ci) else {
@@ -677,78 +1006,92 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
             if selected {
                 roving.follow(ui.ctx(), ri);
             }
-            flip.item(ui, row_key(c.oid), None, |ui| {
-                let response = ListRow::new(("history-row", c.oid))
+            let mut draw = |ui: &mut Ui| {
+                let row = ListRow::new(("history-row", c.oid))
                     .kind(RowKind::History)
                     .index(ri)
-                    .selected(selected)
-                    .roving(roving, ri)
-                    .show_with(ui, |rc, painter| {
-                        let cy = rc.rect.center().y;
-                        if show_graph && let Some(g) = g {
-                            let column =
-                                Rect::from_min_size(rc.rect.min, vec2(graph_w, rc.rect.height()));
-                            let mut marks = Marks::new(rc.ground);
-                            marks.head = is_head;
-                            graph::paint_row(painter, column, geometry, g, marks);
+                    .selected(selected);
+                let row = if uses_proxy {
+                    row.focusable(false)
+                } else {
+                    row.roving(roving, ri)
+                };
+                let response = row.show_with(ui, |rc, painter| {
+                    let cy = rc.rect.center().y;
+                    if show_graph && let Some(g) = g {
+                        let column =
+                            Rect::from_min_size(rc.rect.min, vec2(graph_w, rc.rect.height()));
+                        let mut marks = Marks::new(rc.ground);
+                        marks.head = is_head;
+                        graph::paint_row(painter, column, geometry, g, marks);
+                    }
+                    let font = if selected || is_head {
+                        FontId::new(m.body_size, theme::medium())
+                    } else {
+                        FontId::proportional(m.body_size)
+                    };
+                    paint_line(
+                        painter, summary_x, desc_right, cy, &c.summary, font, rc.text,
+                    );
+                    if show_author {
+                        let mut name_x = author_x + CELL_PAD;
+                        if let Some(picture) = picture {
+                            let d = m.avatar_row;
+                            let person =
+                                Person::new(&c.author.name, &c.author.email).picture(picture);
+                            avatar::paint(
+                                painter,
+                                pos2(name_x + d / 2.0, cy),
+                                d,
+                                &person,
+                                None,
+                                Some(egui::Id::new(("history-avatar", &c.author.email))),
+                            );
+                            name_x += d + AVATAR_GAP;
                         }
-                        let font = if selected || is_head {
-                            FontId::new(m.body_size, theme::medium())
-                        } else {
-                            FontId::proportional(m.body_size)
-                        };
                         paint_line(
-                            painter, summary_x, desc_right, cy, &c.summary, font, rc.text,
+                            painter,
+                            name_x,
+                            date_x - CELL_PAD,
+                            cy,
+                            &c.author.name,
+                            FontId::proportional(m.body_size),
+                            rc.dim,
                         );
-                        if show_author {
-                            let mut name_x = author_x + CELL_PAD;
-                            if let Some(picture) = picture {
-                                let d = m.avatar_row;
-                                let person =
-                                    Person::new(&c.author.name, &c.author.email).picture(picture);
-                                avatar::paint(
-                                    painter,
-                                    pos2(name_x + d / 2.0, cy),
-                                    d,
-                                    &person,
-                                    None,
-                                    Some(egui::Id::new(("history-avatar", &c.author.email))),
-                                );
-                                name_x += d + AVATAR_GAP;
-                            }
-                            paint_line(
-                                painter,
-                                name_x,
-                                date_x - CELL_PAD,
-                                cy,
-                                &c.author.name,
-                                FontId::proportional(m.body_size),
-                                rc.dim,
-                            );
-                        }
-                        if show_date {
-                            paint_line(
-                                painter,
-                                date_x + CELL_PAD,
-                                sha_x - CELL_PAD,
-                                cy,
-                                &date,
-                                FontId::proportional(m.body_size),
-                                rc.dim,
-                            );
-                        }
-                        if show_sha {
-                            paint_line(
-                                painter,
-                                sha_x + CELL_PAD,
-                                full.max.x,
-                                cy,
-                                &short_id(c.oid),
-                                FontId::monospace(m.sha_size),
-                                rc.accent,
-                            );
-                        }
+                    }
+                    if show_date {
+                        paint_line(
+                            painter,
+                            date_x + CELL_PAD,
+                            sha_x - CELL_PAD,
+                            cy,
+                            &date,
+                            FontId::proportional(m.body_size),
+                            rc.dim,
+                        );
+                    }
+                    if show_sha {
+                        paint_line(
+                            painter,
+                            sha_x + CELL_PAD,
+                            full.max.x,
+                            cy,
+                            &short_id(c.oid),
+                            FontId::monospace(m.sha_size),
+                            rc.accent,
+                        );
+                    }
+                });
+                if response.has_focus() {
+                    active_row = Some(FocusedCommit {
+                        selected: tab.selected_commit,
+                        row: ri,
+                        oid: c.oid,
+                        widget: response.id,
+                        generation,
+                        reveal_selection: false,
                     });
+                }
                 if let Some((badge, size)) = &bisect_badge {
                     let rect = Rect::from_min_size(
                         pos2(desc_left, response.rect.center().y - size.y / 2.0),
@@ -872,13 +1215,18 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                         }
                     }
                 });
-            });
+            };
+            if let Some(flip) = &mut flip {
+                flip.item(ui, row_key(c.oid), None, draw);
+            } else {
+                draw(ui);
+            }
         }
-        // Rows that were on screen and are not now fade out only when they left the history.
-        let listed = std::cell::OnceCell::new();
-        flip.end(ui, |key| {
-            key == load_more_key()
-                || listed
+        if let Some(flip) = flip {
+            // Filtered rows that leave the list fade; rows only out of view do not.
+            let listed = std::cell::OnceCell::new();
+            flip.end(ui, |key| {
+                listed
                     .get_or_init(|| {
                         (0..row_count)
                             .filter_map(|ri| commit_at(ri).and_then(|ci| snap.commits.get(ci)))
@@ -886,11 +1234,40 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                             .collect::<std::collections::HashSet<_>>()
                     })
                     .contains(&key)
-        });
+            });
+        }
     });
     ui.spacing_mut().item_spacing.y = row_spacing;
+    if let Some(delta) = proxy_move {
+        tab.move_commit(delta);
+        if let Some(focused) = &mut active_row {
+            // Even a clamped Arrow reveals the selection, unlike a passive scroll back.
+            focused.reveal_selection = true;
+        }
+    }
+    ui.data_mut(|data| {
+        if let Some(focused) = active_row {
+            data.insert_temp(focus_id, focused);
+        } else {
+            data.remove::<FocusedCommit>(focus_id);
+        }
+    });
 
+    ui.advance_cursor_after_rect(list_bounds);
     paint::scroll_fade(ui, &list, s.pane);
+    if let Some(viewport) = viewport {
+        viewport.paint(
+            ui,
+            gutter_id,
+            list.state.offset.y,
+            minimap::GraphSource {
+                snapshot: &snap,
+                generation,
+                selected: tab.selected_commit,
+            },
+            p,
+        );
+    }
 
     for (oid, email) in wanted_pictures {
         tab.request_avatar(oid, &email);
@@ -943,12 +1320,9 @@ fn commit_name(
     name
 }
 
-/// The [`Flip`] key of a commit's row, and of the "Load more commits" row.
+/// The [`Flip`] key of a filtered commit row.
 fn row_key(oid: Oid) -> egui::Id {
     egui::Id::new(("history-row-motion", oid))
-}
-fn load_more_key() -> egui::Id {
-    egui::Id::new("history-load-more-motion")
 }
 
 /// The confirmation before the current branch is hard reset to `oid`.
@@ -1290,6 +1664,440 @@ mod tests {
         );
     }
 
+    #[test]
+    fn minimap_click_scrolls_history_without_changing_its_selected_or_focused_commit() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir().expect("temporary tab");
+        let mut tab = RepoTab::new(
+            root.path().into(),
+            &ctx,
+            100,
+            crate::settings::DiffPrefs::default(),
+        );
+        tab.view = crate::tab::View::History;
+        let titles: Vec<String> = (0..180).map(|i| format!("Commit subject {i}")).collect();
+        let borrowed: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let mut snap = history_of(&borrowed);
+        for (i, commit) in snap.commits.iter_mut().enumerate() {
+            let mut bytes = [0; 20];
+            bytes[..4].copy_from_slice(&u32::try_from(i + 1).expect("fixture index").to_be_bytes());
+            commit.oid = Oid::from_bytes(&bytes).expect("fixture oid");
+        }
+        let oid = snap.commits[1].oid;
+        tab.snap = Some(std::sync::Arc::new(snap));
+        tab.selected_commit = Some(oid);
+        tab.details_error = Some(crate::tab::DetailsError {
+            oid,
+            message: "details marker".into(),
+            can_download: false,
+        });
+        let mut gutter_rect = None;
+        let mut frame = |tab: &mut RepoTab, events, enabled, width| {
+            let settings = Settings {
+                history_minimap: enabled,
+                ..Settings::default()
+            };
+            let mut actions = Vec::new();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _keep_focus = keep_minimap_focus(&ctx, tab, enabled);
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        Button::new("Before history").show(ui);
+                        table(ui, tab, &settings, &mut actions);
+                        gutter_rect = ctx
+                            .read_response(minimap::gutter_id(&tab.path))
+                            .map(|response| response.rect);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            if let Some(update) = out.platform_output.accesskit_update {
+                let gutter = minimap::gutter_id(&tab.path).accesskit_id();
+                assert!(update.nodes.iter().all(|(node, _)| *node != gutter));
+                assert_ne!(update.focus, gutter);
+            }
+            assert!(actions.is_empty());
+            gutter_rect
+        };
+        let tab_key = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        let _ = frame(&mut tab, vec![], true, 1000.0);
+        let _ = frame(&mut tab, tab_key(), true, 1000.0);
+        let _ = frame(&mut tab, tab_key(), true, 1000.0);
+        let track = frame(&mut tab, vec![], true, 1000.0).expect("history gutter");
+        let focus_id = egui::Id::new(("history-focus", &tab.path));
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<FocusedCommit>(focus_id))
+                .map(|f| f.oid),
+            Some(oid)
+        );
+        let pos = pos2(track.center().x, track.bottom() - 8.0);
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut tab,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                true,
+                1000.0,
+            );
+        }
+        let _ = frame(&mut tab, vec![], true, 1000.0);
+        assert_eq!(tab.selected_commit, Some(oid));
+        assert!(
+            tab.details_error
+                .as_ref()
+                .is_some_and(|error| error.oid == oid)
+        );
+        assert!(ctx.memory(|m| m.has_focus(focus_id.with("offscreen"))));
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<FocusedCommit>(focus_id))
+                .map(|f| f.oid),
+            Some(oid)
+        );
+        assert!(
+            egui::scroll_area::State::load(&ctx, scroll_id(&tab.path))
+                .expect("history scroll state")
+                .offset
+                .y
+                > RowKind::History.height() * 100.0
+        );
+        let scroll = scroll_id(&tab.path);
+        let offset = |ctx: &egui::Context| {
+            egui::scroll_area::State::load(ctx, scroll)
+                .expect("history scroll state")
+                .offset
+                .y
+        };
+        let clicked = offset(&ctx);
+        let endpoint = pos - vec2(0.0, 100.0);
+        let pointer_button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(&mut tab, vec![pointer_button(pos, true)], true, 1000.0);
+        for pos in [pos - vec2(0.0, 40.0), endpoint] {
+            let _ = frame(&mut tab, vec![egui::Event::PointerMoved(pos)], true, 1000.0);
+        }
+        let _ = frame(
+            &mut tab,
+            vec![pointer_button(endpoint, false)],
+            true,
+            1000.0,
+        );
+        let _ = frame(&mut tab, vec![], true, 1000.0);
+        assert!(offset(&ctx) < clicked, "the held drag scrolls backwards");
+        assert_eq!(tab.selected_commit, Some(oid), "drag retains selection");
+        let proxy = focus_id.with("offscreen");
+        assert!(
+            ctx.memory(|m| m.has_focus(proxy)),
+            "drag retains keyboard focus"
+        );
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let _ = frame(
+            &mut tab,
+            vec![key(egui::Key::F10, egui::Modifiers::SHIFT)],
+            true,
+            1000.0,
+        );
+        assert!(
+            egui::Popup::is_id_open(&ctx, proxy.with("popup")),
+            "the original commit's copy menu opens after the drag"
+        );
+        let _ = frame(
+            &mut tab,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+            true,
+            1000.0,
+        );
+        let _ = frame(&mut tab, vec![], true, 1000.0);
+        let before = offset(&ctx);
+        let _ = frame(&mut tab, vec![], false, 1000.0);
+        assert!(frame(&mut tab, vec![], false, 1000.0).is_none());
+        assert!((offset(&ctx) - before).abs() < 0.1);
+        let _ = frame(&mut tab, vec![], true, 559.0);
+        assert!(frame(&mut tab, vec![], true, 559.0).is_none());
+        assert!((offset(&ctx) - before).abs() < 0.1);
+        let _ = frame(&mut tab, vec![], true, 1000.0);
+        assert!(frame(&mut tab, vec![], true, 1000.0).is_some());
+        assert!((offset(&ctx) - before).abs() < 0.1);
+        assert_eq!(tab.selected_commit, Some(oid));
+    }
+
+    /// A jump in the list's scroll state must not drop logical keyboard focus when it
+    /// virtualizes the selected row away. The selection is not the scroll anchor.
+    #[test]
+    fn history_scroll_jump_keeps_logical_focus_on_the_evicted_commit() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir().expect("temporary tab");
+        let mut tab = RepoTab::new(
+            root.path().into(),
+            &ctx,
+            100,
+            crate::settings::DiffPrefs::default(),
+        );
+        let titles: Vec<String> = (0..80).map(|i| format!("Commit subject {i}")).collect();
+        let borrowed: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let mut snap = history_of(&borrowed);
+        for (i, commit) in snap.commits.iter_mut().enumerate() {
+            let mut bytes = [0; 20];
+            bytes[..4].copy_from_slice(&u32::try_from(i + 1).expect("fixture index").to_be_bytes());
+            commit.oid = Oid::from_bytes(&bytes).expect("fixture oid");
+        }
+        let selected = snap.commits[2].oid;
+        let next = snap.commits[3].oid;
+        snap.bisect_marks
+            .insert(selected, canopy_core::BisectMark::Good);
+        tab.snap = Some(std::sync::Arc::new(snap));
+        tab.selected_commit = Some(selected);
+        let mut fixture_scroll_id = None;
+        let mut frame = |tab: &mut RepoTab, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        fixture_scroll_id = Some(scroll_id(&tab.path));
+                        Button::new("Before history").show(ui);
+                        table(ui, tab, &Settings::default(), &mut Vec::new());
+                        Button::new("After history").show(ui);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            let update = out.platform_output.accesskit_update.expect("accesskit");
+            let name = update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .and_then(|(_, node)| node.label().map(str::to_owned));
+            (fixture_scroll_id.expect("history scroll ID"), name)
+        };
+        let press_modified = |key, modifiers| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]
+        };
+        let press = |key| press_modified(key, egui::Modifiers::NONE);
+        let _ = frame(&mut tab, vec![]);
+        let _ = frame(&mut tab, press(egui::Key::Tab));
+        let _ = frame(&mut tab, press(egui::Key::Tab));
+        let (id, name) = frame(&mut tab, vec![]);
+        assert!(
+            name.is_some_and(|name| name.contains(", Commit subject 2, bisect: Good, by ")),
+            "focus the selected row first"
+        );
+        let mut scroll = egui::scroll_area::State::load(&ctx, id).expect("history scroll state");
+        scroll.offset.y = 40.0 * RowKind::History.height();
+        scroll.store(&ctx, id);
+        let _ = frame(&mut tab, vec![]);
+        let (_, name) = frame(&mut tab, vec![]);
+        assert_eq!(tab.selected_commit, Some(selected));
+        assert!(
+            egui::scroll_area::State::load(&ctx, id)
+                .expect("history scroll state")
+                .offset
+                .y
+                > 30.0 * RowKind::History.height()
+        );
+        assert!(
+            name.is_some_and(|name| name.contains("Commit subject 2, bisect: Good")),
+            "scrolling must not orphan the logical row's focus"
+        );
+        let proxy_id = egui::Id::new(("history-focus", &tab.path)).with("offscreen");
+        let popup_id = proxy_id.with("popup");
+        // A refresh can prepend while the commit with logical focus is still offscreen.
+        let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+        let mut arrived = snap.commits[0].clone();
+        arrived.oid = Oid::from_bytes(&[0xff; 20]).expect("new fixture oid");
+        arrived.summary = "Recently arrived".into();
+        snap.commits.insert(0, arrived);
+        tab.generation += 1;
+        let _ = frame(&mut tab, vec![]);
+        let (_, name) = frame(&mut tab, vec![]);
+        assert!(
+            name.is_some_and(|name| name.contains("Commit subject 2, bisect: Good")),
+            "a prepended row must not orphan the offscreen commit or retarget it"
+        );
+        assert_eq!(tab.selected_commit, Some(selected));
+        let _ = frame(
+            &mut tab,
+            vec![egui::Event::Key {
+                key: egui::Key::F10,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            }],
+        );
+        let (_, menu_focus) = frame(&mut tab, vec![]);
+        assert!(
+            egui::Popup::is_id_open(&ctx, popup_id),
+            "the offscreen menu stays open on later frames"
+        );
+        assert_eq!(
+            menu_focus.as_deref(),
+            Some("Copy SHA"),
+            "the offscreen proxy opens the copy-only menu"
+        );
+        let _ = frame(&mut tab, press(egui::Key::Escape));
+        let _ = frame(&mut tab, vec![]);
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
+        assert!(
+            ctx.memory(|memory| memory.has_focus(proxy_id)),
+            "Escape restores the original History anchor"
+        );
+        let _ = frame(&mut tab, press(egui::Key::ArrowDown));
+        for _ in 0..3 {
+            let _ = frame(&mut tab, vec![]);
+        }
+        let (_, name) = frame(&mut tab, vec![]);
+        assert_eq!(
+            tab.selected_commit,
+            Some(next),
+            "Arrow moves just once after the viewport jump"
+        );
+        assert!(
+            name.is_some_and(|name| name.contains(", Commit subject 3, by ")),
+            "the selected row got focus back"
+        );
+        let mut scroll = egui::scroll_area::State::load(&ctx, id).expect("history scroll state");
+        scroll.offset.y = 42.0 * RowKind::History.height();
+        scroll.store(&ctx, id);
+        let _ = frame(&mut tab, vec![]);
+        let (_, name) = frame(&mut tab, vec![]);
+        assert!(name.is_some_and(|name| name.contains("Commit subject 3")));
+        let _ = frame(&mut tab, press(egui::Key::Tab));
+        let (_, name) = frame(&mut tab, vec![]);
+        assert_eq!(
+            name.as_deref(),
+            Some("After history"),
+            "no extra Tab stop in virtual rows"
+        );
+        let _ = frame(&mut tab, vec![]);
+        assert_eq!(
+            tab.selected_commit,
+            Some(next),
+            "leaving the list never changes the selection"
+        );
+
+        // Enter the list while the selection is far away. The visible temporary Tab stop is
+        // focused but not selected; passive scroll-back must restore it, not the selection.
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        let _ = frame(&mut tab, vec![]);
+        let _ = frame(&mut tab, press(egui::Key::Tab));
+        let _ = frame(&mut tab, press(egui::Key::Tab));
+        let (_, name) = frame(&mut tab, vec![]);
+        let stand_in = name
+            .filter(|n| n.starts_with("Commit ") && !n.contains(", Commit subject 3,"))
+            .expect("a visible unselected row receives Tab focus");
+        let return_to = egui::scroll_area::State::load(&ctx, id).expect("history scroll state");
+        let mut farther = return_to;
+        farther.offset.y = 65.0 * RowKind::History.height();
+        farther.store(&ctx, id);
+        let _ = frame(&mut tab, vec![]);
+        let (_, name) = frame(&mut tab, vec![]);
+        assert_eq!(
+            name.as_deref(),
+            Some(format!("History, {stand_in}").as_str())
+        );
+        return_to.store(&ctx, id);
+        let _ = frame(&mut tab, vec![]);
+        let (_, name) = frame(&mut tab, vec![]);
+        assert_eq!(name.as_deref(), Some(stand_in.as_str()));
+        assert_eq!(tab.selected_commit, Some(next));
+
+        farther.store(&ctx, id);
+        let _ = frame(&mut tab, vec![]);
+        let _ = frame(
+            &mut tab,
+            press_modified(egui::Key::Tab, egui::Modifiers::SHIFT),
+        );
+        let (_, name) = frame(&mut tab, vec![]);
+        assert_eq!(name.as_deref(), Some("Before history"));
+        assert_eq!(tab.selected_commit, Some(next));
+
+        // The first Arrow directly after the handoff must not also move egui's own focus.
+        return_to.store(&ctx, id);
+        let _ = frame(&mut tab, vec![]);
+        let _ = frame(&mut tab, press(egui::Key::Tab));
+        let _ = frame(&mut tab, vec![]);
+        farther.store(&ctx, id);
+        let _ = frame(&mut tab, vec![]);
+        let _ = frame(&mut tab, press(egui::Key::ArrowDown));
+        let (_, name) = frame(&mut tab, vec![]);
+        assert!(name.is_some_and(|n| n.contains(", Commit subject 4, by ")));
+
+        // Arrowing at the selection boundary is still an explicit request to return to the
+        // selection, even though it cannot change. A passive return above was different.
+        let first = tab.snap.as_ref().expect("snapshot").commits[0].oid;
+        tab.selected_commit = Some(first);
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        return_to.store(&ctx, id);
+        let _ = frame(&mut tab, vec![]);
+        let _ = frame(&mut tab, press(egui::Key::Tab));
+        let _ = frame(&mut tab, press(egui::Key::Tab));
+        let (_, name) = frame(&mut tab, vec![]);
+        assert!(
+            name.is_some_and(|n| n.starts_with("Commit ") && !n.contains("Recently arrived")),
+            "a different row has focus while the first commit is selected"
+        );
+        farther.store(&ctx, id);
+        let _ = frame(&mut tab, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(proxy_id)));
+        let _ = frame(&mut tab, press(egui::Key::ArrowUp));
+        let _ = frame(&mut tab, vec![]);
+        let (_, name) = frame(&mut tab, vec![]);
+        assert_eq!(tab.selected_commit, Some(first));
+        assert!(
+            name.is_some_and(|n| n.starts_with("Commit ") && n.contains("Recently arrived")),
+            "a clamped Arrow must return keyboard focus to the selected row"
+        );
+    }
+
     /// #63: render History with the filter open, a selected commit, and its selected file diff.
     #[test]
     fn every_control_in_the_history_view_has_a_name() {
@@ -1498,7 +2306,12 @@ mod tests {
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
         let (mut tab, _dir) = populated_tab(&ctx);
-        for size in [vec2(562.5, 350.0), vec2(1440.0, 900.0), vec2(600.0, 375.0)] {
+        for size in [
+            vec2(450.0, 280.0),
+            vec2(562.5, 350.0),
+            vec2(1440.0, 900.0),
+            vec2(600.0, 375.0),
+        ] {
             let mut visible = Vec::new();
             for _ in 0..4 {
                 let mut output = ctx.run_ui(
@@ -1675,7 +2488,7 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        let id = ui.make_persistent_id(egui::IdSalt::new("history-rows"));
+                        let id = scroll_id(&tab.path);
                         let mut scroll =
                             egui::scroll_area::State::load(&ctx, id).unwrap_or_default();
                         scroll.offset.y = f32::MAX;
@@ -1698,6 +2511,166 @@ mod tests {
             text.visual_bounding_rect(),
             control.clip_rect
         );
+    }
+
+    #[test]
+    fn load_more_snapshot_keeps_the_visible_anchor_and_offscreen_commit() {
+        use crate::worker::{Event, Worker};
+        use std::sync::Arc;
+
+        const FIRST_PAGE: usize = 80;
+        let ctx = crate::ui::kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let (worker, events, _jobs) = Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "history-load-more-fixture".into(),
+            FIRST_PAGE,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let titles: Vec<_> = (0..120)
+            .map(|i| format!("History page fixture {i}"))
+            .collect();
+        let borrowed: Vec<_> = titles.iter().map(String::as_str).collect();
+        let mut extended = history_of(&borrowed);
+        for (i, commit) in extended.commits.iter_mut().enumerate() {
+            let mut bytes = [0; 20];
+            bytes[..4].copy_from_slice(&u32::try_from(i + 1).expect("fixture index").to_be_bytes());
+            commit.oid = Oid::from_bytes(&bytes).expect("unique fixture oid");
+        }
+        let mut first = extended.clone();
+        first.commits.truncate(FIRST_PAGE);
+        first.truncated = true;
+        events
+            .send(Event::Snapshot(Arc::new(first)))
+            .expect("first page");
+        tab.poll(&[]);
+
+        let target = &extended.commits[2];
+        tab.select_commit(target.oid);
+        let details = Arc::new(canopy_core::CommitDetails {
+            oid: target.oid,
+            message: target.summary.clone(),
+            author: target.author.clone(),
+            committer: target.author.clone(),
+            parents: target.parents.clone(),
+            files: Vec::new(),
+            stats_known: true,
+        });
+        events
+            .send(Event::Details(Arc::clone(&details)))
+            .expect("selected details");
+        tab.poll(&[]);
+
+        let frame = |tab: &mut RepoTab, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        Button::new("Before History").show(ui);
+                        table(ui, tab, &Settings::default(), &mut Vec::new());
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let focused_name = |out: &egui::FullOutput| {
+            let tree = out.platform_output.accesskit_update.as_ref()?;
+            tree.nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)?
+                .1
+                .label()
+                .map(str::to_owned)
+        };
+        let painted_y = |out: &egui::FullOutput, label: &str| {
+            out.shapes.iter().find_map(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.text() == label
+                    && shape.clip_rect.contains_rect(text.visual_bounding_rect())
+                {
+                    Some(text.pos.y)
+                } else {
+                    None
+                }
+            })
+        };
+
+        frame(&mut tab, Vec::new());
+        for _ in 0..2 {
+            frame(&mut tab, crate::ui::kit::testkit::key(egui::Key::Tab));
+        }
+        let initial = frame(&mut tab, Vec::new());
+        assert!(focused_name(&initial).is_some_and(|n| n.contains(&target.summary)));
+        let id = scroll_id(&tab.path);
+        let read_scroll = || egui::scroll_area::State::load(&ctx, id).expect("History scrolling");
+        let mut scroll = read_scroll();
+        scroll.offset.y = f32::MAX;
+        scroll.store(&ctx, id);
+        frame(&mut tab, Vec::new());
+        let before = frame(&mut tab, Vec::new());
+        let proxy = egui::Id::new(("history-focus", &tab.path)).with("offscreen");
+        assert!(
+            ctx.memory(|m| m.has_focus(proxy)),
+            "selected commit is offscreen"
+        );
+        assert!(painted_y(&before, &target.summary).is_none());
+        assert!(
+            painted_y(&before, "Load more commits").is_some(),
+            "first page is truncated"
+        );
+        let offset = read_scroll().offset.y;
+        let anchor = &extended.commits[FIRST_PAGE - 2].summary;
+        let anchor_y = painted_y(&before, anchor).expect("unrelated anchor visible");
+        let generation = tab.generation;
+        let selected = target.oid;
+        let anchor = anchor.clone();
+        let next_title = extended.commits[FIRST_PAGE].summary.clone();
+        let count = extended.commits.len();
+        events
+            .send(Event::Snapshot(Arc::new(extended)))
+            .expect("older page appended");
+        tab.poll(&[]);
+        assert_eq!(tab.generation, generation + 1);
+        assert!(
+            tab.snap
+                .as_ref()
+                .is_some_and(|s| !s.truncated && s.commits.len() == count)
+        );
+
+        for _ in 0..2 {
+            let after = frame(&mut tab, Vec::new());
+            assert_eq!(tab.selected_commit, Some(selected));
+            assert!(
+                tab.details
+                    .as_ref()
+                    .is_some_and(|d| Arc::ptr_eq(d, &details))
+            );
+            assert!(ctx.memory(|m| m.has_focus(proxy)));
+            assert!(focused_name(&after).is_some_and(|n| n.contains(&details.message)));
+            assert!(
+                (read_scroll().offset.y - offset).abs() < 0.1,
+                "the viewport must not jump"
+            );
+            assert_eq!(
+                painted_y(&after, &anchor),
+                Some(anchor_y),
+                "the visible row stays put"
+            );
+            assert!(
+                painted_y(&after, &next_title).is_some(),
+                "an older commit replaces the former placeholder"
+            );
+            assert!(
+                painted_y(&after, "Load more commits").is_none(),
+                "the final page has no load control"
+            );
+        }
     }
 
     #[test]
@@ -1738,19 +2711,21 @@ mod tests {
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
         let (mut tab, _dir) = populated_tab(&ctx);
-        let visible = visible_details(&ctx, &mut tab, vec2(562.5, 350.0));
-        assert!(
-            visible.iter().any(|text| text == "Author"),
-            "author must be readable: {visible:?}"
-        );
-        assert!(
-            visible
-                .iter()
-                .filter(|text| text.starts_with("contents "))
-                .count()
-                >= 5,
-            "a useful amount of the diff must be readable: {visible:?}"
-        );
+        for (size, lines) in [(vec2(562.5, 350.0), 5), (vec2(450.0, 280.0), 1)] {
+            let visible = visible_details(&ctx, &mut tab, size);
+            assert!(
+                visible.iter().any(|text| text == "Author"),
+                "author must be readable at {size:?}: {visible:?}"
+            );
+            assert!(
+                visible
+                    .iter()
+                    .filter(|text| text.starts_with("contents "))
+                    .count()
+                    >= lines,
+                "a useful amount of the diff must be readable at {size:?}: {visible:?}"
+            );
+        }
     }
     #[test]
     fn short_details_keep_unselected_changed_files_visible() {
@@ -1820,7 +2795,7 @@ mod tests {
 
     #[test]
     fn filtering_returns_from_full_details_and_focuses_the_filter() {
-        for size in [vec2(562.5, 350.0), vec2(1440.0, 900.0)] {
+        for size in [vec2(450.0, 280.0), vec2(562.5, 350.0), vec2(1440.0, 900.0)] {
             let ctx = egui::Context::default();
             crate::ui::fonts::install(&ctx);
             theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
@@ -1895,6 +2870,7 @@ mod tests {
         for (size, expanded, compact) in [
             (vec2(1440.0, 900.0), true, false),
             (vec2(562.5, 350.0), false, true),
+            (vec2(450.0, 280.0), false, true),
         ] {
             let ctx = egui::Context::default();
             crate::ui::fonts::install(&ctx);
@@ -2550,8 +3526,7 @@ mod tests {
     }
 
     /// New commits arriving at the top (a fetch, a commit) push the rows below down
-    /// by sliding them from where they were, and the new row fades in where it lands; with
-    /// reduced motion they land at once.
+    /// by sliding the entire graph into view; with reduced motion it lands at once.
     #[test]
     fn new_commits_slide_the_history_down_instead_of_jumping() {
         for reduced in [false, true] {
@@ -2610,18 +3585,134 @@ mod tests {
                 continue;
             }
             assert_eq!(y(&change, "second"), Some(second0), "starts where it was");
-            assert_eq!(y(&change, "third"), None, "the new row starts transparent");
+            assert_eq!(
+                y(&change, "third"),
+                None,
+                "the new row starts above the clip"
+            );
             let m = y(&mid, "second").expect("second sliding");
             assert!(
                 m > second0 && m < second1,
                 "slides: {second0} -> {m} -> {second1}"
             );
-            assert_eq!(
-                y(&mid, "third"),
-                Some(second0),
-                "the new row fades in in place"
-            );
+            let third = y(&mid, "third").expect("third sliding into the viewport");
+            assert!(third < second0, "the new row enters from above");
+            assert!((m - third - RowKind::History.height()).abs() < 0.5);
         }
+    }
+
+    /// A refresh that changes nothing, older commits loaded below, a commit further down and one
+    /// taken off the top leave no row to slide: every row is at rest in the first frame.
+    #[test]
+    fn a_change_that_pushes_no_row_down_does_not_slide_the_graph() {
+        let before = ["third", "second", "first"];
+        for after in [
+            &before[..],
+            &["third", "second", "first", "older"],
+            &["third", "second", "branch", "first"],
+            &["second", "first"],
+        ] {
+            let ctx = egui::Context::default();
+            crate::ui::fonts::install(&ctx);
+            theme::apply(
+                &ctx,
+                theme::ThemeId::Midnight,
+                theme::Appearance {
+                    reduce_motion: false,
+                    ..theme::Appearance::STILL
+                },
+            );
+            let dir = tempfile::tempdir().expect("temporary tab");
+            let mut tab = RepoTab::new(
+                dir.path().into(),
+                &ctx,
+                100,
+                crate::settings::DiffPrefs::default(),
+            );
+            tab.snap = Some(std::sync::Arc::new(history_of(&before)));
+            for i in 0..3 {
+                table_at(&ctx, &mut tab, f64::from(i) * 0.1);
+            }
+            tab.snap = Some(std::sync::Arc::new(history_of(after)));
+            tab.generation += 1;
+            let rows = |texts: Vec<(String, f32)>| -> Vec<(String, f32)> {
+                texts
+                    .into_iter()
+                    .filter(|(text, _)| after.contains(&text.as_str()))
+                    .collect()
+            };
+            let change = rows(table_at(&ctx, &mut tab, 1.0));
+            table_at(&ctx, &mut tab, 2.0);
+            let rest = rows(table_at(&ctx, &mut tab, 2.1));
+            assert_eq!(change.len(), after.len(), "{change:?}");
+            assert_eq!(change, rest, "{after:?}");
+        }
+    }
+
+    #[test]
+    fn a_reordered_merge_keeps_the_graph_rows_one_row_apart() {
+        fn fork_graph(merged: bool) -> canopy_core::RepoSnapshot {
+            let order = if merged {
+                &["merge", "main-parent", "side-parent", "base"][..]
+            } else {
+                &["side-parent", "main-parent", "base"][..]
+            };
+            let mut snapshot = history_of(order);
+            let base = snapshot.commits.last().expect("base").oid;
+            let main = snapshot.commits[1].oid;
+            let side = snapshot.commits[if merged { 2 } else { 0 }].oid;
+            for commit in &mut snapshot.commits {
+                commit.parents = match commit.summary.as_str() {
+                    "merge" => vec![main, side],
+                    "main-parent" | "side-parent" => vec![base],
+                    _ => Vec::new(),
+                };
+            }
+            snapshot.graph = canopy_core::graph::layout(
+                snapshot
+                    .commits
+                    .iter()
+                    .map(|c| (c.oid, c.parents.as_slice())),
+            );
+            snapshot
+        }
+
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(
+            &ctx,
+            theme::ThemeId::Midnight,
+            theme::Appearance {
+                reduce_motion: false,
+                ..theme::Appearance::STILL
+            },
+        );
+        let dir = tempfile::tempdir().expect("temporary tab");
+        let mut tab = RepoTab::new(
+            dir.path().into(),
+            &ctx,
+            100,
+            crate::settings::DiffPrefs::default(),
+        );
+        tab.snap = Some(std::sync::Arc::new(fork_graph(false)));
+        table_at(&ctx, &mut tab, 0.0);
+        table_at(&ctx, &mut tab, 0.2);
+        tab.snap = Some(std::sync::Arc::new(fork_graph(true)));
+        tab.generation += 1;
+        let start = table_at(&ctx, &mut tab, 1.0);
+        let mid = table_at(&ctx, &mut tab, 1.08);
+        let rest = table_at(&ctx, &mut tab, 1.4);
+        let y = |frame: &[(String, f32)], label: &str| {
+            frame.iter().find(|(text, _)| text == label).expect(label).1
+        };
+        let row_h = RowKind::History.height();
+        for frame in [&start, &mid, &rest] {
+            assert!((y(frame, "side-parent") - y(frame, "main-parent") - row_h).abs() < 0.5);
+            assert!((y(frame, "base") - y(frame, "side-parent") - row_h).abs() < 0.5);
+        }
+        assert!((y(&mid, "main-parent") - y(&mid, "merge") - row_h).abs() < 0.5);
+        assert!(y(&start, "main-parent") < y(&mid, "main-parent"));
+        assert!(y(&mid, "main-parent") < y(&rest, "main-parent"));
     }
 
     /// The history's ref pills keep their labels readable on every surface a row can have, in

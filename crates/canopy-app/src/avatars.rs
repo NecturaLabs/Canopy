@@ -259,15 +259,13 @@ pub fn explain(s: &Situation<'_>, now: i64) -> Option<Explanation> {
                 Pause::Limit if !token => Explanation {
                     title: "Picture lookups paused",
                     detail: format!(
-                        "{provider}'s hourly request limit for pictures is used up; lookups resume {when}. Signing in with the {provider} CLI, in Settings → Accounts, raises the limit."
+                        "Lookups resume {when}. Signing in with the {provider} CLI lets Canopy make more lookups per hour. See Settings → Accounts for steps."
                     ),
                     fix: Some(Fix::Accounts),
                 },
                 Pause::Limit => Explanation {
                     title: "Picture lookups paused",
-                    detail: format!(
-                        "{provider}'s hourly request limit for pictures is used up; lookups resume {when}."
-                    ),
+                    detail: format!("Lookups resume {when}."),
                     fix: None,
                 },
             })
@@ -2052,21 +2050,22 @@ mod tests {
             ..base
         };
         let paused = explain(&limit, 1000).unwrap();
-        assert!(paused.detail.contains("in 25 minutes"), "{}", paused.detail);
+        assert_eq!(
+            paused.detail,
+            "Lookups resume in 25 minutes. Signing in with the GitHub CLI lets Canopy make more lookups per hour. See Settings → Accounts for steps."
+        );
         assert_eq!(
             paused.fix,
             Some(Fix::Accounts),
             "signing in raises the limit"
         );
-        assert_eq!(
-            why(Situation {
-                token: Some(true),
-                ..limit
-            })
-            .unwrap()
-            .1,
-            None
-        );
+        let signed_in = Situation {
+            token: Some(true),
+            ..limit
+        };
+        let paused = explain(&signed_in, 1000).unwrap();
+        assert_eq!(paused.detail, "Lookups resume in 25 minutes.");
+        assert_eq!(paused.fix, None);
         let offline = Situation {
             status: Status::Paused {
                 why: Pause::Unreachable,

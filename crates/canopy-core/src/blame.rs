@@ -253,7 +253,7 @@ impl Repo {
             let warning = stderr;
             return Err(Error::invalid(format!(
                 "Git could not read every attribute for {path}, so Canopy can't tell whether blaming the uncommitted file would run a filter. Trust the folder in Settings, or blame a commit.\n\n{}",
-                warning.trim_end()
+                cli::redact_diagnostic(warning.trim_end())
             )));
         }
         let stdout = String::from_utf8_lossy(&out.stdout);

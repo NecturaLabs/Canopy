@@ -59,13 +59,18 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     egui::Panel::top("repository-operation-state")
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
-            let banner = Banner::new(
-                Tone::Warning,
-                format!("{} in progress on {}", state.label(), snap.head.label()),
-            )
-            .body(conflicts_left(conflicts))
-            .id_salt("repository-operation-state")
-            .show(ui);
+            let (title, body) = fitting_words(
+                ui,
+                state.label(),
+                &snap.head.label(),
+                conflicts_left(conflicts),
+            );
+            let mut banner =
+                Banner::new(Tone::Warning, title).id_salt("repository-operation-state");
+            if let Some(body) = body {
+                banner = banner.body(body);
+            }
+            let banner = banner.show(ui);
             let Some(command) = state.command() else {
                 return;
             };
@@ -115,6 +120,12 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
                 .disabled_reason(why)
                 .id_salt("state-continue")
                 .show(&mut child);
+            let buttons = child.min_rect().width();
+            let kept = egui::Id::new(BUTTONS_WIDTH);
+            if child.data(|d| d.get_temp::<f32>(kept)) != Some(buttons) {
+                child.data_mut(|d| d.insert_temp(kept, buttons));
+                child.ctx().request_repaint();
+            }
             if crate::views::commit_detail::say_unavailable(continue_button, why).clicked() {
                 actions.push(Action::Op(Op::ContinueOrAbort {
                     state,
@@ -122,6 +133,36 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
                 }));
             }
         });
+}
+
+/// Where the banner of an operation keeps the room its buttons took, for the next frame's words.
+const BUTTONS_WIDTH: &str = "state-buttons-width";
+
+/// The banner's title and body for `operation` on `branch`: in a narrow window the body goes
+/// first, then the branch, so no word runs under the buttons. The file list and the status bar
+/// still show both.
+fn fitting_words(ui: &Ui, operation: &str, branch: &str, body: String) -> (String, Option<String>) {
+    let m = theme::metrics();
+    let width = |text: &str, font: egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let title = |text: &str| width(text, egui::FontId::new(m.body_size, theme::semibold()));
+    let buttons: f32 = ui
+        .data(|d| d.get_temp(egui::Id::new(BUTTONS_WIDTH)))
+        .unwrap_or_default();
+    let room = ui.available_width() - buttons - m.icon_lg - theme::MD - theme::SM * 3.0;
+    let long = format!("{operation} in progress on {branch}");
+    let body_width = theme::SM + width(&body, egui::FontId::proportional(m.body_size));
+    if title(&long) + body_width <= room {
+        (long, Some(body))
+    } else if title(&long) <= room {
+        (long, None)
+    } else {
+        (format!("{operation} in progress"), None)
+    }
 }
 
 /// Report the checkout, not the bisect candidate: Git can wait for a good commit, test without

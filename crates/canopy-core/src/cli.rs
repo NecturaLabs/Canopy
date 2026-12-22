@@ -264,7 +264,7 @@ pub fn loggable(args: &[&str]) -> Vec<String> {
             // A history search for text that may be a secret.
             out.push(format!("{flag}<redacted>"));
         } else {
-            out.push(redact_url(a));
+            out.push(redact_diagnostic(a));
         }
     }
     out
@@ -293,6 +293,197 @@ pub fn redact_url(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Known GitHub and GitLab token prefixes shared by Git, API and crash-report redaction.
+pub const TOKEN_PREFIXES: [&str; 21] = [
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "gldt-",
+    "glptt-",
+    "glrt-",
+    "gloas-",
+    "glcbt-",
+    "glft-",
+    "glimt-",
+    "glagent-",
+    "glsoat-",
+    "glffct-",
+    "glrtr-",
+    "glwt-",
+    "glhcat-",
+    "gljsrt-",
+];
+
+/// Known prefixes alone are useful diagnostic text, not tokens.
+const MIN_TOKEN_VALUE_LEN: usize = 8;
+
+/// Labels whose value is a secret: the value after them is hidden, the label kept.
+const SECRET_LABELS: [&str; 11] = [
+    "Bearer ",
+    "Basic ",
+    "PRIVATE-TOKEN=",
+    "private_token=",
+    "access_token=",
+    // The variables the GitHub and GitLab CLIs read tokens from: Canopy reads none of them, but an
+    // environment dump in a report could carry them.
+    "GH_TOKEN=",
+    "GITHUB_TOKEN=",
+    "GITLAB_TOKEN=",
+    "GL_TOKEN=",
+    // Git's credential protocol.
+    "password=",
+    // The credential prompt's token (see `askpass`), should an environment dump reach a report.
+    "CANOPY_ASKPASS_TOKEN=",
+];
+
+/// Which words before a value make it a secret.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Labels {
+    /// Headers, variables and the bare words `Bearer` and `Basic`.
+    All,
+    /// The same without the bare words, for text that can hold a commit's subject.
+    Unambiguous,
+    /// None: only tokens their prefix gives away.
+    None,
+}
+
+/// Where the secret of an HTTP header starting at `text` begins: after `Authorization:` and a
+/// scheme, or after `PRIVATE-TOKEN:`. Any case, quoting and spacing counts (a debug print, JSON,
+/// git's `http.extraHeader`).
+fn header_secret(text: &str) -> Option<usize> {
+    let strip = |text: &'_ str, word: &str| -> Option<usize> {
+        text.get(..word.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(word))
+            .then_some(word.len())
+    };
+    let skip = |at: usize, extra: &[char]| {
+        let rest = text.get(at..).unwrap_or_default();
+        at + rest.len()
+            - rest
+                .trim_start_matches(|c| matches!(c, ' ' | '\t') || extra.contains(&c))
+                .len()
+    };
+    let (name, needs_scheme) = strip(text, "authorization")
+        .map(|len| (len, true))
+        .or_else(|| strip(text, "private-token").map(|len| (len, false)))?;
+    let colon = skip(name, &['"', '\'']);
+    if !text.get(colon..)?.starts_with(':') {
+        return None;
+    }
+    let value = skip(colon + 1, &['"', '\'']);
+    if !needs_scheme {
+        return Some(value);
+    }
+    let scheme = ["bearer", "basic", "token"]
+        .iter()
+        .find_map(|word| strip(text.get(value..)?, word))?;
+    let secret = skip(value + scheme, &[]);
+    (secret > value + scheme).then_some(secret)
+}
+
+/// Characters a token is made of.
+fn token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
+}
+
+/// How many bytes of `value` belong to the token it starts with. A dot counts between two token
+/// characters: GitHub's installation tokens hold a JSON web token.
+pub fn token_len(value: &str) -> usize {
+    let mut chars = value.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let inside = c == '.' && at > 0 && chars.peek().is_some_and(|&(_, next)| token_char(next));
+        if !token_char(c) && !inside {
+            return at;
+        }
+    }
+    value.len()
+}
+
+/// Hides GitHub and GitLab tokens, which their prefixes give away, and URL credentials in text the
+/// user wrote, such as a commit's subject. Its other words stay: "Basic layout" is no password.
+pub fn redact_known_tokens(text: &str) -> String {
+    redact(&redact_url(text), Labels::None)
+}
+
+/// [`redact_diagnostic`] for Git's report of what it did, which can quote a commit's subject:
+/// `Bearer` and `Basic` count only in an `Authorization` header.
+pub fn redact_report(text: &str) -> String {
+    redact(&redact_url(text), Labels::Unambiguous)
+}
+
+/// Replaces recognized tokens and values after known secret labels with `<token>`.
+pub fn redact_tokens(text: &str) -> String {
+    redact(text, Labels::All)
+}
+
+#[expect(
+    clippy::string_slice,
+    reason = "offsets come from find, match_indices and ASCII lengths, so they fall between characters"
+)]
+fn redact(text: &str, labels: Labels) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    'scan: while i < text.len() {
+        let rest = &text[i..];
+        let at_word_start = text[..i].chars().next_back().is_none_or(|c| !token_char(c));
+        if at_word_start {
+            for prefix in TOKEN_PREFIXES {
+                if let Some(value) = rest.strip_prefix(prefix) {
+                    let len = token_len(value);
+                    // Real tokens are long; a bare prefix in prose is left alone.
+                    if len >= MIN_TOKEN_VALUE_LEN {
+                        out.push_str("<token>");
+                        i += prefix.len() + len;
+                        continue 'scan;
+                    }
+                }
+            }
+        }
+        if labels != Labels::None {
+            let secret = header_secret(rest).or_else(|| {
+                SECRET_LABELS.iter().find_map(|label| {
+                    // A scheme on its own is also an ordinary word: it counts only as it is
+                    // usually written.
+                    let scheme = matches!(*label, "Bearer " | "Basic ");
+                    let given = rest.get(..label.len())?;
+                    let named = if scheme {
+                        labels == Labels::All && given == *label
+                    } else {
+                        given.eq_ignore_ascii_case(label)
+                    };
+                    named.then_some(label.len())
+                })
+            });
+            if let Some(start) = secret {
+                // A password can hold any character: the value runs to the end of its word.
+                let value = &rest[start..];
+                let len = value
+                    .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '&' | '<' | '>'))
+                    .unwrap_or(value.len());
+                if len > 0 {
+                    out.push_str(&rest[..start]);
+                    out.push_str("<token>");
+                    i += start + len;
+                    continue 'scan;
+                }
+            }
+        }
+        let Some(c) = rest.chars().next() else { break };
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// Removes URL credentials and recognized token values from Git diagnostics.
+pub fn redact_diagnostic(text: &str) -> String {
+    redact_tokens(&redact_url(text))
 }
 
 /// Where the user name and password lie in `after`, the text after a URL's `://`.
@@ -332,18 +523,21 @@ fn record(args: &[&str], started: Instant, status: Option<i32>, stderr: &[u8]) {
     if answered(args, status, stderr) {
         tracing::debug!(%command, args = ?shown, ms, "git finished");
     } else {
-        let text = String::from_utf8_lossy(stderr);
-        let tail: String = text
-            .trim()
-            .chars()
-            .rev()
-            .take(ERROR_TAIL_CHARS)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        tracing::warn!(%command, args = ?shown, exit = ?status, ms, stderr = %redact_url(&tail), "git failed");
+        let tail = diagnostic_tail(&String::from_utf8_lossy(stderr));
+        tracing::warn!(%command, args = ?shown, exit = ?status, ms, stderr = %tail, "git failed");
     }
+}
+
+fn diagnostic_tail(text: &str) -> String {
+    // An identifying label can be before the cutoff.
+    redact_diagnostic(text.trim())
+        .chars()
+        .rev()
+        .take(ERROR_TAIL_CHARS)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
 }
 
 /// Runs `git args…` in `workdir` and returns its standard output.
@@ -701,10 +895,18 @@ pub fn run_streaming_env(
         }
         buf
     });
-    let stderr = read_progress(child.stderr.take(), progress)?;
+    let stderr = read_git_progress(child.stderr.take(), progress)?;
     let status = child.wait()?;
     let stdout = stdout_reader.join().unwrap_or_default();
     finish_streaming(args, started, status, &stdout, &stderr)
+}
+
+/// Sends sanitized status to the UI while keeping Git’s transcript for interpretation.
+fn read_git_progress(
+    stderr: Option<impl Read>,
+    mut progress: impl FnMut(&str),
+) -> std::io::Result<Vec<u8>> {
+    read_progress(stderr, |line| progress(&redact_diagnostic(line)))
 }
 
 /// Git LFS can send transfer status to stdout even when forced to show progress. Forward both
@@ -782,7 +984,7 @@ fn read_lfs_progress(
 /// The activity banner needs plain status text; the original output stays available to errors.
 fn lfs_progress_text(line: &str) -> String {
     let text: String = line.chars().filter(|c| !c.is_control()).collect();
-    redact_url(&text)
+    redact_diagnostic(&text)
 }
 
 /// Read progress as a terminal would show it. A carriage return starts the line over, so the
@@ -858,8 +1060,18 @@ pub fn version() -> Result<String> {
 /// The installed git's major and minor version, e.g. `(2, 43)`; `None` when git cannot run or
 /// prints something unexpected.
 pub fn version_number() -> Option<(u32, u32)> {
-    static VERSION: OnceLock<Option<(u32, u32)>> = OnceLock::new();
-    *VERSION.get_or_init(|| parse_version(&version().ok()?))
+    static VERSION: OnceLock<(u32, u32)> = OnceLock::new();
+    remembered(&VERSION, || parse_version(&version().ok()?))
+}
+
+/// What `read` answered the first time it did. No answer is not kept: git may be installed while
+/// Canopy runs.
+fn remembered<T: Copy>(kept: &OnceLock<T>, read: impl FnOnce() -> Option<T>) -> Option<T> {
+    if let Some(known) = kept.get() {
+        return Some(*known);
+    }
+    let value = read()?;
+    Some(*kept.get_or_init(|| value))
 }
 
 /// Parses `git version 2.43.0` (or `git version 2.39.3 (Apple Git-146)`, or
@@ -883,6 +1095,119 @@ pub(crate) fn has_merge_tree_write_tree() -> bool {
 #[cfg(test)]
 mod tests {
     use crate::test_support::isolate_git;
+
+    #[test]
+    fn labelled_values_are_hidden_however_the_header_is_written() {
+        isolate_git!(labelled_values_are_hidden_however_the_header_is_written);
+        for text in [
+            "Authorization: Basic opaquevalue",
+            "AUTHORIZATION: basic opaquevalue",
+            "authorization: bearer opaquevalue",
+            "Authorization:Bearer opaquevalue",
+            "Authorization:  Bearer opaquevalue",
+            r#""authorization": "Bearer opaquevalue""#,
+            r#""Authorization": "bearer opaquevalue""#,
+            "sent Bearer opaquevalue",
+            "AUTHORIZATION: token opaquevalue",
+            "private-token: opaquevalue",
+            "AUTHORIZATION:token opaquevalue",
+            "Authorization:  token opaquevalue",
+            r#""Authorization": "token opaquevalue""#,
+            "PRIVATE-TOKEN:opaquevalue",
+            r#""private-token": "opaquevalue""#,
+            "Authorization: Basic  opaquevalue",
+            "Authorization: Bearer\topaquevalue",
+            "gh_token=opaquevalue",
+        ] {
+            let shown = redact_tokens(text);
+            assert_eq!(shown, text.replace("opaquevalue", "<token>"));
+        }
+        for text in [
+            "basic layout",
+            "Set up authorization basic flow",
+            "HTTP authorization bearer tokens expired",
+            "Authorization: required",
+            "Authorization: Basic",
+        ] {
+            assert_eq!(redact_tokens(text), text);
+        }
+        let picked = "[main d98b3a9] Basic layout, GH_TOKEN=opaque";
+        assert_eq!(
+            redact_report(picked),
+            "[main d98b3a9] Basic layout, GH_TOKEN=<token>"
+        );
+    }
+
+    #[test]
+    fn a_missing_answer_is_asked_for_again_and_a_given_one_is_kept() {
+        isolate_git!(a_missing_answer_is_asked_for_again_and_a_given_one_is_kept);
+        let kept = OnceLock::new();
+        assert_eq!(remembered(&kept, || None), None);
+        assert_eq!(remembered(&kept, || Some((2, 56))), Some((2, 56)));
+        assert_eq!(remembered(&kept, || Some((2, 1))), Some((2, 56)));
+    }
+
+    #[test]
+    fn the_users_own_words_keep_everything_but_real_tokens() {
+        isolate_git!(the_users_own_words_keep_everything_but_real_tokens);
+        for text in ["Basic layout", "Accept password=empty in the form"] {
+            assert_eq!(redact_known_tokens(text), text);
+        }
+        assert_eq!(
+            redact_known_tokens("Drop ghp_abcdefgh1234 from https://ada:pw@example.invalid/r"),
+            "Drop <token> from https://<redacted>@example.invalid/r"
+        );
+        // GitHub's installation tokens hold a JSON web token; the sentence's own full stop stays.
+        assert_eq!(
+            redact_known_tokens("Used ghs_123456_eyJhbGciOi.eyJpc3MiOi.c2lnbmF0dXJl. Then stopped"),
+            "Used <token>. Then stopped"
+        );
+        for prefix in ["glrtr-", "glwt-", "glhcat-", "gljsrt-"] {
+            assert_eq!(
+                redact_known_tokens(&format!("{prefix}abcdefghijkl")),
+                "<token>"
+            );
+        }
+    }
+
+    #[test]
+    fn failed_git_diagnostics_keep_context_without_credentials() {
+        isolate_git!(failed_git_diagnostics_keep_context_without_credentials);
+        let fake = "canopy-fake-example";
+        let fake_url = "https://fixture-user:fixture-password@example.invalid/repo";
+        let text = format!("fixture failure GH_TOKEN={fake} {fake_url}");
+        let error = failure(&["fetch"], b"", text.as_bytes());
+        let expected = "fixture failure GH_TOKEN=<token> https://<redacted>@example.invalid/repo";
+        assert_eq!(error.to_string(), format!("git fetch failed: {expected}"));
+        let Error::Cli { stderr, .. } = error else {
+            panic!("expected a Git error");
+        };
+        assert_eq!(
+            stderr, text,
+            "internal classification keeps the original text"
+        );
+        assert_eq!(lfs_progress_text(&text), expected);
+        let mut shown = Vec::new();
+        let transcript =
+            read_git_progress(Some(text.as_bytes()), |line| shown.push(line.to_owned()))
+                .expect("fixture progress");
+        assert_eq!(shown, [expected]);
+        assert_eq!(transcript, text.as_bytes());
+        let long = format!(
+            "GH_TOKEN={} diagnostic end",
+            "x".repeat(ERROR_TAIL_CHARS * 2)
+        );
+        assert_eq!(diagnostic_tail(&long), "GH_TOKEN=<token> diagnostic end");
+        assert_eq!(
+            loggable(&["fetch", fake_url, &format!("access_token={fake}")]),
+            [
+                "fetch",
+                "https://<redacted>@example.invalid/repo",
+                "access_token=<token>"
+            ]
+        );
+    }
+
     #[test]
     fn msys_never_expands_wildcards_and_keeps_the_users_options() {
         isolate_git!(msys_never_expands_wildcards_and_keeps_the_users_options);

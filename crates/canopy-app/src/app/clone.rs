@@ -26,7 +26,7 @@ impl CanopyApp {
                     thread_ctx.request_repaint();
                 };
                 let result = clone_repository(&url, &dest, recurse, |l| {
-                    send(CloneMsg::Progress(canopy_core::cli::redact_url(l)));
+                    send(CloneMsg::Progress(canopy_core::cli::redact_diagnostic(l)));
                 });
                 send(match result {
                     Ok((path, None)) => CloneMsg::Done(Ok(path)),
@@ -88,7 +88,7 @@ fn clone_repository(
     match canopy_core::ops::clone(url, dest, recurse_submodules, progress) {
         Ok(()) => Ok((dest.to_path_buf(), None)),
         Err(e) => {
-            let message = canopy_core::cli::redact_url(&e.to_string());
+            let message = canopy_core::cli::redact_diagnostic(&e.to_string());
             // Git removes a clone that failed, but keeps one whose submodules could not be
             // downloaded. It is never deleted: the repository is usable and git's message says
             // what is missing.
@@ -121,6 +121,7 @@ mod tests {
             screenshot: None,
             initial_view: None,
             clone: None,
+            account_repositories: account_repositories::Browser::default(),
             opener: None,
             pending_opens: 0,
             config_reads: Vec::new(),
@@ -132,16 +133,20 @@ mod tests {
             identity_worker: None,
             global_identity: None,
             global_identity_error: None,
+            identity_recovery_reads: 0,
             gitlab_hosts: Vec::new(),
             update_check_due: false,
             askpass: None,
             trust_seen: 0,
             applied: None,
+            system_high_contrast: None,
+            contrast_query: None,
             gallery: None,
             glass_soak: None,
             frame_stats: crate::frame_stats::FrameStats::default(),
             fetch_waiting: 0,
             settings_writer: None,
+            settings_save_blocked: false,
         }
     }
 

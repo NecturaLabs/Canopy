@@ -6,6 +6,7 @@ pub mod commit_detail;
 pub mod dialogs;
 pub mod diff;
 pub mod history;
+mod history_minimap;
 pub mod requests;
 pub mod resolve;
 pub mod settings_screen;

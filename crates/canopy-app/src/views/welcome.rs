@@ -12,7 +12,7 @@ use crate::ui::art;
 use crate::ui::kit::chip::KeyChord;
 use crate::ui::kit::row::{ListRow, SectionHeader};
 use crate::ui::kit::surface::{Callout, Card, NoticeAction};
-use crate::ui::kit::{IconButton, Size, Tone};
+use crate::ui::kit::{Button, IconButton, Size, Tone};
 use crate::ui::theme::{self, palette};
 use crate::views::dialogs::Dialog;
 
@@ -117,6 +117,16 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
                         }
                     },
                 );
+
+                ui.add_space(theme::SM);
+                if Button::new("Browse my GitHub repositories")
+                    .icon(icon::GITHUB_LOGO)
+                    .ghost()
+                    .show(ui)
+                    .clicked()
+                {
+                    actions.push(Action::BrowseAccountRepositories);
+                }
 
                 if !settings.seen_intro {
                     ui.add_space(theme::LG);
@@ -339,7 +349,14 @@ fn card(
                     p.accent,
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    hidden(&KeyChord::command(command).show(ui));
+                    // A narrow card leaves them out rather than drawing them over the icon.
+                    let room = ui.available_width();
+                    let probe = egui::UiBuilder::new().sizing_pass().invisible();
+                    let keys = KeyChord::command(command).show(&mut ui.new_child(probe));
+                    hidden(&keys);
+                    if keys.rect.width() <= room {
+                        hidden(&KeyChord::command(command).show(ui));
+                    }
                 });
             });
             ui.add_space(theme::SM);
@@ -398,6 +415,24 @@ mod tests {
                     text.visual_bounding_rect()
                 );
             }
+        }
+    }
+
+    /// The keys of a quick action are drawn beside its icon or not at all.
+    #[test]
+    fn a_narrow_quick_action_leaves_its_keys_out() {
+        for (width, keys) in [(220.0, true), (120.0, false)] {
+            let ctx = egui::Context::default();
+            crate::ui::fonts::install(&ctx);
+            theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                card(ui, icon::LEAF, "New", "In a folder", Command::Clone, width);
+            });
+            output.textures_delta.clear();
+            let shown = output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Shift")),
+            );
+            assert_eq!(shown, keys, "at {width}");
         }
     }
 
