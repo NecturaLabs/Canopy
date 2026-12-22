@@ -450,10 +450,6 @@ impl ContrastPref {
     }
 }
 
-fn legacy_contrast<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
-    bool::deserialize(d).map(Some)
-}
-
 /// User preferences and session state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -490,16 +486,8 @@ pub struct Settings {
     #[serde(deserialize_with = "known")]
     pub tooltip_delay: TooltipDelay,
     /// The chosen theme at high contrast: stronger text, lines and focus, outlines for shadows.
-    #[serde(default, deserialize_with = "known_option")]
-    pub contrast: Option<ContrastPref>,
-    /// Old profiles used a plain switch; preserve either explicit answer on upgrade.
-    #[serde(
-        default,
-        rename = "high_contrast",
-        deserialize_with = "legacy_contrast",
-        skip_serializing
-    )]
-    pub legacy_high_contrast: Option<bool>,
+    #[serde(deserialize_with = "known")]
+    pub contrast: ContrastPref,
     /// The custom theme's colours (Settings, Appearance, with the Custom theme chosen).
     pub custom_theme: CustomTheme,
     /// Row heights, radii, toolbar layout and type size.
@@ -676,8 +664,7 @@ impl Default for Settings {
             keybindings: BTreeMap::new(),
             tooltips: TooltipLevel::Helpful,
             tooltip_delay: TooltipDelay::Normal,
-            contrast: Some(ContrastPref::System),
-            legacy_high_contrast: None,
+            contrast: ContrastPref::System,
             custom_theme: CustomTheme::default(),
             density: Density::Comfortable,
             graph_node: NodeShape::Dot,
@@ -742,18 +729,8 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn contrast_pref(&self) -> ContrastPref {
-        self.contrast.unwrap_or_default()
-    }
-
     /// Fixes up values from older versions and out-of-range edits.
     pub fn migrate(&mut self) {
-        let legacy = self.legacy_high_contrast.take();
-        self.contrast.get_or_insert(match legacy {
-            Some(true) => ContrastPref::On,
-            Some(false) => ContrastPref::Off,
-            None => ContrastPref::System,
-        });
         if self.dark.take() == Some(false) && self.theme == ThemeId::Midnight {
             self.theme = ThemeId::Daylight;
         }
@@ -987,27 +964,13 @@ fn expand_home_in(typed: &str, home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn contrast_preserves_the_legacy_switch_and_resolves_the_system_answer() {
-        for (on, expected) in [(true, ContrastPref::On), (false, ContrastPref::Off)] {
-            let mut restored: Settings =
-                serde_json::from_value(serde_json::json!({ "high_contrast": on }))
-                    .expect("legacy contrast");
-            restored.migrate();
-            assert_eq!(restored.contrast_pref(), expected);
-            assert_eq!(restored.contrast_pref().enabled(Some(!on)), on);
-            let saved = serde_json::to_value(restored).expect("new settings file");
-            assert!(saved.get("high_contrast").is_none());
-            assert_eq!(saved["contrast"], serde_json::json!(expected));
+    fn contrast_follows_the_system_unless_it_is_set() {
+        assert_eq!(Settings::default().contrast, ContrastPref::System);
+        for system in [None, Some(false), Some(true)] {
+            assert_eq!(ContrastPref::System.enabled(system), system == Some(true));
+            assert!(ContrastPref::On.enabled(system));
+            assert!(!ContrastPref::Off.enabled(system));
         }
-        let mut mixed: Settings =
-            serde_json::from_value(serde_json::json!({"contrast":"System", "high_contrast":true}))
-                .expect("mixed profile");
-        mixed.migrate();
-        assert_eq!(mixed.contrast_pref(), ContrastPref::System);
-        assert_eq!(Settings::default().contrast_pref(), ContrastPref::System);
-        assert!(ContrastPref::System.enabled(Some(true)));
-        assert!(!ContrastPref::System.enabled(Some(false)));
-        assert!(!ContrastPref::System.enabled(None));
     }
 
     #[test]

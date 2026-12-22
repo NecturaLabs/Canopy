@@ -20,7 +20,7 @@ Update this table in the same change that adds or alters a feature.
 | Releases named by build number (`build 412 (a1b2c3d)`), shown in About, `--version`, logs and the update check; no version bumps | Done | ? | ? | ? |
 | Builds for Linux arm64 and Intel macOS | Experimental | No | Yes | Yes |
 | Network operations through the system `git` (credential helpers, SSH config, hooks) | Done | Yes | ? | Partial |
-| Git is checked off the UI thread at startup; if missing, a dialog gives install steps. When a repository opens, its worker checks for `git-lfs` (its attributes use LFS), `ssh` (an SSH remote) and the signing program (`gpg`, `gpgsm` or `ssh-keygen`, or the one `gpg.*program` names); one toast each per run. Notices for Git LFS, OpenSSH and GnuPG give install steps for the system and open a guide in your browser only when you click Open install guide. A configured signing program gets a notice to check its configuration, without an install link. | Done | ? | ? | ? |
+| Git is checked off the UI thread at startup; if missing, a dialog gives install steps. When a repository opens, its worker checks for `git-lfs` (its attributes use LFS), `ssh` (an SSH remote) and the signing program (`gpg`, `gpgsm` or `ssh-keygen`, or the one `gpg.*program` names). A missing program is reported once per run and is not reported again after restarting while its notice remains in Notification Center. Notices for Git LFS, OpenSSH and GnuPG give install steps for the system and open a guide in your browser only when you click Open install guide. A configured signing program gets a notice to check its configuration, without an install link. | Done | ? | ? | ? |
 
 ## Repositories
 
@@ -72,6 +72,9 @@ follows the repository's own configuration, which can run programs and contact s
 Canopy shows what is on disk, says why a read needs a download, and the status bar offers
 "Downloads off · Trust…", which opens the same Trust prompt. The chip disappears when its refused
 details are no longer visible (ADR 0009).
+
+If Git initializes a repository with reftable, Canopy leaves it on disk and reports that it
+cannot open it. A selected starter `.gitignore` template is not added (#186).
 
 ### Trust
 
@@ -152,7 +155,7 @@ change when current settings change; Canopy never rewrites existing commits to f
 | Hunk staging, unstaging and discard | Done | Yes | Yes | Yes |
 | Line-level staging | Done | Yes | Yes | Yes |
 | Diff with old and new line numbers | Done | Yes | Yes | Yes |
-| Side-by-side diff (a new or deleted file stays one column) | Done | Yes | Yes | No |
+| Side-by-side diff: scroll both panes together to read long lines; line numbers and change markers stay in place. New or deleted files stay in one column. | Done | Yes | Yes | No |
 | Syntax highlighting in diffs and blame | Done | Yes | Yes | ? |
 | Image diff | Planned | Yes | Yes | ? |
 | Ignore whitespace, context lines setting | Done | Yes | Yes | Yes |
@@ -197,6 +200,7 @@ was local; SSH, a release build from main and native Windows/macOS were not chec
 | Create (from any commit), checkout, rename, delete | Done | Yes | Yes | Yes |
 | Delete with `git branch -d`, forcing only after Git refuses and you confirm | Done | ? | ? | ? |
 | Checkout remote branch as tracking branch | Done | Yes | Yes | Yes |
+| The local branch menu opens its configured upstream branch on GitHub or GitLab, even if the remote name contains a slash or Git stores the tracking ref under another name. If the upstream remote is not selected for Hosting, creating a pull or merge request opens the form in your browser. A form opened in Canopy refuses to submit if the hosting destination changes. | Unreleased (#416) | ? | ? | ? |
 | Ahead/behind badges | Done | Yes | Yes | Yes |
 | Sidebar marks the branch, remote branch, tag, stash or worktree you clicked while History shows its commit (the checked-out branch on opening), apart from the checked-out branch (accent check) | Done | Yes | Yes | Yes |
 | Sidebar rows sit indented under their section header; a new tab opens only Branches (Worktrees, Remotes, Tags, Stashes and Submodules start closed) and keeps the sections you open or close, saved per repository (its worktrees share them) and restored when reopened; Add remote… is in the palette and the local-only card | Done | Yes | ? | ? |
@@ -412,7 +416,7 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Observatory theme (the previous Midnight) | Done | ? | ? | ? |
 | High contrast for every theme: match the system, turn it on, or turn it off. Match system checks the desktop preference at launch and when the window regains focus | Done | ? | ? | ? |
 | History graph options: commit marks (dots, rings, squares, diamonds) and lines (curves, metro, circuit) | Done | ? | ? | ? |
-| Number format (Appearance): grouping applies to Status and Changes counts, Pull and Push badges, repository Insights totals and branch comparisons, commit and file diff totals, and request diff and filter totals. Counts can read as `1000`, `1,000` (default), or `1.000`. Other badges and identifiers are unchanged. | Partly implemented (#177); see the issue for remaining views and checks. | ? | ? | ? |
+| Number format (Appearance): grouping applies to Status and Changes counts, Pull and Push badges, repository Insights totals and branch comparisons, commit and file diff totals, request diff and filter totals, and notification repeat counts. Counts can read as `1000`, `1,000` (default), or `1.000`. Other badges and identifiers are unchanged. | Partly implemented (#177); see the issue for remaining views and checks. | ? | ? | ? |
 | Appearance options: Style (Standard, Deeper), Density (Comfortable, Dense), Motion (match system, reduced, full); Translucent surfaces (off by default; menus, select lists, popovers, dialogs, toasts, the command palette and the cheatsheet) | Done | ? | ? | ? |
 | Command palette entries for Style, Density, Translucent surfaces, High contrast and Motion; High contrast also in the toolbar's theme menu | Done | ? | ? | ? |
 | Custom theme: Midnight or Daylight recoloured from an accent (swatches, hue, intensity) and a tint (swatches, hue, strength); text and lines keep their contrast; works with High contrast | Done | No | Yes | No |
@@ -422,7 +426,7 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Notification settings (Settings → Notifications): cards on or off, and per type — errors, needs your attention, updates, finished operations, confirmations; by default only the first three show as cards | Done | ? | ? | ? |
 | Tooltip settings (Appearance → Tooltips): Helpful (default; only what the screen does not show), All, or Off (only why a control is unavailable), and a Quick, Normal or Slow delay | Done | ? | ? | ? |
 | Links: a web link shows its address and offers Copy link; links in text are underlined; a cut-off field value shows whole in a tooltip | Done | ? | ? | ? |
-| A settings file cannot turn on tag pruning, automatic fetching, beta builds or editing your git config, fetch more often, stop following your git configuration or choose where a push goes | Done | ? | ? | ? |
+| A settings file cannot turn on tag pruning, automatic fetching, pre-release builds or editing your git config, fetch more often, stop following your git configuration or choose where a push goes | Done | ? | ? | ? |
 | Notification center: the status bar's bell lists the last 100 notifications, whatever shows as a card, with an unread count for those that need you; copy for failures, clear all, and the decisions a notification asks for (pull, accounts, git settings, review or restart into an update); entries, dismissals and unread counts kept across restarts, each row names its repository and dismisses on its own; the same notice again straight after itself from one repository (a fetch that found nothing, ten times) is one row with a count and the latest time, and a notice that repeats raises one card while that card is on screen, not one per attempt (four Fetch clicks, one card that stays up for the latest), and the row counts the rest (once the card is dismissed or has expired, a retry raises a new one); a stop that waits on you (a pull, rebase, merge, cherry-pick or revert that stopped on conflicts to resolve, which names a cherry-picked or reverted commit by its subject and says when git holds your uncommitted changes aside until it is finished or aborted; a stash applied or popped onto conflicts, which says the stash stays in the list; a program to install) is a Needs your attention notice with a warning sign instead of an error sign, and its card keeps clear of the resolver's Save buttons; an automatic fetch that fails reaches the center and the bell but never a card; a repository whose git configuration decides against the recommendation is listed once, one paragraph per setting naming where it is set and that same row's recommendation as its list names it (On, Off, Default, Don't rebase), the first three and a count past four; line ending and signing differences are informational, and Use recommended leaves them unchanged | Done | ? | Yes | ? |
 | Localisation | Planned | ? | ? | Yes |
 | Update check, which can be turned off (nothing is sent before you accept the Terms) | Done | ? | ? | ? |

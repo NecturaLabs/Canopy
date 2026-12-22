@@ -418,11 +418,11 @@ impl CanopyApp {
             settings.translucent = translucent;
         }
         if let Some(high_contrast) = launch.high_contrast {
-            settings.contrast = Some(if high_contrast {
+            settings.contrast = if high_contrast {
                 settings::ContrastPref::On
             } else {
                 settings::ContrastPref::Off
-            });
+            };
         }
         if let Some(custom) = launch.custom_theme {
             settings.custom_theme = custom;
@@ -955,7 +955,7 @@ impl CanopyApp {
     }
 
     fn refresh_system_contrast(&mut self, ctx: &egui::Context) {
-        if self.settings.contrast_pref() != settings::ContrastPref::System
+        if self.settings.contrast != settings::ContrastPref::System
             || self.screenshot.is_some()
             || self.contrast_query.is_some()
         {
@@ -989,9 +989,7 @@ impl CanopyApp {
     }
 
     fn high_contrast(&self) -> bool {
-        self.settings
-            .contrast_pref()
-            .enabled(self.system_high_contrast)
+        self.settings.contrast.enabled(self.system_high_contrast)
     }
 
     /// Installs the theme and appearance when a setting or system preference changes.
@@ -1085,7 +1083,7 @@ impl CanopyApp {
         {
             crate::ui::motion::query_system(ctx);
         }
-        if s.contrast_pref() != before.contrast {
+        if s.contrast != before.contrast {
             self.refresh_system_contrast(ctx);
         }
         self.apply_look(ctx);
@@ -1153,7 +1151,7 @@ impl Watched {
     fn of(s: &Settings) -> Self {
         Self {
             motion: s.motion,
-            contrast: s.contrast_pref(),
+            contrast: s.contrast,
             diff: s.diff,
             split_diff: s.split_diff,
             request_density: s.request_density,
@@ -1303,7 +1301,7 @@ impl eframe::App for CanopyApp {
                     &self.tabs,
                     self.active,
                     self.settings.theme,
-                    self.settings.contrast_pref(),
+                    self.settings.contrast,
                     &mut actions,
                 );
             });
@@ -1435,6 +1433,7 @@ impl eframe::App for CanopyApp {
                 &settings_screen::SettingsData {
                     tabs: &self.tabs,
                     update: &self.updater.state,
+                    install: &self.updater.install,
                     identity: settings_screen::IdentityView {
                         repo: active_tab.map(|t| t.path.as_path()),
                         identity: active_tab
@@ -2335,9 +2334,9 @@ mod tests {
         app.poll_system_contrast();
         app.apply_look(&ctx);
         assert!(palette(&ctx).strict);
-        assert_eq!(app.settings.contrast_pref(), settings::ContrastPref::System);
+        assert_eq!(app.settings.contrast, settings::ContrastPref::System);
 
-        app.settings.contrast = Some(settings::ContrastPref::Off);
+        app.settings.contrast = settings::ContrastPref::Off;
         app.apply_look(&ctx);
         assert!(!palette(&ctx).strict);
         assert_eq!(app.system_high_contrast, Some(true));

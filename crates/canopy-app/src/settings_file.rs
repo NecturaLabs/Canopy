@@ -75,7 +75,7 @@ pub const NETWORK_SWITCHES: &[(&str, &str)] = &[
     ("hosting_api", "pull and merge requests"),
     ("download_avatars", "profile pictures"),
     ("check_updates", "update checks"),
-    ("include_prereleases", "beta builds"),
+    ("include_prereleases", "pre-release builds"),
 ];
 
 /// How often a file may have Canopy fetch on its own, with the import message's words: never more
@@ -215,29 +215,13 @@ pub fn import(current: &Settings, text: &str) -> Result<Imported, String> {
             "This settings file is version {version}, from a newer Canopy. Update Canopy to import it."
         ));
     }
-    let Some(Value::Object(mut prefs)) = file.remove("settings") else {
+    let Some(Value::Object(prefs)) = file.remove("settings") else {
         return Err("The settings file has no \"settings\" object.".to_owned());
     };
     if prefs.get("number_format").is_some_and(|value| {
         <crate::number_format::NumberFormat as serde::Deserialize>::deserialize(value).is_err()
     }) {
         return Err("This settings file has an unsupported number format.".to_owned());
-    }
-    if let Some(legacy) = prefs.remove("high_contrast")
-        && !prefs.contains_key("contrast")
-    {
-        let on = legacy
-            .as_bool()
-            .ok_or("This settings file has an unsupported contrast setting.")?;
-        prefs.insert(
-            "contrast".to_owned(),
-            Value::String(if on { "On" } else { "Off" }.to_owned()),
-        );
-    }
-    if prefs.get("contrast").is_some_and(|value| {
-        <crate::settings::ContrastPref as serde::Deserialize>::deserialize(value).is_err()
-    }) {
-        return Err("This settings file has an unsupported contrast setting.".to_owned());
     }
     let mut merged = to_map(current)?;
     let mut kept = Vec::new();
@@ -428,33 +412,6 @@ mod tests {
     use crate::ui::theme::ThemeId;
 
     #[test]
-    fn contrast_import_understands_legacy_booleans_and_prefers_the_new_choice() {
-        use crate::settings::ContrastPref;
-        for (prefs, expected) in [
-            (serde_json::json!({"high_contrast": true}), ContrastPref::On),
-            (
-                serde_json::json!({"high_contrast": false}),
-                ContrastPref::Off,
-            ),
-            (
-                serde_json::json!({"high_contrast": true, "contrast": "System"}),
-                ContrastPref::System,
-            ),
-        ] {
-            let document = serde_json::json!({
-                "format": FORMAT, "version": VERSION, "settings": prefs,
-            })
-            .to_string();
-            let result = import(&Settings::default(), &document).expect("import contrast");
-            assert_eq!(result.settings.contrast_pref(), expected);
-            let exported = export(&result.settings).expect("export contrast");
-            let imported_again =
-                import(&Settings::default(), &exported).expect("reimport contrast");
-            assert_eq!(imported_again.settings.contrast_pref(), expected);
-        }
-    }
-
-    #[test]
     fn number_format_round_trips_and_an_unknown_format_is_refused() {
         use crate::number_format::NumberFormat;
 
@@ -485,6 +442,63 @@ mod tests {
                 "This settings file has an unsupported number format."
             );
         }
+    }
+
+    #[test]
+    fn both_custom_bases_round_trip_through_a_preferences_file() {
+        for light in [false, true] {
+            let source = Settings {
+                theme: ThemeId::Custom,
+                contrast: crate::settings::ContrastPref::On,
+                custom_theme: crate::ui::theme::CustomTheme {
+                    light,
+                    accent_hue: 60,
+                    accent_intensity: 120,
+                    tint_hue: 210,
+                    tint: 42,
+                },
+                ..Settings::default()
+            };
+            let exported = export(&source).expect("export the Custom theme");
+            let restored = import(&Settings::default(), &exported)
+                .expect("import the Custom theme")
+                .settings;
+            assert_eq!(restored.theme, ThemeId::Custom);
+            assert_eq!(restored.contrast, crate::settings::ContrastPref::On);
+            assert_eq!(restored.custom_theme, source.custom_theme);
+        }
+    }
+
+    #[test]
+    fn importing_an_out_of_range_custom_theme_normalizes_its_values() {
+        let file = serde_json::json!({
+            "format": FORMAT,
+            "version": VERSION,
+            "settings": {
+                "theme": "Custom",
+                "custom_theme": {
+                    "light": false,
+                    "accent_hue": 721,
+                    "accent_intensity": 200,
+                    "tint_hue": 723,
+                    "tint": 250
+                }
+            }
+        });
+        let settings = import(&Settings::default(), &file.to_string())
+            .expect("import accepts and normalizes out-of-range values")
+            .settings;
+        assert_eq!(settings.theme, ThemeId::Custom);
+        assert_eq!(
+            settings.custom_theme,
+            crate::ui::theme::CustomTheme {
+                light: false,
+                accent_hue: 1,
+                accent_intensity: 140,
+                tint_hue: 3,
+                tint: 100,
+            }
+        );
     }
 
     /// A folder trusted on this machine. Settings keep only absolute folders, and `/srv/trusted`
@@ -654,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_cannot_fetch_more_often_or_turn_on_beta_builds() {
+    fn a_file_cannot_fetch_more_often_or_turn_on_pre_release_builds() {
         let off = Settings::default();
         let every_ten = Settings {
             auto_fetch_minutes: 10,
@@ -671,10 +685,11 @@ mod tests {
         );
         assert!(
             !imported.settings.include_prereleases,
-            "beta builds stay off"
+            "pre-release builds stay off"
         );
         assert!(
-            imported.kept.contains(&"automatic fetching") && imported.kept.contains(&"beta builds"),
+            imported.kept.contains(&"automatic fetching")
+                && imported.kept.contains(&"pre-release builds"),
             "{:?}",
             imported.kept
         );

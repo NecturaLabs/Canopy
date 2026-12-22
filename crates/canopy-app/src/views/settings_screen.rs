@@ -52,7 +52,7 @@ use crate::ui::theme::{
     ThemeId, palette,
 };
 use crate::ui::widgets::{elide_middle, field_placeholder, forge_icon};
-use crate::updater::{self, UpdateState, Updater};
+use crate::updater::{self, InstallState, UpdateState, Updater};
 use crate::views::dialogs::Dialog;
 use crate::worker::Op;
 
@@ -505,6 +505,7 @@ pub struct SettingsData<'a> {
     /// The open repositories' tabs: Accounts lists the hosts of their GitHub/GitLab remotes.
     pub tabs: &'a [crate::tab::RepoTab],
     pub update: &'a UpdateState,
+    pub install: &'a InstallState,
     pub identity: IdentityView<'a>,
 }
 
@@ -599,7 +600,8 @@ pub fn show(
                 sw: 0,
                 se: 0,
             };
-            result.close |= header_bar(ui, header, corner, screen, sidebar, repo.is_some());
+            let (close, title) = header_bar(ui, header, corner, screen, sidebar, repo.is_some());
+            result.close |= close;
             let body = content.with_min_y(header.bottom());
             let mut child = ui.new_child(
                 UiBuilder::new()
@@ -661,6 +663,9 @@ pub fn show(
                 },
             );
             page_fade(&child, &page, s.pane);
+            if let Some(mut title) = title {
+                header_title(&mut title, screen, !words.is_empty());
+            }
             // The ring goes over the chrome painted inside the card.
             paint::rim(
                 ui.painter(),
@@ -809,7 +814,7 @@ impl Page<'_, '_> {
             Section::Accounts => {
                 sign_in_changed.append(&mut accounts(ui, screen, settings, data.tabs, actions));
             }
-            Section::Updates => updates(ui, settings, data.update, actions),
+            Section::Updates => updates(ui, settings, data.update, data.install, actions),
             Section::Privacy => {
                 let parent = screen.clone_parent(settings);
                 let open_accounts = privacy(
@@ -1090,7 +1095,8 @@ fn synonyms(title: &str) -> &'static str {
             "backup file json move computer copy transfer save load"
         }
         "Reset all settings" => "defaults factory start over restore clear",
-        "Check for updates" | "Include beta builds" => "update upgrade version release beta",
+        "Check for updates" => "update upgrade version release",
+        "Include pre-release builds" => "update upgrade version release prerelease beta",
         "Sign-in" => "account sign in login github gitlab gh glab cli credential",
         "Version" => "update upgrade version release check now what's new",
         _ => "",
@@ -1353,9 +1359,8 @@ fn search_id() -> egui::Id {
     egui::Id::new("settings-search")
 }
 
-/// The strip over the section: its name (or, in a narrow screen, the section select; while
-/// searching, the number of results), the search field and the close button. Returns whether
-/// close was clicked.
+/// Draws the header's controls before the body. The wide header's title is drawn after the
+/// results so it uses the count from the same frame.
 fn header_bar(
     ui: &mut Ui,
     rect: Rect,
@@ -1363,37 +1368,21 @@ fn header_bar(
     screen: &mut SettingsScreen,
     sidebar: bool,
     has_repo: bool,
-) -> bool {
-    let p = palette(ui.ctx());
+) -> (bool, Option<Ui>) {
     let s = theme::surfaces(ui.ctx());
-    let m = theme::metrics();
     if theme::style() == Style::Standard {
         ui.painter().rect_filled(rect, corner, s.panel);
     }
     paint::seam_h(ui.painter(), rect.x_range(), rect.bottom() - 0.5, s.border);
+    let inner = rect.shrink2(vec2(theme::MD, 0.0));
     let mut ui = ui.new_child(
         UiBuilder::new()
             .id_salt("settings-header")
-            .max_rect(rect.shrink2(vec2(theme::MD, 0.0)))
+            .max_rect(inner)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let searching = !screen.search.words().is_empty();
-    if sidebar {
-        let title = if searching {
-            match screen.search.total() {
-                0 => "No results".to_owned(),
-                1 => "1 result".to_owned(),
-                n => format!("{n} results"),
-            }
-        } else {
-            screen.section.label().1.to_owned()
-        };
-        ui.label(
-            RichText::new(title)
-                .font(theme::heading(m.body_size))
-                .color(p.text),
-        );
-    } else {
+    if !sidebar {
+        let searching = !screen.search.words().is_empty();
         let names: Vec<(Section, String)> = Section::shown(has_repo)
             .into_iter()
             .map(|s| (s, section_name(s, s.label().1)))
@@ -1413,7 +1402,7 @@ fn header_bar(
             screen.search.jump = Some(screen.section);
         }
     }
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    let controls = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         // Drawn before the search field, so Tab goes from the search straight to the results.
         let close = IconButton::new(icon::X, "Close settings (Esc)")
             .size(Size::Sm)
@@ -1422,8 +1411,36 @@ fn header_bar(
             .clicked();
         search_field(ui, screen);
         close
-    })
-    .inner
+    });
+    let title = sidebar.then(|| {
+        ui.new_child(
+            UiBuilder::new()
+                .id_salt("title")
+                .max_rect(inner.with_max_x(controls.response.rect.left() - theme::SM))
+                .layout(Layout::left_to_right(Align::Center)),
+        )
+    });
+    (controls.inner, title)
+}
+
+fn header_title(ui: &mut Ui, screen: &SettingsScreen, searching: bool) {
+    let title = if searching {
+        match screen.search.total() {
+            0 => "No results".to_owned(),
+            1 => "1 result".to_owned(),
+            n => format!("{n} results"),
+        }
+    } else {
+        screen.section.label().1.to_owned()
+    };
+    ui.add(
+        egui::Label::new(
+            RichText::new(title)
+                .font(theme::heading(theme::metrics().body_size))
+                .color(palette(ui.ctx()).text),
+        )
+        .truncate(),
+    );
 }
 
 /// The search field: the find shortcut puts the caret in it, Escape clears it (then closes
@@ -1670,16 +1687,53 @@ fn run_control(ui: &mut Ui, control: impl FnOnce(&mut Ui)) {
 /// the row's control (to its left) and so is drawn, and met by Tab and by a screen reader, before
 /// it: call it first in the row's control. Returns true when it was clicked.
 fn revert<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, default: &T, name: &str) -> bool {
-    if value == default {
+    revert_to(ui, value, default, name, "default", None)
+}
+
+/// [`revert`] for a control a reason can turn off; the button is then off with the same reason.
+fn revert_with_reason<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    value: &mut T,
+    default: &T,
+    name: &str,
+    reason: Option<&str>,
+) -> bool {
+    revert_to(ui, value, default, name, "default", reason)
+}
+
+/// The Canopy choices with a Git recommendation documented in ADR 0024.
+fn revert_recommended<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    value: &mut T,
+    recommended: &T,
+    name: &str,
+) -> bool {
+    revert_to(ui, value, recommended, name, "recommended", None)
+}
+
+fn revert_to<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    value: &mut T,
+    target: &T,
+    name: &str,
+    kind: &str,
+    reason: Option<&str>,
+) -> bool {
+    if value == target {
         return false;
     }
     let side = crate::ui::kit::button::icon_button_side(Size::Sm);
     let button = IconButton::new(
         icon::ARROW_COUNTER_CLOCKWISE,
-        format!("Reset {name} to recommended"),
+        format!("Reset {name} to {kind}"),
     )
     .size(Size::Sm)
     .id_salt(("revert", name));
+    let button = if let Some(reason) = reason {
+        button.enabled(false).disabled_reason(reason)
+    } else {
+        button
+    };
     // The row draws right to left, so the control's place is known from last frame only: the
     // button is put where it ended, and drawn first. A row's first frame draws without it, and a
     // control that wraps lets the button flow with it.
@@ -1708,7 +1762,7 @@ fn revert<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, default: &T, name: &
         _ => button.show(ui).clicked(),
     };
     if clicked {
-        value.clone_from(default);
+        value.clone_from(target);
     }
     clicked
 }
@@ -2033,33 +2087,46 @@ fn fetch_interval_label(minutes: u32) -> String {
 
 /// A button that asks to be confirmed in place: the first click turns it into Cancel and a
 /// danger button labelled `confirm`; returns true once that is clicked.
-fn confirm_button(ui: &mut Ui, salt: &str, label: &str, confirm: &str) -> bool {
-    let id = ui.make_persistent_id(("settings-confirm", salt));
+fn confirm_button(
+    ui: &mut Ui,
+    row: &str,
+    label: &str,
+    confirm: &str,
+    reason: Option<&str>,
+) -> bool {
+    let availability = |button: Button| {
+        if let Some(reason) = reason {
+            button.enabled(false).disabled_reason(reason)
+        } else {
+            button
+        }
+    };
+    let id = ui.make_persistent_id(("settings-confirm", row));
     let armed = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     let mut confirmed = false;
     let mut next = armed;
     // Right to left: the confirming button is rightmost.
     if armed {
-        if Button::new(confirm)
+        if availability(Button::new(confirm))
             .danger()
-            .id_salt(("settings-confirm-yes", salt))
+            .id_salt(("settings-confirm-yes", row))
             .show(ui)
             .clicked()
         {
             confirmed = true;
             next = false;
         }
-        if Button::new("Cancel")
+        if availability(Button::new("Cancel"))
             .ghost()
-            .id_salt(("settings-confirm-no", salt))
+            .id_salt(("settings-confirm-no", row))
             .show(ui)
             .clicked()
         {
             next = false;
         }
-    } else if Button::new(format!("{label}…"))
+    } else if availability(Button::new(format!("{label}…")))
         .icon(icon::ARROW_COUNTER_CLOCKWISE)
-        .id_salt(("settings-confirm", salt))
+        .id_salt(("settings-confirm", row))
         .show(ui)
         .clicked()
     {
@@ -2590,7 +2657,7 @@ fn appearance(ui: &mut Ui, s: &mut Settings, preview: &mut Option<f32>) {
         "Stronger text, lines and focus rings, with outlines instead of shadows.",
         "For low vision and bright light. It also turns off translucency.",
         |ui| {
-            let mut pref = s.contrast_pref();
+            let mut pref = s.contrast;
             revert(
                 ui,
                 &mut pref,
@@ -2601,7 +2668,7 @@ fn appearance(ui: &mut Ui, s: &mut Settings, preview: &mut Option<f32>) {
             Segmented::new(&mut pref, &options)
                 .label("High contrast")
                 .show(ui);
-            s.contrast = Some(pref);
+            s.contrast = pref;
         },
     );
     let blocked = theme::glass_blocked(
@@ -2846,6 +2913,7 @@ fn notifications(ui: &mut Ui, n: &mut crate::settings::NotificationPrefs) {
         },
     );
     let cards = n.cards;
+    let reason = (!cards).then_some("Turn on Notification cards first.");
     // One scope for every topic row: a scope per row added a gap between scopes, so these rows
     // stood taller than the first.
     ui.add_enabled_ui(cards, |ui| {
@@ -2860,12 +2928,12 @@ fn notifications(ui: &mut Ui, n: &mut crate::settings::NotificationPrefs) {
             let default = *DEFAULTS.notifications.clone().topic_mut(topic);
             let on = n.topic_mut(topic);
             row(ui, topic.label(), topic.help(), |ui| {
-                revert(ui, on, &default, topic.label());
+                revert_with_reason(ui, on, &default, topic.label(), reason);
                 let topic_switch = Switch::new(on, topic.label()).show_label(false);
-                let topic_switch = if cards {
-                    topic_switch
+                let topic_switch = if let Some(reason) = reason {
+                    topic_switch.disabled_reason(reason)
                 } else {
-                    topic_switch.disabled_reason("Turn on Notification cards first.")
+                    topic_switch
                 };
                 topic_switch.show(ui);
             });
@@ -3653,7 +3721,7 @@ fn autostash_row(ui: &mut Ui, settings: &mut Settings, facts: Option<&GitFacts>,
     let note =
         facts.and_then(|f| autostash_note(f, settings.autostash, settings.follow_git_config));
     row_with_note(ui, "Autostash", help, note.as_ref(), |ui| {
-        revert(
+        revert_recommended(
             ui,
             &mut settings.autostash,
             &DEFAULTS.autostash,
@@ -3721,20 +3789,16 @@ fn git(
             "Writes the recommended values to your global git config. Signing and line endings stay.",
             |ui| {
                 let reason = git_config_disabled_reason(f.is_some(), screen.git_config_pending);
-                ui.add_enabled_ui(reason.is_none(), |ui| {
-                    if let Some(reason) = reason {
-                        a11y::group(ui, egui::accesskit::Role::Group, reason);
-                    }
-                    if confirm_button(
-                        ui,
-                        "use-recommended-git",
-                        "Use recommended",
-                        "Apply to global Git config",
-                    ) {
-                        screen.git_config_pending = true;
-                        actions.push(Action::UseRecommendedGitConfig);
-                    }
-                });
+                if confirm_button(
+                    ui,
+                    "use-recommended-git",
+                    "Use recommended",
+                    "Apply to global Git config",
+                    reason,
+                ) {
+                    screen.git_config_pending = true;
+                    actions.push(Action::UseRecommendedGitConfig);
+                }
             },
         );
     }
@@ -3754,7 +3818,7 @@ fn git(
             "How a pull combines the remote's commits with yours.",
             f.and_then(|f| pull_note(f, s.pull_default())).as_ref(),
             |ui| {
-                revert(ui, &mut s.pull_mode, &DEFAULTS.pull_mode, "Pull strategy");
+                revert_recommended(ui, &mut s.pull_mode, &DEFAULTS.pull_mode, "Pull strategy");
                 let options = PullMode::ALL.map(|m| (m, m.label()));
                 Select::new(&mut s.pull_mode, &options)
                     .width(select_width(ui, options.iter().map(|(_, l)| *l)))
@@ -3771,7 +3835,7 @@ fn git(
             f.and_then(|f| prune_note(f, s.prune_on_fetch, follow))
                 .as_ref(),
             |ui| {
-                revert(
+                revert_recommended(
                     ui,
                     &mut s.prune_on_fetch,
                     &DEFAULTS.prune_on_fetch,
@@ -3787,7 +3851,7 @@ fn git(
             f.and_then(|f| prune_tags_note(f, s.prune_tags, follow))
                 .as_ref(),
             |ui| {
-                revert(
+                revert_recommended(
                     ui,
                     &mut s.prune_tags,
                     &DEFAULTS.prune_tags,
@@ -3811,7 +3875,7 @@ fn git(
             })
             .as_ref(),
             |ui| {
-                revert(
+                revert_recommended(
                     ui,
                     &mut s.follow_tags,
                     &DEFAULTS.follow_tags,
@@ -3834,7 +3898,7 @@ fn git(
             })
             .as_ref(),
             |ui| {
-                revert(
+                revert_recommended(
                     ui,
                     &mut s.recurse_submodules,
                     &DEFAULTS.recurse_submodules,
@@ -3858,7 +3922,7 @@ fn git(
             })
             .as_ref(),
             |ui| {
-                revert(ui, &mut s.push_default, &DEFAULTS.push_default, "Push to");
+                revert_recommended(ui, &mut s.push_default, &DEFAULTS.push_default, "Push to");
                 let options = PushMode::ALL.map(|m| (m, m.label()));
                 Select::new(&mut s.push_default, &options)
                     .width(select_width(ui, options.iter().map(|(_, l)| *l)))
@@ -3942,7 +4006,7 @@ fn git(
             })
             .as_ref(),
             |ui| {
-                revert(
+                revert_recommended(
                     ui,
                     &mut s.conflict_style,
                     &DEFAULTS.conflict_style,
@@ -3975,7 +4039,7 @@ fn git(
             })
             .as_ref(),
             |ui| {
-                revert(ui, &mut s.cleanup, &DEFAULTS.cleanup, "Message cleanup");
+                revert_recommended(ui, &mut s.cleanup, &DEFAULTS.cleanup, "Message cleanup");
                 let options = CleanupMode::ALL.map(|m| (m, m.label()));
                 Select::new(&mut s.cleanup, &options)
                     .width(select_width(ui, options.iter().map(|(_, l)| *l)))
@@ -4000,7 +4064,7 @@ fn git(
             })
             .as_ref(),
             |ui| {
-                revert(
+                revert_recommended(
                     ui,
                     &mut s.initial_branch,
                     &DEFAULTS.initial_branch,
@@ -4166,6 +4230,7 @@ fn git(
                     "reset-repositories",
                     "Reset all",
                     "Reset every repository",
+                    None,
                 ) {
                     actions.push(Action::ResetRepoSettings);
                 }
@@ -4204,12 +4269,7 @@ fn repository(
         RepositorySection::Remotes => {
             repo_remotes(ui, screen, path, facts.as_deref(), actions);
             heading(ui, "Hosting");
-            if block(
-                ui,
-                "Pull and merge requests",
-                "hosting account sign in github gitlab",
-            ) && let Some(tab) = data.tabs.iter().find(|t| t.path == path)
-            {
+            if let Some(tab) = data.tabs.iter().find(|t| t.path == path) {
                 hosting_account(ui, screen, s, tab);
             }
         }
@@ -4897,18 +4957,23 @@ fn hosting_account(
     s: &Settings,
     tab: &crate::tab::RepoTab,
 ) {
-    let p = palette(ui.ctx());
-    let m = theme::metrics();
+    const TITLE: &str = "Pull and merge requests";
+    const SEARCH: &str = "hosting account sign in github gitlab";
+
     let Some((remote, forge)) = tab.forge() else {
         let text = if tab.snap.is_some() {
             "No remote of this repository is on GitHub or GitLab, so there are no pull or merge requests to load."
         } else {
             "Reading the repository's remotes…"
         };
-        help_label(ui, text);
-        row_end(ui);
+        if block(ui, TITLE, SEARCH) {
+            help_label(ui, text);
+            row_end(ui);
+        }
         return;
     };
+    let p = palette(ui.ctx());
+    let m = theme::metrics();
     let host = forge.authority();
     let cli = format!("{} CLI", forge.kind.name());
     let plural = format!("{}s", forge.kind.request_noun());
@@ -4981,9 +5046,9 @@ fn hosting_account(
         .collect();
     row_layout(
         ui,
-        "Pull and merge requests",
+        TITLE,
         None,
-        "",
+        SEARCH,
         &|ui: &mut Ui| {
             ui.label(RichText::new(&text).size(m.meta_size).color(color));
             help_label(ui, &format!("{} remote {remote}.", forge.kind.name()));
@@ -6235,9 +6300,15 @@ fn trusted_folder_list(ui: &mut Ui, s: &mut Settings) {
     }
 }
 
-fn updates(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &mut Vec<Action>) {
+fn updates(
+    ui: &mut Ui,
+    s: &mut Settings,
+    update: &UpdateState,
+    install: &InstallState,
+    actions: &mut Vec<Action>,
+) {
     if block(ui, "Version", "Canopy") {
-        update_status(ui, s, update, actions);
+        update_status(ui, s, update, install, actions);
     }
     if !Updater::enabled() {
         return;
@@ -6261,22 +6332,28 @@ fn updates(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &mut Ve
     );
     row(
         ui,
-        "Include beta builds",
-        "Also offer beta builds, which are less tested than stable ones.",
+        "Include pre-release builds",
+        "Also offer pre-release builds, which are less tested than stable ones.",
         |ui| {
             revert(
                 ui,
                 &mut s.include_prereleases,
                 &DEFAULTS.include_prereleases,
-                "Include beta builds",
+                "Include pre-release builds",
             );
-            switch(ui, &mut s.include_prereleases, "Include beta builds");
+            switch(ui, &mut s.include_prereleases, "Include pre-release builds");
         },
     );
 }
 
 /// The running version, the last check's answer and the update actions.
-fn update_status(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &mut Vec<Action>) {
+fn update_status(
+    ui: &mut Ui,
+    s: &mut Settings,
+    update: &UpdateState,
+    install: &InstallState,
+    actions: &mut Vec<Action>,
+) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     if !Updater::enabled() {
@@ -6286,12 +6363,29 @@ fn update_status(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &
         );
         return;
     }
+    let installed = match install {
+        InstallState::Done { build, installed } => Some((*build, installed.exe.as_ref())),
+        _ => None,
+    };
     ui.horizontal_wrapped(|ui| {
         ui.label(
             RichText::new(format!("Canopy {}", crate::build_info::label()))
                 .font(FontId::new(m.lead_size, theme::medium()))
                 .color(p.text),
         );
+        if let Some((build, exe)) = installed {
+            let instruction = if exe.is_some() {
+                "Restart to use it."
+            } else {
+                "Reopen Canopy to use it."
+            };
+            ui.label(
+                RichText::new(format!("Build {build} installed. {instruction}"))
+                    .size(m.meta_size)
+                    .color(p.accent),
+            );
+            return;
+        }
         let (text, color) = match update {
             UpdateState::Idle => (String::new(), p.text_dim),
             UpdateState::Checking => ("Checking…".to_owned(), p.text_dim),
@@ -6310,15 +6404,26 @@ fn update_status(ui: &mut Ui, s: &mut Settings, update: &UpdateState, actions: &
     });
     ui.add_space(theme::SM);
     ui.horizontal_wrapped(|ui| {
-        if Button::new("Check now")
-            .icon(icon::ARROWS_CLOCKWISE)
-            .loading(*update == UpdateState::Checking)
-            .show(ui)
-            .clicked()
+        if let Some((_, Some(exe))) = installed
+            && Button::new("Restart now")
+                .primary()
+                .icon(icon::ARROW_CLOCKWISE)
+                .show(ui)
+                .clicked()
+        {
+            actions.push(Action::RestartInto(exe.clone()));
+        }
+        if installed.is_none()
+            && Button::new("Check now")
+                .icon(icon::ARROWS_CLOCKWISE)
+                .loading(*update == UpdateState::Checking)
+                .show(ui)
+                .clicked()
         {
             actions.push(Action::CheckUpdates);
         }
-        if matches!(update, UpdateState::Available(_))
+        if installed.is_none()
+            && matches!(update, UpdateState::Available(_))
             && Button::new("What's new")
                 .primary()
                 .icon(icon::SPARKLE)
@@ -6436,7 +6541,13 @@ fn backup(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings, actions: &
         "Reset all settings",
         "Restores every preference to its recommended value. Trusted folders, repositories and consent stay.",
         |ui| {
-            if confirm_button(ui, "reset-all-settings", "Reset all", "Reset every setting") {
+            if confirm_button(
+                ui,
+                "reset-all-settings",
+                "Reset all",
+                "Reset every setting",
+                None,
+            ) {
                 match crate::settings_file::reset(s) {
                     Ok(fresh) => {
                         *s = fresh;
@@ -6616,7 +6727,9 @@ fn reset_all_shortcuts(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Setting
             "Every key is the one Canopy ships with."
         },
         |ui| {
-            if changed && confirm_button(ui, "reset-keys", "Reset all", "Reset every shortcut") {
+            if changed
+                && confirm_button(ui, "reset-keys", "Reset all", "Reset every shortcut", None)
+            {
                 s.keybindings.clear();
                 screen.key_note = None;
             }
@@ -7581,6 +7694,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -7656,7 +7770,7 @@ mod tests {
                 prune_on_fetch: !DEFAULTS.prune_on_fetch,
                 autostash: !DEFAULTS.autostash,
                 syntax_highlight: !DEFAULTS.syntax_highlight,
-                contrast: Some(crate::settings::ContrastPref::On),
+                contrast: crate::settings::ContrastPref::On,
                 show_avatars: !DEFAULTS.show_avatars,
                 ..Settings {
                     follow_git_config: false,
@@ -7685,6 +7799,7 @@ mod tests {
                             &SettingsData {
                                 tabs: &[],
                                 update: &UpdateState::Idle,
+                                install: &InstallState::Idle,
                                 identity: IdentityView {
                                     repo: None,
                                     identity: None,
@@ -7722,11 +7837,29 @@ mod tests {
                         .then(|| (i, node.bounds().expect("bounds")))
                 })
             };
+            for label in if section == Section::Git {
+                [
+                    "Reset Prune on fetch to recommended",
+                    "Reset First branch of a new repository to recommended",
+                    "Reset Add Signed-off-by to default",
+                ]
+            } else {
+                [
+                    "Reset Dates to default",
+                    "Reset Style to default",
+                    "Reset High contrast to default",
+                ]
+            } {
+                assert!(place(label).is_some(), "{section:?}: missing {label}");
+            }
             for node in nodes.values() {
                 let Some(name) = node
                     .label()
                     .and_then(|l| l.strip_prefix("Reset "))
-                    .and_then(|l| l.strip_suffix(" to recommended"))
+                    .and_then(|l| {
+                        l.strip_suffix(" to default")
+                            .or_else(|| l.strip_suffix(" to recommended"))
+                    })
                 else {
                     continue;
                 };
@@ -7806,6 +7939,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -7909,6 +8043,7 @@ mod tests {
                             &SettingsData {
                                 tabs: &[],
                                 update: &UpdateState::Idle,
+                                install: &InstallState::Idle,
                                 identity: IdentityView {
                                     repo: None,
                                     identity: None,
@@ -7949,6 +8084,15 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, ThemeId::Midnight, theme::Appearance::STILL);
+        let tab = repo.map(|path| {
+            let (worker, _events, _jobs) = crate::worker::Worker::detached();
+            crate::tab::RepoTab::with_worker(
+                path.to_path_buf(),
+                100,
+                crate::settings::DiffPrefs::default(),
+                worker,
+            )
+        });
         for _ in 0..3 {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -7961,8 +8105,9 @@ mod tests {
                         &mut screen,
                         settings,
                         &SettingsData {
-                            tabs: &[],
+                            tabs: tab.as_slice(),
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo,
                                 identity: None,
@@ -8005,6 +8150,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -8053,6 +8199,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -8096,6 +8243,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo: None,
                                 identity: None,
@@ -8207,6 +8355,111 @@ mod tests {
     }
 
     #[test]
+    fn settings_search_counts_the_rows_it_draws() {
+        fn painted(shape: &egui::Shape, clip: Rect, labels: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) if clip.intersects(text.visual_bounding_rect()) => {
+                    labels.push(text.galley.text().to_owned());
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        painted(shape, clip, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let ctx = crate::ui::kit::testkit::ctx();
+        let repo = Path::new("fixture");
+        let url = "https://github.com/acme/demo.git";
+        let (worker, _events, _jobs) = crate::worker::Worker::detached();
+        let mut tab = crate::tab::RepoTab::with_worker(
+            repo.to_path_buf(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        tab.snap = Some(Arc::new(canopy_core::RepoSnapshot::default()));
+        tab.forges = vec![("origin".into(), Forge::parse(url, &[]).unwrap())];
+        let data = SettingsData {
+            tabs: &[tab],
+            update: &UpdateState::Idle,
+            install: &InstallState::Idle,
+            identity: IdentityView {
+                repo: Some(repo),
+                identity: None,
+                error: None,
+            },
+        };
+        let mut settings = Settings::default();
+        let mut number_rows = vec!["Number format", "Logs and crash files"];
+        if Updater::enabled() {
+            number_rows.push("Check for updates");
+        }
+        for (query, rows) in [
+            ("hosting remote", vec!["origin", "Pull and merge requests"]),
+            ("number", number_rows),
+        ] {
+            let mut screen = SettingsScreen::searching(query);
+            screen.facts.repo.asked = true;
+            screen.facts.repo.path = Some(repo.to_path_buf());
+            screen.facts.repo.facts = Some(Arc::new(GitFacts {
+                remotes: vec![crate::repo_config::Remote {
+                    name: "origin".into(),
+                    url: url.into(),
+                }],
+                ..GitFacts::default()
+            }));
+            screen.facts.repo.read_at = Some(Instant::now());
+            let mut draw = |events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(1440.0, 1000.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        show(ui.ctx(), &mut screen, &mut settings, &data, &mut Vec::new());
+                    },
+                );
+                output.textures_delta.clear();
+                let mut labels = Vec::new();
+                for clipped in &output.shapes {
+                    painted(&clipped.shape, clipped.clip_rect, &mut labels);
+                }
+                labels
+            };
+            draw(Vec::new());
+            draw(Vec::new());
+            let labels = draw(Vec::new());
+            for row in &rows {
+                assert_eq!(
+                    labels.iter().filter(|label| label.as_str() == *row).count(),
+                    1,
+                    "{query}: expected one {row:?} row, found {labels:?}"
+                );
+            }
+            let header = if rows.len() == 1 {
+                "1 result".to_owned()
+            } else {
+                format!("{} results", rows.len())
+            };
+            assert!(labels.contains(&header), "{query}: {labels:?}");
+
+            let mut input =
+                crate::ui::kit::testkit::key_with(egui::Key::A, egui::Modifiers::COMMAND);
+            input.push(egui::Event::Text("qqqzzz".into()));
+            let changed = draw(input);
+            assert!(changed.iter().any(|s| s == "No results"), "{changed:?}");
+            assert!(!changed.contains(&header), "{changed:?}");
+        }
+    }
+
+    #[test]
     fn repository_search_keeps_the_scope_and_finds_the_right_page() {
         let repo = Path::new("/work/canopy");
         let mut settings = Settings::default();
@@ -8263,6 +8516,7 @@ mod tests {
                     &SettingsData {
                         tabs: &[],
                         update: &UpdateState::Idle,
+                        install: &InstallState::Idle,
                         identity: IdentityView {
                             repo: Some(repo),
                             identity: None,
@@ -8412,6 +8666,57 @@ mod tests {
         assert_eq!(defaults.count(Section::Data), 1, "{defaults:?}");
         let consent = found("consent", &mut settings);
         assert!(consent.count(Section::Privacy) >= 2, "{consent:?}");
+    }
+
+    #[test]
+    fn pre_release_builds_are_found_by_both_names() {
+        if !Updater::enabled() {
+            return;
+        }
+        let mut settings = Settings::default();
+        for query in ["pre-release", "prerelease", "beta"] {
+            let found = draw_screen(SettingsScreen::searching(query), &mut settings);
+            assert_eq!(
+                found.search.count(Section::Updates),
+                1,
+                "{query}: {:?}",
+                found.search
+            );
+        }
+    }
+
+    #[test]
+    fn pre_release_builds_reset_to_default_and_do_not_say_beta() {
+        if !Updater::enabled() {
+            return;
+        }
+        let ctx = crate::ui::kit::testkit::ctx();
+        let mut settings = Settings {
+            include_prereleases: true,
+            ..Settings::default()
+        };
+        let nodes = settled(&ctx, |ui| {
+            updates(
+                ui,
+                &mut settings,
+                &UpdateState::Idle,
+                &InstallState::Idle,
+                &mut Vec::new(),
+            );
+        });
+        let labels: Vec<_> = nodes
+            .iter()
+            .filter_map(|node| node.label.as_deref())
+            .collect();
+        assert!(labels.contains(&"Include pre-release builds"), "{labels:?}");
+        assert!(
+            labels.contains(&"Reset Include pre-release builds to default"),
+            "{labels:?}"
+        );
+        assert!(
+            labels.iter().all(|label| !label.contains("beta")),
+            "{labels:?}"
+        );
     }
 
     #[test]
@@ -9036,6 +9341,70 @@ mod tests {
     }
 
     #[test]
+    fn updates_shows_the_installed_build_until_it_is_running() {
+        use crate::ui::kit::testkit;
+
+        let ctx = testkit::ctx();
+        let mut settings = Settings::default();
+        let mut actions = Vec::new();
+        let path = PathBuf::from("fixture/canopy");
+        let installed = |exe| InstallState::Done {
+            build: 9101,
+            installed: crate::selfupdate::Installed { exe, notes: vec![] },
+        };
+        let done = installed(Some(path.clone()));
+        let nodes = testkit::spoken(&ctx, |ui| {
+            update_status(
+                ui,
+                &mut settings,
+                &UpdateState::UpToDate,
+                &done,
+                &mut actions,
+            );
+        });
+        let contains = |nodes: &[testkit::Spoken], text| {
+            nodes.iter().any(|n| {
+                n.label.as_deref().is_some_and(|l| l.contains(text))
+                    || n.value.as_deref().is_some_and(|v| v.contains(text))
+            })
+        };
+        assert!(contains(&nodes, "Build 9101 installed. Restart to use it."));
+        assert!(!contains(&nodes, "Up to date"));
+        assert!(!contains(&nodes, "Check now"));
+        let restart = nodes
+            .iter()
+            .find(|n| n.label.as_deref() == Some("Restart now"))
+            .and_then(|n| n.bounds)
+            .expect("restart button");
+        testkit::click(&ctx, restart.center(), |ui| {
+            update_status(
+                ui,
+                &mut settings,
+                &UpdateState::UpToDate,
+                &done,
+                &mut actions,
+            );
+        });
+        assert!(matches!(actions.as_slice(), [Action::RestartInto(exe)] if *exe == path));
+
+        let manual = installed(None);
+        let nodes = testkit::spoken(&ctx, |ui| {
+            update_status(
+                ui,
+                &mut settings,
+                &UpdateState::UpToDate,
+                &manual,
+                &mut Vec::new(),
+            );
+        });
+        assert!(contains(
+            &nodes,
+            "Build 9101 installed. Reopen Canopy to use it."
+        ));
+        assert!(!contains(&nodes, "Restart now"));
+    }
+
+    #[test]
     fn number_format_is_found_by_searching_for_thousands_grouping() {
         let found = draw_screen(
             SettingsScreen::searching("thousands"),
@@ -9163,6 +9532,7 @@ mod tests {
                             &SettingsData {
                                 tabs: &[],
                                 update: &UpdateState::Idle,
+                                install: &InstallState::Idle,
                                 identity: IdentityView {
                                     repo: None,
                                     identity: None,
@@ -9588,6 +9958,119 @@ mod tests {
                         && node.description.as_deref() == Some("Turn on Notification cards first.")
                 }),
                 "{topic:?}: {nodes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn notification_topic_reset_has_the_same_reason_as_its_switch() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+        use crate::ui::toast::Topic;
+
+        for cards in [false, true] {
+            let ctx = ctx();
+            let mut prefs = crate::settings::NotificationPrefs {
+                cards,
+                ..Default::default()
+            };
+            let value = prefs.topic_mut(Topic::Error);
+            *value = !*value;
+
+            // The reset icon's slot is laid out after the switch's first frame.
+            let nodes = (0..3)
+                .flat_map(|_| spoken(&ctx, |ui| notifications(ui, &mut prefs)))
+                .collect::<Vec<_>>();
+            assert!(
+                nodes.iter().any(|node| {
+                    node.label
+                        .as_deref()
+                        .is_some_and(|name| name.starts_with("Reset Errors"))
+                        && node.disabled != cards
+                        && node.description.as_deref()
+                            == (!cards).then_some("Turn on Notification cards first.")
+                }),
+                "{cards}: {nodes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn recommended_git_actions_explain_why_they_are_unavailable() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        for (saving, armed, expected) in [
+            (false, false, &["Use recommended…"][..]),
+            (true, true, &["Apply to global Git config", "Cancel"][..]),
+        ] {
+            let ctx = ctx();
+            let reason = git_config_disabled_reason(saving, saving);
+            let nodes = spoken(&ctx, |ui| {
+                let id = ui.make_persistent_id(("settings-confirm", "use-recommended-git"));
+                ui.data_mut(|data| data.insert_temp(id, armed));
+                assert!(!confirm_button(
+                    ui,
+                    "use-recommended-git",
+                    "Use recommended",
+                    "Apply to global Git config",
+                    reason,
+                ));
+            });
+            for expected in expected {
+                assert!(
+                    nodes.iter().any(|node| {
+                        node.label
+                            .as_deref()
+                            .is_some_and(|name| name.starts_with(expected))
+                            && node.disabled
+                            && node.description.as_deref() == reason
+                    }),
+                    "{expected}: {nodes:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_git_page_passes_its_unavailable_reason_to_use_recommended() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        for (saving, reason) in [
+            (false, "Wait for the Git configuration to load."),
+            (true, "Wait for the Git configuration to finish saving."),
+        ] {
+            let ctx = ctx();
+            let mut screen = SettingsScreen {
+                git_config_pending: saving,
+                ..Default::default()
+            };
+            screen.facts.global.asked = true;
+            screen.facts.global.facts = saving.then(|| Arc::new(GitFacts::default()));
+            let mut settings = Settings {
+                edit_git_config: true,
+                ..Settings::default()
+            };
+            let nodes = spoken(&ctx, |ui| {
+                git(
+                    ui,
+                    &mut screen,
+                    &mut settings,
+                    &IdentityView {
+                        repo: None,
+                        identity: None,
+                        error: None,
+                    },
+                    &mut Vec::new(),
+                );
+            });
+            assert!(
+                nodes.iter().any(|node| {
+                    node.label
+                        .as_deref()
+                        .is_some_and(|name| name.starts_with("Use recommended…"))
+                        && node.disabled
+                        && node.description.as_deref() == Some(reason)
+                }),
+                "{reason}: {nodes:?}"
             );
         }
     }
@@ -10215,6 +10698,7 @@ mod tests {
                         &SettingsData {
                             tabs: &[],
                             update: &UpdateState::Idle,
+                            install: &InstallState::Idle,
                             identity: IdentityView {
                                 repo,
                                 identity: None,
@@ -11348,6 +11832,7 @@ mod tests {
                             &SettingsData {
                                 tabs: &[],
                                 update: &UpdateState::Idle,
+                                install: &InstallState::Idle,
                                 identity: IdentityView {
                                     repo,
                                     identity: None,
@@ -11473,6 +11958,7 @@ mod tests {
                 let data = SettingsData {
                     tabs: &[],
                     update: &UpdateState::Idle,
+                    install: &InstallState::Idle,
                     identity: IdentityView {
                         repo: None,
                         identity: None,

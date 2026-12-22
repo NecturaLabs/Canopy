@@ -18,7 +18,7 @@ impl CanopyApp {
             AppearanceChoice::Density(v) => s.density = v,
             AppearanceChoice::Translucent(on) => s.translucent = on,
             AppearanceChoice::HighContrast(pref) => {
-                s.contrast = Some(pref);
+                s.contrast = pref;
                 self.refresh_system_contrast(ctx);
             }
             AppearanceChoice::Motion(v) => {
