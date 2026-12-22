@@ -46,8 +46,7 @@ impl CanopyApp {
                 return false;
             }
             if b.command == Command::FocusChangedLine
-                && (overlay
-                    || menu_open
+                && (menu_open
                     || self
                         .tabs
                         .get(self.active)

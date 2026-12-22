@@ -71,12 +71,18 @@ fn decode(bytes: &[u8]) -> Result<Picture, &'static str> {
     limits.max_image_height = Some(DECODE_SIDE);
     limits.max_alloc = Some(DECODE_BYTES);
     reader.limits(limits);
-    let decoder = reader.into_decoder().map_err(|e| decode_error(&e))?;
+    let mut decoder = reader.into_decoder().map_err(|e| decode_error(&e))?;
     let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > DECODE_PIXELS {
         return Err("This image is larger than the preview limit.");
     }
-    let decoded = DynamicImage::from_decoder(decoder).map_err(|e| decode_error(&e))?;
+    // A camera saves a turned photo as it was read and says how to show it.
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut decoded = DynamicImage::from_decoder(decoder).map_err(|e| decode_error(&e))?;
+    decoded.apply_orientation(orientation);
+    let (width, height) = (decoded.width(), decoded.height());
     let scaled = if width.max(height) > TEXTURE_SIDE {
         decoded.thumbnail(TEXTURE_SIDE, TEXTURE_SIDE)
     } else {
@@ -321,6 +327,21 @@ mod tests {
             .unwrap();
         let jpeg = decode(&bytes).unwrap();
         assert_eq!((jpeg.format, jpeg.width, jpeg.height), ("JPEG", 3, 2));
+    }
+
+    /// A photo saved on its side with an EXIF note to turn it is shown, and measured, upright.
+    #[test]
+    fn a_jpeg_is_shown_the_way_up_its_exif_says() {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode(&[23; 18], 3, 2, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        // An APP1 segment with one little-endian TIFF entry: orientation (0x0112) = 6.
+        let exif: &[u8] = b"\xFF\xE1\x00\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        jpeg.splice(2..2, exif.iter().copied());
+        let picture = decode(&jpeg).unwrap();
+        assert_eq!((picture.width, picture.height), (2, 3));
+        assert_eq!(picture.pixels.size, [2, 3]);
     }
 
     #[test]

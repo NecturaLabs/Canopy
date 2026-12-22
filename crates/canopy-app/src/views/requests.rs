@@ -2170,8 +2170,16 @@ fn action_bar(
         ui.horizontal_wrapped(|ui| {
             // On one line, Approve is centred on the merge controls' box; else the box is under it.
             let beside = ui.available_width() >= APPROVE_ROOM + methods_width + MERGE_ROOM;
+            let margin = if beside {
+                Margin::symmetric(0, INSET_BOX_PAD)
+            } else {
+                Margin {
+                    bottom: crate::ui::points_i8(theme::SM),
+                    ..Margin::ZERO
+                }
+            };
             let clicked = egui::Frame::NONE
-                .outer_margin(Margin::symmetric(0, if beside { INSET_BOX_PAD } else { 0 }))
+                .outer_margin(margin)
                 .show(ui, |ui| {
                     Button::new("Approve")
                         .icon(icon::CHECK)

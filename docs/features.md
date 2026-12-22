@@ -161,9 +161,9 @@ change when current settings change; Canopy never rewrites existing commits to f
 | Hunk staging, unstaging and discard | Done | Yes | Yes | Yes |
 | Line-level staging | Done | Yes | Yes | Yes |
 | Diff with old and new line numbers | Done | Yes | Yes | Yes |
-| Side-by-side diff: scroll both panes together to read long lines; line numbers and change markers stay in place. New or deleted files stay in one column. | Done | Yes | Yes | No |
+| Side-by-side diff: scroll both panes together to read long lines; line numbers and change markers stay in place. New or deleted files stay in one column. | Done; scrolling and fixed numbers unreleased (#391) | Yes | Yes | No |
 | Syntax highlighting in diffs and blame | Done | Yes | Yes | ? |
-| Image diff | Local PNG and JPEG, side by side | Yes | Yes | ? |
+| Image diff: local PNG and JPEG, old and new side by side | Unreleased | Yes | Yes | ? |
 | Ignore whitespace, context lines setting | Done | Yes | Yes | Yes |
 | Commit composer with Subject and Body fields and a subject counter (Enter in the subject moves to the body; Ctrl+Enter commits and leaves the boxes); pinned to the bottom of the file column, says why Commit is disabled in its tooltip | Done | Yes | Yes | Partial |
 | Unsent commit message kept when its tab closes, until the repository opens again (same session) | Done | ? | ? | ? |
@@ -435,16 +435,16 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Keyboard shortcuts for common operations | Done | Yes | Yes | Yes |
 | Keyboard cheatsheet and vim-style single-key actions | Done | ? | ? | ? |
 | Settings screen (appearance, Git, integrations, accounts, updates, privacy, keyboard; relative/calendar History dates with English or ISO calendar format) | Done | ? | ? | ? |
-| Compact layouts and 80–200% interface zoom (Ctrl+=, Ctrl+- and Ctrl+0 work in dialogs, Settings and the palette too) | Done | ? | ? | ? |
+| Compact layouts and 80–200% interface zoom (Ctrl+=, Ctrl+- and Ctrl+0 work in dialogs, Settings and the palette too) | Done to 160%; 200% unreleased (#409) | ? | ? | ? |
 | Toolbar tools that do not fit move into More with their icons, shortcuts and disabled reasons. The view switcher stays visible; Fetch, Pull and Push or Publish can also move into More. | Done | ? | ? | ? |
 | Shared raised controls, larger input targets and visible keyboard focus | Done | ? | ? | ? |
 | Keyboard-only use: one Tab stop per list with the arrows inside, Shift+F10 context menus, modal palette, cheatsheet and dialogs that give focus back | Done | ? | ? | ? |
 | A right-click on a commit or file row selects it before its menu opens (several marked files stay marked) | Done | Yes | ? | ? |
 | Native folder chooser without blocking the app | Done | ? | ? | ? |
-| Configurable keybindings: Settings → Keyboard can change or clear a shortcut (a key another row uses is refused, naming it, and the reason shows under the row), resets one or all (Reset all shortcuts is the page's first row), and keeps them in settings export and import; Change takes the shortcut as pressed (Ctrl+Shift+G), never a modifier alone; keys of a loaded or imported file that Canopy cannot use (no such row, or against a rule) are dropped, and an import says how many | Done | ? | ? | ? |
+| Configurable keybindings: Settings → Keyboard can change or clear a shortcut (a key another row uses is refused, naming it, and the reason shows under the row), resets one or all (Reset all shortcuts is the page's first row), and keeps them in settings export and import; Change takes the shortcut as pressed (Ctrl+Shift+G), never a modifier alone; keys of a loaded or imported file that Canopy cannot use (no such row, or against a rule) are dropped, and an import says how many | Done; clearing unreleased (#410) | ? | ? | ? |
 | Dark and light themes (Midnight and Daylight) | Done | Yes | Yes | ? |
 | Observatory theme (the previous Midnight) | Done | ? | ? | ? |
-| High contrast for every theme: match the system, turn it on, or turn it off. Match system checks the desktop preference at launch and when the window regains focus | Done | ? | ? | ? |
+| High contrast for every theme: match the system, turn it on, or turn it off. Match system checks the desktop preference at launch and when the window regains focus | Done; matching the system unreleased (#409) | ? | ? | ? |
 | History graph options: commit marks (dots, rings, squares, diamonds) and lines (curves, metro, circuit) | Done | ? | ? | ? |
 | Number format (Appearance): grouping applies to Status and Changes counts, Pull and Push badges, repository Insights totals and branch comparisons, commit and file diff totals, request diff and filter totals, and notification repeat counts. Counts can read as `1000`, `1,000` (default), or `1.000`. Other badges and identifiers are unchanged. | Partly implemented (#177); see the issue for remaining views and checks. | ? | ? | ? |
 | Appearance options: Style (Standard, Deeper), Density (Comfortable, Dense), Motion (match system, reduced, full); Translucent surfaces (off by default; menus, select lists, popovers, dialogs, toasts, the command palette and the cheatsheet) | Done | ? | ? | ? |

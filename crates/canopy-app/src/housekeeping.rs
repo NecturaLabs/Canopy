@@ -10,6 +10,7 @@
 //! PID, a file unchanged for a minute is treated as abandoned; its age does not prove that no
 //! other process is using it.
 
+use crate::selfupdate::PutBack;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -60,13 +61,18 @@ impl Swept {
                 body: why.clone(),
             });
         }
-        if self.update.put_back {
+        if self.update.put_back != PutBack::Nothing {
+            let restart = if self.update.put_back == PutBack::Program {
+                " Restart Canopy to use it."
+            } else {
+                ""
+            };
             notices.push(Notice {
                 kind: ToastKind::Info,
                 topic: Topic::Update,
                 title: "Interrupted update undone",
                 body: format!(
-                    "Canopy was stopped while updating {}.\nThe previous version is back on disk. Restart Canopy to use it.",
+                    "Canopy was stopped while updating {}.\nThe previous version is back on disk.{restart}",
                     self.update.root.display()
                 ),
             });
@@ -212,7 +218,7 @@ pub fn sweep_at_start() -> Swept {
             swept.update_refused = Some(e);
         }
     }
-    if swept.update.put_back {
+    if swept.update.put_back != PutBack::Nothing {
         tracing::info!(root = %swept.update.root.display(), "put back the version an interrupted update replaced");
     }
     if !swept.files.is_empty() {
@@ -465,7 +471,7 @@ mod tests {
             files: Vec::new(),
             update: crate::selfupdate::UpdateSweep {
                 root: PathBuf::from("/opt/canopy"),
-                put_back: true,
+                put_back: PutBack::Program,
                 stuck_lock: Some(PathBuf::from("/opt/canopy/.lock")),
             },
             update_refused: Some("/opt/canopy holds the files of an update".to_owned()),
@@ -485,6 +491,19 @@ mod tests {
         assert_eq!(
             notices[1].body,
             "Canopy was stopped while updating /opt/canopy.\nThe previous version is back on disk. Restart Canopy to use it."
+        );
+        // The program was never replaced, so the previous version is the one running.
+        let files = Swept {
+            update: crate::selfupdate::UpdateSweep {
+                root: PathBuf::from("/opt/canopy"),
+                put_back: PutBack::Files,
+                stuck_lock: None,
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            files.notices()[0].body,
+            "Canopy was stopped while updating /opt/canopy.\nThe previous version is back on disk."
         );
         assert!(
             notices[2].body.starts_with("/opt/canopy/.lock is held by"),

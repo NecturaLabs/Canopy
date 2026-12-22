@@ -103,9 +103,11 @@ fn open(
         canopy_core::convert_legacy_partial_clone(&path)?;
     }
     if let Some(new) = create {
+        let existed = path.join(".git").exists();
         if let Err(error) = Repo::init(&path, &new.branch, new.follow_config) {
-            // Init reports Reftable only from its final open, after Git initialized the folder.
-            if matches!(error, canopy_core::Error::Reftable) {
+            // Init reports Reftable only from its final open, after Git initialized the folder. In
+            // one that already was a repository, Git created nothing.
+            if !existed && matches!(error, canopy_core::Error::Reftable) {
                 let mut message =
                     "Git initialized the repository, but Canopy cannot open its reftable format."
                         .to_owned();
@@ -626,6 +628,10 @@ mod tests {
             let ordinary = open(&path, None, false).expect_err("ordinary Open still refuses");
             assert!(!ordinary.initialized_reftable);
             assert_eq!(ordinary.message, canopy_core::Error::Reftable.to_string());
+            // A second New repository there: Git created nothing.
+            let again = open(&path, Some(&new), false).expect_err("still cannot open reftable");
+            assert!(!again.initialized_reftable);
+            assert_eq!(again.message, canopy_core::Error::Reftable.to_string());
         }
     }
 
@@ -818,7 +824,7 @@ mod tests {
         tx.send(crate::housekeeping::Swept {
             update: crate::selfupdate::UpdateSweep {
                 root: PathBuf::from("/opt/canopy"),
-                put_back: true,
+                put_back: crate::selfupdate::PutBack::Program,
                 stuck_lock: None,
             },
             update_refused: Some("/opt/canopy holds the files of an update".to_owned()),

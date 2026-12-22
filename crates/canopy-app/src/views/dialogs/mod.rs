@@ -3533,6 +3533,12 @@ mod tests {
                     node.role == egui::accesskit::Role::Label && node.value.as_deref() == Some(hint)
                 }));
                 assert_eq!(confirm.description.as_deref(), Some(hint));
+            } else {
+                assert!(!nodes.iter().any(|node| {
+                    [first, checkout, existing]
+                        .map(Some)
+                        .contains(&node.value.as_deref())
+                }));
             }
         }
     }

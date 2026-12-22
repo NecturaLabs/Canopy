@@ -1027,8 +1027,8 @@ impl Drop for Lock {
 /// depends on how far the swap got (see [`swap_in`]): when staged entries are still waiting in a
 /// `.staging.*` folder the swap stopped halfway and the old version is put back; when none are, the
 /// swap finished, and the old files are deleted only if the install in `root` is whole, else the
-/// update is refused. The caller holds the [`Lock`]. Returns whether the old version was put back.
-fn sweep(root: &Path) -> Result<bool, String> {
+/// update is refused. The caller holds the [`Lock`]. Returns what was put back.
+fn sweep(root: &Path) -> Result<PutBack, String> {
     let mut staging = Vec::new();
     let mut previous = Vec::new();
     for entry in fs::read_dir(root).map_err(|e| io_err("could not read", root, &e))? {
@@ -1054,6 +1054,7 @@ fn sweep(root: &Path) -> Result<bool, String> {
         .iter()
         .any(|dir| swappable(&dir.join("new")).is_ok_and(|waiting| !waiting.is_empty()));
     let found = previous.len();
+    let program = previous.iter().any(|dir| dir.join("bin").exists());
     if !previous.is_empty() && swap_stopped_halfway {
         let waiting: Vec<_> = staging
             .iter()
@@ -1071,7 +1072,11 @@ fn sweep(root: &Path) -> Result<bool, String> {
             ));
         }
     }
-    let restored = previous.len() < found;
+    let restored = match (previous.len() < found, program) {
+        (false, _) => PutBack::Nothing,
+        (true, false) => PutBack::Files,
+        (true, true) => PutBack::Program,
+    };
     if !previous.is_empty() && !root.join("bin/canopy").is_file() {
         return Err(format!(
             "{} holds the files of an update that was interrupted and has no Canopy of its own: run the installer again to repair it.",
@@ -1116,13 +1121,24 @@ fn staged_names(previous: &Path) -> Vec<std::ffi::OsString> {
         .unwrap_or_default()
 }
 
+/// What a sweep put back of the version an interrupted update was replacing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PutBack {
+    #[default]
+    Nothing,
+    /// Some of its files, not the program: the one running is already the old version.
+    Files,
+    /// The program too: the one running is the new version until a restart.
+    Program,
+}
+
 /// What the start's sweep of an installation found and did, for the notification center.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct UpdateSweep {
     /// The install folder, set when `put_back` or `stuck_lock` is.
     pub root: PathBuf,
     /// An update was killed halfway through its swap, and the old version is back.
-    pub put_back: bool,
+    pub put_back: PutBack,
     /// The install folder's lock, left by something that cannot be told from a running install
     /// or update; nothing was cleared.
     pub stuck_lock: Option<PathBuf>,
@@ -1150,7 +1166,7 @@ fn sweep_unlocked(root: &Path) -> Result<UpdateSweep, String> {
         }),
         Err(LockError::Held(Holder::Unknown)) => Ok(UpdateSweep {
             root: root.to_path_buf(),
-            put_back: false,
+            put_back: PutBack::Nothing,
             stuck_lock: Some(root.join(".lock")),
         }),
         Err(LockError::Held(Holder::Running)) => Ok(UpdateSweep::default()),

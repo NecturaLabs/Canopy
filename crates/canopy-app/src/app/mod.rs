@@ -629,7 +629,7 @@ impl CanopyApp {
                 let swept = crate::housekeeping::Swept {
                     update: crate::selfupdate::UpdateSweep {
                         root: PathBuf::from("/home/ada/.local/share/canopy"),
-                        put_back: true,
+                        put_back: crate::selfupdate::PutBack::Program,
                         stuck_lock: Some(PathBuf::from("/home/ada/.local/share/canopy/.lock")),
                     },
                     update_refused: Some(

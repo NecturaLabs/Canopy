@@ -161,7 +161,7 @@ impl Section {
 /// State of the open settings screen.
 #[derive(Default)]
 pub struct SettingsScreen {
-    section: Section,
+    pub(crate) section: Section,
     zoom_preview: Option<f32>,
     git_missing: bool,
     git_checking: bool,
@@ -6877,7 +6877,7 @@ fn backup(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings, actions: &
     row(
         ui,
         "Reset all settings",
-        "Restores every preference to its recommended value. Trusted folders, repositories and consent stay.",
+        "Restores every preference to its default. Trusted folders, repositories and consent stay.",
         |ui| {
             if confirm_button(
                 ui,
@@ -6890,10 +6890,8 @@ fn backup(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings, actions: &
                     Ok(fresh) => {
                         *s = fresh;
                         actions.push(Action::SettingsReplaced);
-                        screen.file_status = Some((
-                            false,
-                            "Every setting is back to its recommended value.".to_owned(),
-                        ));
+                        screen.file_status =
+                            Some((false, "Every setting is back to its default.".to_owned()));
                     }
                     Err(e) => screen.file_status = Some((true, e)),
                 }
@@ -7053,12 +7051,16 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                             screen.rebinding = Some(id.clone());
                             screen.key_note = None;
                         }
+                        // Closing a dialog and opening a row's menu have no other way in from the
+                        // keyboard.
+                        let needed = matches!(b.command, Command::Dismiss | Command::ContextMenu);
                         if !keys.is_empty()
+                            && !needed
                             && shortcut_button(
                                 ui,
                                 Button::new("Clear")
                                     .ghost()
-                                    .tooltip("The action stays available without this shortcut.")
+                                    .tooltip("Remove this shortcut")
                                     .id_salt(("keys-clear", &id)),
                                 "Clear shortcut",
                             )

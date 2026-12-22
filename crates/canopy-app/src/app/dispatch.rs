@@ -1963,6 +1963,27 @@ mod tests {
         assert!(!theme::high_contrast());
         assert!(!palette(&ctx).strict);
     }
+    /// With an update installed, looking for another says what is waiting instead of checking.
+    #[test]
+    fn checking_for_updates_after_an_install_opens_its_page() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.updater.install = updater::InstallState::Done {
+            build: 1001,
+            installed: crate::selfupdate::Installed {
+                exe: None,
+                notes: Vec::new(),
+            },
+        };
+        let checked = app.settings.last_update_check;
+        app.apply(&ctx, vec![Action::CheckUpdates]);
+        assert_eq!(app.settings.last_update_check, checked);
+        assert!(
+            app.settings_screen
+                .is_some_and(|screen| screen.section == settings_screen::Section::Updates)
+        );
+    }
+
     #[test]
     fn insights_refresh_targets_its_repository_and_keeps_one_dialog() {
         let ctx = egui::Context::default();

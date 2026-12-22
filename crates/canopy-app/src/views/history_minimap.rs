@@ -111,10 +111,13 @@ impl Viewport {
         } else {
             ui.data_mut(|data| data.remove::<Drag>(capture_id));
         }
-        drag.map(|(drag, y)| {
-            ((y - drag.pointer_y).mul_add(drag.scale, drag.scroll_offset))
-                .clamp(0.0, self.max_scroll)
-        })
+        if let Some((drag, y)) = drag {
+            let to = (y - drag.pointer_y).mul_add(drag.scale, drag.scroll_offset);
+            return Some(to.clamp(0.0, self.max_scroll));
+        }
+        // The wheel scrolls the list from here as it does over the rows.
+        let wheel = ui.input(|input| input.smooth_scroll_delta().y);
+        (response.hovered() && wheel != 0.0).then(|| (offset - wheel).clamp(0.0, self.max_scroll))
     }
 
     pub(super) fn paint(
@@ -699,6 +702,29 @@ mod tests {
             viewport_frame(&ctx, pointer(point, false), 528.0, 660.0),
             Some(528.0)
         );
+    }
+
+    /// The wheel scrolls the list over the overview too, and only there.
+    #[test]
+    fn the_wheel_scrolls_from_the_overview() {
+        let wheel = |y| Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        };
+        for (at, scrolls) in [
+            (Pos2::new(235.0, 100.0), true),
+            (Pos2::new(60.0, 100.0), false),
+        ] {
+            let ctx = Context::default();
+            viewport_frame(&ctx, vec![Event::PointerMoved(at)], 200.0, 660.0);
+            let mut to = viewport_frame(&ctx, vec![wheel(-30.0)], 200.0, 660.0);
+            for _ in 0..10 {
+                to = to.or(viewport_frame(&ctx, vec![], 200.0, 660.0));
+            }
+            assert_eq!(to.is_some_and(|to| to > 200.0), scrolls, "{at:?}: {to:?}");
+        }
     }
 
     #[test]

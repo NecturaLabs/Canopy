@@ -281,7 +281,7 @@ source repository with `git init -b main "$S/source"` and an empty destination w
 `git init --bare "$S/destination"`. Open the source in Canopy and trust only the fixture.
 
 1. In Changes, open the sidebar's Remotes section. Look for the local-only labels in the
-   toolbar, status bar, sidebar and clean Changes summary.
+   toolbar, sidebar and clean Changes summary; the status bar has one after the first commit.
 2. From the sidebar choose **Publish…**, select **URL** and enter the absolute path to the bare
    destination. Before the first commit, the form says to create one. Clicking **Add and push**
    or pressing Enter must leave the source with no remotes and the destination with no refs.

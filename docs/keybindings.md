@@ -7,7 +7,7 @@ draws the cheatsheet (`?`, or Ctrl+/) and Settings → Keyboard, so those two al
 code. This page is a reference copy of that table: change the table first, then this page (the
 `add-keybinding` skill is the recipe).
 
-In **Settings → Keyboard**, use **Clear** to remove a shortcut without removing the action. **Reset** restores that row's default unless another row now uses it. Tab jump
+In **Settings → Keyboard**, use **Clear** to remove a shortcut. Most actions stay in the command palette and on their buttons; moving through a list by page or to an end has only its keys. Esc and the row menu key can be changed but not cleared. **Reset** restores that row's default unless another row now uses it. Tab jump
 digits are fixed.
 
 ## Why the keys are what they are
