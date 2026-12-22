@@ -975,6 +975,18 @@ impl Requests {
         }
     }
 
+    /// Gives labels without a colour (GitLab's details only name them) the one the list has.
+    fn colour_labels(&self, labels: &mut [canopy_hosting::RequestLabel]) {
+        let Some(Ok(list)) = &self.list else { return };
+        for label in labels.iter_mut().filter(|l| l.colour.is_none()) {
+            label.colour = list
+                .iter()
+                .flat_map(|r| &r.labels)
+                .find(|l| l.name == label.name)
+                .and_then(|l| l.colour);
+        }
+    }
+
     /// The details of `number` in `forge` loaded less than [`REQUEST_DETAILS_CACHE_TTL`] ago.
     fn cached_details(&self, forge: &Forge, number: u64) -> Option<Arc<RequestDetails>> {
         self.details_cache
@@ -3809,7 +3821,10 @@ impl RepoTab {
                             && result.is_err()
                             && matches!(self.requests.details, Some(Ok(_)));
                         if !kept {
-                            let result = result.map(Arc::new);
+                            let result = result.map(|mut details| {
+                                self.requests.colour_labels(&mut details.summary.labels);
+                                Arc::new(details)
+                            });
                             match &result {
                                 Ok(details) => self.requests.cache_details(&forge, n, details),
                                 Err(_) => self.requests.forget_details(&forge, n),
@@ -8590,6 +8605,27 @@ mod tests {
             .expect("details");
         tab.poll(&[]);
         assert!(matches!(&tab.requests.details, Some(Ok(d)) if d.summary.number == number));
+    }
+
+    /// GitLab's details name the labels without their colours: the list's are used.
+    #[test]
+    fn details_take_the_label_colours_the_list_has() {
+        let (mut tab, host_events, host_jobs) = tab_on_a_fresh_host();
+        let green = Some([0, 0xad, 0xd8]);
+        let mut row = details_of(9).summary;
+        row.labels = vec![canopy_hosting::RequestLabel {
+            name: "backend".into(),
+            colour: green,
+        }];
+        tab.requests.list = Some(Ok(vec![row].into()));
+        let mut details = details_of(9);
+        details.summary.labels = vec!["backend".into(), "unlisted".into()];
+        open_request_with_details(&mut tab, &host_events, &host_jobs, details);
+        let Some(Ok(shown)) = &tab.requests.details else {
+            panic!("details");
+        };
+        let colours: Vec<_> = shown.summary.labels.iter().map(|l| l.colour).collect();
+        assert_eq!(colours, [green, None]);
     }
 
     /// #29: A, then B, then A again within the cache's lifetime shows A at once, without

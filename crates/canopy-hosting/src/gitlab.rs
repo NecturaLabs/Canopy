@@ -551,11 +551,8 @@ pub(crate) fn rollup(http: &Http, path: &str, iids: &[u64]) -> Result<Vec<(u64, 
 
 pub(crate) fn details(http: &Http, project: &str, iid: u64) -> Result<RequestDetails> {
     let mr_path = format!("{project}/merge_requests/{iid}");
-    let mr: Mr = http.json(
-        Method::Get,
-        &format!("{mr_path}?with_labels_details=true"),
-        None,
-    )?;
+    // This endpoint names the labels without their colours, whatever is asked for.
+    let mr: Mr = http.json(Method::Get, &mr_path, None)?;
     let summary = mr.summary();
 
     let reviews = optional(

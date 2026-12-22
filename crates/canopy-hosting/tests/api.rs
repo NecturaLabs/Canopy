@@ -955,7 +955,7 @@ fn gitlab_list_maps_fields_and_merges_closed_states() {
 fn gitlab_details_collects_parts_and_tolerates_failures() {
     let server = Server::start();
     let mut mr = gl_mr(4, "opened", "2024-02-03T00:00:00Z");
-    mr["labels"] = json!([{"name": "backend", "color": "#00add8"}]);
+    mr["labels"] = json!(["backend"]);
     mr["description"] = json!("Implements it.");
     mr["sha"] = json!("cafe01");
     mr["has_conflicts"] = json!(false);
@@ -965,7 +965,7 @@ fn gitlab_details_collects_parts_and_tolerates_failures() {
         json!({ "id": 55, "status": "running", "web_url": "https://gitlab.example.com/p/55" });
     server.route(
         "GET",
-        &format!("{GL}/merge_requests/4?with_labels_details=true"),
+        &format!("{GL}/merge_requests/4"),
         200,
         &mr.to_string(),
     );
@@ -995,7 +995,7 @@ fn gitlab_details_collects_parts_and_tolerates_failures() {
     );
     let d = gitlab(&server, Some(TOKEN)).details(4).expect("details");
     assert_eq!(d.summary.number, 4);
-    assert_eq!(d.summary.labels[0].colour, Some([0, 0xad, 0xd8]));
+    assert_eq!(d.summary.labels, ["backend".into()]);
     assert_eq!(d.body, "Implements it.");
     assert_eq!(d.head_sha.as_deref(), Some("cafe01"));
     assert_eq!(d.mergeable, Some(true));
@@ -3087,7 +3087,7 @@ fn gitlab_details_fetches_another_page_of_notes_before_filtering_system_notes() 
     let mr = gl_mr(4, "opened", "2024-02-03T00:00:00Z");
     server.route(
         "GET",
-        &format!("{GL}/merge_requests/4?with_labels_details=true"),
+        &format!("{GL}/merge_requests/4"),
         200,
         &mr.to_string(),
     );
