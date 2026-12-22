@@ -20,7 +20,7 @@ Update this table in the same change that adds or alters a feature.
 | Releases named by build number (`build 412 (a1b2c3d)`), shown in About, `--version`, logs and the update check; no version bumps | Done | ? | ? | ? |
 | Builds for Linux arm64 and Intel macOS | Experimental | No | Yes | Yes |
 | Network operations through the system `git` (credential helpers, SSH config, hooks) | Done | Yes | ? | Partial |
-| Git is checked off the UI thread at startup; if missing, a dialog gives install steps. When a repository opens, its worker checks for `git-lfs` (its attributes use LFS), `ssh` (an SSH remote) and the signing program (`gpg`, `gpgsm` or `ssh-keygen`, or the one `gpg.*program` names); one toast each per run. Notices for Git LFS, OpenSSH and GnuPG give install steps for the system and open a guide in your browser only when you click Open install guide. A configured signing program gets a notice to check its configuration, without an install link. | Done | ? | ? | ? |
+| Git is checked off the UI thread at startup; if missing, a dialog gives install steps. When a repository opens, its worker checks for `git-lfs` (its attributes use LFS), `ssh` (an SSH remote) and the signing program (`gpg`, `gpgsm` or `ssh-keygen`, or the one `gpg.*program` names). A missing program is reported once per run and is not reported again after restarting while its notice remains in Notification Center. Notices for Git LFS, OpenSSH and GnuPG give install steps for the system and open a guide in your browser only when you click Open install guide. A configured signing program gets a notice to check its configuration, without an install link. | Done | ? | ? | ? |
 
 ## Repositories
 
@@ -72,6 +72,9 @@ follows the repository's own configuration, which can run programs and contact s
 Canopy shows what is on disk, says why a read needs a download, and the status bar offers
 "Downloads off · Trust…", which opens the same Trust prompt. The chip disappears when its refused
 details are no longer visible (ADR 0009).
+
+If Git initializes a repository with reftable, Canopy leaves it on disk and reports that it
+cannot open it. A selected starter `.gitignore` template is not added (#186).
 
 ### Trust
 
@@ -152,7 +155,7 @@ change when current settings change; Canopy never rewrites existing commits to f
 | Hunk staging, unstaging and discard | Done | Yes | Yes | Yes |
 | Line-level staging | Done | Yes | Yes | Yes |
 | Diff with old and new line numbers | Done | Yes | Yes | Yes |
-| Side-by-side diff (a new or deleted file stays one column) | Done | Yes | Yes | No |
+| Side-by-side diff: scroll both panes together to read long lines; line numbers and change markers stay in place. New or deleted files stay in one column. | Done | Yes | Yes | No |
 | Syntax highlighting in diffs and blame | Done | Yes | Yes | ? |
 | Image diff | Planned | Yes | Yes | ? |
 | Ignore whitespace, context lines setting | Done | Yes | Yes | Yes |
@@ -413,7 +416,7 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Observatory theme (the previous Midnight) | Done | ? | ? | ? |
 | High contrast switch for every theme (keeps the theme's backgrounds and colours, raises text, outlines and focus) | Done | ? | ? | ? |
 | History graph options: commit marks (dots, rings, squares, diamonds) and lines (curves, metro, circuit) | Done | ? | ? | ? |
-| Number format (Appearance): grouping applies to Status and Changes counts, Pull and Push badges, repository Insights totals and branch comparisons, commit and file diff totals, and request diff and filter totals. Counts can read as `1000`, `1,000` (default), or `1.000`. Other badges and identifiers are unchanged. | Partly implemented (#177); see the issue for remaining views and checks. | ? | ? | ? |
+| Number format (Appearance): grouping applies to Status and Changes counts, Pull and Push badges, repository Insights totals and branch comparisons, commit and file diff totals, request diff and filter totals, and notification repeat counts. Counts can read as `1000`, `1,000` (default), or `1.000`. Other badges and identifiers are unchanged. | Partly implemented (#177); see the issue for remaining views and checks. | ? | ? | ? |
 | Appearance options: Style (Standard, Deeper), Density (Comfortable, Dense), Motion (match system, reduced, full); Translucent surfaces (off by default; menus, select lists, popovers, dialogs, toasts, the command palette and the cheatsheet) | Done | ? | ? | ? |
 | Command palette entries for Style, Density, Translucent surfaces, High contrast and Motion; High contrast also in the toolbar's theme menu | Done | ? | ? | ? |
 | Custom theme: Midnight or Daylight recoloured from an accent (swatches, hue, intensity) and a tint (swatches, hue, strength); text and lines keep their contrast; works with High contrast | Done | No | Yes | No |

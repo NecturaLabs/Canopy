@@ -316,8 +316,14 @@ impl Forge {
         if !valid_host(&host) {
             return None;
         }
-        let host = canonical_host(&host).to_owned();
-        let kind = kind_of(&host, gitlab_hosts)?;
+        let canonical = canonical_host(&host);
+        let kind = kind_of(canonical, gitlab_hosts)?;
+        // A non-default GitLab port belongs to the original web authority, even on an alias.
+        let host = if kind == ForgeKind::GitLab && port.is_some() {
+            host
+        } else {
+            canonical.to_owned()
+        };
         let path = normalise_path(kind, path)?;
         Some(Self {
             kind,
@@ -455,25 +461,41 @@ impl Forge {
     }
 }
 
+/// Normalises a Host field for an HTTPS clone. The selected protocol sets the default port,
+/// not any scheme pasted into the field.
+pub fn normalise_https_clone_host(raw: &str) -> Option<(String, Option<u16>)> {
+    let raw = raw.trim();
+    let authority = raw.split_once("://").map_or(raw, |(_, rest)| rest);
+    normalise_host_with_port(authority)
+}
+
 /// Builds a clone URL for `project` (`owner/repo`, or `group/sub/repo` on GitLab) on `host` (the
 /// provider's public host when `None` or empty).
 ///
+/// HTTPS keeps a non-default host port. SSH does not reuse the web port.
 /// Surrounding slashes and a trailing `.git` in `project` are tolerated. Returns `None` when the
 /// host or the project path is invalid.
 pub fn clone_url(kind: ForgeKind, host: Option<&str>, project: &str, ssh: bool) -> Option<String> {
-    let host = match host.map(str::trim).filter(|h| !h.is_empty()) {
-        Some(h) => canonical_host(&normalise_host(h)?).to_owned(),
-        None => kind.default_host().to_owned(),
+    let (host, port) = match host.map(str::trim).filter(|h| !h.is_empty()) {
+        Some(h) if ssh => (normalise_host(h)?, None),
+        Some(h) => normalise_https_clone_host(h)?,
+        None => (kind.default_host().to_owned(), None),
     };
     let project = project.trim();
     if project.chars().any(char::is_whitespace) {
         return None;
     }
     let path = normalise_path(kind, project)?;
+    // An explicit non-default port belongs to the host the user entered, not its alias.
+    let host = if kind == ForgeKind::GitLab && port.is_some() {
+        host
+    } else {
+        canonical_host(&host).to_owned()
+    };
     let forge = Forge {
         kind,
         host,
-        port: None,
+        port,
         path,
     };
     Some(if ssh {
@@ -1021,7 +1043,7 @@ mod tests {
                 Some("https://user:pw@git.corp:8443/x"),
                 "team/app",
                 false,
-                Some("https://git.corp/team/app.git"),
+                Some("https://git.corp:8443/team/app.git"),
             ),
             // Invalid projects.
             (GitHub, None, "", false, None),
@@ -1179,6 +1201,55 @@ mod tests {
         ] {
             assert_eq!(normalise_host_with_port(raw), want, "{raw:?}");
         }
+    }
+
+    #[test]
+    fn clone_url_uses_the_selected_protocol_and_keeps_the_https_port() {
+        for (host, ssh, expected) in [
+            (
+                "GitLab.Corp:8443",
+                false,
+                Some("https://gitlab.corp:8443/group/app.git"),
+            ),
+            (
+                "www.gitlab.com:8443",
+                false,
+                Some("https://www.gitlab.com:8443/group/app.git"),
+            ),
+            (
+                "http://gitlab.corp:80",
+                false,
+                Some("https://gitlab.corp:80/group/app.git"),
+            ),
+            (
+                "gitlab.corp:443",
+                false,
+                Some("https://gitlab.corp/group/app.git"),
+            ),
+            (
+                "gitlab.corp:8443",
+                true,
+                Some("git@gitlab.corp:group/app.git"),
+            ),
+            ("gitlab.corp:", false, None),
+            ("gitlab.corp:0", false, None),
+            ("gitlab.corp:abc", false, None),
+            ("gitlab.corp:65536", false, None),
+        ] {
+            assert_eq!(
+                clone_url(GitLab, Some(host), "group/app", ssh).as_deref(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn gitlab_alias_with_non_default_port_keeps_the_same_web_authority() {
+        let host = "www.gitlab.com:8443";
+        let url = clone_url(GitLab, Some(host), "group/app", false).expect("clone URL");
+        let parsed = Forge::parse(&url, &[]).expect("GitLab project");
+        assert_eq!(parsed.authority(), host);
+        assert_eq!(parsed.web_url(), "https://www.gitlab.com:8443/group/app");
     }
 
     #[test]

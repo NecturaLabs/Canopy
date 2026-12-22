@@ -314,3 +314,146 @@ fn snapshot_reads_the_configured_upstream_before_tracking_ref_remapping() {
     assert!(!snap.branch_upstreams.contains_key("local"));
     assert!(!snap.branch_upstreams.contains_key("gone"));
 }
+
+fn fixture_commit(path: &Path, title: &str) {
+    git(
+        path,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            title,
+        ],
+    );
+}
+
+#[test]
+fn publish_repository_refuses_a_changed_branch_or_new_remote_before_pushing() {
+    isolate_git!(publish_repository_refuses_a_changed_branch_or_new_remote_before_pushing);
+    let work = tempfile::tempdir().expect("work");
+    let selected = tempfile::tempdir().expect("selected destination");
+    let other = tempfile::tempdir().expect("other destination");
+    git(work.path(), &["init", "-q", "-b", "main"]);
+    fixture_commit(work.path(), "fixture");
+    git(selected.path(), &["init", "-q", "--bare"]);
+    git(other.path(), &["init", "-q", "--bare"]);
+    let selected_url = selected.path().to_str().expect("selected path");
+    let other_url = other.path().to_str().expect("other path");
+    let repo = Repo::open(work.path()).expect("open before the state changes");
+
+    git(work.path(), &["checkout", "-q", "--detach"]);
+    let err = repo
+        .publish_repository("main", "origin", selected_url, |_| {}, &|| true)
+        .expect_err("detached HEAD must not add a remote");
+    assert!(err.to_string().contains("Check out a branch"), "{err}");
+    assert_eq!(git(work.path(), &["remote"]), "");
+
+    git(work.path(), &["checkout", "-q", "main"]);
+    git(work.path(), &["remote", "add", "origin", other_url]);
+    let err = repo
+        .publish_repository("main", "origin", selected_url, |_| {}, &|| true)
+        .expect_err("existing remote must not receive the publish");
+    assert!(err.to_string().contains("already has a remote"), "{err}");
+    assert_eq!(
+        git(work.path(), &["config", "--get", "remote.origin.url"]),
+        other_url
+    );
+    assert_eq!(git(other.path(), &["for-each-ref"]), "");
+    assert_eq!(git(selected.path(), &["for-each-ref"]), "");
+}
+
+#[test]
+fn publish_repository_sets_the_named_upstream_and_preserves_a_failed_push_remote() {
+    isolate_git!(publish_repository_sets_the_named_upstream_and_preserves_a_failed_push_remote);
+    let destination = tempfile::tempdir().expect("destination");
+    git(destination.path(), &["init", "-q", "--bare"]);
+    let url = destination.path().to_str().expect("destination path");
+    let work = tempfile::tempdir().expect("work");
+    git(work.path(), &["init", "-q", "-b", "main"]);
+    let repo = Repo::open(work.path()).expect("open");
+
+    let err = repo
+        .publish_repository("main", "chosen", url, |_| {}, &|| true)
+        .expect_err("unborn branch is refused");
+    assert!(err.to_string().contains("first commit"), "{err}");
+    assert_eq!(git(work.path(), &["remote"]), "");
+
+    fixture_commit(work.path(), "fixture");
+    repo.publish_repository("main", "chosen", url, |_| {}, &|| true)
+        .expect("publish to named destination");
+    assert_eq!(
+        git(work.path(), &["rev-parse", "HEAD"]),
+        git(destination.path(), &["rev-parse", "refs/heads/main"])
+    );
+    assert_eq!(
+        git(work.path(), &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        "chosen/main"
+    );
+
+    let another = tempfile::tempdir().expect("another checkout");
+    git(another.path(), &["init", "-q", "-b", "main"]);
+    fixture_commit(another.path(), "unrelated");
+    let err = Repo::open(another.path())
+        .expect("open")
+        .publish_repository("main", "chosen", url, |_| {}, &|| true)
+        .expect_err("a non-fast-forward publish is refused");
+    assert!(err.to_string().contains("Added remote chosen"), "{err}");
+    assert_eq!(
+        git(another.path(), &["config", "--get", "remote.chosen.url"]),
+        url
+    );
+    assert_eq!(
+        git(work.path(), &["rev-parse", "HEAD"]),
+        git(destination.path(), &["rev-parse", "refs/heads/main"])
+    );
+}
+
+#[test]
+fn publish_repository_rechecks_trust_after_adding_the_remote() {
+    isolate_git!(publish_repository_rechecks_trust_after_adding_the_remote);
+    let work = tempfile::tempdir().expect("work");
+    let destination = tempfile::tempdir().expect("destination");
+    git(work.path(), &["init", "-q", "-b", "main"]);
+    fixture_commit(work.path(), "fixture");
+    git(destination.path(), &["init", "-q", "--bare"]);
+    let url = destination.path().to_str().expect("destination path");
+    let repo = Repo::open(work.path()).expect("open");
+    let allowed = || git(work.path(), &["remote"]).is_empty();
+    let err = repo
+        .publish_repository("main", "origin", url, |_| {}, &allowed)
+        .expect_err("withdrawn trust must prevent push");
+    assert!(err.to_string().contains("nothing was pushed"), "{err}");
+    assert_eq!(git(work.path(), &["remote"]), "origin");
+    assert_eq!(git(destination.path(), &["for-each-ref"]), "");
+}
+
+#[test]
+fn publish_repository_does_not_use_a_new_push_url() {
+    isolate_git!(publish_repository_does_not_use_a_new_push_url);
+    let work = tempfile::tempdir().expect("work");
+    let selected = tempfile::tempdir().expect("selected destination");
+    let other = tempfile::tempdir().expect("other destination");
+    git(work.path(), &["init", "-q", "-b", "main"]);
+    fixture_commit(work.path(), "fixture");
+    git(selected.path(), &["init", "-q", "--bare"]);
+    git(other.path(), &["init", "-q", "--bare"]);
+    let url = selected.path().to_str().expect("destination path");
+    let other_url = other.path().to_str().expect("other path");
+    let allowed = || {
+        if !git(work.path(), &["remote"]).is_empty() {
+            git(work.path(), &["config", "remote.origin.pushurl", other_url]);
+        }
+        true
+    };
+    let err = Repo::open(work.path())
+        .expect("open")
+        .publish_repository("main", "origin", url, |_| {}, &allowed)
+        .expect_err("a changed destination must not receive the publish");
+    assert!(err.to_string().contains("changed before push"), "{err}");
+    assert_eq!(git(selected.path(), &["for-each-ref"]), "");
+    assert_eq!(git(other.path(), &["for-each-ref"]), "");
+}
