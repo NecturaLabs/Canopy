@@ -1821,6 +1821,7 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                             }
                         }
                     }
+                    last_image = None;
                     let result = if key.conflicted {
                         repo.conflict_view(&key.path)
                     } else {

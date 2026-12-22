@@ -332,6 +332,8 @@ struct Search {
     to_results: bool,
     /// Matches per section in the last frame drawn, in section order.
     counts: Vec<(Section, usize)>,
+    /// The words of the last frame and how often they changed: each change scrolls to the top.
+    shown: (Vec<String>, u64),
 }
 
 impl Default for Search {
@@ -343,6 +345,7 @@ impl Default for Search {
             jump: None,
             to_results: false,
             counts: Vec::new(),
+            shown: (Vec::new(), 0),
         }
     }
 }
@@ -658,7 +661,12 @@ pub fn show(
             let scroll_salt = if words.is_empty() {
                 Ok(screen.section)
             } else {
-                Err(words.clone())
+                let (last, turn) = &mut screen.search.shown;
+                if *last != words {
+                    last.clone_from(&words);
+                    *turn = turn.wrapping_add(1);
+                }
+                Err(*turn)
             };
             let page = overlay::scroll_body(
                 &mut child,
@@ -2983,8 +2991,6 @@ fn tooltips(ui: &mut Ui, s: &mut Settings) {
     );
 }
 
-/// The notification cards: whether they show at all, and for which kinds of notification. The
-/// notification center lists every notification either way.
 /// Rows under one id, enabled or not together. A search that hides them all leaves no gap.
 fn searched_group(
     ui: &mut Ui,
@@ -3006,6 +3012,8 @@ fn searched_group(
     }
 }
 
+/// The notification cards: whether they show at all, and for which kinds of notification. The
+/// notification center lists every notification either way.
 fn notifications(ui: &mut Ui, n: &mut crate::settings::NotificationPrefs) {
     heading(ui, "Notifications");
     row(

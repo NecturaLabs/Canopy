@@ -189,6 +189,19 @@ mod tests {
         assert_eq!(form_title(&mut app, "feature/topic"), "Changes");
         assert_eq!(form_title(&mut app, "feature/other"), "");
 
+        // Even when the repository's tab is gone by then.
+        let forge = app.tabs[0].forges[0].1.clone();
+        app.tabs[0].unsent_request = None;
+        let path = std::mem::replace(&mut app.tabs[0].path, "another fixture".into());
+        app.apply(&ctx, vec![submit.clone()]);
+        assert!(app.tabs[0].unsent_request.is_none());
+        app.tabs[0].path = path;
+        open::restore_draft(&ctx, &mut app.tabs[0]);
+        assert!(matches!(
+            &app.tabs[0].unsent_request,
+            Some((kept, request)) if *kept == forge && request.title == "Changes"
+        ));
+
         app.apply(&ctx, vec![submit]);
         assert!(matches!(
             selected_jobs.try_recv().expect("job for the matching forge"),

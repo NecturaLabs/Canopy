@@ -128,7 +128,7 @@ fn open(
 }
 
 /// Unsaved text retained for a repository during this run.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct RepositoryDraft {
     summary: String,
     body: String,
@@ -176,6 +176,19 @@ pub(super) fn keep_draft(ctx: &egui::Context, tab: &RepoTab) {
         };
         ctx.data_mut(|d| d.insert_temp(draft_id(&tab.path), draft));
     }
+}
+
+/// Keeps a request refused after its tab closed or changed worktree with that folder's draft.
+pub(super) fn keep_request(
+    ctx: &egui::Context,
+    path: &std::path::Path,
+    forge: canopy_core::forge::Forge,
+    request: NewRequest,
+) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<RepositoryDraft>(draft_id(path))
+            .request = Some((forge, request));
+    });
 }
 
 /// Restores the draft; the next worker snapshot checks the file and reloads its conflicts.

@@ -701,7 +701,7 @@ fn success_body(kind: &OpKind, out: &str, subject: &str, branch: Option<&str>) -
             }
         }
     };
-    canopy_core::cli::redact_diagnostic(&body)
+    canopy_core::cli::redact_report(&body)
 }
 
 /// How the last announced operation ended, for the action bar to show on its tool for a moment.
@@ -3886,7 +3886,9 @@ impl RepoTab {
                     self.requests.busy = None;
                     match result {
                         Ok(r) => {
-                            self.unsent_request = None;
+                            // Another request may have been submitted since.
+                            self.unsent_request
+                                .take_if(|(_, sent)| sent.source == r.source_branch);
                             notices.push(Notice {
                                 ok: true,
                                 delivery: Delivery::Card,

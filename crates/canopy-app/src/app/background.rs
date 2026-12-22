@@ -908,6 +908,24 @@ fn force_delete_body(name: &str, snap: Option<&canopy_core::RepoSnapshot>) -> St
 mod tests {
 
     #[test]
+    fn a_tab_knows_whether_its_lfs_dialog_is_open() {
+        use crate::views::dialogs::{LfsForm, LfsPage};
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.tabs
+            .push(test_tab(canopy_core::RepoSnapshot::default()));
+        app.dialogs.open(Dialog::Lfs(Box::new(LfsForm::new(
+            app.tabs[0].path.clone(),
+            LfsPage::Locks,
+        ))));
+        app.poll(&ctx);
+        assert!(app.tabs[0].lfs.dialog_open);
+        app.dialogs.close();
+        app.poll(&ctx);
+        assert!(!app.tabs[0].lfs.dialog_open);
+    }
+
+    #[test]
     fn startup_restores_a_hosting_remote_without_bypassing_consent_or_settings() {
         use crate::settings::HostingRemote;
         use crate::ui::legal::{PRIVACY_VERSION, TERMS_VERSION};

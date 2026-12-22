@@ -747,9 +747,12 @@ impl CanopyApp {
                 Action::Host { target, job } => {
                     if let HostJob::Create(request) = &job
                         && let Some(target) = &target
-                        && let Some(tab) = self.tab_at(target.repo())
                     {
-                        tab.unsent_request = Some((target.forge().clone(), request.clone()));
+                        let (forge, request) = (target.forge().clone(), request.clone());
+                        match self.tab_at(target.repo()) {
+                            Some(tab) => tab.unsent_request = Some((forge, request)),
+                            None => open::keep_request(ctx, target.repo(), forge, request),
+                        }
                     }
                     let enabled = self.settings.hosting_api
                         && crate::ui::legal::pending(&self.settings).is_none();

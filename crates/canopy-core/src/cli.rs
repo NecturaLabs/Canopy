@@ -320,11 +320,9 @@ pub const TOKEN_PREFIXES: [&str; 17] = [
 const MIN_TOKEN_VALUE_LEN: usize = 8;
 
 /// Labels whose value is a secret: the value after them is hidden, the label kept.
-const SECRET_LABELS: [&str; 13] = [
+const SECRET_LABELS: [&str; 11] = [
     "Bearer ",
     "Basic ",
-    "Authorization: token ",
-    "PRIVATE-TOKEN: ",
     "PRIVATE-TOKEN=",
     "private_token=",
     "access_token=",
@@ -340,17 +338,49 @@ const SECRET_LABELS: [&str; 13] = [
     "CANOPY_ASKPASS_TOKEN=",
 ];
 
-const AUTH_HEADER: &str = "authorization:";
+/// Which words before a value make it a secret.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Labels {
+    /// Headers, variables and the bare words `Bearer` and `Basic`.
+    All,
+    /// The same without the bare words, for text that can hold a commit's subject.
+    Unambiguous,
+    /// None: only tokens their prefix gives away.
+    None,
+}
 
-/// Whether `before` ends in an `Authorization:` header's name, with the space or quotes that can
-/// stand between it and its value.
-fn after_auth_header(before: &str) -> bool {
-    let name = before.trim_end_matches([' ', '\t', '"', '\'', ':']);
-    let header = AUTH_HEADER.trim_end_matches(':');
-    name.len() < before.len()
-        && name
-            .get(name.len().saturating_sub(header.len())..)
-            .is_some_and(|end| end.eq_ignore_ascii_case(header))
+/// Where the secret of an HTTP header starting at `text` begins: after `Authorization:` and a
+/// scheme, or after `PRIVATE-TOKEN:`. Any case, quoting and spacing counts (a debug print, JSON,
+/// git's `http.extraHeader`).
+fn header_secret(text: &str) -> Option<usize> {
+    let strip = |text: &'_ str, word: &str| -> Option<usize> {
+        text.get(..word.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(word))
+            .then_some(word.len())
+    };
+    let skip = |at: usize, extra: &[char]| {
+        let rest = text.get(at..).unwrap_or_default();
+        at + rest.len()
+            - rest
+                .trim_start_matches(|c| matches!(c, ' ' | '\t') || extra.contains(&c))
+                .len()
+    };
+    let (name, needs_scheme) = strip(text, "authorization")
+        .map(|len| (len, true))
+        .or_else(|| strip(text, "private-token").map(|len| (len, false)))?;
+    let colon = skip(name, &['"', '\'']);
+    if !text.get(colon..)?.starts_with(':') {
+        return None;
+    }
+    let value = skip(colon + 1, &['"', '\'']);
+    if !needs_scheme {
+        return Some(value);
+    }
+    let scheme = ["bearer", "basic", "token"]
+        .iter()
+        .find_map(|word| strip(text.get(value..)?, word))?;
+    let secret = skip(value + scheme, &[]);
+    (secret > value + scheme).then_some(secret)
 }
 
 /// Characters a token is made of.
@@ -361,19 +391,25 @@ fn token_char(c: char) -> bool {
 /// Hides GitHub and GitLab tokens, which their prefixes give away, and URL credentials in text the
 /// user wrote, such as a commit's subject. Its other words stay: "Basic layout" is no password.
 pub fn redact_known_tokens(text: &str) -> String {
-    redact(&redact_url(text), false)
+    redact(&redact_url(text), Labels::None)
+}
+
+/// [`redact_diagnostic`] for Git's report of what it did, which can quote a commit's subject:
+/// `Bearer` and `Basic` count only in an `Authorization` header.
+pub fn redact_report(text: &str) -> String {
+    redact(&redact_url(text), Labels::Unambiguous)
 }
 
 /// Replaces recognized tokens and values after known secret labels with `<token>`.
 pub fn redact_tokens(text: &str) -> String {
-    redact(text, true)
+    redact(text, Labels::All)
 }
 
 #[expect(
     clippy::string_slice,
     reason = "offsets come from find, match_indices and ASCII lengths, so they fall between characters"
 )]
-fn redact(text: &str, labels: bool) -> String {
+fn redact(text: &str, labels: Labels) -> String {
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     'scan: while i < text.len() {
@@ -392,24 +428,31 @@ fn redact(text: &str, labels: bool) -> String {
                 }
             }
         }
-        for label in SECRET_LABELS.into_iter().filter(|_| labels) {
-            let given = rest.get(..label.len()).unwrap_or_default();
-            // Header names, their schemes and variables come in any case (git's
-            // `http.extraHeader` often holds `AUTHORIZATION: basic …`). A scheme on its own is
-            // also an ordinary word, so there it counts only as it is usually written.
-            let scheme = matches!(label, "Bearer " | "Basic ");
-            if given == label
-                || (given.eq_ignore_ascii_case(label) && (!scheme || after_auth_header(&text[..i])))
-            {
-                let value = &rest[label.len()..];
+        if labels != Labels::None {
+            let secret = header_secret(rest).or_else(|| {
+                SECRET_LABELS.iter().find_map(|label| {
+                    // A scheme on its own is also an ordinary word: it counts only as it is
+                    // usually written.
+                    let scheme = matches!(*label, "Bearer " | "Basic ");
+                    let given = rest.get(..label.len())?;
+                    let named = if scheme {
+                        labels == Labels::All && given == *label
+                    } else {
+                        given.eq_ignore_ascii_case(label)
+                    };
+                    named.then_some(label.len())
+                })
+            });
+            if let Some(start) = secret {
                 // A password can hold any character: the value runs to the end of its word.
+                let value = &rest[start..];
                 let len = value
                     .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '&' | '<' | '>'))
                     .unwrap_or(value.len());
                 if len > 0 {
-                    out.push_str(given);
+                    out.push_str(&rest[..start]);
                     out.push_str("<token>");
-                    i += label.len() + len;
+                    i += start + len;
                     continue 'scan;
                 }
             }
@@ -1040,11 +1083,32 @@ mod tests {
             "sent Bearer opaquevalue",
             "AUTHORIZATION: token opaquevalue",
             "private-token: opaquevalue",
+            "AUTHORIZATION:token opaquevalue",
+            "Authorization:  token opaquevalue",
+            r#""Authorization": "token opaquevalue""#,
+            "PRIVATE-TOKEN:opaquevalue",
+            r#""private-token": "opaquevalue""#,
+            "Authorization: Basic  opaquevalue",
+            "Authorization: Bearer\topaquevalue",
+            "gh_token=opaquevalue",
         ] {
             let shown = redact_tokens(text);
             assert_eq!(shown, text.replace("opaquevalue", "<token>"));
         }
-        assert_eq!(redact_tokens("basic layout"), "basic layout");
+        for text in [
+            "basic layout",
+            "Set up authorization basic flow",
+            "HTTP authorization bearer tokens expired",
+            "Authorization: required",
+            "Authorization: Basic",
+        ] {
+            assert_eq!(redact_tokens(text), text);
+        }
+        let picked = "[main d98b3a9] Basic layout, GH_TOKEN=opaque";
+        assert_eq!(
+            redact_report(picked),
+            "[main d98b3a9] Basic layout, GH_TOKEN=<token>"
+        );
     }
 
     #[test]

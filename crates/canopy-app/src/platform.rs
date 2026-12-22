@@ -508,7 +508,7 @@ fn parse_portal_contrast(out: &str) -> Option<bool> {
 /// Windows' `reg.exe` by its full path: it starts without being asked, so no other program of that
 /// name may answer.
 #[cfg(target_os = "windows")]
-fn registry_tool() -> Option<std::path::PathBuf> {
+pub(crate) fn registry_tool() -> Option<std::path::PathBuf> {
     let system = std::path::PathBuf::from(std::env::var_os("SystemRoot")?);
     system
         .is_absolute()

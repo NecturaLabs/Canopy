@@ -121,7 +121,7 @@ thread.
 | `app/palette.rs` | The command palette's entries, including the Appearance ones (Style, Density, Translucent surfaces, High contrast, Motion). |
 | `app/dispatch.rs` | Applies the actions a frame collected. |
 | `app/background.rs` | Polled every frame: worker and hosting events, credential prompts, the update check, auto-fetch (each tab has its own due time, `RepoTab::next_fetch`; its first is `first_fetch_delay` after the tab is scheduled, between half the interval and a whole one by a hash of the path, so it does not depend on the tab's position), at most `MAX_BACKGROUND_FETCHES` of those fetches running at once, the timed refresh of the open request list. |
-| `app/open.rs` | The opener thread: opens and creates repositories in request order, off the UI thread. Keeps commit, conflict and request-comment drafts per worktree during the run. New tabs are `RepoTab::unloaded`; every change of the active tab goes through `CanopyApp::activate`, which loads it the first time it is shown, and the per-frame `load_active_tab` is the backstop (issue #62). |
+| `app/open.rs` | The opener thread: opens and creates repositories in request order, off the UI thread. Keeps commit, conflict, request-comment and new-request drafts per worktree during the run. New tabs are `RepoTab::unloaded`; every change of the active tab goes through `CanopyApp::activate`, which loads it the first time it is shown, and the per-frame `load_active_tab` is the backstop (issue #62). |
 | `app/clone.rs`, `app/request_flow.rs` | Cloning on a background thread; creating and checking out pull and merge requests. |
 | `app/account_repositories.rs` | The Welcome repository picker owns one cancelable request at a time. It retains validated rows only in the dialog and hands a selected name to the normal clone confirmation (ADR 0025). |
 | `app/screenshot.rs` | Headless screenshots for `--screenshot`: waits until the window is final, keeps the pointer out of the picture (`raw_input_hook` drops pointer input), opens the dialog overlays and, for `--overlay menu-*`, a context menu by a synthetic right click on the widget it finds by its AccessKit name. |
@@ -616,7 +616,8 @@ for (a folder holding someone else's file is used but left unmarked, and `--purg
 repositories) are `settings.json` in the config folder, `{"schema": 1, "settings": {…}}`
 (`settings_store.rs`). A frame that saves only serialises them; the `settings-writer` thread
 writes a temporary file, flushes it, renames it over the real one and flushes the folder, so an
-interrupted write leaves the previous file. Canopy starts with defaults and shows a recovery
+interrupted write leaves the previous file. When `settings.json` is a link, the file it points to
+is the one replaced. Canopy starts with defaults and shows a recovery
 notice if it cannot read the file. It moves the original to `settings.json.bad` when possible;
 otherwise it leaves the file in place and does not save settings for that session. eframe's `app.ron` (same folder) keeps
 the window's place and size and the notifications. No hosting token is saved (ADR 0017; an earlier
