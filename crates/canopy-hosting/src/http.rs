@@ -111,6 +111,15 @@ const REVIEW_WINDOW_OVERHEAD: u32 = 2;
 const GRAPHQL_RETRY_DEFAULT: i64 = 15 * 60;
 const GRAPHQL_RETRY_MAX: i64 = 3_600;
 
+/// When to ask again after a rate limit that ends at `reset`: never later than an hour from `now`.
+fn graphql_retry(now: i64, reset: Option<i64>) -> i64 {
+    reset
+        .filter(|at| *at > now)
+        .map_or(now + GRAPHQL_RETRY_DEFAULT, |at| {
+            at.min(now + GRAPHQL_RETRY_MAX)
+        })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DetailPageOrder {
     Forward,
@@ -702,12 +711,8 @@ impl Http {
         let result = self.send_graphql(query, variables);
         if let Err(Error::RateLimited { reset }) = &result {
             let now = jiff::Timestamp::now().as_second();
-            let retry = reset
-                .filter(|at| *at > now)
-                .map_or(now + GRAPHQL_RETRY_DEFAULT, |at| {
-                    at.min(now + GRAPHQL_RETRY_MAX)
-                });
-            self.graphql_retry_at.fetch_max(retry, Ordering::Relaxed);
+            self.graphql_retry_at
+                .fetch_max(graphql_retry(now, *reset), Ordering::Relaxed);
         }
         result
     }
@@ -1041,14 +1046,18 @@ pub fn plain_text(text: &str, max: usize) -> String {
 
 /// `text` with every word that starts with a [`TOKEN_PREFIXES`] prefix replaced.
 fn hide_tokens(text: &str) -> String {
-    let in_token = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let in_token = |c: char| canopy_core::cli::token_len(c.encode_utf8(&mut [0; 4])) > 0;
     let mut out = String::with_capacity(text.len());
     let mut rest = text.chars();
     let mut after_word = false;
     loop {
         if !after_word && TOKEN_PREFIXES.iter().any(|p| rest.as_str().starts_with(p)) {
             out.push_str(REDACTED);
-            rest = rest.as_str().trim_start_matches(in_token).chars();
+            let token = rest.as_str();
+            rest = token
+                .get(canopy_core::cli::token_len(token)..)
+                .unwrap_or_default()
+                .chars();
             continue;
         }
         let Some(c) = rest.next() else {
@@ -1384,6 +1393,20 @@ mod tests {
         assert_eq!(encode("group/sub/project"), "group%2Fsub%2Fproject");
         assert_eq!(encode("a.b_c-d~e"), "a.b_c-d~e");
         assert_eq!(encode("x y+z"), "x%20y%2Bz");
+    }
+
+    #[test]
+    fn a_rate_limit_pauses_for_an_hour_at_most() {
+        for (reset, retry) in [
+            (None, 900),
+            (Some(-5), 900),
+            (Some(60), 60),
+            (Some(3_600), 3_600),
+            (Some(86_400), 3_600),
+        ] {
+            let now = 1_700_000_000;
+            assert_eq!(graphql_retry(now, reset.map(|s| now + s)), now + retry);
+        }
     }
 
     #[test]

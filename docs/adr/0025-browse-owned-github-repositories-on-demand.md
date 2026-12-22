@@ -17,8 +17,9 @@ consent recorded, choosing Browse my GitHub repositories on Welcome starts an is
 background check. Each requested page first obtains the existing GitHub CLI credential for the
 named active account, and reads only its owned repositories at the GitHub.com API. The CLI may
 call GitHub to verify its sign-in. Canopy does not redirect the API call, request additional scopes,
-or read another credential source. The CLI must support checking only the active account
-without refreshing its credential. Canopy does not fall back to a broader check.
+or read another credential source. The CLI is asked for the active account only and not
+to refresh its credential. A CLI without the option to refrain (before 2.103.0) has no refresh, and
+one that cannot name only the active account lists them all; Canopy takes the active one.
 If a requested page finds a different active CLI account, clear the list rather than mixing
 results.
 

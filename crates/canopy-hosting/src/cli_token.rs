@@ -341,8 +341,6 @@ pub(crate) fn github_account_login(login: &str) -> bool {
     !login.is_empty()
         && login.len() <= MAX_LOGIN_LEN
         && !login.starts_with('-')
-        && !login.ends_with('-')
-        && !login.contains("--")
         && login
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
@@ -360,7 +358,6 @@ fn github_account_with(
 ) -> Result<CliLogin, CliError> {
     const KIND: ForgeKind = ForgeKind::GitHub;
     const HOST: &str = "github.com";
-    const UPGRADE: &str = "Update GitHub CLI to a version that can check the active account without refreshing credentials";
     let deadline = Instant::now() + timeout;
     let failed = |message: &str| CliError::Failed {
         kind: KIND,
@@ -376,25 +373,32 @@ fn github_account_with(
             RunError::Io(_) => failed("GitHub CLI could not be run"),
         })
     };
-    let status = run(&[
-        "auth",
-        "status",
-        "--active",
-        "--no-refresh",
-        "--hostname",
-        HOST,
-    ])?;
-    if !status.success {
-        let diagnostic = status.text.to_ascii_lowercase();
-        if ["unknown flag: --active", "unknown flag: --no-refresh"]
-            .iter()
-            .any(|flag| diagnostic.contains(flag))
-        {
-            return Err(failed(UPGRADE));
+    // --no-refresh came with the version that can refresh a token, so a CLI that does not know the
+    // flag cannot refresh one; nor does an even older one know --active.
+    let unknown = |ran: &Captured, flag: &str| {
+        !ran.success
+            && ran
+                .text
+                .to_ascii_lowercase()
+                .contains(&format!("unknown flag: {flag}"))
+    };
+    let mut flags = vec!["--active", "--no-refresh"];
+    let status = loop {
+        let args = [&["auth", "status"][..], &flags, &["--hostname", HOST]].concat();
+        let ran = run(&args)?;
+        let known = flags.len();
+        flags.retain(|flag| !unknown(&ran, flag));
+        if flags.len() == known {
+            break ran;
         }
+    };
+    let only_active = flags.contains(&"--active");
+    let mut accounts = status_accounts(&status.text, HOST);
+    // Every account is listed then, and one that no longer works fails the whole command.
+    if !only_active {
+        accounts.retain(|account| account.active);
     }
-    let accounts = status_accounts(&status.text, HOST);
-    if !status.success || accounts.is_empty() {
+    if (only_active && !status.success) || accounts.is_empty() {
         if accounts.is_empty()
             && SIGNED_OUT_WORDS
                 .iter()
@@ -409,8 +413,6 @@ fn github_account_with(
             "GitHub CLI did not confirm an active github.com account",
         ));
     }
-    // Without --active the CLI may check inactive accounts, and without --no-refresh it may
-    // refresh credentials. Never fall back to a command missing either flag.
     let mut accounts = accounts.into_iter();
     let active = accounts
         .next()
@@ -427,33 +429,22 @@ fn github_account_with(
         .filter(|user| github_account_login(user))
         .ok_or_else(|| failed("GitHub CLI did not identify the account's login"))?;
     let scope = required_scope(KIND);
-    if !active
-        .report
-        .scopes
-        .as_ref()
-        .is_some_and(|scopes| scopes.iter().any(|s| s == scope))
+    // A fine-grained token has no scopes to list; GitHub answers for what it may read.
+    if let Some(scopes) = &active.report.scopes
+        && !scopes.iter().any(|s| s == scope)
     {
-        return Err(failed(
-            "GitHub CLI did not confirm the existing repo scope for this account",
-        ));
+        return Err(CliError::MissingScope {
+            kind: KIND,
+            host: HOST.into(),
+            user: Some(user),
+            scope,
+        });
     }
-    let output = run(&[
-        "auth",
-        "token",
-        "--hostname",
-        HOST,
-        "--user",
-        &user,
-        "--no-refresh",
-    ])?;
-    if !output.success
-        && output
-            .text
-            .to_ascii_lowercase()
-            .contains("unknown flag: --no-refresh")
-    {
-        return Err(failed(UPGRADE));
+    let mut args = vec!["auth", "token", "--hostname", HOST, "--user", &user];
+    if flags.contains(&"--no-refresh") {
+        args.push("--no-refresh");
     }
+    let output = run(&args)?;
     let token = output.stdout.trim();
     if !output.success || !usable(token) {
         return Err(failed(
@@ -823,6 +814,7 @@ fn run_capture_with_switch(
 )]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
@@ -1005,10 +997,9 @@ esac
     #[test]
     fn github_account_repository_sign_in_refuses_ambiguous_unnamed_or_unscoped_status() {
         for body in [
-            "echo 'Logged in to github.com account octocat'; echo 'Active account: true'",
             "echo 'Logged in to github.com account octocat'; echo 'Active account: false'; echo 'Token scopes: repo'",
             "echo 'Logged in to github.com account inactive-user'; echo 'Active account: false'; echo 'Token scopes: repo'; echo 'Logged in to github.com account octocat'; echo 'Active account: true'; echo 'Token scopes: read:org'",
-            "echo 'Logged in to github.com account octocat'; echo 'Active account: true'; echo 'Logged in to other.invalid account other'; echo 'Active account: true'; echo 'Token scopes: repo'",
+            "echo 'Logged in to github.com account octocat'; echo 'Active account: true'; echo 'Token scopes: gist'; echo 'Logged in to other.invalid account other'; echo 'Active account: true'; echo 'Token scopes: repo'",
             "echo 'Logged in to github.com account --bad'; echo 'Active account: true'; echo 'Token scopes: repo'",
             "echo 'Logged in to github.com account'; echo 'Active account: true'; echo 'Token scopes: repo'",
             "echo 'Logged in to github.com account octocat'; echo 'Active account: true'; echo 'Token scopes: repo'; echo 'Logged in to github.com account other'; echo 'Active account: true'; echo 'Token scopes: repo'",
@@ -1032,54 +1023,75 @@ esac
         assert!(!fake.dir.path().join("args.log").exists());
     }
 
+    /// An older CLI cannot refresh a token, so it is asked without the flags it does not know;
+    /// the account taken is still the active one.
     #[test]
-    fn an_older_github_cli_is_not_retried_without_both_safety_flags() {
-        for unsupported in ["--active", "--no-refresh"] {
+    fn an_older_github_cli_is_asked_without_the_flags_it_does_not_know() {
+        for (unknown, asked) in [
+            (
+                &["--no-refresh"][..],
+                "auth status --active --no-refresh --hostname github.com\nauth status --active --hostname github.com\nauth token --hostname github.com --user octocat\n",
+            ),
+            (
+                &["--active", "--no-refresh"],
+                "auth status --active --no-refresh --hostname github.com\nauth status --no-refresh --hostname github.com\nauth status --hostname github.com\nauth token --hostname github.com --user octocat\n",
+            ),
+        ] {
+            let mut refuse = String::new();
+            for flag in unknown {
+                let _ = writeln!(
+                    refuse,
+                    r#"case " $* " in *" {flag} "*) echo "unknown flag: {flag}" >&2; exit 1;; esac"#
+                );
+            }
+            let others = if unknown.contains(&"--active") {
+                r#"echo "Logged in to github.com account other"; echo "Active account: false""#
+            } else {
+                ":"
+            };
             let fake = Fake::new(&format!(
-                r#"echo "unknown flag: {unsupported}" >&2; echo "private-path and gho_FAKE" >&2; exit 1"#
+                r#"
+{refuse}
+case "$2" in
+status)
+  {others}
+  echo "Logged in to github.com account octocat"
+  echo "Active account: true"
+  echo "Token scopes: repo"
+  ;;
+token) echo "{TOKEN}";;
+esac
+"#
             ));
-            let err =
-                github_account_with(&AtomicBool::new(true), fake.path().as_os_str(), CLI_TIMEOUT)
-                    .expect_err("both status flags are required");
-            let message = err.to_string();
-            assert!(message.contains("Update GitHub CLI"), "{message}");
-            assert!(!message.contains("private-path"));
-            assert!(!message.contains("gho_FAKE"));
+            let on = AtomicBool::new(true);
+            let login =
+                github_account_with(&on, fake.path().as_os_str(), CLI_TIMEOUT).expect("login");
+            assert_eq!(login.account.user.as_deref(), Some("octocat"));
+            assert_eq!(login.into_parts().0, TOKEN);
             assert_eq!(
                 std::fs::read_to_string(fake.dir.path().join("args.log")).expect("args"),
-                "auth status --active --no-refresh --hostname github.com\n"
+                asked
             );
         }
     }
 
+    /// A fine-grained token lists no scopes, and logins may end in or repeat a hyphen.
     #[test]
-    fn account_token_without_no_refresh_support_is_not_retried_or_echoed() {
-        let fake = Fake::new(
-            r#"
+    fn a_sign_in_without_scopes_and_unusual_logins_are_accepted() {
+        for user in ["octocat", "foo-", "c--"] {
+            let fake = Fake::new(&format!(
+                r#"
 case "$2" in
-status)
-    echo "Logged in to github.com account octocat"
-    echo "Active account: true"
-    echo "Token scopes: repo"
-    ;;
-token)
-    echo "unknown flag: --no-refresh" >&2
-    echo "private-path and gho_FAKE" >&2
-    exit 1
-    ;;
+status) echo "Logged in to github.com account {user}"; echo "Active account: true";;
+token) echo "{TOKEN}";;
 esac
-"#,
-        );
-        let err = github_account_with(&AtomicBool::new(true), fake.path().as_os_str(), CLI_TIMEOUT)
-            .expect_err("token lookup must not refresh");
-        let message = err.to_string();
-        assert!(message.contains("Update GitHub CLI"), "{message}");
-        assert!(!message.contains("private-path"));
-        assert!(!message.contains("gho_FAKE"));
-        assert_eq!(
-            std::fs::read_to_string(fake.dir.path().join("args.log")).expect("args"),
-            "auth status --active --no-refresh --hostname github.com\nauth token --hostname github.com --user octocat --no-refresh\n"
-        );
+"#
+            ));
+            let on = AtomicBool::new(true);
+            let login =
+                github_account_with(&on, fake.path().as_os_str(), CLI_TIMEOUT).expect("login");
+            assert_eq!(login.account.user.as_deref(), Some(user));
+        }
     }
 
     #[test]

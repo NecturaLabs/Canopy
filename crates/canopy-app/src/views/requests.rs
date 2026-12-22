@@ -1559,19 +1559,10 @@ impl LabelChips {
 }
 
 /// Keep the same opaque provider tint in the list and on the details pane. The row's
-/// selection and hover overlays remain visible around the chip, not behind its text.
+/// selection and hover overlays remain visible around the chip, not behind its text. The tint is
+/// faint enough for the theme's text to be readable on any colour.
 fn provider_label_colours(p: &Palette, hue: Color32) -> (Color32, Color32) {
-    const MIN_CONTRAST: f64 = 4.5;
-    let fill = theme::over(Palette::badge_fill(hue), p.s().pane);
-    if theme::contrast(p.text, fill) >= MIN_CONTRAST {
-        return (fill, p.text);
-    }
-    let ink = if theme::contrast(Color32::WHITE, fill) >= theme::contrast(Color32::BLACK, fill) {
-        Color32::WHITE
-    } else {
-        Color32::BLACK
-    };
-    (fill, ink)
+    (theme::over(Palette::badge_fill(hue), p.s().pane), p.text)
 }
 
 /// Replicate the kit badge's sizing and accessible label without adding external hues to its cache.
@@ -5692,6 +5683,33 @@ mod tests {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+        theme::set_high_contrast(restore_contrast);
+    }
+
+    /// A host can send any colour: its chip's text stays readable on all of them.
+    #[test]
+    fn a_label_chip_is_readable_in_any_colour_a_host_sends() {
+        let restore_contrast = theme::high_contrast();
+        for high_contrast in [false, true] {
+            theme::set_high_contrast(high_contrast);
+            for theme_id in theme::ThemeId::ALL {
+                for style in Style::ALL {
+                    let ctx = kit::testkit::ctx_with(theme_id, style, theme::Density::Comfortable);
+                    let p = palette(&ctx);
+                    let steps = || (0..=255).step_by(51);
+                    for rgb in steps()
+                        .flat_map(|r| steps().flat_map(move |g| steps().map(move |b| [r, g, b])))
+                    {
+                        let (fill, ink) = LabelTint::Provider(rgb).colours(p, p.s().pane);
+                        let ratio = theme::contrast(ink, fill);
+                        assert!(
+                            ratio >= 4.5,
+                            "{theme_id:?}/{style:?} hc={high_contrast} {rgb:?}: {ratio}"
+                        );
                     }
                 }
             }

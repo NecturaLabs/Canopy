@@ -296,7 +296,7 @@ pub fn redact_url(text: &str) -> String {
 }
 
 /// Known GitHub and GitLab token prefixes shared by Git, API and crash-report redaction.
-pub const TOKEN_PREFIXES: [&str; 17] = [
+pub const TOKEN_PREFIXES: [&str; 21] = [
     "ghp_",
     "gho_",
     "ghu_",
@@ -314,6 +314,10 @@ pub const TOKEN_PREFIXES: [&str; 17] = [
     "glagent-",
     "glsoat-",
     "glffct-",
+    "glrtr-",
+    "glwt-",
+    "glhcat-",
+    "gljsrt-",
 ];
 
 /// Known prefixes alone are useful diagnostic text, not tokens.
@@ -388,6 +392,19 @@ fn token_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
 }
 
+/// How many bytes of `value` belong to the token it starts with. A dot counts between two token
+/// characters: GitHub's installation tokens hold a JSON web token.
+pub fn token_len(value: &str) -> usize {
+    let mut chars = value.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let inside = c == '.' && at > 0 && chars.peek().is_some_and(|&(_, next)| token_char(next));
+        if !token_char(c) && !inside {
+            return at;
+        }
+    }
+    value.len()
+}
+
 /// Hides GitHub and GitLab tokens, which their prefixes give away, and URL credentials in text the
 /// user wrote, such as a commit's subject. Its other words stay: "Basic layout" is no password.
 pub fn redact_known_tokens(text: &str) -> String {
@@ -418,7 +435,7 @@ fn redact(text: &str, labels: Labels) -> String {
         if at_word_start {
             for prefix in TOKEN_PREFIXES {
                 if let Some(value) = rest.strip_prefix(prefix) {
-                    let len = value.find(|c| !token_char(c)).unwrap_or(value.len());
+                    let len = token_len(value);
                     // Real tokens are long; a bare prefix in prose is left alone.
                     if len >= MIN_TOKEN_VALUE_LEN {
                         out.push_str("<token>");
@@ -1043,8 +1060,18 @@ pub fn version() -> Result<String> {
 /// The installed git's major and minor version, e.g. `(2, 43)`; `None` when git cannot run or
 /// prints something unexpected.
 pub fn version_number() -> Option<(u32, u32)> {
-    static VERSION: OnceLock<Option<(u32, u32)>> = OnceLock::new();
-    *VERSION.get_or_init(|| parse_version(&version().ok()?))
+    static VERSION: OnceLock<(u32, u32)> = OnceLock::new();
+    remembered(&VERSION, || parse_version(&version().ok()?))
+}
+
+/// What `read` answered the first time it did. No answer is not kept: git may be installed while
+/// Canopy runs.
+fn remembered<T: Copy>(kept: &OnceLock<T>, read: impl FnOnce() -> Option<T>) -> Option<T> {
+    if let Some(known) = kept.get() {
+        return Some(*known);
+    }
+    let value = read()?;
+    Some(*kept.get_or_init(|| value))
 }
 
 /// Parses `git version 2.43.0` (or `git version 2.39.3 (Apple Git-146)`, or
@@ -1112,6 +1139,15 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_answer_is_asked_for_again_and_a_given_one_is_kept() {
+        isolate_git!(a_missing_answer_is_asked_for_again_and_a_given_one_is_kept);
+        let kept = OnceLock::new();
+        assert_eq!(remembered(&kept, || None), None);
+        assert_eq!(remembered(&kept, || Some((2, 56))), Some((2, 56)));
+        assert_eq!(remembered(&kept, || Some((2, 1))), Some((2, 56)));
+    }
+
+    #[test]
     fn the_users_own_words_keep_everything_but_real_tokens() {
         isolate_git!(the_users_own_words_keep_everything_but_real_tokens);
         for text in ["Basic layout", "Accept password=empty in the form"] {
@@ -1121,6 +1157,17 @@ mod tests {
             redact_known_tokens("Drop ghp_abcdefgh1234 from https://ada:pw@example.invalid/r"),
             "Drop <token> from https://<redacted>@example.invalid/r"
         );
+        // GitHub's installation tokens hold a JSON web token; the sentence's own full stop stays.
+        assert_eq!(
+            redact_known_tokens("Used ghs_123456_eyJhbGciOi.eyJpc3MiOi.c2lnbmF0dXJl. Then stopped"),
+            "Used <token>. Then stopped"
+        );
+        for prefix in ["glrtr-", "glwt-", "glhcat-", "gljsrt-"] {
+            assert_eq!(
+                redact_known_tokens(&format!("{prefix}abcdefghijkl")),
+                "<token>"
+            );
+        }
     }
 
     #[test]

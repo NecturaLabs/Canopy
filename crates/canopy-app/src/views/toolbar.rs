@@ -1316,6 +1316,34 @@ mod tests {
         ));
     }
 
+    /// The bar itself keeps the Requests view open when the saved remote is gone.
+    #[test]
+    fn the_bar_offers_requests_when_the_saved_remote_is_gone() {
+        use canopy_core::forge::Forge;
+        use canopy_core::model::RepoSnapshot;
+
+        let forge = Forge::parse("https://github.com/example/project.git", &[]).unwrap();
+        let pin = crate::settings::HostingRemote::new("gone", &forge);
+        for (pin, enabled) in [(None, false), (Some(&pin), true)] {
+            let ctx = context();
+            let mut tab = repo_tab("alpha");
+            tab.snap = Some(Arc::new(RepoSnapshot::default()));
+            tab.set_hosting_remote(pin);
+            tab.update_forges(&[]);
+            let (_, nodes) = frame(&ctx, Vec::new(), |ui| {
+                actions_bar(ui, &tab, &mut Vec::new());
+            });
+            let requests = nodes
+                .iter()
+                .find(|node| {
+                    node.role() == Role::RadioButton
+                        && node.label().is_some_and(|l| l.ends_with("equests"))
+                })
+                .expect("the Requests view");
+            assert_eq!(!requests.is_disabled(), enabled);
+        }
+    }
+
     /// usersim F6: the tools after the switcher stay put as the Changes and Requests counts come
     /// and go (a commit empties Changes while the pointer is on Push).
     #[test]
