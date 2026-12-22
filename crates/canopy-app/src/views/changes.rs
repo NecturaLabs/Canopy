@@ -2609,9 +2609,19 @@ mod tests {
                     None
                 }
             });
-            // At 200% the notice is further down the page, which scrolls.
+            // At 200% the notice is further down the page: looked at while it scrolls by.
             let Some(warning_rect) = warning_rect else {
-                assert!(size.y < 300.0, "painted identity notice at {size:?}");
+                let mut seen = false;
+                scroll_through(&mut tab, size, 0.1, |texts| {
+                    let notice = texts.iter().find(|(text, _)| text.contains(warning));
+                    let subject = texts.iter().find(|(text, _)| text == "Subject");
+                    seen |= notice.is_some();
+                    if let (Some((_, notice)), Some((_, subject))) = (notice, subject) {
+                        assert!(!notice.intersects(*subject), "{notice:?} {subject:?}");
+                    }
+                    None
+                });
+                assert!(seen, "the identity notice is reached at {size:?}");
                 continue;
             };
             let summary = output

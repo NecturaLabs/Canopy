@@ -143,3 +143,80 @@ fn an_empty_excludes_file_ignores_nothing() {
     let error = error.expect_err("there is no global file").to_string();
     assert!(error.contains("core.excludesFile"), "{error}");
 }
+
+/// A submodule with nothing new but what git's own excludes file ignores is not changed, and a
+/// file git would list inside it still is.
+#[test]
+fn a_submodule_follows_the_alternate_global_config() {
+    isolate_git!(a_submodule_follows_the_alternate_global_config);
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("isolated HOME"));
+    let rules = home.join("effective.ignore");
+    fs::write(&rules, "*.log\n").expect("rules");
+    let git = |dir: &Path, args: &[&str]| cli::run(dir, args).expect("git");
+    let excludes = rules.to_str().expect("UTF-8");
+    git(
+        &home,
+        &["config", "--global", "core.excludesFile", excludes],
+    );
+    git(
+        &home,
+        &["config", "--global", "protocol.file.allow", "always"],
+    );
+    git(&home, &["config", "--global", "user.name", "Test"]);
+    git(
+        &home,
+        &["config", "--global", "user.email", "test@example.com"],
+    );
+    for name in ["inner", "outer"] {
+        git(&home, &["init", "-q", "-b", "main", name]);
+        git(
+            &home.join(name),
+            &["commit", "-q", "--allow-empty", "-m", "start"],
+        );
+    }
+    let outer = home.join("outer");
+    git(&outer, &["submodule", "--quiet", "add", "../inner", "sub"]);
+    git(&outer, &["commit", "-q", "-m", "sub"]);
+
+    for (file, changed) in [("only.log", false), ("new.txt", true)] {
+        fs::write(outer.join("sub").join(file), "fixture\n").expect("file");
+        let listed = git(&outer, &["status", "--porcelain=v1"]);
+        assert_eq!(listed.contains("sub"), changed, "git: {listed}");
+        let repo = Repo::open(&outer).expect("repo");
+        let status = repo.status(MissingObjects::Fail).expect("status");
+        assert_eq!(!status.is_clean(), changed, "{file}");
+        assert_eq!(repo.submodule_dirty("sub").expect("dirty"), changed);
+    }
+}
+
+/// Cleanup never offers a linked folder that holds an ignored file, whoever ignores it.
+#[test]
+fn a_stale_worktree_with_an_ignored_file_is_protected() {
+    isolate_git!(a_stale_worktree_with_an_ignored_file_is_protected);
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("isolated HOME"));
+    let rules = home.join("effective.ignore");
+    fs::write(&rules, "*.log\n").expect("rules");
+    let git = |dir: &Path, args: &[&str]| cli::run(dir, args).expect("git");
+    let excludes = rules.to_str().expect("UTF-8");
+    git(
+        &home,
+        &["config", "--global", "core.excludesFile", excludes],
+    );
+    git(&home, &["config", "--global", "user.name", "Test"]);
+    git(
+        &home,
+        &["config", "--global", "user.email", "test@example.com"],
+    );
+    git(&home, &["init", "-q", "-b", "main", "main"]);
+    let main = home.join("main");
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    git(&main, &["worktree", "add", "-q", "-b", "old", "../old"]);
+    fs::write(home.join("old/only.log"), "fixture\n").expect("file");
+    let later = i64::from(u32::MAX);
+    let found = Repo::open(&main)
+        .expect("repo")
+        .stale_candidates(1, later)
+        .expect("candidates");
+    let folder = found.iter().find(|c| c.path.is_some()).expect("the folder");
+    assert!(folder.protected.is_some(), "{folder:?}");
+}
