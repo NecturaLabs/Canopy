@@ -97,13 +97,22 @@ pub(super) fn show(
                     note(
                         ui,
                         format!(
-                            "{} has {} that {branch} lacks{ahead}. Canopy compares with {} as last fetched; fetch first to see newer commits.",
+                            "{} has {} that {branch} lacks{ahead}.",
                             form.base,
                             commits(pv.behind),
-                            form.base
                         ),
                         p.text_dim,
                     );
+                    if pv.remote_tracking {
+                        note(
+                            ui,
+                            format!(
+                                "Canopy compares with {} as last fetched; fetch first to see newer commits.",
+                                form.base,
+                            ),
+                            p.text_dim,
+                        );
+                    }
                     if pv.diverged() {
                         ui.add_space(theme::SM);
                         let options = [
@@ -175,6 +184,59 @@ mod tests {
             behind,
             ..canopy_core::PullPreview::default()
         }
+    }
+
+    fn update_caption(base: &str, remote_tracking: bool) -> Vec<String> {
+        use crate::ui::kit::testkit::spoken;
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let mut snap = canopy_core::RepoSnapshot::default();
+        snap.head.branch = Some("feature/update".into());
+        tab.snap = Some(std::sync::Arc::new(snap));
+        tab.base_result = Some(Ok(canopy_core::PullPreview {
+            upstream: base.into(),
+            remote_tracking,
+            ..preview(0, 1)
+        }));
+        let mut form = UpdateBaseForm::new(tab.path.clone(), base.into(), tab.base_serial);
+        let dialog = Dialog::UpdateFromBase(Box::new(form.clone()));
+        let mut words = Vec::new();
+        for _ in 0..3 {
+            words = spoken(&ctx, |_| {
+                show(
+                    &ctx,
+                    ("dialog", std::mem::discriminant(&dialog)),
+                    &mut form,
+                    Some(&tab),
+                );
+            });
+        }
+        words
+            .into_iter()
+            .filter_map(|node| node.value.or(node.label))
+            .collect()
+    }
+
+    #[test]
+    fn update_from_a_local_slash_named_base_does_not_tell_you_to_fetch() {
+        let words = update_caption("topic/base", false);
+        assert!(words.iter().any(|s| s.contains("topic/base has 1 commit")));
+        assert!(!words.iter().any(|s| s.contains("fetch first")));
+    }
+
+    #[test]
+    fn update_from_a_remote_tracking_base_explains_the_fetched_tip() {
+        let words = update_caption("origin/main", true);
+        assert!(words.iter().any(|s| s.contains("origin/main has 1 commit")));
+        assert!(words.iter().any(|s| s.contains("fetch first")));
     }
 
     #[test]

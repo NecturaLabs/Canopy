@@ -202,6 +202,11 @@ pub enum Dialog {
         /// Why it could not be created, in git's words.
         error: Option<String>,
     },
+    /// Git initialized the folder, but it cannot be opened in Canopy.
+    RepositoryInitialized {
+        folder: std::path::PathBuf,
+        message: String,
+    },
     NewBranch {
         name: String,
         start: Start,
@@ -277,6 +282,7 @@ pub enum Dialog {
     },
     NewRequest {
         kind: ForgeKind,
+        destination: Option<crate::action::RequestDestination>,
         request: NewRequest,
         /// Branches on the remote, for the target picker.
         branches: Vec<String>,
@@ -376,14 +382,15 @@ pub enum Dialog {
     },
 }
 
-/// Why a folder did not open: the message as git or libgit2 gave it, and whether the folder is
-/// simply not in a repository (the dialog then offers to create one there).
+/// Why a folder did not open, including whether Git initialization already succeeded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenFailure {
     pub message: String,
     pub not_a_repository: bool,
     /// The folder is a partial clone made by Git before 2.24, which Canopy offers to convert.
     pub legacy_partial_clone: Option<String>,
+    /// Git initialized the folder, but Canopy cannot open its ref format.
+    pub initialized_reftable: bool,
 }
 
 /// What a dialog wants after this frame.
@@ -394,7 +401,15 @@ pub enum Outcome {
     RunKeep(Vec<Action>),
 }
 
-const GIT_DOWNLOADS: &str = "https://git-scm.com/downloads";
+pub(crate) const GIT_DOWNLOADS: &str = if cfg!(target_os = "macos") {
+    "https://git-scm.com/downloads/mac"
+} else if cfg!(windows) {
+    "https://git-scm.com/downloads/win"
+} else {
+    "https://git-scm.com/downloads/linux"
+};
+
+pub(crate) const INSTALL_GIT: &str = "Download and install Git";
 
 /// How the diverged-pull dialog names a way of combining, marking the recommended one.
 pub(crate) fn diverged_label(mode: crate::settings::PullMode) -> &'static str {
@@ -408,7 +423,7 @@ pub(crate) fn diverged_label(mode: crate::settings::PullMode) -> &'static str {
 }
 
 /// How to install git on this system, one line each.
-fn git_install_steps() -> [&'static str; 2] {
+pub(crate) fn git_install_steps() -> [&'static str; 2] {
     if cfg!(target_os = "macos") {
         [
             "Run xcode-select --install in a terminal, or brew install git.",
@@ -835,6 +850,21 @@ pub fn show(
                     Outcome::RunKeep(vec![Action::Init(folder, *ignore_template)])
                 }
             })
+        }
+        Dialog::RepositoryInitialized { folder, message } => {
+            let result = KitDialog::new(salt)
+                .title("New repository")
+                .icon(icon::PLANT)
+                .width(DialogWidth::Form)
+                .description(tilde(folder))
+                .body(|ui| {
+                    Callout::new(Tone::Accent, message.as_str()).show(ui);
+                })
+                .footer(|f| {
+                    f.confirm("Done");
+                })
+                .show(ctx);
+            answer(result, || Outcome::Close)
         }
         Dialog::NewBranch {
             name,
@@ -1463,19 +1493,26 @@ pub fn show(
             publish,
             fetch,
         } => {
-            let remotes: Vec<&str> = tab
-                .and_then(|t| t.snap.as_ref())
+            let snapshot = tab.and_then(|t| t.snap.as_ref());
+            let remotes: Vec<&str> = snapshot
                 .map(|s| s.remotes.iter().map(|r| r.name.as_str()).collect())
                 .unwrap_or_default();
             let problem = remote_name_problem(name.trim(), &remotes);
-            let needs_commit = *publish
-                && tab
-                    .and_then(|t| t.snap.as_ref())
-                    .is_none_or(|s| s.head.oid.is_none());
-            let first_commit = "Create the first commit before publishing.";
-            let ok = !needs_commit && problem.is_none() && builder.resolve().is_some();
-            let reason = if needs_commit {
-                first_commit
+            let branch = snapshot.and_then(|s| s.head.branch.as_deref());
+            let publish_problem = if !*publish {
+                None
+            } else if snapshot.is_none_or(|s| s.head.oid.is_none()) {
+                Some("Create the first commit before publishing.")
+            } else if branch.is_none() {
+                Some("Check out a branch before publishing.")
+            } else if !remotes.is_empty() {
+                Some("This repository already has a remote.")
+            } else {
+                None
+            };
+            let ok = publish_problem.is_none() && problem.is_none() && builder.resolve().is_some();
+            let reason = if let Some(problem) = publish_problem {
+                problem
             } else if problem.is_some() {
                 "Choose a remote name that is free and valid"
             } else {
@@ -1488,7 +1525,9 @@ pub fn show(
                 dialog
                     .title("Publish repository")
                     .icon(icon::CLOUD_ARROW_UP)
-                    .description("This repository is local only. Create an empty repository on GitHub or GitLab, enter it here, and Canopy adds it as a remote and pushes the current branch.")
+                    .description(
+                        "Create an empty repository on your host first. Canopy adds it as a remote and pushes the current branch.",
+                    )
             } else {
                 dialog
                     .title("Add remote")
@@ -1506,8 +1545,8 @@ pub fn show(
                     let shown = problem.as_deref().filter(|_| !name.is_empty());
                     field_with_error(ui, "Name", name, "origin", false, shown);
                     builder.ui(ui, true);
-                    if needs_commit {
-                        ui.label(RichText::new(first_commit).color(p.text_dim));
+                    if let Some(problem) = publish_problem {
+                        ui.label(RichText::new(problem).color(p.text_dim));
                     }
                     if !*publish {
                         Checkbox::new(fetch, "Fetch its branches after adding").show(ui);
@@ -1515,26 +1554,37 @@ pub fn show(
                 })
                 .footer(|f| confirm(f, label, ok, reason))
                 .show(ctx);
-            answer(result, || match builder.resolve() {
-                Some(url)
-                    if !needs_commit && remote_name_problem(name.trim(), &remotes).is_none() =>
-                {
-                    let mut run = vec![Action::Op(Op::AddRemote {
-                        name: name.trim().to_owned(),
-                        url,
-                    })];
-                    if *publish {
-                        run.push(Action::Op(Op::Push));
-                    } else if *fetch {
-                        run.push(Action::Fetch);
-                    }
-                    Outcome::Run(run)
+            answer(result, || {
+                let Some(url) = builder.resolve().filter(|_| {
+                    publish_problem.is_none()
+                        && remote_name_problem(name.trim(), &remotes).is_none()
+                }) else {
+                    return Outcome::Keep;
+                };
+                let name = name.trim().to_owned();
+                if *publish {
+                    let (Some(tab), Some(branch)) = (tab, branch) else {
+                        return Outcome::Keep;
+                    };
+                    return Outcome::Run(vec![Action::OpIn {
+                        repo: tab.path.clone(),
+                        op: Op::PublishRepository {
+                            branch: branch.to_owned(),
+                            name,
+                            url,
+                        },
+                    }]);
                 }
-                _ => Outcome::Keep,
+                let mut run = vec![Action::Op(Op::AddRemote { name, url })];
+                if *fetch {
+                    run.push(Action::Fetch);
+                }
+                Outcome::Run(run)
             })
         }
         Dialog::NewRequest {
             kind,
+            destination,
             request,
             branches,
         } => {
@@ -1603,7 +1653,7 @@ pub fn show(
                 result
             };
             answer(result, || {
-                if valid(request) {
+                if let Some(destination) = destination.as_ref().filter(|_| valid(request)) {
                     let mut r = request.clone();
                     #[expect(
                         clippy::assigning_clones,
@@ -1612,7 +1662,10 @@ pub fn show(
                     {
                         r.title = r.title.trim().to_owned();
                     }
-                    Outcome::Run(vec![Action::Host(HostJob::Create(r))])
+                    Outcome::Run(vec![Action::SubmitRequest {
+                        destination: destination.clone(),
+                        request: r,
+                    }])
                 } else {
                     Outcome::Keep
                 }
@@ -1938,7 +1991,7 @@ pub fn show(
                     for line in git_install_steps() {
                         note(ui, line, p.text_dim);
                     }
-                    if LinkButton::new("Download git")
+                    if LinkButton::new(INSTALL_GIT)
                         .url(GIT_DOWNLOADS)
                         .text_size(m.meta_size)
                         .show(ui)
@@ -3270,6 +3323,7 @@ mod tests {
             message: "/tmp/x is not a Git repository".into(),
             not_a_repository: true,
             legacy_partial_clone: None,
+            initialized_reftable: false,
         };
         let mut s = DialogStack::default();
         let mut open = Dialog::open();
@@ -3302,6 +3356,28 @@ mod tests {
             s.current(),
             Some(Dialog::NewRepository { pending: None, error: Some(e), .. }) if e == &failure.message
         ));
+
+        let folder = PathBuf::from("/home/ada/new");
+        if let Some(Dialog::NewRepository { pending, .. }) = s.current_mut() {
+            *pending = Some(folder.clone());
+        }
+        let receipt = OpenFailure {
+            message: "Git initialized the repository, but Canopy cannot open its reftable format."
+                .into(),
+            not_a_repository: false,
+            legacy_partial_clone: None,
+            initialized_reftable: true,
+        };
+        assert!(s.finish_open(&folder, true, Err(&receipt)));
+        assert!(matches!(
+            s.current(),
+            Some(Dialog::RepositoryInitialized { folder: reported, message })
+                if reported == &folder && message == &receipt.message
+        ));
+        assert!(
+            !s.finish_open(&folder, true, Err(&receipt)),
+            "a receipt is not waiting"
+        );
     }
 
     #[test]
@@ -3358,13 +3434,19 @@ mod tests {
     fn publish_needs_a_first_commit_but_adding_a_remote_does_not() {
         use crate::ui::kit::testkit::{ctx, spoken};
 
-        for (publish, snapshot_has_commit, disabled) in [
-            (true, Some(false), true),
-            (true, Some(true), false),
-            (true, None, true),
-            (false, Some(false), false),
-            (false, None, false),
+        let first = "Create the first commit before publishing.";
+        let checkout = "Check out a branch before publishing.";
+        let existing = "This repository already has a remote.";
+        for (publish, snapshot_has_commit, detached, remote, hint) in [
+            (true, Some(false), false, false, Some(first)),
+            (true, Some(true), false, false, None),
+            (true, Some(true), true, false, Some(checkout)),
+            (true, Some(true), false, true, Some(existing)),
+            (true, None, false, false, Some(first)),
+            (false, Some(false), false, false, None),
+            (false, None, false, false, None),
         ] {
+            let disabled = hint.is_some();
             let ctx = ctx();
             let (worker, _, _) = crate::worker::Worker::detached();
             let mut tab = crate::tab::RepoTab::with_worker(
@@ -3375,8 +3457,15 @@ mod tests {
             );
             tab.snap = snapshot_has_commit.map(|has_commit| {
                 let mut snap = canopy_core::RepoSnapshot::default();
-                snap.head.branch = Some("main".into());
+                snap.head.branch = (!detached).then(|| "main".into());
                 snap.head.oid = has_commit.then_some(Oid::ZERO_SHA1);
+                if remote {
+                    snap.remotes.push(canopy_core::RemoteInfo {
+                        name: "another".into(),
+                        url: None,
+                        default_branch: None,
+                    });
+                }
                 std::sync::Arc::new(snap)
             });
             let mut dialog = Dialog::add_remote(&crate::settings::Settings::default());
@@ -3419,14 +3508,12 @@ mod tests {
                 confirm.disabled, disabled,
                 "publish={publish}, snapshot_has_commit={snapshot_has_commit:?}"
             );
-            let hint = "Create the first commit before publishing.";
-            assert_eq!(
-                nodes.iter().any(|node| {
+            if let Some(hint) = hint {
+                assert!(nodes.iter().any(|node| {
                     node.role == egui::accesskit::Role::Label && node.value.as_deref() == Some(hint)
-                }),
-                disabled
-            );
-            assert_eq!(confirm.description.as_deref() == Some(hint), disabled);
+                }));
+                assert_eq!(confirm.description.as_deref(), Some(hint));
+            }
         }
     }
 
