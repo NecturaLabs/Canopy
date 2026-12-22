@@ -391,7 +391,15 @@ pub enum Outcome {
     RunKeep(Vec<Action>),
 }
 
-const GIT_DOWNLOADS: &str = "https://git-scm.com/downloads";
+pub(crate) const GIT_DOWNLOADS: &str = if cfg!(target_os = "macos") {
+    "https://git-scm.com/downloads/mac"
+} else if cfg!(windows) {
+    "https://git-scm.com/downloads/win"
+} else {
+    "https://git-scm.com/downloads/linux"
+};
+
+pub(crate) const INSTALL_GIT: &str = "Download and install Git";
 
 /// How the diverged-pull dialog names a way of combining, marking the recommended one.
 pub(crate) fn diverged_label(mode: crate::settings::PullMode) -> &'static str {
@@ -405,7 +413,7 @@ pub(crate) fn diverged_label(mode: crate::settings::PullMode) -> &'static str {
 }
 
 /// How to install git on this system, one line each.
-fn git_install_steps() -> [&'static str; 2] {
+pub(crate) fn git_install_steps() -> [&'static str; 2] {
     if cfg!(target_os = "macos") {
         [
             "Run xcode-select --install in a terminal, or brew install git.",
@@ -1874,7 +1882,7 @@ pub fn show(
                     for line in git_install_steps() {
                         note(ui, line, p.text_dim);
                     }
-                    if LinkButton::new("Download git")
+                    if LinkButton::new(INSTALL_GIT)
                         .url(GIT_DOWNLOADS)
                         .text_size(m.meta_size)
                         .show(ui)

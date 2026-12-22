@@ -634,6 +634,16 @@ impl CanopyApp {
                     self.toasts
                         .push(ctx, ToastKind::Info, Topic::Confirmation, "Copied", text);
                 }
+                Action::CheckPrograms(repo) => {
+                    if self.git_version_check.is_none() {
+                        self.git_version_check = Some(start_git_version_check(ctx));
+                    }
+                    if let Some(repo) = repo
+                        && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == repo)
+                    {
+                        tab.check_tools();
+                    }
+                }
                 Action::OpenUrl(url) => {
                     if let Err(e) = crate::platform::open_url(&url) {
                         self.toasts.push(

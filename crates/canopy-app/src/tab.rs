@@ -1266,6 +1266,10 @@ pub struct RepoTab {
     /// The branch `pull_config` was last asked for (`None`: detached or unborn), once asked.
     pull_config_asked: bool,
     tools_asked: bool,
+    /// Wait for the previous program check before asking the worker again.
+    pub tools_checking: bool,
+    /// Missing programs from this tab's background check, separate from the one-time notices.
+    pub missing_tools: Vec<canopy_core::MissingTool>,
     /// The commit template was asked for; a skipped read may retry after trust changes.
     template_asked: bool,
     /// A template was received, even if an existing draft prevented it from being applied.
@@ -1491,6 +1495,8 @@ impl RepoTab {
             pull_config: None,
             pull_config_asked: false,
             tools_asked: false,
+            tools_checking: false,
+            missing_tools: Vec::new(),
             template_asked: false,
             template_loaded: false,
             pull_config_branch: None,
@@ -2815,6 +2821,18 @@ impl RepoTab {
         self.scroll_to_selected = true;
     }
 
+    /// Ask the repository worker to refresh the missing-program results shown in Settings.
+    pub fn check_tools(&mut self) {
+        if self.tools_checking {
+            return;
+        }
+        self.tools_checking = self.worker.send_tool_check();
+        self.tools_asked |= self.tools_checking;
+        if self.tools_checking && self.lfs.in_use() {
+            self.worker.send(Job::Lfs { known: true });
+        }
+    }
+
     /// Applies events from the workers. Returns notices for the app to show.
     pub fn poll(&mut self, gitlab_hosts: &[String]) -> Vec<Notice> {
         let mut notices = Vec::new();
@@ -2881,8 +2899,7 @@ impl RepoTab {
                     // The pull settings depend on the current branch: read them again when it
                     // changes (and for the first snapshot).
                     if !self.tools_asked {
-                        self.tools_asked = true;
-                        self.worker.send(Job::Tools);
+                        self.check_tools();
                     }
                     let lfs_seen = s
                         .status
@@ -3226,7 +3243,8 @@ impl RepoTab {
                     self.insights = Some(result);
                 }
                 Event::ToolsMissing(tools) => {
-                    for tool in tools.into_iter().filter(|t| first_report(&t.program)) {
+                    self.tools_checking = false;
+                    for tool in tools.iter().filter(|t| first_report(&t.program)) {
                         notices.push(Notice {
                             ok: false,
                             delivery: Delivery::MissingTool(tool.guide),
@@ -3234,7 +3252,9 @@ impl RepoTab {
                             body: format!("{}. {}", tool.needed_for, tool.install.join(" ")),
                         });
                     }
+                    self.missing_tools = tools;
                 }
+                Event::ToolsUnavailable => self.tools_checking = false,
                 Event::Lfs(info) => self.lfs.set(info),
                 Event::LfsLocks { serial, result } => self.lfs.accept_locks(serial, result),
                 Event::LfsPatterns { serial, result } => self.lfs.accept_patterns(serial, result),
@@ -6930,7 +6950,7 @@ mod tests {
         let ctx = egui::Context::default();
         let dir = tempfile::tempdir()?;
         let mut tab = RepoTab::new(dir.path().to_path_buf(), &ctx, 100, DiffPrefs::default());
-        let (worker, events, _jobs) = Worker::detached();
+        let (worker, events, jobs) = Worker::detached();
         tab.worker = worker;
         let missing = || canopy_core::MissingTool {
             program: "git-lfs".into(),
@@ -6947,6 +6967,30 @@ mod tests {
         );
         events.send(Event::ToolsMissing(vec![missing()]))?;
         assert!(tab.poll(&[]).is_empty(), "already reported");
+        assert_eq!(
+            tab.missing_tools,
+            [missing()],
+            "Settings still needs the result"
+        );
+        tab.check_tools();
+        tab.check_tools();
+        assert!(matches!(jobs.try_recv()?, Job::Tools));
+        assert!(jobs.is_empty(), "one check at a time");
+        events.send(Event::ToolsMissing(Vec::new()))?;
+        assert!(tab.poll(&[]).is_empty());
+        assert!(!tab.tools_checking);
+        assert!(
+            tab.missing_tools.is_empty(),
+            "a newer result replaces the old one"
+        );
+        tab.check_tools();
+        assert!(matches!(jobs.try_recv()?, Job::Tools));
+        events.send(Event::ToolsUnavailable)?;
+        assert!(tab.poll(&[]).is_empty());
+        assert!(
+            !tab.tools_checking,
+            "a failed check leaves Check again available"
+        );
         Ok(())
     }
 
