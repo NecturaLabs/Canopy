@@ -644,15 +644,18 @@ fn is_transfer_chatter(line: &str) -> bool {
 }
 
 /// Formats a success notice from Git's ref lines and non-chatter output, then removes recognized
-/// credentials from the result. `subject` and `branch` are from before the operation.
+/// credentials from Git's text. A commit's subject is the user's own and stays as written.
+/// `subject` and `branch` are from before the operation.
 fn success_body(kind: &OpKind, out: &str, subject: &str, branch: Option<&str>) -> String {
     let changes = RefChanges::parse(out);
     let body = match kind {
-        OpKind::Commit => match (subject.is_empty(), out.trim()) {
-            (false, id) if !id.is_empty() => format!("{subject} ({id})"),
-            (false, _) => subject.to_owned(),
-            (true, id) => id.to_owned(),
-        },
+        OpKind::Commit if !subject.is_empty() => {
+            return match out.trim() {
+                "" => subject.to_owned(),
+                id => format!("{subject} ({id})"),
+            };
+        }
+        OpKind::Commit => out.trim().to_owned(),
         OpKind::Fetch => changes
             .describe()
             .unwrap_or_else(|| "Nothing new on any remote.".to_owned()),
@@ -4174,6 +4177,13 @@ mod tests {
                 new_mode: None,
             },
             conflicted: false,
+        }
+        // A commit's subject is the user's text, not git's: it is shown as written.
+        for subject in ["Basic layout", "Accept password=empty in the form"] {
+            assert_eq!(
+                success_body(&OpKind::Commit, "abc1234", subject, Some("main")),
+                format!("{subject} (abc1234)")
+            );
         }
     }
 

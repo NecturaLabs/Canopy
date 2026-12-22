@@ -320,9 +320,7 @@ pub const TOKEN_PREFIXES: [&str; 17] = [
 const MIN_TOKEN_VALUE_LEN: usize = 8;
 
 /// Labels whose value is a secret: the value after them is hidden, the label kept.
-const SECRET_LABELS: [&str; 13] = [
-    "Bearer ",
-    "Basic ",
+const SECRET_LABELS: [&str; 11] = [
     "Authorization: token ",
     "PRIVATE-TOKEN: ",
     "PRIVATE-TOKEN=",
@@ -339,6 +337,23 @@ const SECRET_LABELS: [&str; 13] = [
     // The credential prompt's token (see `askpass`), should an environment dump reach a report.
     "CANOPY_ASKPASS_TOKEN=",
 ];
+
+/// HTTP authentication schemes. They are also ordinary words, so on their own (without the
+/// `Authorization:` header before them) they hide only a value that looks like a credential.
+const AUTH_SCHEMES: [&str; 2] = ["Bearer ", "Basic "];
+
+const AUTH_HEADER: &str = "authorization: ";
+
+/// Whether `value` reads as an encoded credential rather than a word: long enough, and with a
+/// digit, encoding punctuation or a capital after its first letter.
+fn looks_encoded(value: &str) -> bool {
+    value.len() >= MIN_TOKEN_VALUE_LEN
+        && value.chars().enumerate().any(|(i, c)| {
+            c.is_ascii_digit()
+                || matches!(c, '+' | '/' | '=' | '_')
+                || (i > 0 && c.is_ascii_uppercase())
+        })
+}
 
 /// Characters a token is made of.
 fn token_char(c: char) -> bool {
@@ -369,14 +384,22 @@ pub fn redact_tokens(text: &str) -> String {
                 }
             }
         }
-        for label in SECRET_LABELS {
-            if let Some(value) = rest.strip_prefix(label) {
+        for label in SECRET_LABELS.into_iter().chain(AUTH_SCHEMES) {
+            let given = rest.get(..label.len()).unwrap_or_default();
+            // Header names and schemes are case-insensitive: git's `http.extraHeader` often
+            // holds `AUTHORIZATION: basic …`.
+            let scheme = AUTH_SCHEMES.contains(&label);
+            if given == label || (scheme && given.eq_ignore_ascii_case(label)) {
+                let in_header = text
+                    .get(i.saturating_sub(AUTH_HEADER.len())..i)
+                    .is_some_and(|before| before.eq_ignore_ascii_case(AUTH_HEADER));
+                let value = &rest[label.len()..];
                 // A password can hold any character: the value runs to the end of its word.
                 let len = value
                     .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '&' | '<' | '>'))
                     .unwrap_or(value.len());
-                if len > 0 {
-                    out.push_str(label);
+                if len > 0 && (!scheme || in_header || looks_encoded(&value[..len])) {
+                    out.push_str(given);
                     out.push_str("<token>");
                     i += label.len() + len;
                     continue 'scan;
@@ -994,6 +1017,32 @@ pub(crate) fn has_merge_tree_write_tree() -> bool {
 #[cfg(test)]
 mod tests {
     use crate::test_support::isolate_git;
+
+    #[test]
+    fn authentication_schemes_hide_credentials_but_not_words() {
+        isolate_git!(authentication_schemes_hide_credentials_but_not_words);
+        for text in [
+            "Basic layout for the settings page",
+            "Basic authentication for the proxy",
+            "Bearer authorization explained",
+        ] {
+            assert_eq!(redact_tokens(text), text);
+        }
+        for (text, shown) in [
+            ("Authorization: Basic abc", "Authorization: Basic <token>"),
+            (
+                "AUTHORIZATION: basic dXNlcjpwYXNz",
+                "AUTHORIZATION: basic <token>",
+            ),
+            ("authorization: bearer abc", "authorization: bearer <token>"),
+            ("header Basic dXNlcjpwYXNz", "header Basic <token>"),
+            ("header basic dXNlcjpwYXNz", "header basic <token>"),
+            ("sent Bearer abc.def-ghi123", "sent Bearer <token>"),
+        ] {
+            assert_eq!(redact_tokens(text), shown);
+        }
+    }
+
     #[test]
     fn failed_git_diagnostics_keep_context_without_credentials() {
         isolate_git!(failed_git_diagnostics_keep_context_without_credentials);
