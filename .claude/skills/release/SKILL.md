@@ -12,8 +12,8 @@ driven by `tools/release.py`; read them when something is unclear, they are comm
 
 | Workflow | Trigger | Does |
 |---|---|---|
-| `create-release.yml` ("Create release") | Manual, on `main` only | Decides the build number, checks CI passed on the commit, tags it `build-<number>`, then calls Release on the tag |
-| `release.yml` ("Release") | Called by Create release, or manual with an existing tag and its channel | Checks the tag, builds the platforms the CI variables turn on, publishes the GitHub release, points the update feed at it |
+| `create-release.yml` ("Create release") | Manual, on `main` only | Decides the build number, checks CI passed on the commit, tags it `build-<number>`, then starts Release on the tag |
+| `release.yml` ("Release") | Started by Create release, or manual with an existing tag and its channel | Checks the tag, builds the platforms the CI variables turn on, publishes the GitHub release, points the update feed at it |
 
 A pushed tag alone starts nothing, so a release cannot run twice by accident.
 
@@ -89,9 +89,10 @@ same feed release) unless beta already offers a newer build.
 
    Find the run with `gh run list --workflow create-release.yml --limit 1` and watch it with
    `gh run watch <id> --exit-status` (several minutes). A run that ends green with "Nothing to
-   release" made no build. A stable build also becomes the beta channel's manifest, so one stable
+   release" made no build. Otherwise it started Release, a run of its own: watch that one the
+   same way (`gh run list --workflow release.yml --limit 1`). A stable build also becomes the beta channel's manifest, so one stable
    release serves both channels.
-2. The workflow then tags `build-<number>` and calls Release, which:
+2. The workflow then tags `build-<number>` and starts Release, which:
    - checks that the tag is `build-<n>` on a commit of `main` with `n` commits behind it, and
      writes the release notes;
    - builds `canopy-app` with `--locked` for the platforms its `platforms` job turns on from the
@@ -138,11 +139,8 @@ same feed release) unless beta already offers a newer build.
 
 ## Verify
 
-- The Create release run succeeded (`gh run view <id>`). Release runs inside it as a reusable
-  workflow, so its jobs appear there as "Build and publish / …", not under
-  `gh run list --workflow release.yml` (that lists only manual reruns). Every job is green except
-  possibly an experimental build (allowed to fail),
-  and `Publish to the update feed` did not warn that the token is missing.
+- The Create release run and the Release run it started both succeeded (`gh run view <id>`).
+  Every job is green except possibly an experimental build (allowed to fail).
 - `git fetch --tags` locally; the tag `build-<number>` is on the commit you meant to release.
 - `gh release view build-<number>` lists one archive per target built (two for Linux, two for macOS,
   one for Windows, for the platforms that were on; one fewer for each experimental build that

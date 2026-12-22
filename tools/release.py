@@ -23,8 +23,8 @@ Changelog sections: Security (a `security` scope or a `Security:` footer) and Br
 Changed. A breaking security fix is listed in both of the first two. Before the first
 `build-*` tag it prints the Unreleased section of CHANGELOG.md instead, which holds the
 hand-written notes of everything since the last release made with semantic versions. The "Create
-release" workflow (.github/workflows/create-release.yml) runs `plan`, tags the result and hands it
-to the Release workflow, which builds, publishes and updates the feed.
+release" workflow (.github/workflows/create-release.yml) runs `plan`, tags the result and starts
+the Release workflow on it, which builds, publishes and updates the feed.
 """
 
 from __future__ import annotations
