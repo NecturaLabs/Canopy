@@ -352,7 +352,7 @@ jobs:
       # A prebuilt binary rather than the cargo-deny container action.
       - id: deny
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-deny
       - name: cargo deny check
