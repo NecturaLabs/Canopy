@@ -2694,9 +2694,12 @@ mod tests {
         let controls = [
             Role::Button,
             Role::CheckBox,
+            Role::ComboBox,
             Role::Link,
+            Role::ListItem,
             Role::MenuItem,
             Role::RadioButton,
+            Role::Splitter,
             Role::Switch,
             Role::Tab,
             Role::TextInput,
@@ -3610,5 +3613,131 @@ mod tests {
             composer_focus(&ctx, &mut tab, Vec::new());
         }
         assert_eq!(composer_focus(&ctx, &mut tab, Vec::new()), None);
+    }
+
+    /// #63: Tab walks Changes in reading order: file lists (top of left column), commit composer
+    /// (Subject -> Body -> Amend -> Commit), diff pane (right column), then the split handle.
+    #[test]
+    fn changes_and_composer_focus_order_follows_reading_order() {
+        use egui::accesskit::Role;
+
+        let ctx = crate::ui::kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "changes-focus-fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let configured = Source::Config {
+            scope: "global".into(),
+            origin: "file:/home/ada/.gitconfig".into(),
+        };
+        tab.identity = Some(identity("Ada", "ada@example.com", Some(&configured), true));
+        tab.commit_summary = "feat: stage and commit".into();
+        let mut snap = unstaged_snapshot();
+        snap.head.branch = Some("main".into());
+        snap.status.staged = vec![entry("README.md")];
+        tab.snap = Some(std::sync::Arc::new(snap));
+        tab.file = Some(FileSelection {
+            source: DiffSource::Unstaged,
+            entry: entry("src/main.rs"),
+            conflicted: false,
+        });
+        tab.diff = Some(std::sync::Arc::new(canopy_core::FileDiff {
+            path: "src/main.rs".into(),
+            kind: Some(canopy_core::ChangeKind::Modified),
+            additions: 1,
+            deletions: 1,
+            hunks: vec![canopy_core::Hunk {
+                header: "@@ -1,2 +1,2 @@".into(),
+                old_start: 1,
+                old_lines: 2,
+                new_start: 1,
+                new_lines: 2,
+                lines: vec![
+                    canopy_core::DiffLine {
+                        kind: canopy_core::LineKind::Context,
+                        old_no: Some(1),
+                        new_no: Some(1),
+                        text: "fn main() {".into(),
+                    },
+                    canopy_core::DiffLine {
+                        kind: canopy_core::LineKind::Removed,
+                        old_no: Some(2),
+                        new_no: None,
+                        text: "    old();".into(),
+                    },
+                    canopy_core::DiffLine {
+                        kind: canopy_core::LineKind::Added,
+                        old_no: None,
+                        new_no: Some(2),
+                        text: "    new();".into(),
+                    },
+                ],
+            }],
+            ..Default::default()
+        }));
+        let mut step = |events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show(ui, &mut tab, &mut Vec::new());
+                },
+            );
+            out.textures_delta.clear();
+            let update = out.platform_output.accesskit_update.expect("accesskit");
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .map(|(id, n)| (*id, n.role(), n.label().unwrap_or("").to_owned()))
+        };
+        for _ in 0..3 {
+            step(Vec::new());
+        }
+        let mut stops = Vec::new();
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            step(crate::ui::kit::testkit::key(egui::Key::Tab));
+            let Some((id, role, label)) = step(Vec::new()) else {
+                break;
+            };
+            if seen.contains(&id) {
+                break;
+            }
+            seen.push(id);
+            stops.push((role, label));
+        }
+        assert_eq!(
+            stops,
+            vec![
+                (Role::Button, "More actions".into()),
+                (Role::Button, "Stage all".into()),
+                (Role::ListItem, "src/main.rs".into()),
+                (Role::Button, "Stage src/main.rs".into()),
+                (Role::Button, "Unstage all".into()),
+                (Role::ListItem, "README.md".into()),
+                (Role::TextInput, "Commit subject".into()),
+                (Role::MultilineTextInput, "Commit body".into()),
+                (Role::CheckBox, "Amend last commit".into()),
+                (Role::Button, "Commit 1 file to main".into()),
+                (Role::Button, "3 lines".into()),
+                (Role::RadioButton, "Unified".into()),
+                (Role::Button, "Blame".into()),
+                (Role::Button, "Stage file".into()),
+                (Role::Button, "Stage hunk".into()),
+                (Role::Button, "Discard hunk…".into()),
+                (Role::Button, "Removed line 2:     old();".into()),
+                (Role::Button, "Added line 2:     new();".into()),
+                (Role::Splitter, "Resize the file lists".into()),
+            ],
+            "unexpected Changes & composer Tab order"
+        );
     }
 }

@@ -2747,4 +2747,374 @@ mod tests {
                 > estimate_card(&layout, &[3], (false, false, false), 15.0)
         );
     }
+
+    fn diff3_text() -> String {
+        let mut s = String::new();
+        for i in 0..10 {
+            let _ = writeln!(s, "preamble {i}");
+        }
+        s.push_str(
+            "<<<<<<< HEAD\nours 0\n||||||| base\nbase 0\n=======\ntheirs 0\n>>>>>>> topic\n\
+             middle\n\
+             <<<<<<< HEAD\nours 1\n||||||| base\nbase 1\n=======\ntheirs 1\n>>>>>>> topic\n",
+        );
+        s
+    }
+
+    fn resolver_tab(
+        kind: Option<ConflictKind>,
+        file: Result<&str, &str>,
+        state: canopy_core::RepoState,
+    ) -> RepoTab {
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "resolver-fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let mut snap = canopy_core::RepoSnapshot {
+            state,
+            ..Default::default()
+        };
+        snap.head.branch = Some("main".into());
+        tab.snap = Some(Arc::new(snap));
+        let mut resolver = Resolver::new("src/retry.rs".into());
+        resolver.reload(
+            kind,
+            file.map(|src| Arc::new(ConflictFile::parse(src)))
+                .map_err(str::to_owned),
+        );
+        tab.resolver = Some(resolver);
+        tab
+    }
+
+    /// #63: every control rendered by the whole conflict resolver (header, folded lines, conflict
+    /// cards, hand editor, whole-file choice, markers-removed screen, and footer) has a non-empty
+    /// AccessKit name and appropriate role.
+    #[test]
+    fn every_control_in_the_resolver_view_has_a_name() {
+        use crate::ui::kit::testkit::Spoken;
+        use egui::accesskit::{Action as AkAction, Role, Toggled};
+
+        let control_roles = [
+            Role::Button,
+            Role::CheckBox,
+            Role::ComboBox,
+            Role::Link,
+            Role::ListItem,
+            Role::MenuItem,
+            Role::RadioButton,
+            Role::Splitter,
+            Role::Switch,
+            Role::Tab,
+            Role::TextInput,
+            Role::MultilineTextInput,
+        ];
+
+        let run = |tab: &mut RepoTab, size: egui::Vec2| -> Vec<Spoken> {
+            let ctx = context();
+            theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+            ctx.enable_accesskit();
+            let mut spoken = Vec::new();
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(ui, |ui| show(ui, tab, &mut Vec::new()));
+                    },
+                );
+                out.textures_delta.clear();
+                let update = out.platform_output.accesskit_update.expect("accesskit");
+                let unnamed_operable: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .map(|(_, n)| n)
+                    .filter(|n| {
+                        n.supports_action(AkAction::Click) || n.supports_action(AkAction::Focus)
+                    })
+                    .filter(|n| !matches!(n.role(), Role::Window | Role::GenericContainer))
+                    .filter(|n| {
+                        n.label().is_none_or(|l| l.trim().is_empty())
+                            && n.value().is_none_or(|v| v.trim().is_empty())
+                    })
+                    .map(|n| format!("{:?}", n.role()))
+                    .collect();
+                assert!(
+                    unnamed_operable.is_empty(),
+                    "unnamed operable nodes at {size:?}: {unnamed_operable:?}"
+                );
+                spoken = update
+                    .nodes
+                    .iter()
+                    .map(|(_, n)| Spoken {
+                        role: n.role(),
+                        label: n.label().map(str::to_owned),
+                        toggled: n.toggled(),
+                        selected: n.is_selected(),
+                        expanded: n.is_expanded(),
+                        value: n.value().map(str::to_owned),
+                        numeric: n.numeric_value(),
+                        disabled: n.is_disabled(),
+                        description: n.description().map(str::to_owned),
+                        invalid: n.invalid().is_some(),
+                        bounds: None,
+                    })
+                    .collect();
+            }
+            let unnamed: Vec<_> = spoken
+                .iter()
+                .filter(|n| control_roles.contains(&n.role))
+                .filter(|n| n.label.as_deref().is_none_or(|l| l.trim().is_empty()))
+                .map(|n| format!("{:?}", n.role))
+                .collect();
+            assert!(
+                unnamed.is_empty(),
+                "controls with no name at {size:?}: {unnamed:?}"
+            );
+            spoken
+        };
+
+        // 1. Line-by-line diff3 conflict with folded lines, one resolved, ancestor visible.
+        let src = diff3_text();
+        for size in [vec2(1000.0, 900.0), vec2(400.0, 900.0)] {
+            let mut tab = resolver_tab(
+                Some(ConflictKind::BothModified),
+                Ok(&src),
+                canopy_core::RepoState::Rebase,
+            );
+            if let Some(r) = tab.resolver.as_mut() {
+                r.choices[0] = Some(Choice::Ours);
+                r.show_base = true;
+            }
+            let nodes = run(&mut tab, size);
+            for (role, label) in [
+                (Role::Button, "Open in editor"),
+                (Role::Button, "Ancestor"),
+                (Role::Button, "7 unchanged lines"),
+                (Role::Button, "Accept current"),
+                (Role::Button, "Accept incoming"),
+                (Role::Button, "Accept ancestor"),
+                (Role::Button, "Accept both"),
+                (Role::Button, "Edit"),
+                (Role::Button, "Save progress"),
+                (Role::Button, "Undo all choices"),
+                (Role::Group, "Conflict 1 of 2, Current"),
+                (Role::Group, "Conflict 2 of 2, unresolved"),
+            ] {
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|n| n.role == role && n.label.as_deref() == Some(label)),
+                    "missing {role:?} named {label:?} at {size:?}"
+                );
+            }
+            assert!(
+                nodes.iter().any(|n| {
+                    n.role == Role::Button
+                        && n.disabled
+                        && n.label
+                            .as_deref()
+                            .is_some_and(|l| l.starts_with("Save resolved file"))
+                }),
+                "disabled Save resolved file should be named with its reason at {size:?}"
+            );
+            assert!(
+                nodes.iter().any(|n| {
+                    n.role == Role::Button
+                        && n.label.as_deref() == Some("Ancestor")
+                        && n.toggled == Some(Toggled::True)
+                }),
+                "Ancestor toggle should expose toggled state at {size:?}"
+            );
+            // Once all conflicts are resolved, Save resolved file is enabled with its plain name.
+            if let Some(r) = tab.resolver.as_mut() {
+                r.choices[1] = Some(Choice::Theirs);
+            }
+            let ready = run(&mut tab, size);
+            assert!(
+                ready.iter().any(|n| {
+                    n.role == Role::Button
+                        && !n.disabled
+                        && n.label.as_deref() == Some("Save resolved file")
+                }),
+                "enabled Save resolved file missing at {size:?}"
+            );
+        }
+
+        // 2. Hand-edit mode open on conflict 2.
+        let mut edit_tab = resolver_tab(
+            Some(ConflictKind::BothModified),
+            Ok(&src),
+            canopy_core::RepoState::Merge,
+        );
+        if let Some(r) = edit_tab.resolver.as_mut() {
+            r.edit(1);
+            r.focus_editor = false;
+        }
+        let edit_nodes = run(&mut edit_tab, vec2(1000.0, 900.0));
+        for (role, label) in [
+            (Role::MultilineTextInput, "Resolved text"),
+            (Role::Button, "Use this text"),
+            (Role::Button, "Cancel"),
+        ] {
+            assert!(
+                edit_nodes
+                    .iter()
+                    .any(|n| n.role == role && n.label.as_deref() == Some(label)),
+                "missing hand-edit {role:?} named {label:?}"
+            );
+        }
+
+        // 3. Whole-file conflict choice.
+        let mut whole_tab = resolver_tab(
+            Some(ConflictKind::DeletedByThem),
+            Ok("clean\n"),
+            canopy_core::RepoState::Merge,
+        );
+        let whole_nodes = run(&mut whole_tab, vec2(1000.0, 800.0));
+        for (role, label) in [
+            (Role::Button, "Open in editor"),
+            (Role::Button, "Keep current version"),
+            (Role::Button, "Delete the file"),
+        ] {
+            assert!(
+                whole_nodes
+                    .iter()
+                    .any(|n| n.role == role && n.label.as_deref() == Some(label)),
+                "missing whole-file {role:?} named {label:?}"
+            );
+        }
+
+        // 4. No conflict markers left.
+        let mut done_tab = resolver_tab(
+            Some(ConflictKind::BothModified),
+            Ok("resolved\n"),
+            canopy_core::RepoState::Merge,
+        );
+        let done_nodes = run(&mut done_tab, vec2(1000.0, 800.0));
+        for (role, label) in [
+            (Role::Button, "Open in editor"),
+            (Role::Button, "Mark resolved"),
+        ] {
+            assert!(
+                done_nodes
+                    .iter()
+                    .any(|n| n.role == role && n.label.as_deref() == Some(label)),
+                "missing resolved {role:?} named {label:?}"
+            );
+        }
+    }
+
+    /// #63: Tab walks the conflict resolver in reading order: header controls left to right,
+    /// conflicts top to bottom, then footer save actions.
+    #[test]
+    fn resolver_focus_order_follows_reading_order() {
+        use egui::accesskit::Role;
+
+        let walk = |size: egui::Vec2, choices: Vec<Option<Choice>>| {
+            let ctx = context();
+            theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+            ctx.enable_accesskit();
+            let src = diff3_text();
+            let mut tab = resolver_tab(
+                Some(ConflictKind::BothModified),
+                Ok(&src),
+                canopy_core::RepoState::Merge,
+            );
+            if let Some(r) = tab.resolver.as_mut() {
+                r.choices = choices;
+                r.show_base = true;
+            }
+            let mut step = |events: Vec<egui::Event>| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(ui, |ui| show(ui, &mut tab, &mut Vec::new()));
+                    },
+                );
+                out.textures_delta.clear();
+                let update = out.platform_output.accesskit_update.expect("accesskit");
+                update
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == update.focus)
+                    .map(|(id, n)| (*id, n.role(), n.label().unwrap_or("").to_owned()))
+            };
+            for _ in 0..3 {
+                step(Vec::new());
+            }
+            let mut stops = Vec::new();
+            let mut seen = Vec::new();
+            for _ in 0..40 {
+                step(crate::ui::kit::testkit::key(egui::Key::Tab));
+                let Some((id, role, label)) = step(Vec::new()) else {
+                    break;
+                };
+                if seen.contains(&id) {
+                    break;
+                }
+                seen.push(id);
+                stops.push((role, label));
+            }
+            stops
+        };
+
+        // Wide and narrow headers both run Ancestor -> Open in editor -> conflicts -> footer.
+        for size in [vec2(1000.0, 900.0), vec2(400.0, 900.0)] {
+            let stops = walk(size, vec![Some(Choice::Ours), Some(Choice::Theirs)]);
+            assert_eq!(
+                stops,
+                vec![
+                    (Role::Button, "Ancestor".into()),
+                    (Role::Button, "Open in editor".into()),
+                    (Role::Button, "7 unchanged lines".into()),
+                    (Role::Label, "Unchanged lines 8 to 10".into()),
+                    (Role::Button, "Accept current".into()),
+                    (Role::Label, "Current version".into()),
+                    (Role::Button, "Accept incoming".into()),
+                    (Role::Label, "Incoming version".into()),
+                    (Role::Button, "Accept ancestor".into()),
+                    (Role::Label, "Ancestor".into()),
+                    (Role::Button, "Accept both".into()),
+                    (Role::Button, "Edit".into()),
+                    (Role::Label, "Unchanged line 18".into()),
+                    (Role::Button, "Accept current".into()),
+                    (Role::Label, "Current version".into()),
+                    (Role::Button, "Accept incoming".into()),
+                    (Role::Label, "Incoming version".into()),
+                    (Role::Button, "Accept ancestor".into()),
+                    (Role::Label, "Ancestor".into()),
+                    (Role::Button, "Accept both".into()),
+                    (Role::Button, "Edit".into()),
+                    (Role::Button, "Save resolved file".into()),
+                    (Role::Button, "Undo all choices".into()),
+                ],
+                "unexpected Tab order at {size:?}"
+            );
+        }
+
+        // Partial resolution exposes Save progress and Undo all choices at the end.
+        let partial = walk(vec2(1000.0, 900.0), vec![Some(Choice::Ours), None]);
+        let tail: Vec<_> = partial.iter().rev().take(2).cloned().collect();
+        assert_eq!(
+            tail,
+            vec![
+                (Role::Button, "Undo all choices".into()),
+                (Role::Button, "Save progress".into()),
+            ],
+            "footer must come last with Save progress before Undo all choices: {partial:?}"
+        );
+    }
 }
