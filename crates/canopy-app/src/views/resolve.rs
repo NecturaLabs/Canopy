@@ -84,8 +84,9 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     if rebasing {
         rebase_note(ui);
     }
-    footer(ui, r, actions);
+    let foot = reserve_footer(ui, r);
     body(ui, r);
+    draw_footer(ui, foot, r, actions);
 }
 
 /// Whether the file is resolved conflict by conflict, not as a whole.
@@ -200,31 +201,90 @@ fn header(ui: &mut Ui, r: &mut Resolver, abs: &std::path::Path, actions: &mut Ve
             if width >= HEADER_ONE_ROW {
                 ui.horizontal(|ui| {
                     ui.set_height(m.control_sm);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = theme::SM;
-                        open_in_editor(ui, abs, actions);
-                        ancestor_toggle(ui, r);
-                        progress(ui, r);
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), name);
-                    });
+                    let row = ui.max_rect();
+                    let right_id = ui.id().with(("resolve-header-right", &path));
+                    let right_w: f32 = ui.ctx().data(|d| d.get_temp(right_id)).unwrap_or(0.0);
+                    let left_max = (row.right() - right_w - theme::SM).max(row.left());
+                    let left_rect =
+                        egui::Rect::from_min_max(row.min, egui::pos2(left_max, row.bottom()));
+                    let mut left = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("resolve-header-name")
+                            .max_rect(left_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    left.set_clip_rect(left_rect.intersect(ui.clip_rect()));
+                    name(&mut left);
+                    // Anchored at the right edge but laid out left to right so Tab visits
+                    // Ancestor before Open in editor.
+                    let right_rect = egui::Rect::from_min_max(
+                        egui::pos2((row.right() - right_w).max(row.left()), row.top()),
+                        row.max,
+                    );
+                    let mut right = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("resolve-header-controls")
+                            .max_rect(right_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    right.spacing_mut().item_spacing.x = theme::SM;
+                    progress(&mut right, r);
+                    ancestor_toggle(&mut right, r);
+                    open_in_editor(&mut right, abs, actions);
+                    let used = right.min_rect().width();
+                    if (used - right_w).abs() > 0.5 {
+                        ui.ctx().data_mut(|d| d.insert_temp(right_id, used));
+                        ui.ctx().request_discard("resolver header controls width");
+                    }
+                    ui.advance_cursor_after_rect(row);
                 });
             } else {
                 ui.spacing_mut().item_spacing.y = theme::XS;
                 ui.horizontal(name);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::SM;
-                    progress(ui, r);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = theme::XS;
-                        if IconButton::new(icon::ARROW_SQUARE_OUT, OPEN_IN_EDITOR)
-                            .size(Size::Sm)
-                            .show(ui)
-                            .clicked()
-                        {
-                            actions.push(Action::OpenInEditor(abs.to_path_buf()));
-                        }
-                        ancestor_toggle(ui, r);
-                    });
+                    ui.set_height(m.control_sm);
+                    let row = ui.max_rect();
+                    let right_id = ui.id().with(("resolve-header-narrow-right", &path));
+                    let right_w: f32 = ui.ctx().data(|d| d.get_temp(right_id)).unwrap_or(0.0);
+                    let mut left = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("resolve-header-progress")
+                            .max_rect(egui::Rect::from_min_max(
+                                row.min,
+                                egui::pos2(
+                                    (row.right() - right_w - theme::SM).max(row.left()),
+                                    row.bottom(),
+                                ),
+                            ))
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    left.spacing_mut().item_spacing.x = theme::SM;
+                    progress(&mut left, r);
+                    let right_rect = egui::Rect::from_min_max(
+                        egui::pos2((row.right() - right_w).max(row.left()), row.top()),
+                        row.max,
+                    );
+                    let mut right = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("resolve-header-narrow-controls")
+                            .max_rect(right_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    right.spacing_mut().item_spacing.x = theme::XS;
+                    ancestor_toggle(&mut right, r);
+                    if IconButton::new(icon::ARROW_SQUARE_OUT, OPEN_IN_EDITOR)
+                        .size(Size::Sm)
+                        .show(&mut right)
+                        .clicked()
+                    {
+                        actions.push(Action::OpenInEditor(abs.to_path_buf()));
+                    }
+                    let used = right.min_rect().width();
+                    if (used - right_w).abs() > 0.5 {
+                        ui.ctx().data_mut(|d| d.insert_temp(right_id, used));
+                        ui.ctx().request_discard("resolver narrow controls width");
+                    }
+                    ui.advance_cursor_after_rect(row);
                 });
             }
         });
@@ -433,26 +493,67 @@ fn side_name(side: Side) -> &'static str {
 /// lines.
 const PINNED_MIN: f32 = 360.0;
 
-fn footer(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
+/// Reserves the bottom footer panel before [`body`] runs, returning its inner rectangle so
+/// [`draw_footer`] can paint and register the save buttons after the conflicts in Tab order.
+fn reserve_footer(ui: &mut Ui, r: &Resolver) -> egui::Rect {
     let s = theme::surfaces(ui.ctx());
+    let height_id = egui::Id::new(("resolve-footer-height", &r.path));
+    let inner_height = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(height_id))
+        .unwrap_or_else(|| theme::metrics().control);
     let shown = egui::Panel::bottom(egui::Id::new(("resolve-footer", &r.path)))
+        .exact_size(inner_height + 20.0)
+        .resizable(false)
+        .show_separator_line(false)
         .frame(
             egui::Frame::new()
                 .fill(s.panel)
                 .inner_margin(egui::Margin::symmetric(14, 10)),
         )
-        .show(ui, |ui| {
-            let top = ui.max_rect().top() - 10.0;
-            paint::seam_h(
-                ui.painter(),
-                ui.max_rect().expand2(vec2(14.0, 0.0)).x_range(),
-                top + 0.5,
-                s.border,
-            );
-            footer_buttons(ui, r, actions);
-        });
+        .show(ui, |ui| ui.max_rect());
     // The conflict notice that brought the user here must not cover Save resolved file (#253).
     crate::ui::toast::keep_clear(ui.ctx(), shown.response.rect);
+    shown.inner
+}
+
+/// Draws the footer buttons inside the rectangle reserved by [`reserve_footer`].
+fn draw_footer(ui: &mut Ui, rect: egui::Rect, r: &mut Resolver, actions: &mut Vec<Action>) {
+    let s = theme::surfaces(ui.ctx());
+    let top = rect.top() - 10.0;
+    paint::seam_h(
+        ui.painter(),
+        rect.expand2(vec2(14.0, 0.0)).x_range(),
+        top + 0.5,
+        s.border,
+    );
+    let mut foot = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("resolve-footer-content", &r.path))
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    foot.set_clip_rect(rect.intersect(ui.clip_rect()));
+    let used = foot
+        .vertical(|ui| footer_buttons(ui, r, actions))
+        .response
+        .rect
+        .height();
+    let height_id = egui::Id::new(("resolve-footer-height", &r.path));
+    let known = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(height_id))
+        .unwrap_or_else(|| theme::metrics().control);
+    if (used - known).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(height_id, used));
+        ui.ctx().request_discard("resolver footer height");
+    }
+}
+
+#[cfg(test)]
+fn footer(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
+    let rect = reserve_footer(ui, r);
+    draw_footer(ui, rect, r, actions);
 }
 
 fn footer_buttons(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {

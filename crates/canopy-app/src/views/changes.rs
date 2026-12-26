@@ -132,26 +132,25 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
                 return;
             }
             // The composer is pinned to the bottom of the column, as tall as it needs; the lists
-            // scroll above it.
+            // scroll above it. The panel reserves its place first, then its content is drawn after
+            // the lists so Tab and screen readers meet Unstaged and Staged before the composer.
             let (default, min, max) = pinned_composer_sizes(
                 ui.available_height(),
                 lists_height(&snap.status),
                 composer_height(ui, tab),
             );
             let margin = composer_margin(column);
-            egui::Panel::bottom("composer")
-                .default_size(default)
-                .min_size(min)
-                .max_size(max)
+            let composer_id = egui::Id::new("composer");
+            let composer_rect = egui::Panel::bottom(composer_id)
+                .exact_size(default.clamp(min, max))
+                .resizable(false)
                 .frame(
                     egui::Frame::new()
                         .fill(s.pane)
                         .inner_margin(egui::Margin::same(crate::ui::points_i8(margin))),
                 )
-                .show(ui, |ui| {
-                    let place = ComposerPlace::Pinned { margin };
-                    composer(ui, tab, &snap, place, actions);
-                });
+                .show(ui, |ui| ui.max_rect())
+                .inner;
             egui::CentralPanel::default()
                 .frame(list_frame)
                 .show(ui, |ui| {
@@ -163,6 +162,15 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
                             flip.end(ui, |key| listed(&snap.status, key));
                         });
                 });
+            let mut composer_ui = ui.new_child(
+                UiBuilder::new()
+                    .id_salt(composer_id.with("content"))
+                    .max_rect(composer_rect)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            composer_ui.set_clip_rect(composer_rect.intersect(ui.clip_rect()));
+            let place = ComposerPlace::Pinned { margin };
+            composer(&mut composer_ui, tab, &snap, place, actions);
         });
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(s.pane))
@@ -309,7 +317,7 @@ fn message_hints(tab: &RepoTab) -> Vec<String> {
 }
 
 /// A list's header: the uppercase title, its count in a badge beside it, and `trailing`
-/// controls laid out right to left at its end.
+/// controls laid out left to right at its right edge so Tab visits them in reading order.
 fn list_header(ui: &mut Ui, title: &str, count: usize, tone: Tone, trailing: impl FnOnce(&mut Ui)) {
     let p = palette(ui.ctx());
     let rect = SectionHeader::new(title).first(true).show(ui).response.rect;
@@ -324,13 +332,25 @@ fn list_header(ui: &mut Ui, title: &str, count: usize, tone: Tone, trailing: imp
             .layout(Layout::left_to_right(Align::Center)),
     );
     CountBadge::new(count).tone(tone).show(&mut badge);
+    let width_id = ui.id().with(("list-header-trailing-width", title));
+    let known: f32 = ui.ctx().data(|d| d.get_temp(width_id)).unwrap_or(0.0);
+    let place = Rect::from_min_max(
+        pos2((rect.right() - known).max(rect.left()), rect.top()),
+        rect.max,
+    );
     let mut end = ui.new_child(
         UiBuilder::new()
-            .max_rect(rect)
-            .layout(Layout::right_to_left(Align::Center)),
+            .id_salt(("list-header-trailing", title))
+            .max_rect(place)
+            .layout(Layout::left_to_right(Align::Center)),
     );
     end.spacing_mut().item_spacing.x = theme::XS;
     trailing(&mut end);
+    let used = end.min_rect().width();
+    if (used - known).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(width_id, used));
+        ui.ctx().request_discard("list header controls width");
+    }
 }
 
 /// The sections of the file column: the not-available notice, the clean placeholder, or the
@@ -795,8 +815,46 @@ fn list(
     flip.item(ui, header_key(which), None, |ui| {
         list_header(ui, title, files.len(), tone, |ui| match which {
             List::Unstaged if !files.is_empty() => {
-                // The header lays out right to left: the picked files' button is added first, so
-                // it sits to the right of Stage all.
+                // Laid out left to right at the header's right edge: More actions, a gap, Stage
+                // all, and (when several files are picked) Stage N files at the far right.
+                let more = IconButton::new(icon::DOTS_THREE, "More actions")
+                    .size(Size::Sm)
+                    .show(ui);
+                menu::menu(&more, |m| {
+                    if m.item(icon::EYE_SLASH, "Ignore rules…")
+                        .show(m.ui)
+                        .clicked()
+                    {
+                        actions.push(ignore_rules(tab));
+                    }
+                    m.separator();
+                    if m.item(icon::ARROW_COUNTER_CLOCKWISE, "Discard all changes…")
+                        .danger()
+                        .show(m.ui)
+                        .clicked()
+                    {
+                        actions.push(discard_all(ui, files, delete_untracked(tab)));
+                    }
+                });
+                // Discarding everything lives in an overflow menu, a gap away from Stage.
+                ui.add_space(theme::MD);
+                let stage = if compact || picked {
+                    IconButton::new(icon::PLUS, "Stage all files")
+                        .size(Size::Sm)
+                        .shortcut(Command::StageAll)
+                        .show(ui)
+                } else {
+                    Button::new("Stage all")
+                        .ghost()
+                        .icon(icon::PLUS)
+                        .size(Size::Sm)
+                        .tooltip("Stage all files")
+                        .shortcut(Command::StageAll)
+                        .show(ui)
+                };
+                if stage.clicked() {
+                    actions.push(Action::Op(Op::StageAll));
+                }
                 if picked {
                     let label = format!(
                         "Stage {} files",
@@ -821,44 +879,6 @@ fn list(
                         actions.push(Action::Op(Op::Stage(staging.clone())));
                     }
                 }
-                let stage = if compact || picked {
-                    IconButton::new(icon::PLUS, "Stage all files")
-                        .size(Size::Sm)
-                        .shortcut(Command::StageAll)
-                        .show(ui)
-                } else {
-                    Button::new("Stage all")
-                        .ghost()
-                        .icon(icon::PLUS)
-                        .size(Size::Sm)
-                        .tooltip("Stage all files")
-                        .shortcut(Command::StageAll)
-                        .show(ui)
-                };
-                if stage.clicked() {
-                    actions.push(Action::Op(Op::StageAll));
-                }
-                // Discarding everything lives in an overflow menu, a gap away from Stage.
-                ui.add_space(theme::MD);
-                let more = IconButton::new(icon::DOTS_THREE, "More actions")
-                    .size(Size::Sm)
-                    .show(ui);
-                menu::menu(&more, |m| {
-                    if m.item(icon::EYE_SLASH, "Ignore rules…")
-                        .show(m.ui)
-                        .clicked()
-                    {
-                        actions.push(ignore_rules(tab));
-                    }
-                    m.separator();
-                    if m.item(icon::ARROW_COUNTER_CLOCKWISE, "Discard all changes…")
-                        .danger()
-                        .show(m.ui)
-                        .clicked()
-                    {
-                        actions.push(discard_all(ui, files, delete_untracked(tab)));
-                    }
-                });
             }
             List::Staged if !files.is_empty() => {
                 let unstage = if compact {
@@ -1382,11 +1402,24 @@ fn composer(
         }
     };
     // The button and the identity warning sit at the bottom; the fields take the rest, so a
-    // warning that wraps never pushes the button out of the panel.
-    egui::Panel::bottom("commit-footer")
+    // warning that wraps never pushes the button out of the panel. The footer reserves its height
+    // first and is drawn after the fields so Tab moves Subject -> Body -> Amend -> Commit.
+    let footer_id = ui.id().with("commit-footer-height");
+    let default_footer = if warning.is_some() {
+        m.control + IDENTITY_NOTICE_HEIGHT
+    } else {
+        m.control
+    };
+    let footer_height = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(footer_id))
+        .unwrap_or(default_footer);
+    let footer_rect = egui::Panel::bottom("commit-footer")
+        .exact_size(footer_height)
         .frame(egui::Frame::new())
         .show_separator_line(false)
-        .show(ui, |ui| footer(ui, actions));
+        .show(ui, |ui| ui.max_rect())
+        .inner;
     egui::ScrollArea::vertical()
         .id_salt("commit-fields")
         .min_scrolled_height(0.0)
@@ -1400,6 +1433,22 @@ fn composer(
             );
             composer_fields(ui, tab, actions);
         });
+    let mut footer_ui = ui.new_child(
+        UiBuilder::new()
+            .id_salt("commit-footer-content")
+            .max_rect(footer_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    footer_ui.set_clip_rect(footer_rect.intersect(ui.clip_rect()));
+    let used = footer_ui
+        .vertical(|ui| footer(ui, actions))
+        .response
+        .rect
+        .height();
+    if (used - footer_height).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(footer_id, used));
+        ui.ctx().request_discard("commit footer changed height");
+    }
 }
 
 /// The commit button's label for a column `room` points wide: the first of `labels` that fits,
