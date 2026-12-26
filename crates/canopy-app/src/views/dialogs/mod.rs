@@ -402,12 +402,27 @@ pub enum Outcome {
     RunKeep(Vec<Action>),
 }
 
-pub(crate) const GIT_DOWNLOADS: &str = if cfg!(target_os = "macos") {
-    "https://git-scm.com/downloads/mac"
-} else if cfg!(windows) {
-    "https://git-scm.com/downloads/win"
-} else {
-    "https://git-scm.com/downloads/linux"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetOs {
+    Linux,
+    MacOs,
+    Windows,
+}
+
+impl TargetOs {
+    const CURRENT: Self = if cfg!(target_os = "macos") {
+        Self::MacOs
+    } else if cfg!(target_os = "windows") {
+        Self::Windows
+    } else {
+        Self::Linux
+    };
+}
+
+pub(crate) const GIT_DOWNLOADS: &str = match TargetOs::CURRENT {
+    TargetOs::MacOs => "https://git-scm.com/downloads/mac",
+    TargetOs::Windows => "https://git-scm.com/downloads/win",
+    TargetOs::Linux => "https://git-scm.com/downloads/linux",
 };
 
 pub(crate) const INSTALL_GIT: &str = "Download and install Git";
@@ -423,24 +438,27 @@ pub(crate) fn diverged_label(mode: crate::settings::PullMode) -> &'static str {
     }
 }
 
-/// How to install git on this system, one line each.
-pub(crate) fn git_install_steps() -> [&'static str; 2] {
-    if cfg!(target_os = "macos") {
-        [
+/// How to install git on `os`, one line each.
+fn git_install_steps_for(os: TargetOs) -> [&'static str; 2] {
+    match os {
+        TargetOs::MacOs => [
             "Run xcode-select --install in a terminal, or brew install git.",
             "Apps opened from the Finder do not get your shell's PATH: if git is installed but not found, install it under /usr/bin (the command above does) or start Canopy from a terminal.",
-        ]
-    } else if cfg!(target_os = "windows") {
-        [
+        ],
+        TargetOs::Windows => [
             "Install Git for Windows: winget install --id Git.Git, or the installer from the page below.",
             "Then restart Canopy so it sees the new PATH.",
-        ]
-    } else {
-        [
+        ],
+        TargetOs::Linux => [
             "Install it with your package manager: sudo pacman -S git, sudo apt install git or sudo dnf install git.",
             "Then restart Canopy so it sees git on the PATH.",
-        ]
+        ],
     }
+}
+
+/// How to install git on this system, one line each.
+pub(crate) fn git_install_steps() -> [&'static str; 2] {
+    git_install_steps_for(TargetOs::CURRENT)
 }
 
 /// The folder a clone of `url` would get by default: its last segment without `.git`.
@@ -4367,6 +4385,102 @@ mod tests {
             assert_eq!(
                 visible, 2,
                 "both consent choices must stay visible while reading"
+            );
+        }
+    }
+
+    #[test]
+    fn git_install_steps_cover_macos_finder_note_and_windows_winget() {
+        use super::{TargetOs, git_install_steps_for};
+        struct Case {
+            os: TargetOs,
+            install: &'static [&'static str],
+            path_note: &'static [&'static str],
+            forbidden: &'static [&'static str],
+        }
+        let cases = [
+            Case {
+                os: TargetOs::MacOs,
+                install: &["xcode-select --install", "brew install git"],
+                path_note: &["Finder", "PATH", "/usr/bin", "terminal"],
+                forbidden: &[],
+            },
+            Case {
+                os: TargetOs::Windows,
+                install: &["winget install --id Git.Git", "Git for Windows"],
+                path_note: &["restart Canopy", "PATH"],
+                forbidden: &["Finder"],
+            },
+            Case {
+                os: TargetOs::Linux,
+                install: &["pacman -S git", "apt install git", "dnf install git"],
+                path_note: &["restart Canopy", "PATH"],
+                forbidden: &["Finder"],
+            },
+        ];
+
+        for case in cases {
+            let [install, path_note] = git_install_steps_for(case.os);
+            for needle in case.install {
+                assert!(
+                    install.contains(needle),
+                    "{:?}: expected {needle:?} in {install:?}",
+                    case.os
+                );
+            }
+            for needle in case.path_note {
+                assert!(
+                    path_note.contains(needle),
+                    "{:?}: expected {needle:?} in {path_note:?}",
+                    case.os
+                );
+            }
+            for needle in case.forbidden {
+                assert!(
+                    !install.contains(needle) && !path_note.contains(needle),
+                    "{:?}: unexpected {needle:?} in [{install:?}, {path_note:?}]",
+                    case.os
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn git_install_steps_and_downloads_match_the_compiled_target() {
+        use super::{GIT_DOWNLOADS, TargetOs, git_install_steps, git_install_steps_for};
+        let steps = git_install_steps();
+        assert_eq!(steps, git_install_steps_for(TargetOs::CURRENT));
+        let [install, path_note] = steps;
+        if cfg!(target_os = "macos") {
+            assert_eq!(GIT_DOWNLOADS, "https://git-scm.com/downloads/mac");
+            assert!(
+                install.contains("xcode-select --install") && install.contains("brew install git"),
+                "{install:?}"
+            );
+            assert!(
+                path_note.contains("Finder")
+                    && path_note.contains("PATH")
+                    && path_note.contains("terminal"),
+                "{path_note:?}"
+            );
+        } else if cfg!(target_os = "windows") {
+            assert_eq!(GIT_DOWNLOADS, "https://git-scm.com/downloads/win");
+            assert!(
+                install.contains("winget install --id Git.Git")
+                    && install.contains("Git for Windows"),
+                "{install:?}"
+            );
+            assert!(
+                path_note.contains("restart Canopy") && !path_note.contains("Finder"),
+                "{path_note:?}"
+            );
+        } else {
+            assert_eq!(GIT_DOWNLOADS, "https://git-scm.com/downloads/linux");
+            assert!(
+                install.contains("pacman -S git")
+                    && path_note.contains("restart Canopy")
+                    && !path_note.contains("Finder"),
+                "{steps:?}"
             );
         }
     }
