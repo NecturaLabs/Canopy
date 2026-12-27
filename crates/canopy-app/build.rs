@@ -50,26 +50,31 @@ fn is_hash(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Reruns the script when the file git keeps at `git_path` (relative to `.git`) changes.
-fn watch(git_path: &str) {
-    let Some(found) = git(&["rev-parse", "--git-path", git_path]) else {
-        return;
-    };
-    let found = Path::new(&found);
-    let file = if found.is_absolute() {
-        found.to_path_buf()
-    } else {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(found)
-    };
-    println!("cargo:rerun-if-changed={}", file.display());
+/// The file git keeps at `git_path` (relative to `.git`), whether or not it exists.
+fn git_file(git_path: &str) -> Option<PathBuf> {
+    let found = git(&["rev-parse", "--git-path", git_path])?;
+    Some(Path::new(env!("CARGO_MANIFEST_DIR")).join(found))
 }
 
 /// Reruns the script when the checked-out commit changes.
+///
+/// Cargo takes a watched file that does not exist for a changed one and compiles the app again on
+/// every command, so only files that exist are watched: a fresh clone has no `packed-refs`, and a
+/// packed branch no file of its own. The reflog changes with every commit, checkout and reset, and
+/// stands in for a file that appears later. Without a reflog the missing branch file is watched.
 fn watch_git() {
-    watch("HEAD");
-    watch("packed-refs");
-    if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        watch(&branch);
+    let branch = git(&["symbolic-ref", "-q", "HEAD"]).and_then(|branch| git_file(&branch));
+    let reflog = git_file("logs/HEAD").filter(|file| file.exists());
+    let files = [git_file("HEAD"), git_file("packed-refs"), branch];
+    for file in files
+        .into_iter()
+        .flatten()
+        .filter(|file| reflog.is_none() || file.exists())
+    {
+        println!("cargo:rerun-if-changed={}", file.display());
+    }
+    if let Some(reflog) = reflog {
+        println!("cargo:rerun-if-changed={}", reflog.display());
     }
 }
 
