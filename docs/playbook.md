@@ -203,10 +203,11 @@ interruption during a live swap.
   release platforms only. The mandatory release test job gates publication.
 - `warm-caches.yml` compiles the dependencies on `dev` whenever they change, and every branch
   restores that build. Its job ids, runners, `env` and cargo options must stay those of `ci.yml`.
-  When a branch's log says `No cache found` with unchanged dependencies (a runner image with another
-  Rust does that), run it by hand: `gh workflow run warm-caches.yml --ref dev`. After a change of
-  cargo options, first delete the old caches (`gh cache list --ref refs/heads/dev`,
-  `gh cache delete <id>`), since the cache name does not cover them.
+  It also runs daily. If a branch's log says `No cache found` although its dependencies did not
+  change, for example after a runner image brings another Rust, start it by hand instead of waiting:
+  `gh workflow run warm-caches.yml --ref dev`. After a change of cargo options, first delete the old
+  caches (`gh cache list --ref refs/heads/dev`, `gh cache delete <id>`), since the cache name does
+  not cover them.
 - The first `cargo` command in the checkout installs the toolchain in
   [rust-toolchain.toml](../rust-toolchain.toml) with rustup 1.28.1 or newer. CI and release jobs
   install that pin explicitly and log `rustc -Vv`, `cargo -V` and `rustup show`. The release
