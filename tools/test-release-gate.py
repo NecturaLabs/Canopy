@@ -258,6 +258,37 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertGreater(scanned, 50)
         self.assertGreaterEqual(needing, 10)
 
+    def test_the_warmed_caches_are_the_ones_ci_restores(self):
+        # rust-cache names a cache after the job id, the runner and the CARGO_* environment. One
+        # that differs is never found, and nothing fails: CI only gets slow again.
+        def environment(workflow):
+            text = (ROOT / ".github/workflows" / workflow).read_text()
+            block = re.search(r"(?m)^env:\n((?:  .*\n)+)", text)[1]
+            return re.findall(r"(?m)^  (\w+): (.+)$", block)
+
+        def runners(text):
+            return re.findall(r"(?m)^    runs-on: (.+)$|^          - (\{ os: .+\})$", text)
+
+        def options(text):
+            # The packages and features of the job's first cargo command, which decide what is built.
+            command = re.search(r"cargo (?:\+\S+ )?(?:test|clippy|check) ([^\n]*)", text)[1]
+            command = command.split(" -- ")[0].split()
+            return [option for option in command if option not in ("--no-run", "--no-fail-fast")]
+
+        warm = (ROOT / ".github/workflows/warm-caches.yml").read_text()
+        self.assertEqual(environment("warm-caches.yml"), environment("ci.yml"))
+        jobs = re.findall(r"(?m)^  ([\w-]+):\s*$", warm.split("\njobs:\n", 1)[1])
+        self.assertEqual(jobs, ["clippy", "test"])
+        for name in jobs:
+            with self.subTest(job=name):
+                ours, ci = job("warm-caches.yml", name), job("ci.yml", name)
+                self.assertEqual(runners(ours), runners(ci))
+                self.assertEqual(options(ours), options(ci), "delete dev's caches too: docs/playbook.md")
+                for text in (ours, ci):
+                    self.assertNotRegex(text, r"(?m)^    env:", "a job's own env changes the cache")
+                    setup = text.split("uses: ./.github/actions/setup-rust\n", 1)[1]
+                    self.assertFalse(setup.lstrip(" ").startswith("with:"), "an input changes the cache")
+
     def test_the_msrv_job_checks_the_workspace_rust_version(self):
         manifest = (ROOT / "Cargo.toml").read_text()
         rust_version = re.search(r'(?m)^rust-version\s*=\s*"([^"]+)"', manifest)[1]

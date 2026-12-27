@@ -1,0 +1,79 @@
+name: Warm build caches
+
+# Compiles the dependencies once on dev, so every branch starts from them. A branch can restore
+# only its own caches and the default branch's, and CI on dev is skipped when a merge has the tree
+# CI already passed, so without this dev holds no cache and each new branch compiles every
+# dependency on every platform (5 to 10 minutes each).
+#
+# Swatinem/rust-cache names a cache after the job id, the runner, its Rust toolchains, the
+# environment (CARGO_*, RUST*) and the manifests and lockfile. The job ids, runners and env here are
+# therefore the ones in ci.yml; tools/test-release-gate.py checks that they stay the same. The name
+# does not cover the cargo options: after changing those, delete dev's old caches and run this by
+# hand (docs/playbook.md). A branch that finds the exact cache saves none of its own, which keeps the
+# repository under GitHub's 10 GB limit.
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "rust-toolchain.toml"
+      - "crates/nectura-ui"
+      - ".github/actions/setup-rust/**"
+      - ".github/workflows/ci.yml"
+      - ".github/workflows/warm-caches.yml"
+  # GitHub deletes a cache nobody read for 7 days, and a runner image with another Rust changes the
+  # name. A run that finds its cache compiles nothing.
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - id: rust
+        uses: ./.github/actions/setup-rust
+      - if: steps.rust.outputs.cache-hit != 'true'
+        run: cargo clippy --workspace --all-targets --locked
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.hosted }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: Linux, hosted: ubuntu-latest }
+          - { os: macOS, hosted: macos-latest }
+          - { os: Windows, hosted: windows-latest }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - id: rust
+        uses: ./.github/actions/setup-rust
+      - if: steps.rust.outputs.cache-hit != 'true'
+        run: cargo test --workspace --locked --no-run
