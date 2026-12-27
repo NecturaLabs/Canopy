@@ -670,7 +670,7 @@ stable_deref_trait 1.2.1 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2017
 static_assertions 1.1.0 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2017 Nikolai Vazquez
 syn 3.0.6 (MIT OR Apache-2.0), used under MIT: Copyright (c) David Tolnay
 syntect 5.3.0 (MIT): Copyright (c) 2017 Tristan Hume, Keith Hall, Google Inc and other contributors
-tar 0.4.46 (MIT OR Apache-2.0), used under MIT: Copyright (c) The tar-rs Project Contributors
+tar 0.4.47 (MIT OR Apache-2.0), used under MIT: Copyright (c) The tar-rs Project Contributors
 tempfile 3.27.0 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2015 Steven Allen
 thiserror 1.0.69 (MIT OR Apache-2.0), used under MIT: Copyright (c) David Tolnay
 thiserror 2.0.21 (MIT OR Apache-2.0), used under MIT: Copyright (c) David Tolnay
@@ -685,11 +685,11 @@ tower 0.5.3 (MIT): Copyright (c) 2019 Tower Contributors
 tower-http 0.6.11 (MIT): Copyright (c) 2019-2021 Tower Contributors
 tower-layer 0.3.3 (MIT): Copyright (c) 2019 Tower Contributors
 tower-service 0.3.3 (MIT): Copyright (c) 2019 Tower Contributors
-tracing 0.1.44 (MIT): Copyright (c) 2019 Tokio Contributors
+tracing 0.1.45 (MIT): Copyright (c) 2019 Tokio Contributors
 tracing-core 0.1.36 (MIT): Copyright (c) 2019 Tokio Contributors
 tracing-log 0.2.0 (MIT): Copyright (c) 2019 Tokio Contributors
 tracing-serde 0.2.0 (MIT): Copyright (c) 2019 Tokio Contributors
-tracing-subscriber 0.3.23 (MIT): Copyright (c) 2019 Tokio Contributors
+tracing-subscriber 0.3.24 (MIT): Copyright (c) 2019 Tokio Contributors
 try-lock 0.2.5 (MIT): Copyright (c) 2018-2023 Sean McArthur; Copyright (c) 2016 Alex Crichton
 two-face 0.5.3+bat-0.27.0 (MIT OR Apache-2.0), used under MIT: Copyright (c) 2023-2025 The `two-face` developers (https://codeberg.org/CosmicHarper/two-face).
 typeid 1.0.3 (MIT OR Apache-2.0), used under MIT: Copyright (c) David Tolnay
@@ -2297,12 +2297,12 @@ Software.
 
 
 ==============================================================================
-minisign-verify 0.3.0 (MIT)
+minisign-verify 0.3.2 (MIT)
 ==============================================================================
 
 --- LICENSE ---
 
-Copyright (c) 2019-2025 Frank Denis
+Copyright (c) 2019-2026 Frank Denis
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -2330,7 +2330,11 @@ DEALINGS IN THE SOFTWARE.
 
 --
 
-Code in the src/crypto folder is derived from the rust-crypto project:
+The sha512.rs, sha256.rs and slh_dsa.rs files in the src/crypto folder
+are covered by the license above.
+
+The other files in the src/crypto folder (blake2b.rs, cryptoutil.rs,
+curve25519.rs and ed25519.rs) are derived from the rust-crypto project:
 https://github.com/DaGenix/rust-crypto
 
 Original ISC license follows:
