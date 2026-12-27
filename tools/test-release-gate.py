@@ -125,10 +125,11 @@ class ReleaseGateTests(unittest.TestCase):
         bash = shutil.which("bash")
         self.assertIsNotNone(bash)
         with tempfile.TemporaryDirectory() as temp:
-            # Keep credentials out of the subprocess and make external commands unavailable.
+            # Keep credentials out of the subprocess and make external commands unavailable. With a
+            # socket as its stdin, bash takes itself for a remote shell and reads ~/.bashrc.
             result = subprocess.run(
                 [bash, "-eu", "-c", script],
-                cwd=temp,
+                cwd=temp, stdin=subprocess.DEVNULL,
                 env={"PATH": temp, "APP_UPDATES_TOKEN": ""},
                 text=True, capture_output=True, check=False, timeout=10,
             )
