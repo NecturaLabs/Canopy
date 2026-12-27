@@ -293,6 +293,16 @@ class ReleaseGateTests(unittest.TestCase):
                     setup = text.split("uses: ./.github/actions/setup-rust\n", 1)[1]
                     self.assertFalse(setup.lstrip(" ").startswith("with:"), "an input changes the cache")
 
+    def test_the_windows_shards_cover_every_test(self):
+        # A missing shard would drop its share of the tests and leave the Tests check green.
+        test = job("ci.yml", "test")
+        rows = re.findall(r"(?m)^          - \{ os: (\w+), .*?(?:shard: (\d+) )?\}$", test)
+        shards = [int(shard) for os_name, shard in rows if os_name == "Windows"]
+        self.assertEqual(shards, list(range(1, len(shards) + 1)))
+        self.assertEqual([row for row in rows if row[0] != "Windows"], [("Linux", ""), ("macOS", "")])
+        self.assertEqual(re.findall(r"format\('[^']*/(\d+)', matrix\.shard\)", test), [str(len(shards))] * 2)
+        self.assertIn('--partition "slice:$SHARD"', test)
+
     def test_the_msrv_job_checks_the_workspace_rust_version(self):
         manifest = (ROOT / "Cargo.toml").read_text()
         rust_version = re.search(r'(?m)^rust-version\s*=\s*"([^"]+)"', manifest)[1]

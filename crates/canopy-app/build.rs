@@ -62,6 +62,7 @@ fn git_file(git_path: &str) -> Option<PathBuf> {
 /// every command, so only files that exist are watched: a fresh clone has no `packed-refs`, and a
 /// packed branch no file of its own. The reflog changes with every commit, checkout and reset, and
 /// stands in for a file that appears later. Without a reflog the missing branch file is watched.
+/// One case is missed: `git update-ref`, run elsewhere, moving the packed branch of a linked worktree.
 fn watch_git() {
     let branch = git(&["symbolic-ref", "-q", "HEAD"]).and_then(|branch| git_file(&branch));
     let reflog = git_file("logs/HEAD").filter(|file| file.exists());

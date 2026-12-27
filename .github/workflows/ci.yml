@@ -186,12 +186,14 @@ jobs:
       # and waits for each one's slowest test. Every test runs even after one fails, so a run
       # reports every failure at once.
       - name: Tests
+        id: tests
         shell: bash
         env:
           SHARD: ${{ matrix.shard && format('{0}/3', matrix.shard) || '1/1' }}
         run: cargo nextest run --workspace --locked --no-fail-fast --partition "slice:$SHARD"
       # nextest does not run documentation tests.
-      - if: matrix.shard == null || matrix.shard == 1
+      - name: Documentation tests
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' && (matrix.shard == null || matrix.shard == 1) }}
         run: cargo test --workspace --locked --doc
       # A window the compositor is not drawing must keep answering its pings (ADR 0007). The check
       # runs the app on a stand-in compositor with software OpenGL, and must pass.

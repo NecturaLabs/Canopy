@@ -2738,6 +2738,11 @@ fn pull_config_matches_what_git_pull_does() {
 /// fast-forwardable clone, and checks that the strategy alone decided what happened. One test for
 /// each strategy, so the slowest matrix of the suite can be shared out between CI jobs.
 fn pull_passes_the_strategy_under_every_setting(strategy: PullStrategy) {
+    assert_eq!(
+        PullStrategy::ALL.len(),
+        5,
+        "give the new strategy a test of its own below"
+    );
     let (on_diverged, on_behind) = match strategy {
         PullStrategy::Merge => (Pulled::MergeCommit, Pulled::FastForward),
         PullStrategy::MergeNoFastForward => (Pulled::MergeCommit, Pulled::MergeCommit),

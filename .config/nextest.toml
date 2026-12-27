@@ -1,6 +1,6 @@
 # cargo-nextest runs the tests in CI (.github/workflows/ci.yml).
 
-# The test tells whether the runner's volume folds case, which decides what it checks (#94).
+# The test tells whether the runner's volume folds case, which decides what it checks.
 [[profile.default.overrides]]
 filter = 'binary(trust_worktree_spelling)'
 success-output = "immediate"
