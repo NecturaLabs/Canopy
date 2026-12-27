@@ -268,12 +268,15 @@ class ReleaseGateTests(unittest.TestCase):
             return re.findall(r"(?m)^  (\w+): (.+)$", block)
 
         def runners(text):
-            return re.findall(r"(?m)^    runs-on: (.+)$|^          - (\{ os: .+\})$", text)
+            # The shards of one platform share its cache.
+            text = re.sub(r", shard: \d+ \}", " }", text)
+            return set(re.findall(r"(?m)^    runs-on: (.+)$|^          - (\{ os: .+\})$", text))
 
         def options(text):
             # The packages and features of the job's first cargo command, which decide what is built.
-            command = re.search(r"cargo (?:\+\S+ )?(?:test|clippy|check) ([^\n]*)", text)[1]
-            command = command.split(" -- ")[0].split()
+            text = re.sub(r"(?m)^ *#.*\n", "", text)
+            command = re.search(r"cargo (?:\+\S+ )?(?:test|nextest run|clippy|check) ([^\n]*)", text)[1]
+            command = re.split(r" -- | --partition ", command)[0].split()
             return [option for option in command if option not in ("--no-run", "--no-fail-fast")]
 
         warm = (ROOT / ".github/workflows/warm-caches.yml").read_text()

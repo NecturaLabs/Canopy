@@ -135,7 +135,7 @@ jobs:
   # The tests run on every platform Canopy ships for, on every push that changes code and on a
   # pull request from a fork. The Tests job below is the one check a ruleset requires.
   test:
-    name: Test (${{ matrix.os }})
+    name: Test (${{ matrix.os }}${{ matrix.shard && format(' {0}/3', matrix.shard) || '' }})
     runs-on: ${{ matrix.hosted }}
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -148,13 +148,20 @@ jobs:
         include:
           - { os: Linux, hosted: ubuntu-latest }
           - { os: macOS, hosted: macos-latest }
-          - { os: Windows, hosted: windows-latest }
+          # Windows takes 12 minutes to run the tests on one machine, most of it starting git
+          # processes. macOS stays whole: the plan runs five macOS jobs at a time.
+          - { os: Windows, hosted: windows-latest, shard: 1 }
+          - { os: Windows, hosted: windows-latest, shard: 2 }
+          - { os: Windows, hosted: windows-latest, shard: 3 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           submodules: true
       - uses: ./.github/actions/setup-rust
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-nextest
       # A job-local global config, so the tests never read the runner's own ~/.gitconfig, and no
       # system config, whose values differ per runner image (Git for Windows sets core.autocrlf
       # and the Linux image a safe.directory), as test-release.yml does.
@@ -168,18 +175,24 @@ jobs:
           git config --global user.email "ci@canopy.invalid"
           git config --global init.defaultBranch main
       - name: Windows installer swap helpers
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.shard == 1
         shell: powershell
         run: .\packaging\test-windows-swap.ps1
       - name: Windows installer purge confirmation
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.shard == 1
         shell: powershell
         run: .\packaging\test-purge-confirmation.ps1
-      # Every test binary runs even after one fails, so a run reports every failure at once.
-      - run: cargo test --workspace --locked --no-fail-fast
-      - name: Report worktree trust filesystem case behavior
-        if: runner.os == 'Windows' || runner.os == 'macOS'
-        run: cargo test --locked -p canopy-core --test trust_worktree_spelling -- --nocapture
+      # cargo-nextest runs tests of every binary at once; cargo test runs one binary after another
+      # and waits for each one's slowest test. Every test runs even after one fails, so a run
+      # reports every failure at once.
+      - name: Tests
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard && format('{0}/3', matrix.shard) || '1/1' }}
+        run: cargo nextest run --workspace --locked --no-fail-fast --partition "slice:$SHARD"
+      # nextest does not run documentation tests.
+      - if: matrix.shard == null || matrix.shard == 1
+        run: cargo test --workspace --locked --doc
       # A window the compositor is not drawing must keep answering its pings (ADR 0007). The check
       # runs the app on a stand-in compositor with software OpenGL, and must pass.
       - name: Install the tools for the hidden-window check

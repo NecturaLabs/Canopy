@@ -201,6 +201,10 @@ interruption during a live swap.
   for a fork's pull request. The `Tests` check required on `dev` and `main` also checks that the
   workspace compiles on Rust 1.95 on Linux. `CI_LINUX`, `CI_MACOS` and `CI_WINDOWS` pick the
   release platforms only. The mandatory release test job gates publication.
+- CI runs those tests with [cargo-nextest](https://nexte.st), on Windows shared out over three jobs
+  (`--partition slice:1/3`); macOS stays one job, since only five macOS jobs run at a time. nextest
+  gives every test a process of its own, so a test that passes under `cargo test` only because
+  another one ran before it fails in CI. `tools/check.sh` and the release test job use `cargo test`.
 - `warm-caches.yml` compiles the dependencies on `dev` whenever they change, and every branch
   restores that build. Its job ids, runners, `env` and cargo options must stay those of `ci.yml`.
   It also runs daily. If a branch's log says `No cache found` although its dependencies did not
