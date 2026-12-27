@@ -206,10 +206,7 @@ jobs:
           persist-credentials: false
           submodules: true
       - uses: ./.github/actions/setup-rust
-        timeout-minutes: 10
-        with:
-          isolated: "true"
-      # Use the checksum-verified rustup from setup-rust and select the MSRV explicitly.
+      # The pinned toolchain is the default, so the MSRV is selected explicitly.
       - name: Check the workspace on Rust 1.95
         shell: bash
         run: |

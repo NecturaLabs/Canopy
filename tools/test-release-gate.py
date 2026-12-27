@@ -279,7 +279,7 @@ class ReleaseGateTests(unittest.TestCase):
         warm = (ROOT / ".github/workflows/warm-caches.yml").read_text()
         self.assertEqual(environment("warm-caches.yml"), environment("ci.yml"))
         jobs = re.findall(r"(?m)^  ([\w-]+):\s*$", warm.split("\njobs:\n", 1)[1])
-        self.assertEqual(jobs, ["clippy", "test"])
+        self.assertEqual(jobs, ["clippy", "test", "msrv"])
         for name in jobs:
             with self.subTest(job=name):
                 ours, ci = job("warm-caches.yml", name), job("ci.yml", name)
@@ -293,10 +293,12 @@ class ReleaseGateTests(unittest.TestCase):
     def test_the_msrv_job_checks_the_workspace_rust_version(self):
         manifest = (ROOT / "Cargo.toml").read_text()
         rust_version = re.search(r'(?m)^rust-version\s*=\s*"([^"]+)"', manifest)[1]
-        msrv = job("ci.yml", "msrv")
-        versions = re.findall(r"(?:\+|toolchain install |RUSTUP_TOOLCHAIN=|on Rust )(\d+\.\d+(?:\.\d+)?)", msrv)
-        self.assertGreaterEqual(len(versions), 5, versions)
-        self.assertEqual(set(versions), {rust_version})
+        for workflow, mentions in (("ci.yml", 5), ("warm-caches.yml", 2)):
+            with self.subTest(workflow=workflow):
+                msrv = job(workflow, "msrv")
+                versions = re.findall(r"(?:\+|toolchain install |RUSTUP_TOOLCHAIN=|on Rust )(\d+\.\d+(?:\.\d+)?)", msrv)
+                self.assertGreaterEqual(len(versions), mentions, versions)
+                self.assertEqual(set(versions), {rust_version})
 
     def test_dependabot_commit_prefixes_decide_which_updates_are_releasable(self):
         # tools/release.py releases build(deps) (a new compiler changes the shipped binaries, as a
