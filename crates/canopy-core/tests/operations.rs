@@ -2734,68 +2734,78 @@ fn pull_config_matches_what_git_pull_does() {
     assert_upstreams_unchanged(&templates);
 }
 
-#[test]
-fn pull_passes_every_strategy_whatever_the_configuration_says() {
-    isolate_git!(pull_passes_every_strategy_whatever_the_configuration_says);
-    // What each strategy does on a diverged and on a fast-forwardable clone.
-    let expected = [
-        (
-            PullStrategy::Merge,
-            Pulled::MergeCommit,
-            Pulled::FastForward,
-        ),
-        (
-            PullStrategy::MergeNoFastForward,
-            Pulled::MergeCommit,
-            Pulled::MergeCommit,
-        ),
-        (PullStrategy::Rebase, Pulled::Rebased, Pulled::FastForward),
-        (
-            PullStrategy::RebaseMerges,
-            Pulled::Rebased,
-            Pulled::FastForward,
-        ),
-        (
-            PullStrategy::FastForwardOnly,
-            Pulled::Refused,
-            Pulled::FastForward,
-        ),
-    ];
-    assert_eq!(expected.len(), PullStrategy::ALL.len());
+/// Pulls with `strategy` under every combination in [`PULL_SETTINGS`], on a diverged and on a
+/// fast-forwardable clone, and checks that the strategy alone decided what happened. One test for
+/// each strategy, so the slowest matrix of the suite can be shared out between CI jobs.
+fn pull_passes_the_strategy_under_every_setting(strategy: PullStrategy) {
+    let (on_diverged, on_behind) = match strategy {
+        PullStrategy::Merge => (Pulled::MergeCommit, Pulled::FastForward),
+        PullStrategy::MergeNoFastForward => (Pulled::MergeCommit, Pulled::MergeCommit),
+        PullStrategy::Rebase | PullStrategy::RebaseMerges => (Pulled::Rebased, Pulled::FastForward),
+        PullStrategy::FastForwardOnly => (Pulled::Refused, Pulled::FastForward),
+    };
     let templates = pull_templates();
     for_each_pull_setting(|settings| {
-        for (strategy, on_diverged, on_behind) in expected {
-            for &(diverged, ref up_dir, ref clone_dir, _) in &templates {
-                let want = if diverged { on_diverged } else { on_behind };
-                let (_copy_dir, copy) = pull_copy(clone_dir.path(), settings);
-                let before = copy.head().expect("head").oid;
-                let got = pulled(
-                    up_dir.path(),
-                    &copy,
-                    before,
-                    copy.pull(strategy, |_| {}).is_ok(),
-                );
-                assert_eq!(
-                    got, want,
-                    "{strategy:?} with {settings:?} diverged={diverged}"
-                );
-                // The same pull in two steps: the fetch, then the fetched upstream brought in.
-                let (_copy_dir, copy) = pull_copy(clone_dir.path(), settings);
-                copy.fetch(Some("origin"), false, |_| {}).expect("fetch");
-                let got = pulled(
-                    up_dir.path(),
-                    &copy,
-                    before,
-                    copy.pull_fetched(strategy, None, |_| {}).is_ok(),
-                );
-                assert_eq!(
-                    got, want,
-                    "fetched {strategy:?} with {settings:?} diverged={diverged}"
-                );
-            }
+        for &(diverged, ref up_dir, ref clone_dir, _) in &templates {
+            let want = if diverged { on_diverged } else { on_behind };
+            let (_copy_dir, copy) = pull_copy(clone_dir.path(), settings);
+            let before = copy.head().expect("head").oid;
+            let got = pulled(
+                up_dir.path(),
+                &copy,
+                before,
+                copy.pull(strategy, |_| {}).is_ok(),
+            );
+            assert_eq!(
+                got, want,
+                "{strategy:?} with {settings:?} diverged={diverged}"
+            );
+            // The same pull in two steps: the fetch, then the fetched upstream brought in.
+            let (_copy_dir, copy) = pull_copy(clone_dir.path(), settings);
+            copy.fetch(Some("origin"), false, |_| {}).expect("fetch");
+            let got = pulled(
+                up_dir.path(),
+                &copy,
+                before,
+                copy.pull_fetched(strategy, None, |_| {}).is_ok(),
+            );
+            assert_eq!(
+                got, want,
+                "fetched {strategy:?} with {settings:?} diverged={diverged}"
+            );
         }
     });
     assert_upstreams_unchanged(&templates);
+}
+
+#[test]
+fn pull_merge_ignores_the_configuration() {
+    isolate_git!(pull_merge_ignores_the_configuration);
+    pull_passes_the_strategy_under_every_setting(PullStrategy::Merge);
+}
+
+#[test]
+fn pull_merge_no_ff_ignores_the_configuration() {
+    isolate_git!(pull_merge_no_ff_ignores_the_configuration);
+    pull_passes_the_strategy_under_every_setting(PullStrategy::MergeNoFastForward);
+}
+
+#[test]
+fn pull_rebase_ignores_the_configuration() {
+    isolate_git!(pull_rebase_ignores_the_configuration);
+    pull_passes_the_strategy_under_every_setting(PullStrategy::Rebase);
+}
+
+#[test]
+fn pull_rebase_merges_ignores_the_configuration() {
+    isolate_git!(pull_rebase_merges_ignores_the_configuration);
+    pull_passes_the_strategy_under_every_setting(PullStrategy::RebaseMerges);
+}
+
+#[test]
+fn pull_ff_only_ignores_the_configuration() {
+    isolate_git!(pull_ff_only_ignores_the_configuration);
+    pull_passes_the_strategy_under_every_setting(PullStrategy::FastForwardOnly);
 }
 
 #[test]
