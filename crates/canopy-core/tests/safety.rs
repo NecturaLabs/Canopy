@@ -16,7 +16,8 @@ use std::process::Command;
 
 use support::isolate_git;
 
-use canopy_core::{Error, MissingObjects, Repo};
+use canopy_core::image_diff::{ImageSide, ImageSides};
+use canopy_core::{DiffSource, Error, MissingObjects, Repo};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = run_git(dir, args);
@@ -614,6 +615,75 @@ fn real_symlinks_never_read_the_target_when_core_symlinks_is_false() {
     assert!(matches!(err, Error::UnsafePath { .. }), "{err}");
 }
 
+#[cfg(windows)]
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the Windows fixture creates a directory junction with the OS"
+)]
+fn unstaged_diff_refuses_a_windows_directory_junction() {
+    use canopy_core::{DiffSource, Whitespace};
+    isolate_git!(unstaged_diff_refuses_a_windows_directory_junction);
+    let scratch = tempfile::tempdir().unwrap();
+    let work = scratch.path().join("worktree");
+    let outside = scratch.path().join("outside");
+    let folder = work.join("linked");
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir(&outside).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    configure(&work);
+    git(&work, &["config", "core.symlinks", "false"]);
+    fs::write(folder.join("example.txt"), "tracked text\n").unwrap();
+    git(&work, &["add", "--", "linked/example.txt"]);
+    git(&work, &["commit", "-qm", "Add tracked fixture"]);
+    fs::write(folder.join("example.txt"), "working text\n").unwrap();
+    fs::write(outside.join("example.txt"), "outside fixture text\n").unwrap();
+    let repo = Repo::open(&work).unwrap();
+    let diff = || {
+        repo.file_diff(
+            &DiffSource::Unstaged,
+            "linked/example.txt",
+            None,
+            3,
+            Whitespace::Show,
+            MissingObjects::Fail,
+        )
+    };
+    assert!(
+        !diff().unwrap().hunks.is_empty(),
+        "ordinary path is readable"
+    );
+
+    fs::remove_file(folder.join("example.txt")).unwrap();
+    fs::remove_dir(&folder).unwrap();
+    let out = Command::new("powershell.exe")
+        .current_dir(scratch.path())
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path 'worktree/linked' -Target (Join-Path (Get-Location).Path 'outside') | Out-Null",
+        ])
+        .output()
+        .expect("PowerShell creates a junction");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let rejected = diff();
+    fs::remove_dir(folder).expect("remove the junction, not its target");
+    assert!(
+        matches!(rejected, Err(Error::UnsafePath { .. })),
+        "the junction path should be refused"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("example.txt")).unwrap(),
+        "outside fixture text\n"
+    );
+}
+
 #[test]
 fn emulated_symlinks_keep_their_mode_and_diff_target_text() {
     use canopy_core::{DiffSource, LineKind, Whitespace};
@@ -626,6 +696,18 @@ fn emulated_symlinks_keep_their_mode_and_diff_target_text() {
     git(p, &["update-index", "--add", "--cacheinfo", &entry]);
     git(p, &["commit", "-q", "-m", "feat: emulated link"]);
     git(p, &["config", "core.symlinks", "false"]);
+    // Exercise Git's checkout, rather than assuming our original plain file is representative.
+    fs::remove_file(p.join("link")).expect("remove the fixture file");
+    git(p, &["checkout", "--", "link"]);
+    let checked_out = fs::symlink_metadata(p.join("link")).expect("checked-out link");
+    assert!(
+        checked_out.is_file(),
+        "Git should materialize a regular file"
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("link")).expect("read the Git fixture"),
+        "first-target"
+    );
     let repo = Repo::open(p).unwrap();
     assert_eq!(git(p, &["status", "--porcelain"]), "");
     assert!(repo.status(MissingObjects::Fail).unwrap().is_clean());
@@ -657,7 +739,32 @@ fn emulated_symlinks_keep_their_mode_and_diff_target_text() {
     repo.stage(&["link".to_owned()]).unwrap();
     let status = repo.status(MissingObjects::Fail).unwrap();
     assert!(status.unstaged.is_empty(), "{status:?}");
+    assert_eq!(status.staged.len(), 1, "{status:?}");
     assert_eq!(status.staged[0].new_mode, Some(0o120_000));
+    assert_eq!(git(p, &["show", ":link"]), "second-target");
+    assert_eq!(
+        git(p, &["diff", "--cached", "--numstat", "--", "link"]).trim_end_matches(['\r', '\n']),
+        "1\t1\tlink"
+    );
+    let staged = repo
+        .file_diff(
+            &DiffSource::Staged,
+            "link",
+            None,
+            3,
+            Whitespace::Show,
+            MissingObjects::Fail,
+        )
+        .expect("read the staged link diff");
+    assert_eq!(staged.old_mode, diff.old_mode);
+    assert_eq!(staged.new_mode, diff.new_mode);
+    assert_eq!(staged.hunks.len(), 1);
+    let staged_lines = &staged.hunks[0].lines;
+    assert_eq!(staged_lines.len(), 2);
+    assert_eq!(staged_lines[0].kind, LineKind::Removed);
+    assert_eq!(staged_lines[0].text, "first-target");
+    assert_eq!(staged_lines[1].kind, LineKind::Added);
+    assert_eq!(staged_lines[1].text, "second-target");
 }
 
 #[cfg(unix)]
@@ -1524,20 +1631,174 @@ fn non_utf8_folders_are_listed_and_never_staged_as_gitlinks() {
     assert!(!git(p, &["ls-files", "-s"]).contains("160000"));
 }
 
-/// libgit2 cannot read the reftable ref format (git 2.45 and later, Git 3.0's planned default):
-/// opening such a repository says so plainly instead of naming a libgit2 extension (#186).
 #[test]
-fn a_reftable_repository_is_refused_with_a_plain_message() {
-    isolate_git!(a_reftable_repository_is_refused_with_a_plain_message);
-    let dir = tempfile::tempdir().expect("tempdir");
-    if !run_git(dir.path(), &["init", "-q", "--ref-format=reftable", "repo"])
-        .status
-        .success()
-    {
-        // A git that cannot create one (before 2.45) cannot have made the user one either.
-        return;
-    }
-    let err = Repo::open(&dir.path().join("repo")).expect_err("libgit2 reads no reftable");
-    assert!(matches!(err, Error::Reftable), "{err:?}");
-    assert!(err.to_string().contains("reftable"), "{err}");
+fn local_image_sides_follow_worktree_index_head_and_renamed_commits() {
+    isolate_git!(local_image_sides_follow_worktree_index_head_and_renamed_commits);
+
+    let (dir, repo) = fixture();
+    let root = dir.path();
+    let png = include_bytes!("../../../assets/icon-64.png");
+    let next = include_bytes!("../../../assets/icon-256.png");
+    let bytes = |file: &[u8]| ImageSide::Bytes(file.to_vec());
+    let both = |source, path, old| {
+        repo.image_sides(source, path, old, MissingObjects::Fail)
+            .unwrap()
+            .unwrap()
+    };
+    let image = root.join("logo.png");
+    fs::write(&image, png).unwrap();
+    assert_eq!(
+        both(DiffSource::Unstaged, "logo.png", None),
+        ImageSides {
+            old: ImageSide::Absent,
+            new: bytes(png),
+        }
+    );
+    git(root, &["add", "logo.png"]);
+    assert_eq!(
+        both(DiffSource::Staged, "logo.png", None),
+        ImageSides {
+            old: ImageSide::Absent,
+            new: bytes(png),
+        }
+    );
+    git(root, &["commit", "-qm", "Add logo"]);
+    fs::write(&image, next).unwrap();
+    assert_eq!(
+        both(DiffSource::Unstaged, "logo.png", None),
+        ImageSides {
+            old: bytes(png),
+            new: bytes(next),
+        }
+    );
+    git(root, &["mv", "logo.png", "renamed.png"]);
+    git(root, &["add", "renamed.png"]);
+    assert_eq!(
+        both(DiffSource::Staged, "renamed.png", Some("logo.png")),
+        ImageSides {
+            old: bytes(png),
+            new: bytes(next),
+        }
+    );
+    git(root, &["commit", "-qm", "Rename and update logo"]);
+    let head = canopy_core::Oid::from_str(git(root, &["rev-parse", "HEAD"]).trim()).unwrap();
+    assert_eq!(
+        both(DiffSource::Commit(head), "renamed.png", Some("logo.png")),
+        ImageSides {
+            old: bytes(png),
+            new: bytes(next),
+        }
+    );
+    fs::remove_file(root.join("renamed.png")).unwrap();
+    assert_eq!(
+        both(DiffSource::Unstaged, "renamed.png", None),
+        ImageSides {
+            old: bytes(next),
+            new: ImageSide::Absent,
+        }
+    );
+}
+
+#[test]
+fn local_image_reads_bound_large_files_and_leave_lfs_to_its_pointer_diff() {
+    isolate_git!(local_image_reads_bound_large_files_and_leave_lfs_to_its_pointer_diff);
+
+    let (dir, repo) = fixture();
+    let root = dir.path();
+    let path = root.join("huge.png");
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(21 * 1024 * 1024)
+        .unwrap();
+    assert_eq!(
+        repo.image_sides(DiffSource::Unstaged, "huge.png", None, MissingObjects::Fail)
+            .unwrap()
+            .unwrap()
+            .new,
+        ImageSide::TooLarge
+    );
+    git(root, &["add", "huge.png"]);
+    assert_eq!(
+        repo.image_sides(DiffSource::Staged, "huge.png", None, MissingObjects::Fail)
+            .unwrap()
+            .unwrap()
+            .new,
+        ImageSide::TooLarge
+    );
+    fs::write(root.join(".gitattributes"), "*.png filter=lfs\n").unwrap();
+    assert!(
+        repo.image_sides(DiffSource::Staged, "huge.png", None, MissingObjects::Fail)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn local_image_reads_refuse_link_files_and_directories() {
+    isolate_git!(local_image_reads_refuse_link_files_and_directories);
+
+    let (dir, repo) = fixture();
+    let root = dir.path();
+    let outside = tempfile::tempdir().unwrap();
+    let image = outside.path().join("external.png");
+    fs::write(&image, include_bytes!("../../../assets/icon-64.png")).unwrap();
+    std::os::unix::fs::symlink(image, root.join("link.png")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("external")).unwrap();
+    // A link is never followed: its own diff shows where it points.
+    assert_eq!(
+        repo.image_sides(DiffSource::Unstaged, "link.png", None, MissingObjects::Fail)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        repo.image_sides(
+            DiffSource::Unstaged,
+            "external/external.png",
+            None,
+            MissingObjects::Fail
+        )
+        .unwrap()
+        .unwrap()
+        .new,
+        ImageSide::Unreadable
+    );
+    git(root, &["add", "link.png"]);
+    assert_eq!(
+        repo.image_sides(DiffSource::Staged, "link.png", None, MissingObjects::Fail)
+            .unwrap(),
+        None
+    );
+    let diff = repo
+        .file_diff(
+            &DiffSource::Staged,
+            "link.png",
+            None,
+            3,
+            canopy_core::Whitespace::default(),
+            MissingObjects::Fail,
+        )
+        .unwrap();
+    assert!(format!("{diff:?}").contains("external.png"), "{diff:?}");
+}
+
+/// `git add -N` records an image Git does not have yet: the old side is absent, as `git diff`
+/// shows a new file.
+#[test]
+fn an_intent_to_add_image_has_no_old_side() {
+    isolate_git!(an_intent_to_add_image_has_no_old_side);
+
+    let (dir, repo) = fixture();
+    fs::write(
+        dir.path().join("new.png"),
+        include_bytes!("../../../assets/icon-64.png"),
+    )
+    .unwrap();
+    git(dir.path(), &["add", "-N", "new.png"]);
+    let sides = repo
+        .image_sides(DiffSource::Unstaged, "new.png", None, MissingObjects::Fail)
+        .unwrap()
+        .unwrap();
+    assert_eq!(sides.old, ImageSide::Absent);
+    assert!(matches!(sides.new, ImageSide::Bytes(_)));
 }

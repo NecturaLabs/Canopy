@@ -77,6 +77,796 @@ fn fixture() -> (tempfile::TempDir, Repo) {
     (dir, repo)
 }
 
+/// A linear history in which the same tracked file changes at every candidate.
+fn bisect_fixture() -> (tempfile::TempDir, Repo) {
+    let (dir, repo) = fixture();
+    for step in 1..=8 {
+        fs::write(dir.path().join("a.txt"), format!("bisect-{step}\n")).expect("write");
+        git(dir.path(), &["add", "--", "a.txt"]);
+        git(
+            dir.path(),
+            &["commit", "-q", "-m", &format!("bisect-{step}")],
+        );
+    }
+    (dir, repo)
+}
+
+#[test]
+fn bisect_start_checks_out_gits_candidate_and_keeps_the_branch() {
+    isolate_git!(bisect_start_checks_out_gits_candidate_and_keeps_the_branch);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let head = repo.head().expect("HEAD");
+    let bad = head.oid.expect("bad");
+    let good: canopy_core::Oid = git(path, &["rev-parse", "HEAD~8"])
+        .trim()
+        .parse()
+        .expect("good");
+    let candidate = git(path, &["rev-list", "--bisect", "HEAD", "^HEAD~8"]);
+    repo.start_bisect(&head, Some(good), &|| true)
+        .expect("start bisect");
+    assert_eq!(repo.git().state(), git2::RepositoryState::Bisect);
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), candidate);
+    assert_eq!(git(path, &["rev-parse", "main"]).trim(), bad.to_string());
+    git(path, &["bisect", "reset"]);
+    assert_eq!(repo.head().expect("HEAD").branch.as_deref(), Some("main"));
+}
+
+#[test]
+fn bisect_start_with_only_bad_keeps_head_and_rejects_a_second_start() {
+    isolate_git!(bisect_start_with_only_bad_keeps_head_and_rejects_a_second_start);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let head = repo.head().expect("HEAD");
+    let bad = head.oid.expect("bad");
+    repo.start_bisect(&head, None, &|| true)
+        .expect("start bisect");
+    assert_eq!(repo.git().state(), git2::RepositoryState::Bisect);
+    assert_eq!(repo.head().expect("HEAD").oid, Some(bad));
+    let before = git(path, &["bisect", "log"]);
+    let error = repo
+        .start_bisect(&head, None, &|| true)
+        .expect_err("don't replace an active bisect");
+    assert!(error.to_string().contains("already in progress"), "{error}");
+    assert_eq!(git(path, &["bisect", "log"]), before);
+    git(path, &["bisect", "good", "HEAD~8"]);
+    assert_ne!(repo.head().expect("first candidate").oid, Some(bad));
+}
+
+#[test]
+fn bisect_start_refuses_a_good_commit_after_the_bad_one() {
+    isolate_git!(bisect_start_refuses_a_good_commit_after_the_bad_one);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let later: canopy_core::Oid = git(path, &["rev-parse", "HEAD"])
+        .trim()
+        .parse()
+        .expect("later");
+    git(path, &["switch", "-q", "-c", "older", "HEAD~3"]);
+    let head = repo.head().expect("HEAD");
+    let error = repo
+        .start_bisect(&head, Some(later), &|| true)
+        .expect_err("good after bad");
+    assert!(error.to_string().contains("comes after"), "{error}");
+    assert_eq!(repo.git().state(), git2::RepositoryState::Clean);
+}
+
+#[test]
+fn bisect_first_good_from_history_reaches_gits_candidate() {
+    isolate_git!(bisect_first_good_from_history_reaches_gits_candidate);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let head = repo.head().expect("main");
+    let bad = head.oid.expect("bad");
+    let good: canopy_core::Oid = git(path, &["rev-parse", "HEAD~8"])
+        .trim()
+        .parse()
+        .expect("good");
+    let expected = git(path, &["rev-list", "--bisect", "HEAD", "^HEAD~8"]);
+    repo.start_bisect(&head, None, &|| true)
+        .expect("start with only bad");
+    let seen = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("waiting session");
+    assert_eq!(seen.waiting_for_good, Some(bad));
+    // Git translates the log's status line; the state must not depend on its wording.
+    let log_path = path.join(".git/BISECT_LOG");
+    let english = fs::read_to_string(&log_path).expect("log");
+    let translated: String = english
+        .lines()
+        .map(|line| {
+            if line.starts_with("# status: ") {
+                "# Status: warte auf gute Commit(s), schlechter Commit bekannt"
+            } else {
+                line
+            }
+        })
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    assert_ne!(translated, english, "the fixture logs Git's status line");
+    fs::write(&log_path, &translated).expect("translated log");
+    let translated_seen = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("waiting session");
+    assert_eq!(translated_seen.waiting_for_good, Some(bad));
+    fs::write(&log_path, &english).expect("restore log");
+    let before = git(path, &["bisect", "log"]);
+    git(path, &["update-ref", "refs/bisect/bad", "HEAD~1"]);
+    let stale = repo
+        .bisect_first_good(&seen.reset, bad, good, &|| true)
+        .expect_err("bad commit changed");
+    assert!(stale.to_string().contains("changed"), "{stale}");
+    assert_eq!(git(path, &["bisect", "log"]), before);
+    git(path, &["update-ref", "refs/bisect/bad", "HEAD"]);
+    repo.bisect_first_good(&seen.reset, bad, bad, &|| true)
+        .expect_err("cannot use the bad commit");
+    assert_eq!(git(path, &["bisect", "log"]), before);
+
+    let message = repo
+        .bisect_first_good(&seen.reset, bad, good, &|| true)
+        .expect("set known good commit");
+    assert!(message.contains("left after this"), "{message}");
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), expected);
+    assert_eq!(git(path, &["rev-parse", "main"]).trim(), bad.to_string());
+    let active = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("active session");
+    assert_eq!(active.waiting_for_good, None);
+    assert!(matches!(
+        active.view,
+        Some(canopy_core::BisectView::Candidate(_))
+    ));
+    let after = git(path, &["bisect", "log"]);
+    let stale = repo
+        .bisect_first_good(&seen.reset, bad, good, &|| true)
+        .expect_err("stale waiting session");
+    assert!(stale.to_string().contains("changed"), "{stale}");
+    assert_eq!(git(path, &["bisect", "log"]), after);
+}
+
+#[test]
+fn bisect_first_good_works_after_terminal_start_and_keeps_edits_on_conflict() {
+    isolate_git!(bisect_first_good_works_after_terminal_start_and_keeps_edits_on_conflict);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start"]);
+    let unseen_good = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("bare start");
+    assert_eq!(unseen_good.waiting_for_good, None);
+    git(path, &["bisect", "bad"]);
+    let seen = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("waiting for good");
+    assert_eq!(seen.waiting_for_good, repo.head().expect("HEAD").oid);
+    let bad = seen.waiting_for_good.expect("known bad");
+    let good = git(path, &["rev-parse", "HEAD~8"])
+        .trim()
+        .parse()
+        .expect("good");
+    fs::write(path.join("a.txt"), "local edits\n").expect("dirty fixture");
+    let before = repo.head().expect("checkout");
+    let error = repo
+        .bisect_first_good(&seen.reset, bad, good, &|| true)
+        .expect_err("Git refuses overwrite");
+    assert!(matches!(error, canopy_core::Error::Cli { .. }), "{error}");
+    assert_eq!(repo.head().expect("checkout"), before);
+    assert_eq!(
+        fs::read_to_string(path.join("a.txt")).expect("kept"),
+        "local edits\n"
+    );
+}
+
+#[test]
+fn bisect_start_refuses_a_stale_bad_commit_and_keeps_dirty_bytes() {
+    isolate_git!(bisect_start_refuses_a_stale_bad_commit_and_keeps_dirty_bytes);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let head = repo.head().expect("HEAD");
+    let bad = head.oid.expect("bad");
+    let good: canopy_core::Oid = git(path, &["rev-parse", "HEAD~8"])
+        .trim()
+        .parse()
+        .expect("good");
+    let stale = canopy_core::HeadInfo {
+        oid: Some(good),
+        ..head.clone()
+    };
+    let wrong = repo
+        .start_bisect(&stale, None, &|| true)
+        .expect_err("stale HEAD");
+    assert!(wrong.to_string().contains("checkout changed"), "{wrong}");
+    git(path, &["switch", "-q", "-c", "same-tip"]);
+    let wrong = repo
+        .start_bisect(&head, None, &|| true)
+        .expect_err("same commit on a different branch");
+    assert!(wrong.to_string().contains("checkout changed"), "{wrong}");
+    git(path, &["switch", "-q", "main"]);
+    assert_eq!(repo.git().state(), git2::RepositoryState::Clean);
+
+    fs::write(path.join("a.txt"), "unsaved local bytes\n").expect("dirty fixture");
+    let error = repo
+        .start_bisect(&head, Some(good), &|| true)
+        .expect_err("checkout would overwrite edits");
+    assert!(matches!(error, canopy_core::Error::Cli { .. }), "{error}");
+    assert_eq!(
+        fs::read_to_string(path.join("a.txt")).expect("file kept"),
+        "unsaved local bytes\n"
+    );
+    assert_eq!(repo.head().expect("HEAD").oid, Some(bad));
+}
+
+#[test]
+fn bisect_start_is_bound_to_the_current_worktree() {
+    isolate_git!(bisect_start_is_bound_to_the_current_worktree);
+    let (dir, main) = bisect_fixture();
+    let root = tempfile::tempdir().expect("worktree root");
+    let linked = root.path().join("linked");
+    git(
+        dir.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked",
+            &linked.to_string_lossy(),
+        ],
+    );
+    let repo = Repo::open(&linked).expect("linked repository");
+    let head = repo.head().expect("HEAD");
+    let bad = head.oid.expect("bad");
+    let good: canopy_core::Oid = git(&linked, &["rev-parse", "HEAD~8"])
+        .trim()
+        .parse()
+        .expect("good");
+    repo.start_bisect(&head, Some(good), &|| true)
+        .expect("start bisect in linked folder");
+    assert_eq!(repo.git().state(), git2::RepositoryState::Bisect);
+    assert_eq!(main.git().state(), git2::RepositoryState::Clean);
+    assert_eq!(main.head().expect("main HEAD").oid, Some(bad));
+    assert_ne!(repo.head().expect("linked HEAD").oid, Some(bad));
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "probe the installed Git for the no-lazy-fetch capability"
+)]
+fn bisect_progress_matches_the_checkout_message_even_at_an_uneven_split() {
+    isolate_git!(bisect_progress_matches_the_checkout_message_even_at_an_uneven_split);
+    let (dir, _repo) = bisect_fixture();
+    let path = dir.path();
+    let supports_no_fetch = Command::new("git")
+        .args(["--no-lazy-fetch", "--version"])
+        .output()
+        .expect("Git runs")
+        .status
+        .success();
+    let message = git(path, &["bisect", "start", "HEAD", "HEAD~3"]);
+    assert!(
+        message.contains("0 revisions left to test after this (roughly 1 step)"),
+        "{message}"
+    );
+    let repo = Repo::open(path).expect("reopen");
+    let seen = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("candidate");
+    assert!(seen.can_estimate);
+    let progress = repo
+        .bisect_progress(&seen, &|| true)
+        .expect("read progress");
+    if supports_no_fetch {
+        assert_eq!(
+            progress,
+            Some(canopy_core::BisectProgress {
+                revisions: 0,
+                steps: 1
+            })
+        );
+    } else {
+        assert_eq!(progress, None);
+    }
+    assert_eq!(
+        repo.bisect_progress(&seen, &|| false)
+            .expect("trust revoked"),
+        None
+    );
+}
+
+#[test]
+fn bisect_progress_is_not_guessed_for_path_filters_or_skipped_commits() {
+    isolate_git!(bisect_progress_is_not_guessed_for_path_filters_or_skipped_commits);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start", "HEAD", "HEAD~8", "--", "a.txt"]);
+    let filtered = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("path-limited");
+    assert!(!filtered.can_estimate);
+    assert_eq!(
+        repo.bisect_progress(&filtered, &|| true)
+            .expect("no attempt"),
+        None
+    );
+    git(path, &["bisect", "reset"]);
+
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    git(path, &["bisect", "skip"]);
+    let skipped = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("skipped");
+    assert!(!skipped.can_estimate);
+    assert_eq!(
+        repo.bisect_progress(&skipped, &|| true)
+            .expect("no attempt"),
+        None
+    );
+}
+
+#[test]
+fn bisect_history_marks_are_read_from_git_after_reopening_and_clear_on_reset() {
+    use canopy_core::BisectMark;
+    isolate_git!(bisect_history_marks_are_read_from_git_after_reopening_and_clear_on_reset);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let bad = repo.head().expect("HEAD").oid.expect("bad");
+    let good: canopy_core::Oid = git(path, &["rev-parse", "HEAD~8"])
+        .trim()
+        .parse()
+        .expect("good");
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    let skipped = repo.head().expect("candidate").oid.expect("checked out");
+    git(path, &["bisect", "skip"]);
+    let reopened = Repo::open(path).expect("reopen");
+    let seen = reopened
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("bisect");
+    assert_eq!(seen.marks.len(), 3);
+    assert_eq!(seen.marks.get(&bad), Some(&BisectMark::Bad));
+    assert_eq!(seen.marks.get(&good), Some(&BisectMark::Good));
+    assert_eq!(seen.marks.get(&skipped), Some(&BisectMark::Skip));
+    reopened.reset_bisect(&seen.reset, &|| true).expect("reset");
+    assert!(reopened.bisect_snapshot(&|| true).expect("read").is_none());
+}
+
+#[test]
+fn bisect_mark_advances_gits_candidate_then_refuses_stale_confirmation() {
+    use canopy_core::BisectMark;
+    isolate_git!(bisect_mark_advances_gits_candidate_then_refuses_stale_confirmation);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    let seen = repo
+        .bisect_candidate(&|| true)
+        .expect("candidate")
+        .expect("offered");
+    assert_eq!(Some(seen.oid), repo.head().expect("HEAD").oid);
+    let message = repo
+        .mark_bisect(&seen, BisectMark::Good, &|| true)
+        .expect("advance");
+    assert!(message.contains("left after this"), "{message}");
+    let next = repo
+        .bisect_candidate(&|| true)
+        .expect("candidate")
+        .expect("next");
+    assert_ne!(seen.oid, next.oid);
+    let log = git(path, &["bisect", "log"]);
+    let refusal = repo
+        .mark_bisect(&seen, BisectMark::Bad, &|| true)
+        .expect_err("stale");
+    assert!(refusal.to_string().contains("changed"), "{refusal}");
+    assert_eq!(git(path, &["bisect", "log"]), log);
+    let _ = repo
+        .mark_bisect(&next, BisectMark::Skip, &|| true)
+        .expect("skip");
+    let log = git(path, &["bisect", "log"]);
+    assert!(
+        log.contains(&format!("git bisect skip {}", next.oid)),
+        "{log}"
+    );
+}
+
+#[test]
+fn bisect_reset_returns_to_the_branch_from_an_active_or_waiting_session() {
+    isolate_git!(bisect_reset_returns_to_the_branch_from_an_active_or_waiting_session);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let start = repo.head().expect("main");
+    fs::write(path.join("untracked.txt"), "keep").expect("untracked fixture");
+    for bounds in [&["HEAD", "HEAD~8"][..], &["HEAD"][..]] {
+        let mut args = vec!["bisect", "start"];
+        args.extend_from_slice(bounds);
+        git(path, &args);
+        let seen = repo
+            .bisect_snapshot(&|| true)
+            .expect("read")
+            .expect("session");
+        assert_eq!(seen.view.is_some(), bounds.len() == 2);
+        repo.reset_bisect(&seen.reset, &|| true).expect("return");
+        assert_eq!(repo.head().expect("HEAD"), start);
+        assert_eq!(repo.git().state(), git2::RepositoryState::Clean);
+        assert_eq!(git(path, &["for-each-ref", "refs/bisect/"]), "");
+        assert_eq!(
+            fs::read_to_string(path.join("untracked.txt")).expect("kept"),
+            "keep"
+        );
+    }
+}
+
+#[test]
+fn bisect_reset_after_the_result_restores_the_original_detached_checkout() {
+    isolate_git!(bisect_reset_after_the_result_restores_the_original_detached_checkout);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["switch", "--detach", "main~1"]);
+    let start = repo.head().expect("original detached commit");
+    git(path, &["bisect", "start", "HEAD", "HEAD~2"]);
+    git(path, &["bisect", "good"]);
+    let seen = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("session");
+    assert!(
+        matches!(seen.view, Some(canopy_core::BisectView::FirstBad(ref result))
+        if Some(result.oid) == start.oid)
+    );
+    assert_ne!(repo.head().expect("testing checkout"), start);
+    repo.reset_bisect(&seen.reset, &|| true).expect("return");
+    assert_eq!(repo.head().expect("HEAD"), start);
+    assert_eq!(repo.git().state(), git2::RepositoryState::Clean);
+}
+
+#[test]
+fn bisect_reset_keeps_a_dirty_file_and_rejects_a_stale_snapshot() {
+    isolate_git!(bisect_reset_keeps_a_dirty_file_and_rejects_a_stale_snapshot);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    let seen = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("session");
+    let log = git(path, &["bisect", "log"]);
+    fs::write(
+        path.join("a.txt"),
+        "local edits
+",
+    )
+    .expect("dirty fixture");
+    let denied = repo
+        .reset_bisect(&seen.reset, &|| true)
+        .expect_err("Git refuses to overwrite");
+    assert!(matches!(denied, canopy_core::Error::Cli { .. }), "{denied}");
+    assert!(
+        denied.to_string().contains("would overwrite local files"),
+        "{denied}"
+    );
+    assert!(
+        denied.to_string().contains("a.txt"),
+        "Git's file list: {denied}"
+    );
+    assert!(
+        !denied.to_string().contains("git bisect reset <commit>"),
+        "{denied}"
+    );
+    assert_eq!(repo.head().expect("checkout"), seen.reset.head);
+    assert_eq!(git(path, &["bisect", "log"]), log);
+    assert_eq!(
+        fs::read_to_string(path.join("a.txt")).expect("kept"),
+        "local edits
+"
+    );
+    git(path, &["restore", "a.txt"]);
+    git(path, &["bisect", "good"]);
+    let newer_log = git(path, &["bisect", "log"]);
+    let stale = repo
+        .reset_bisect(&seen.reset, &|| true)
+        .expect_err("stale session");
+    assert!(stale.to_string().contains("changed"), "{stale}");
+    assert_eq!(git(path, &["bisect", "log"]), newer_log);
+    assert_eq!(repo.git().state(), git2::RepositoryState::Bisect);
+}
+
+#[test]
+fn bisect_reset_refuses_the_same_log_and_candidate_with_a_different_return_branch() {
+    isolate_git!(bisect_reset_refuses_the_same_log_and_candidate_with_a_different_return_branch);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    let seen = repo
+        .bisect_snapshot(&|| true)
+        .expect("read")
+        .expect("session");
+    let log = git(path, &["bisect", "log"]);
+    git(path, &["bisect", "reset"]);
+    git(path, &["switch", "-c", "same-tip-return"]);
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    assert_eq!(repo.head().expect("same candidate"), seen.reset.head);
+    assert_eq!(git(path, &["bisect", "log"]), log);
+    let stale = repo
+        .reset_bisect(&seen.reset, &|| true)
+        .expect_err("return branch changed");
+    assert!(stale.to_string().contains("changed"), "{stale}");
+    assert_eq!(repo.git().state(), git2::RepositoryState::Bisect);
+    assert_eq!(git(path, &["bisect", "log"]), log);
+}
+
+#[test]
+fn bisect_reset_rechecks_trust_after_reading_the_target() {
+    use std::cell::Cell;
+    isolate_git!(bisect_reset_rechecks_trust_after_reading_the_target);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    let count = Cell::new(0u8);
+    let seen = repo
+        .bisect_snapshot(&|| {
+            count.set(count.get() + 1);
+            true
+        })
+        .expect("read")
+        .expect("session");
+    let before = git(path, &["bisect", "log"]);
+    let allowed_reads = count.replace(0);
+    let denied = repo
+        .reset_bisect(&seen.reset, &|| {
+            count.set(count.get() + 1);
+            count.get() <= allowed_reads
+        })
+        .expect_err("trust withdrawn before reset");
+    assert!(
+        denied.to_string().contains("Trust this worktree"),
+        "{denied}"
+    );
+    assert_eq!(git(path, &["bisect", "log"]), before);
+    assert_eq!(repo.head().expect("checkout"), seen.reset.head);
+}
+
+#[test]
+fn bisect_can_take_over_after_a_bare_terminal_start() {
+    isolate_git!(bisect_can_take_over_after_a_bare_terminal_start);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start"]);
+    git(path, &["bisect", "bad"]);
+    assert!(
+        repo.bisect_candidate(&|| true)
+            .expect("read while waiting")
+            .is_none()
+    );
+    git(path, &["bisect", "good", "main~8"]);
+    let candidate = repo
+        .bisect_candidate(&|| true)
+        .expect("read")
+        .expect("a checkout to test");
+    assert_eq!(Some(candidate.oid), repo.head().expect("HEAD").oid);
+    repo.mark_bisect(&candidate, canopy_core::BisectMark::Good, &|| true)
+        .expect("mark the candidate picked by Git");
+    assert!(git(path, &["bisect", "log"]).contains(&format!("git bisect good {}", candidate.oid)));
+}
+
+#[test]
+fn bisect_mark_rechecks_the_log_even_when_the_checked_out_commit_matches() {
+    use canopy_core::BisectMark;
+    isolate_git!(bisect_mark_rechecks_the_log_even_when_the_checked_out_commit_matches);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    let seen = repo
+        .bisect_candidate(&|| true)
+        .expect("candidate")
+        .expect("offered");
+    git(path, &["bisect", "good", "main~8"]);
+    let fresh = repo
+        .bisect_candidate(&|| true)
+        .expect("candidate")
+        .expect("offered");
+    assert_eq!(fresh.oid, seen.oid, "Git kept the same candidate");
+    assert_ne!(fresh, seen, "Git recorded the repeated mark");
+    let before = git(path, &["bisect", "log"]);
+    repo.mark_bisect(&seen, BisectMark::Bad, &|| true)
+        .expect_err("the session log changed");
+    assert_eq!(git(path, &["bisect", "log"]), before);
+}
+
+#[test]
+fn bisect_mark_rechecks_trust_after_the_candidate_reads() {
+    use canopy_core::BisectMark;
+    use std::cell::Cell;
+    isolate_git!(bisect_mark_rechecks_trust_after_the_candidate_reads);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    let queries = Cell::new(0u8);
+    let candidate = repo
+        .bisect_candidate(&|| {
+            queries.set(queries.get() + 1);
+            true
+        })
+        .expect("trusted read")
+        .expect("candidate");
+    let before = git(path, &["bisect", "log"]);
+    let limit = queries.replace(0);
+    let error = repo
+        .mark_bisect(&candidate, BisectMark::Good, &|| {
+            queries.set(queries.get() + 1);
+            queries.get() <= limit
+        })
+        .expect_err("trust withdrawn before marking");
+    assert!(error.to_string().contains("Trust this worktree"), "{error}");
+    assert_eq!(git(path, &["bisect", "log"]), before);
+    assert_eq!(repo.head().expect("HEAD").oid, Some(candidate.oid));
+}
+
+#[test]
+fn bisect_mark_preserves_dirty_files_when_git_refuses_to_advance() {
+    use canopy_core::BisectMark;
+    isolate_git!(bisect_mark_preserves_dirty_files_when_git_refuses_to_advance);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    let seen = repo
+        .bisect_candidate(&|| true)
+        .expect("candidate")
+        .expect("offered");
+    fs::write(path.join("a.txt"), "local edits\n").expect("dirty fixture");
+    let error = repo
+        .mark_bisect(&seen, BisectMark::Good, &|| true)
+        .expect_err("checkout would overwrite edits");
+    assert!(matches!(error, canopy_core::Error::Cli { .. }), "{error}");
+    assert_eq!(
+        fs::read_to_string(path.join("a.txt")).expect("file kept"),
+        "local edits\n"
+    );
+    assert_eq!(repo.head().expect("HEAD").oid, Some(seen.oid));
+}
+
+#[test]
+fn bisect_mark_reports_the_first_bad_commit_without_marking_after_finish() {
+    use canopy_core::BisectMark;
+    isolate_git!(bisect_mark_reports_the_first_bad_commit_without_marking_after_finish);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    let bad = repo.head().expect("HEAD").oid.expect("bad");
+    git(path, &["bisect", "start", "HEAD", "HEAD~2"]);
+    let seen = repo
+        .bisect_candidate(&|| true)
+        .expect("candidate")
+        .expect("offered");
+    assert_ne!(seen.oid, bad);
+    assert_eq!(
+        repo.mark_bisect(&seen, BisectMark::Good, &|| true)
+            .expect("first bad"),
+        format!("First bad commit: {}", canopy_core::short_id(bad))
+    );
+    assert!(
+        repo.bisect_candidate(&|| true)
+            .expect("finished state")
+            .is_none()
+    );
+    let Some(canopy_core::BisectView::FirstBad(result)) =
+        repo.bisect_view(&|| true).expect("read result")
+    else {
+        panic!("Git reported a first bad commit");
+    };
+    assert_eq!(result.oid, bad);
+    assert_eq!(result.subject.as_deref(), Some("bisect-8"));
+    assert_eq!(result.author.as_deref(), Some("Ada Lovelace"));
+}
+
+#[test]
+fn bisect_mark_is_not_offered_for_unstarted_unsupported_or_wrong_checkouts() {
+    isolate_git!(bisect_mark_is_not_offered_for_unstarted_unsupported_or_wrong_checkouts);
+    let (dir, repo) = bisect_fixture();
+    let path = dir.path();
+    assert!(repo.bisect_candidate(&|| true).expect("clean").is_none());
+
+    git(path, &["switch", "-q", "--detach", "HEAD"]);
+    git(path, &["bisect", "start", "HEAD"]);
+    assert!(
+        repo.bisect_candidate(&|| true)
+            .expect("waiting for good")
+            .is_none()
+    );
+    git(path, &["bisect", "reset"]);
+
+    git(
+        path,
+        &["bisect", "start", "--no-checkout", "HEAD", "HEAD~8"],
+    );
+    assert!(
+        repo.bisect_candidate(&|| true)
+            .expect("no checkout")
+            .is_none()
+    );
+    assert!(
+        repo.bisect_snapshot(&|| true)
+            .expect("no checkout")
+            .is_none()
+    );
+    git(path, &["bisect", "reset"]);
+
+    git(
+        path,
+        &[
+            "bisect",
+            "start",
+            "--term-old=works",
+            "--term-new=broken",
+            "HEAD",
+            "HEAD~8",
+        ],
+    );
+    assert!(
+        repo.bisect_candidate(&|| true)
+            .expect("custom terms")
+            .is_none()
+    );
+    assert!(
+        repo.bisect_snapshot(&|| true)
+            .expect("custom terms")
+            .is_none()
+    );
+    git(path, &["bisect", "reset"]);
+
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    assert!(
+        repo.bisect_candidate(&|| true)
+            .expect("candidate")
+            .is_some()
+    );
+    git(path, &["switch", "-q", "--detach", "HEAD~1"]);
+    assert!(
+        repo.bisect_candidate(&|| true)
+            .expect("wrong checkout")
+            .is_none()
+    );
+}
+
+#[test]
+fn bisect_candidate_cannot_be_marked_in_another_worktree() {
+    use canopy_core::BisectMark;
+    isolate_git!(bisect_candidate_cannot_be_marked_in_another_worktree);
+    let (dir, main) = bisect_fixture();
+    let path = dir.path();
+    let root = tempfile::tempdir().expect("worktree root");
+    let linked_path = root.path().join("linked");
+    git(
+        path,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked",
+            &linked_path.to_string_lossy(),
+        ],
+    );
+    let linked = Repo::open(&linked_path).expect("linked repository");
+    git(path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    git(&linked_path, &["bisect", "start", "HEAD", "HEAD~8"]);
+    let target = main
+        .bisect_candidate(&|| true)
+        .expect("main candidate")
+        .expect("offered");
+    assert_eq!(Some(target.oid), linked.head().expect("linked HEAD").oid);
+    let before = git(&linked_path, &["bisect", "log"]);
+    linked
+        .mark_bisect(&target, BisectMark::Good, &|| true)
+        .expect_err("different worktree");
+    assert_eq!(git(&linked_path, &["bisect", "log"]), before);
+}
+
 #[test]
 fn commits_ignore_inherited_global_hooks() {
     isolate_git!(
@@ -653,6 +1443,118 @@ fn branches_tags_stash_reset() {
     assert!(repo.snapshot(10).expect("snapshot").status.is_clean());
 }
 
+/// Staging or unstaging everything leaves conflicted files, and so the merge, as they are.
+#[test]
+fn stage_all_and_unstage_all_leave_conflicts_alone() {
+    isolate_git!(stage_all_and_unstage_all_leave_conflicts_alone);
+    for operation in ["merge", "cherry-pick"] {
+        let (dir, repo) = fixture();
+        let p = dir.path();
+        fs::write(p.join("both.txt"), "base\n").unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-qm", "base"]);
+        git(p, &["switch", "-qc", "side"]);
+        fs::write(p.join("both.txt"), "side\n").unwrap();
+        fs::write(p.join("clean.txt"), "from side\n").unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-qm", "side"]);
+        git(p, &["switch", "-q", "-"]);
+        fs::write(p.join("both.txt"), "here\n").unwrap();
+        git(p, &["commit", "-qam", "here"]);
+        if operation == "merge" {
+            repo.merge("side", MergeMode::Default).unwrap_err();
+        } else {
+            let side = git(p, &["rev-parse", "side"]);
+            let side = canopy_core::Oid::from_str(side.trim()).unwrap();
+            repo.cherry_pick(side).unwrap_err();
+        }
+        let state = repo.snapshot(10).unwrap().state;
+        assert_ne!(state, RepoState::Clean);
+
+        repo.stage_all_except_repositories().unwrap();
+        assert_eq!(
+            git(p, &["diff", "--name-only", "--diff-filter=U"]).trim(),
+            "both.txt"
+        );
+        repo.unstage_all().unwrap();
+        let snap = repo.snapshot(10).unwrap();
+        assert_eq!(snap.state, state, "the {operation} goes on");
+        assert_eq!(snap.status.conflicted.len(), 1);
+        assert!(snap.status.staged.is_empty(), "{:?}", snap.status.staged);
+        repo.stage_all_except_repositories().unwrap();
+        assert_eq!(
+            repo.snapshot(10).unwrap().status.staged[0].path,
+            "clean.txt"
+        );
+    }
+}
+
+/// During a conflict Stage all takes the names git takes: one that is not UTF-8, and a tracked
+/// file in an ignored folder. A deletion and a new folder too, but no repository of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn stage_all_during_a_conflict_takes_every_other_change() {
+    use std::os::unix::ffi::OsStrExt;
+    isolate_git!(stage_all_during_a_conflict_takes_every_other_change);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    fs::create_dir(p.join("out")).unwrap();
+    fs::write(p.join("out/kept.txt"), "one\n").unwrap();
+    fs::write(p.join("gone.txt"), "one\n").unwrap();
+    git(p, &["add", "."]);
+    fs::write(p.join(".gitignore"), "out/\n").unwrap();
+    git(p, &["add", "."]);
+    git(p, &["commit", "-qm", "files"]);
+    conflicting_branches(p);
+    repo.merge("other", MergeMode::Default).unwrap_err();
+    fs::write(p.join("out/kept.txt"), "two\n").unwrap();
+    fs::remove_file(p.join("gone.txt")).unwrap();
+    fs::write(p.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt")), "x\n").unwrap();
+    fs::create_dir(p.join("new")).unwrap();
+    fs::write(p.join("new/file.txt"), "x\n").unwrap();
+    git(p, &["init", "-q", "nested"]);
+    fs::write(p.join("nested/file.txt"), "x\n").unwrap();
+
+    assert_eq!(repo.stage_all_except_repositories().unwrap(), ["nested/"]);
+    assert_eq!(
+        git(p, &["status", "--porcelain"])
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "UU a.txt",
+            "A  \"caf\\351.txt\"",
+            "D  gone.txt",
+            "A  new/file.txt",
+            "M  out/kept.txt",
+            "?? nested/",
+        ]
+    );
+}
+
+/// The same on a branch with no commit yet, where git needs another command.
+#[test]
+fn unstage_all_before_the_first_commit_leaves_conflicts_alone() {
+    isolate_git!(unstage_all_before_the_first_commit_leaves_conflicts_alone);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    conflicting_branches(p);
+    let other = git(p, &["rev-parse", "other"]);
+    git(p, &["switch", "-q", "--orphan", "empty"]);
+    fs::write(p.join("new.txt"), "x\n").unwrap();
+    let other = canopy_core::Oid::from_str(other.trim()).unwrap();
+    repo.cherry_pick(other).unwrap_err();
+    repo.stage_all_except_repositories().unwrap();
+    assert_eq!(
+        git(p, &["status", "--porcelain"]).trim(),
+        "DU a.txt\nA  new.txt"
+    );
+    repo.unstage_all().unwrap();
+    assert_eq!(
+        git(p, &["status", "--porcelain"]).trim(),
+        "DU a.txt\n?? new.txt"
+    );
+}
+
 #[test]
 fn merge_conflict_is_reported_and_abortable() {
     isolate_git!(merge_conflict_is_reported_and_abortable);
@@ -701,6 +1603,199 @@ fn cherry_pick_and_revert() {
     let picked = repo.head().expect("head").oid.expect("oid");
     repo.revert(picked).expect("revert");
     assert!(!p.join("side.txt").exists());
+}
+
+/// Git stops on a pick or revert whose change the branch already has, and refuses to continue
+/// it: Canopy says so and leaves nothing in progress. A pick
+/// refused for another reason keeps git's words.
+#[test]
+fn an_empty_cherry_pick_or_revert_leaves_nothing_in_progress() {
+    isolate_git!(an_empty_cherry_pick_or_revert_leaves_nothing_in_progress);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    fs::write(p.join("extra.txt"), "extra\n").unwrap();
+    git(p, &["add", "."]);
+    git(p, &["commit", "-qm", "feat: extra"]);
+    let added = repo.head().unwrap().oid.unwrap();
+    git(p, &["commit", "-q", "--allow-empty", "-m", "later"]);
+    fs::write(p.join("untracked.txt"), "mine\n").unwrap();
+
+    let head = repo.head().unwrap().oid;
+    let error = repo.cherry_pick(added).unwrap_err().to_string();
+    assert_eq!(error, "This branch already has that change.");
+    assert_eq!(repo.snapshot(10).unwrap().state, RepoState::Clean);
+    assert_eq!(repo.head().unwrap().oid, head);
+
+    repo.revert(added).unwrap();
+    let head = repo.head().unwrap().oid;
+    let error = repo.revert(added).unwrap_err().to_string();
+    assert_eq!(error, "This branch already has that change.");
+    assert_eq!(repo.snapshot(10).unwrap().state, RepoState::Clean);
+    assert_eq!(repo.head().unwrap().oid, head);
+    assert_eq!(
+        fs::read_to_string(p.join("untracked.txt")).unwrap(),
+        "mine\n"
+    );
+
+    // The picked file is in the way, tracked and edited or untracked: git refuses.
+    fs::write(p.join("extra.txt"), "in the way\n").unwrap();
+    let error = repo.cherry_pick(added).unwrap_err().to_string();
+    assert!(error.contains("extra.txt"), "{error}");
+    fs::remove_file(p.join("extra.txt")).unwrap();
+    repo.cherry_pick(added).unwrap();
+    fs::write(p.join("extra.txt"), "edited\n").unwrap();
+    let error = repo.revert(added).unwrap_err().to_string();
+    assert!(error.contains("overwritten"), "{error}");
+    let left = fs::read_to_string(p.join("extra.txt")).unwrap();
+    assert_eq!(left, "edited\n");
+}
+
+/// A branch `side` whose one commit, returned, changes `both.txt`, which `main` changed too;
+/// `main` is checked out.
+fn conflicting_side(p: &Path) -> canopy_core::Oid {
+    let write = |text: &str| fs::write(p.join("both.txt"), text).expect("write");
+    write("base\n");
+    git(p, &["add", "both.txt"]);
+    git(p, &["commit", "-qm", "base"]);
+    git(p, &["switch", "-qc", "side"]);
+    write("side\n");
+    git(p, &["commit", "-qam", "side"]);
+    let id = git(p, &["rev-parse", "HEAD"]);
+    git(p, &["switch", "-q", "main"]);
+    write("here\n");
+    git(p, &["commit", "-qam", "here"]);
+    canopy_core::Oid::from_str(id.trim()).expect("id")
+}
+
+/// A sequence whose stopped commit was committed by hand is still waiting: an empty pick made
+/// meanwhile must not go on with its other commits.
+#[test]
+fn an_empty_cherry_pick_never_resumes_an_older_sequence() {
+    isolate_git!(an_empty_cherry_pick_never_resumes_an_older_sequence);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    conflicting_side(p);
+    git(p, &["switch", "-q", "side"]);
+    fs::write(p.join("later.txt"), "later\n").unwrap();
+    git(p, &["add", "later.txt"]);
+    git(p, &["commit", "-qm", "later"]);
+    git(p, &["switch", "-q", "main"]);
+    let pick = ["cherry-pick", "side~1", "side"];
+    canopy_core::cli::run(p, &pick).unwrap_err();
+    fs::write(p.join("both.txt"), "resolved\n").unwrap();
+    git(p, &["commit", "-qam", "by hand"]);
+    let head = repo.head().unwrap().oid.unwrap();
+    assert_eq!(repo.snapshot(10).unwrap().state, RepoState::Clean);
+
+    repo.cherry_pick(head).unwrap_err();
+    assert_eq!(
+        repo.head().unwrap().oid,
+        Some(head),
+        "no other commit was made"
+    );
+}
+
+/// A bisect in progress stays, the empty pick made during it does not.
+#[test]
+fn an_empty_cherry_pick_during_a_bisect_leaves_only_the_bisect() {
+    isolate_git!(an_empty_cherry_pick_during_a_bisect_leaves_only_the_bisect);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    conflicting_side(p);
+    git(p, &["bisect", "start"]);
+    let head = repo.head().unwrap().oid.unwrap();
+    let error = repo.cherry_pick(head).unwrap_err().to_string();
+    assert_eq!(error, "This branch already has that change.");
+    assert_eq!(repo.snapshot(10).unwrap().state, RepoState::Bisect);
+    assert!(!p.join(".git/CHERRY_PICK_HEAD").exists());
+}
+
+/// A resolution that is not staged is still work to commit: continuing keeps the operation.
+#[test]
+fn continuing_a_cherry_pick_with_an_unstaged_resolution_keeps_it() {
+    isolate_git!(continuing_a_cherry_pick_with_an_unstaged_resolution_keeps_it);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    let side = conflicting_side(p);
+    repo.cherry_pick(side).unwrap_err();
+    fs::write(p.join("both.txt"), "resolved\n").unwrap();
+    git(p, &["add", "both.txt"]);
+    repo.unstage_all().unwrap();
+    repo.continue_or_abort(RepoState::CherryPick, false)
+        .unwrap_err();
+    assert_eq!(repo.snapshot(10).unwrap().state, RepoState::CherryPick);
+    git(p, &["add", "both.txt"]);
+    repo.continue_or_abort(RepoState::CherryPick, false)
+        .unwrap();
+    assert_eq!(git(p, &["log", "-1", "--format=%s"]).trim(), "side");
+}
+
+/// A submodule commit staged with the resolution is committed, also for a submodule that
+/// `.gitmodules` tells git to ignore.
+#[test]
+fn continuing_a_cherry_pick_commits_an_ignored_submodule() {
+    isolate_git!(continuing_a_cherry_pick_commits_an_ignored_submodule);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    let first = git(p, &["rev-parse", "HEAD"]);
+    let link = |id: &str| format!("160000,{},deps", id.trim());
+    let modules = "[submodule \"deps\"]\n\tpath = deps\n\turl = ./deps\n\tignore = all\n";
+    fs::write(p.join(".gitmodules"), modules).unwrap();
+    fs::create_dir(p.join("deps")).unwrap();
+    git(p, &["add", ".gitmodules"]);
+    git(p, &["update-index", "--add", "--cacheinfo", &link(&first)]);
+    git(p, &["commit", "-qm", "chore: add deps"]);
+    let side = conflicting_side(p);
+    repo.cherry_pick(side).unwrap_err();
+    fs::write(p.join("both.txt"), "here\n").unwrap();
+    git(p, &["add", "both.txt"]);
+    let bump = side.to_string();
+    git(p, &["update-index", "--cacheinfo", &link(&bump)]);
+    repo.continue_or_abort(RepoState::CherryPick, false)
+        .unwrap();
+    assert_eq!(git(p, &["rev-parse", "HEAD:deps"]).trim(), bump);
+}
+
+/// A conflict resolved to what the branch already has leaves nothing to commit: continuing skips
+/// the commit, as git asks for.
+#[test]
+fn continuing_a_cherry_pick_resolved_to_nothing_skips_it() {
+    isolate_git!(continuing_a_cherry_pick_resolved_to_nothing_skips_it);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    let side = conflicting_side(p);
+    let head = repo.head().unwrap().oid;
+
+    repo.cherry_pick(side).unwrap_err();
+    assert_eq!(repo.snapshot(10).unwrap().state, RepoState::CherryPick);
+    fs::write(p.join("both.txt"), "here\n").unwrap();
+    git(p, &["add", "both.txt"]);
+    repo.continue_or_abort(RepoState::CherryPick, false)
+        .unwrap();
+    assert_eq!(repo.snapshot(10).unwrap().state, RepoState::Clean);
+    assert_eq!(repo.head().unwrap().oid, head);
+}
+
+/// `HEAD` is detached during a rebase; the snapshot still names the branch being moved.
+#[test]
+fn a_rebase_in_progress_names_its_branch() {
+    isolate_git!(a_rebase_in_progress_names_its_branch);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    fs::write(p.join("both.txt"), "base\n").unwrap();
+    git(p, &["add", "."]);
+    git(p, &["commit", "-qm", "base"]);
+    git(p, &["switch", "-qc", "feat/side"]);
+    fs::write(p.join("both.txt"), "side\n").unwrap();
+    git(p, &["commit", "-qam", "side"]);
+    git(p, &["switch", "-q", "main"]);
+    fs::write(p.join("both.txt"), "here\n").unwrap();
+    git(p, &["commit", "-qam", "here"]);
+    git(p, &["switch", "-q", "feat/side"]);
+    assert_eq!(repo.snapshot(10).unwrap().rebasing, None);
+    repo.rebase("main").unwrap_err();
+    let snap = repo.snapshot(10).unwrap();
+    assert_eq!(snap.rebasing.as_deref(), Some("feat/side"));
 }
 
 #[test]
@@ -1954,6 +3049,55 @@ fn fetch_without_prune_keeps_branches_even_when_the_config_prunes() {
     assert!(has("refs/remotes/origin/doomed"), "--all pruned too");
     copy.fetch(None, true, |_| {}).expect("fetch --prune");
     assert!(!has("refs/remotes/origin/doomed"), "pruned when asked");
+}
+
+/// `remote.<name>.tagOpt` decides for its remote while Canopy follows the configuration; every
+/// other remote still brings its tags.
+#[test]
+fn fetch_leaves_a_remotes_own_tag_setting_alone() {
+    isolate_git!(fetch_leaves_a_remotes_own_tag_setting_alone);
+    let (up_dir, _up, _c, copy) = upstream_and_clone();
+    let (other_dir, _other, _d, _) = upstream_and_clone();
+    let p = copy.workdir().to_path_buf();
+    let other = other_dir.path().to_string_lossy().into_owned();
+    // `=` is allowed in a remote's name.
+    git(&p, &["remote", "add", "other=one", &other]);
+    let (third_dir, _third, _e, _) = upstream_and_clone();
+    let third = third_dir.path().to_string_lossy().into_owned();
+    git(&p, &["remote", "add", "third", &third]);
+    git(&p, &["config", "remote.origin.tagOpt", "--no-tags"]);
+    // On its own line of history, where git's own default would not follow the tag either.
+    let tagged = |dir: &Path, tag: &str| {
+        git(dir, &["commit", "-q", "--allow-empty", "-m", tag]);
+        git(dir, &["tag", tag]);
+        git(dir, &["reset", "-q", "--hard", "HEAD^"]);
+    };
+    tagged(up_dir.path(), "v-origin");
+    tagged(other_dir.path(), "v-other");
+    tagged(third_dir.path(), "v-third");
+    let has = |copy: &Repo, tag: &str| {
+        let name = format!("refs/tags/{tag}");
+        copy.git().find_reference(&name).is_ok()
+    };
+    copy.set_options(GitOptions {
+        follow_config: true,
+        ..GitOptions::default()
+    });
+    copy.fetch(Some("origin"), false, |_| {}).expect("fetch");
+    copy.fetch(None, false, |_| {}).expect("fetch --all");
+    assert!(!has(&copy, "v-origin"), "origin asks for no tags");
+    assert!(has(&copy, "v-other"), "the other remote's tags");
+    assert!(has(&copy, "v-third"), "and the third's");
+
+    copy.set_options(GitOptions {
+        follow_config: false,
+        ..GitOptions::default()
+    });
+    copy.fetch(Some("origin"), false, |_| {}).expect("fetch");
+    assert!(
+        has(&copy, "v-origin"),
+        "Canopy decides when it does not follow"
+    );
 }
 
 /// A remote name that looks like an option stays a name: it cannot turn pruning back on.

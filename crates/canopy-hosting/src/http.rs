@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -102,6 +102,146 @@ impl Method {
     }
 }
 
+/// Request details read at most this many 100-item pages per list.
+pub(crate) const DETAIL_PAGE_LIMIT: u32 = 5;
+/// The initial probe and the last page are already counted in the review window.
+const REVIEW_WINDOW_OVERHEAD: u32 = 2;
+
+// Match the request UI’s fallback pause when the host gives no future reset.
+const GRAPHQL_RETRY_DEFAULT: i64 = 15 * 60;
+const GRAPHQL_RETRY_MAX: i64 = 3_600;
+
+/// When to ask again after a rate limit that ends at `reset`: never later than an hour from `now`.
+fn graphql_retry(now: i64, reset: Option<i64>) -> i64 {
+    reset
+        .filter(|at| *at > now)
+        .map_or(now + GRAPHQL_RETRY_DEFAULT, |at| {
+            at.min(now + GRAPHQL_RETRY_MAX)
+        })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetailPageOrder {
+    Forward,
+    /// GitHub reviews are oldest first. When the list is longer than the budget, start
+    /// close to the end instead of showing stale verdicts from the oldest pages.
+    LatestReviews,
+}
+
+pub(crate) struct DetailPages<T> {
+    pub items: Vec<T>,
+    pub incomplete: bool,
+    /// A valid list exceeded the page budget, not an early failure or malformed link.
+    pub capped: bool,
+}
+
+impl<T> Default for DetailPages<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            incomplete: false,
+            capped: false,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum NextPage {
+    End,
+    Number(u32),
+    Invalid,
+}
+
+/// Only the number in a pagination header is data used for the next request. The URL is
+/// reconstructed from Canopy's original request, so other paths and query parameters cannot
+/// select a different API endpoint or address.
+fn numeric_page(value: &str) -> Option<u32> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok().filter(|&page| page > 0)
+}
+
+fn canonical_path(kind: ForgeKind, expected: &str, supplied: &str) -> bool {
+    if expected == supplied {
+        return true;
+    }
+    // GitHub's pagination links can use a repository ID rather than the requested owner/name;
+    // GitLab can likewise put a project ID in place of the encoded project path.
+    let (prefix, suffix) = match kind {
+        ForgeKind::GitHub => {
+            let Some((root, repo)) = expected.split_once("/repos/") else {
+                return false;
+            };
+            let Some((_, route)) = repo
+                .split_once('/')
+                .and_then(|(_, rest)| rest.split_once('/'))
+            else {
+                return false;
+            };
+            (format!("{root}/repositories/"), route)
+        }
+        ForgeKind::GitLab => {
+            let Some((root, project)) = expected.split_once("/projects/") else {
+                return false;
+            };
+            let Some((_, route)) = project.split_once('/') else {
+                return false;
+            };
+            (format!("{root}/projects/"), route)
+        }
+    };
+    supplied
+        .strip_prefix(&prefix)
+        .and_then(|path| path.split_once('/'))
+        .is_some_and(|(id, route)| route == suffix && id.parse::<u64>().is_ok())
+}
+
+fn link_page(kind: ForgeKind, base: &str, path: &str, target: &str) -> Option<u32> {
+    let base = base.parse::<ureq::http::Uri>().ok()?;
+    let target = target.parse::<ureq::http::Uri>().ok()?;
+    if target.scheme().is_some() || target.authority().is_some() {
+        if target.scheme() != base.scheme() || target.authority() != base.authority() {
+            return None;
+        }
+    } else if !target.path().starts_with('/') || target.path().starts_with("//") {
+        return None;
+    }
+    let expected = format!("{}{}", base.path().trim_end_matches('/'), path);
+    if !canonical_path(kind, &expected, target.path()) {
+        return None;
+    }
+    let mut pages = target
+        .query()?
+        .split('&')
+        .filter_map(|p| p.strip_prefix("page="));
+    let page = numeric_page(pages.next()?)?;
+    pages.next().is_none().then_some(page)
+}
+
+fn link_for<'a>(headers: &'a HeaderMap, rel: &str) -> Option<&'a str> {
+    headers
+        .get_all("link")
+        .iter()
+        .filter_map(|header| header.to_str().ok())
+        .flat_map(|header| header.split('<').skip(1))
+        .filter_map(|member| member.split_once('>'))
+        .find_map(|(target, parameters)| {
+            let relations = parameters
+                .split(',')
+                .next()?
+                .split(';')
+                .filter_map(|parameter| {
+                    let (key, value) = parameter.trim().split_once('=')?;
+                    (key.eq_ignore_ascii_case("rel")).then_some(value.trim().trim_matches('"'))
+                });
+            relations
+                .flat_map(str::split_ascii_whitespace)
+                .any(|relation| relation.eq_ignore_ascii_case(rel))
+                .then_some(target)
+        })
+}
+
 /// An authenticated connection to one provider's API.
 pub(crate) struct Http {
     agent: Agent,
@@ -111,6 +251,7 @@ pub(crate) struct Http {
     token: Option<String>,
     /// While this holds `false`, nothing is sent ([`Self::set_switch`]).
     switch: Option<Arc<AtomicBool>>,
+    graphql_retry_at: AtomicI64,
 }
 
 /// Never prints the token, nor credentials embedded in the API root (see [`redact_userinfo`]).
@@ -168,6 +309,7 @@ impl Http {
             base,
             token,
             switch: None,
+            graphql_retry_at: AtomicI64::new(0),
         }
     }
 
@@ -305,6 +447,150 @@ impl Http {
         self.parse(&bytes, path)
     }
 
+    /// Account-list GET: no redirects, no anonymous fallback, and no body or error detail in
+    /// the log (the sanitized provider error can still be shown to the user).
+    pub(crate) fn get_single_origin_page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<(HeaderMap, T)> {
+        const MAX_ACCOUNT_PAGE_BODY: u64 = 1024 * 1024;
+        let request = self
+            .headers(self.agent.get(format!("{}{}", self.base, path)))
+            .config()
+            .max_redirects(0)
+            .build();
+        if self.stopped() {
+            return Err(Error::Stopped);
+        }
+        if !self.has_token() {
+            return Err(Error::Unauthorized("No account sign-in".into()));
+        }
+        let started = std::time::Instant::now();
+        let mut response = request
+            .call()
+            .map_err(|e| Error::Network(shorten(&self.hide_token(&e.to_string()))))?;
+        let status = response.status().as_u16();
+        let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tracing::debug!(
+            method = "GET",
+            path,
+            status,
+            ms,
+            "hosting account repository request"
+        );
+        let headers = response.headers().clone();
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_ACCOUNT_PAGE_BODY)
+            .read_to_vec()
+            .map_err(|e| Error::Network(shorten(&self.hide_token(&e.to_string()))))?;
+        if !status::SUCCESS.contains(&status) {
+            return Err(map_status_with_token(
+                status,
+                &headers,
+                &bytes,
+                self.kind,
+                self.token.as_deref(),
+                &str::to_owned,
+            ));
+        }
+        Ok((headers, self.parse(&bytes, path)?))
+    }
+
+    /// Whether a response identifier is safe as-is: no credentials or invisible characters.
+    pub(crate) fn safe_identifier(&self, value: &str) -> bool {
+        self.hide_token(value) == value
+    }
+
+    /// Fetch bounded detail-list pages through the existing response and rate-limit handling.
+    pub(crate) fn detail_pages<ResponsePage: DeserializeOwned, Item>(
+        &self,
+        initial: &str,
+        order: DetailPageOrder,
+        items: impl Fn(ResponsePage) -> Vec<Item>,
+    ) -> Result<DetailPages<Item>> {
+        let path = initial.split_once('?').map_or(initial, |(path, _)| path);
+        let mut aggregate = DetailPages::default();
+        let mut page: u32 = 1;
+        let mut final_review_page = None;
+        let mut advertised_last = None;
+        for request in 1..=DETAIL_PAGE_LIMIT {
+            let target = if page == 1 {
+                initial.to_owned()
+            } else {
+                format!("{initial}&page={page}")
+            };
+            let fetched = self
+                .send_with_headers(Method::Get, &target, None)
+                .and_then(|(headers, bytes)| Ok((headers, self.parse(&bytes, &target)?)));
+            let (headers, data) = match fetched {
+                Ok(response) => response,
+                Err(e @ (Error::RateLimited { .. } | Error::Stopped)) => return Err(e),
+                Err(e) if request == 1 => return Err(e),
+                Err(_) => {
+                    aggregate.incomplete = true;
+                    break;
+                }
+            };
+
+            let next = self.detail_next(&headers, path);
+            let last = link_for(&headers, "last")
+                .and_then(|target| link_page(self.kind, &self.base, path, target));
+            advertised_last = advertised_last.max(last);
+            if request == 1
+                && order == DetailPageOrder::LatestReviews
+                && matches!(next, NextPage::Number(next) if page.checked_add(1) == Some(next))
+                && let Some(last) = last.filter(|last| *last > DETAIL_PAGE_LIMIT)
+            {
+                final_review_page = Some(last);
+                // Count the initial probe against the same budget. Do not mix the very first
+                // page into the newest suffix: a missing middle page can overturn its verdicts.
+                page = last - (DETAIL_PAGE_LIMIT - REVIEW_WINDOW_OVERHEAD);
+                aggregate.incomplete = true;
+                continue;
+            }
+            aggregate.items.extend(items(data));
+            match next {
+                NextPage::End if advertised_last.is_none_or(|last| page >= last) => {
+                    aggregate.capped = final_review_page.is_some() && request == DETAIL_PAGE_LIMIT;
+                    return Ok(aggregate);
+                }
+                NextPage::Number(next)
+                    if page.checked_add(1) == Some(next)
+                        && final_review_page.is_none_or(|last| next <= last) =>
+                {
+                    aggregate.capped = request == DETAIL_PAGE_LIMIT;
+                    page = next;
+                }
+                _ => break,
+            }
+        }
+        // Without reaching the end, GitHub's old review verdicts are not usable.
+        if order == DetailPageOrder::LatestReviews {
+            aggregate.items.clear();
+        }
+        aggregate.incomplete = true;
+        Ok(aggregate)
+    }
+
+    fn detail_next(&self, headers: &HeaderMap, path: &str) -> NextPage {
+        if let Some(target) = link_for(headers, "next") {
+            return link_page(self.kind, &self.base, path, target)
+                .map_or(NextPage::Invalid, NextPage::Number);
+        }
+        if self.kind == ForgeKind::GitLab
+            && let Some(value) = headers.get("x-next-page")
+        {
+            return match value.to_str().map(str::trim) {
+                Ok("") => NextPage::End,
+                Ok(raw) => numeric_page(raw).map_or(NextPage::Invalid, NextPage::Number),
+                Err(_) => NextPage::Invalid,
+            };
+        }
+        NextPage::End
+    }
+
     /// Sends a request whose response body does not matter.
     pub(crate) fn call(&self, method: Method, path: &str, body: Option<&Value>) -> Result<()> {
         self.send(method, path, body).map(drop)
@@ -313,6 +599,16 @@ impl Http {
     /// Sends `method path` (path relative to the API root, query included) and returns the body
     /// of a 2xx response, or the mapped error. Sends nothing while the switch is off.
     fn send(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Vec<u8>> {
+        self.send_with_headers(method, path, body)
+            .map(|(_, bytes)| bytes)
+    }
+
+    fn send_with_headers(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(HeaderMap, Vec<u8>)> {
         if self.stopped() {
             return Err(Error::Stopped);
         }
@@ -329,7 +625,6 @@ impl Http {
             Method::Patch => self.send_with_body(self.agent.patch(&url), payload.as_deref()),
         };
         self.receive(method, path, started, result)
-            .map(|(_, bytes)| bytes)
     }
 
     /// Reads the response to `method path`, sent at `started`: the headers and body of a 2xx
@@ -413,6 +708,20 @@ impl Http {
     /// fail the call only when no `data` came back (GitHub answers a missing pull request with
     /// an error beside the rest of the data). Sends nothing while the switch is off.
     pub(crate) fn graphql<T: DeserializeOwned>(&self, query: &str, variables: &Value) -> Result<T> {
+        let result = self.send_graphql(query, variables);
+        if let Err(Error::RateLimited { reset }) = &result {
+            let now = jiff::Timestamp::now().as_second();
+            self.graphql_retry_at
+                .fetch_max(graphql_retry(now, *reset), Ordering::Relaxed);
+        }
+        result
+    }
+
+    pub(crate) fn graphql_paused(&self) -> bool {
+        jiff::Timestamp::now().as_second() < self.graphql_retry_at.load(Ordering::Relaxed)
+    }
+
+    fn send_graphql<T: DeserializeOwned>(&self, query: &str, variables: &Value) -> Result<T> {
         let (url, path) = self.graphql_endpoint();
         let payload = serde_json::to_vec(&serde_json::json!({
             "query": query,
@@ -737,14 +1046,18 @@ pub fn plain_text(text: &str, max: usize) -> String {
 
 /// `text` with every word that starts with a [`TOKEN_PREFIXES`] prefix replaced.
 fn hide_tokens(text: &str) -> String {
-    let in_token = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let in_token = |c: char| canopy_core::cli::token_len(c.encode_utf8(&mut [0; 4])) > 0;
     let mut out = String::with_capacity(text.len());
     let mut rest = text.chars();
     let mut after_word = false;
     loop {
         if !after_word && TOKEN_PREFIXES.iter().any(|p| rest.as_str().starts_with(p)) {
             out.push_str(REDACTED);
-            rest = rest.as_str().trim_start_matches(in_token).chars();
+            let token = rest.as_str();
+            rest = token
+                .get(canopy_core::cli::token_len(token)..)
+                .unwrap_or_default()
+                .chars();
             continue;
         }
         let Some(c) = rest.next() else {
@@ -1080,6 +1393,20 @@ mod tests {
         assert_eq!(encode("group/sub/project"), "group%2Fsub%2Fproject");
         assert_eq!(encode("a.b_c-d~e"), "a.b_c-d~e");
         assert_eq!(encode("x y+z"), "x%20y%2Bz");
+    }
+
+    #[test]
+    fn a_rate_limit_pauses_for_an_hour_at_most() {
+        for (reset, retry) in [
+            (None, 900),
+            (Some(-5), 900),
+            (Some(60), 60),
+            (Some(3_600), 3_600),
+            (Some(86_400), 3_600),
+        ] {
+            let now = 1_700_000_000;
+            assert_eq!(graphql_retry(now, reset.map(|s| now + s)), now + retry);
+        }
     }
 
     #[test]

@@ -239,7 +239,7 @@ pub(crate) fn merge_tree(repo: &Repo, ours: &str, theirs: &str) -> Result<MergeT
     let tree = fields
         .next()
         .and_then(|t| std::str::from_utf8(t).ok())
-        .and_then(|t| Oid::from_str(t.trim()).ok());
+        .and_then(|t| crate::parse_oid(t.trim()).ok());
     match (out.code, tree) {
         (Some(0), Some(tree)) => Ok(MergeTree::Clean(tree)),
         (Some(1), Some(_)) => {
@@ -579,10 +579,10 @@ impl Repo {
         let mut out = Vec::new();
         for item in self.git().branches(Some(BranchType::Local))? {
             let (branch, _) = item?;
-            if let Some(name) = branch.name()?
-                && config.classify(name).is_some_and(|(k, _)| k == kind)
+            if let Some(name) = crate::branch_name(&branch)?
+                && config.classify(&name).is_some_and(|(k, _)| k == kind)
             {
-                out.push(name.to_owned());
+                out.push(name);
             }
         }
         out.sort();

@@ -205,14 +205,14 @@ fn panic_event(info: &std::panic::PanicHookInfo<'_>) -> Option<Event<'static>> {
 /// - credentials in URLs (`https://user:secret@host` becomes `https://<redacted>@host`);
 /// - GitHub and GitLab access tokens (`ghp_…`, `github_pat_…`, `glpat-…` and the like),
 ///   and the values after secret labels (`Bearer`, `Basic`, `private_token=`, `GH_TOKEN=`,
-///   `password=` and the like, see [`SECRET_LABELS`]), as `<token>`;
+///   `password=` and the like), as `<token>`;
 /// - the user's home folder `home` as `~`, only where it is a whole path component (with
 ///   `home` = `/home/ada`, `/home/adam` is another user's folder, not `~m`);
 /// - the user-name part of other users' home folders as `<user>`, and root's `/root` as `~root`;
 /// - email addresses as `<email>`.
 pub fn scrub_text(text: &str, home: &str) -> String {
     let out = redact_url_credentials(text);
-    let out = redact_tokens(&out);
+    let out = canopy_core::cli::redact_tokens(&out);
     let out = replace_home(&out, home);
     let out = hide_user_folders(&out);
     hide_emails(&out)
@@ -270,77 +270,6 @@ fn replace_home(text: &str, home: &str) -> String {
 /// Redacts URL user info exactly as git parses it, including passwords containing '?' or '#'.
 fn redact_url_credentials(text: &str) -> String {
     canopy_core::cli::redact_url(text)
-}
-
-/// Labels whose value is a secret: the value after them is hidden, the label kept.
-const SECRET_LABELS: [&str; 13] = [
-    "Bearer ",
-    "Basic ",
-    "Authorization: token ",
-    "PRIVATE-TOKEN: ",
-    "PRIVATE-TOKEN=",
-    "private_token=",
-    "access_token=",
-    // The variables the GitHub and GitLab CLIs read tokens from: Canopy reads none of them, but an
-    // environment dump in a report could carry them.
-    "GH_TOKEN=",
-    "GITHUB_TOKEN=",
-    "GITLAB_TOKEN=",
-    "GL_TOKEN=",
-    // Git's credential protocol.
-    "password=",
-    // The credential prompt's token (see `askpass`), should an environment dump reach a report.
-    "CANOPY_ASKPASS_TOKEN=",
-];
-
-/// Characters a token is made of.
-fn token_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
-}
-
-/// Replaces access tokens and secret values in `text` with `<token>`.
-#[expect(
-    clippy::string_slice,
-    reason = "offsets come from find, match_indices and ASCII lengths, so they fall between characters"
-)]
-fn redact_tokens(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    'scan: while i < text.len() {
-        let rest = &text[i..];
-        let at_word_start = text[..i].chars().next_back().is_none_or(|c| !token_char(c));
-        if at_word_start {
-            for prefix in canopy_hosting::TOKEN_PREFIXES {
-                if let Some(value) = rest.strip_prefix(prefix) {
-                    let len = value.find(|c| !token_char(c)).unwrap_or(value.len());
-                    // Real tokens are long; a bare prefix in prose is left alone.
-                    if len >= 8 {
-                        out.push_str("<token>");
-                        i += prefix.len() + len;
-                        continue 'scan;
-                    }
-                }
-            }
-        }
-        for label in SECRET_LABELS {
-            if let Some(value) = rest.strip_prefix(label) {
-                // A password can hold any character: the value runs to the end of its word.
-                let len = value
-                    .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '&' | '<' | '>'))
-                    .unwrap_or(value.len());
-                if len > 0 {
-                    out.push_str(label);
-                    out.push_str("<token>");
-                    i += label.len() + len;
-                    continue 'scan;
-                }
-            }
-        }
-        let Some(c) = rest.chars().next() else { break };
-        out.push(c);
-        i += c.len_utf8();
-    }
-    out
 }
 
 /// Hides the user-name part of home folders other than the user's own.

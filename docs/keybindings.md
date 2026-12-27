@@ -7,6 +7,9 @@ draws the cheatsheet (`?`, or Ctrl+/) and Settings → Keyboard, so those two al
 code. This page is a reference copy of that table: change the table first, then this page (the
 `add-keybinding` skill is the recipe).
 
+In **Settings → Keyboard**, use **Clear** to remove a shortcut. Most actions stay in the command palette and on their buttons; moving through a list by page or to an end has only its keys. Esc and the row menu key can be changed but not cleared. **Reset** restores that row's default unless another row now uses it. Tab jump
+digits are fixed.
+
 ## Why the keys are what they are
 
 Omarchy's own bindings (`/usr/share/omarchy/default/hypr/bindings/`, its tmux and terminal
@@ -15,8 +18,7 @@ configs) follow a few rules, and Canopy's follow the same ones:
 - **Each layer owns its modifiers and a lower layer never uses a higher one's.** Super is the
   window manager's: every window, workspace, launcher and menu action. Alt and Ctrl+Alt belong to
   cycling windows and monitors (Alt+Tab, Ctrl+Alt+Tab, Ctrl+Alt+Delete) and to tmux's no-prefix
-  chords; tmux's prefix is Ctrl+Space (and Ctrl+B), which only reaches a terminal, never a
-  Canopy window. Print, F9 (push-to-talk dictation), the media keys and the
+  chords; tmux can use Ctrl+Space and Ctrl+B inside the terminal. Print, the media keys, the legacy Omarchy F9 dictation binding, and the
   Caps Lock compose key belong to the system. Whatever runs inside gets Ctrl and bare keys.
 - **The key names the thing, the modifier names the variant.** Shift reverses or moves
   (Tab/Shift+Tab, focus/swap, move to workspace); Alt is the fine or quiet form; Ctrl is the
@@ -29,7 +31,7 @@ Canopy is the app inside, so it uses the Ctrl layer, mirroring Omarchy's Super c
 
 | Omarchy (Super) | Canopy (Ctrl) |
 |---|---|
-| Space, the launcher | Ctrl+Space, the command palette (also Ctrl+K) |
+| Space, the launcher | Ctrl+K, the command palette (also Ctrl+P) |
 | W, close window | Ctrl+W, close tab |
 | Tab / Shift+Tab, next / previous workspace | Ctrl+Tab / Ctrl+Shift+Tab, next / previous tab |
 | 1 … 0, workspace | Ctrl+1 … 9, tab |
@@ -54,15 +56,29 @@ Rules, each guarded by a test in `keymap.rs`:
   one family whose letters differ between the layers (`p` and `P` against Ctrl+Shift+L and
   Ctrl+Shift+P), on purpose: the Ctrl twin of `p` would be Ctrl+P, the palette's alias, and
   Fork's pair keeps push, the one that leaves the machine, apart from pull.
+- **Ctrl+Space is not a default**, nor is Cmd+Space on macOS. Canopy leaves them available for
+  input methods or the system launcher; a custom shortcut can still use that chord.
+- **System shortcuts stay with the system.** A finite injected-event corpus covers
+  [GNOME](https://help.gnome.org/gnome-help/keyboard-shortcuts-set.html),
+  [KDE Plasma](https://docs.kde.org/stable_kf6/en/khelpcenter/fundamentals/kbd.html),
+  [Omarchy](https://omarchy.org/manual/hotkeys/) (including the [older optional F9 dictation binding](https://learn.omacom.io/2/the-omarchy-manual)),
+  [macOS](https://support.apple.com/en-ie/102650), and
+  [Windows](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows).
+  The macOS same-action exceptions are Cmd+Q (Quit) and Cmd+W (Close the current tab).
+  The test checks Canopy's defaults, not what a real window manager forwards, user remaps,
+  every input method, or hardware keys that egui cannot represent.
 - **One owner per chord.** A test fails if two bindings in overlapping scopes share one.
-- Ctrl is Cmd on macOS (the Control key is accepted there too). A chord written as a character
+- Ctrl is Cmd on macOS (the Control key is accepted there too), except for Ctrl+Tab and
+  Ctrl+Shift+Tab. Those use the physical Control key on every platform. On macOS, Cmd+Tab
+  and Cmd+Shift+Tab belong to the system app switcher. Canopy doesn't bind Control
+  and Command together, so Control+Cmd+Q stays Lock Screen, not Quit. A bare character shortcut
   (`?`, `/`, `[`, `]`, `=`) matches whatever keys the layout needs to type it.
 
 Chords marked "also" are alternatives for the same command.
 
 ## Changing a key
 
-Settings → Keyboard lists every row of the table with its keys. **Change** listens for the next key
+Settings → Keyboard lists every row of the table with its keys. The bisect commands start unbound. Use **Set** to assign a key, without changing any default shortcuts. **Change** listens for the next key
 press and gives the row that one key, replacing the row's others (Esc cancels). Hold the modifiers
 and press the key, as in use (Ctrl+Shift+G); a modifier alone is never taken. **Reset** returns
 the row to the table, and **Reset all** every row. The tab jumps (Ctrl+1…9) are positions and stay.
@@ -84,13 +100,13 @@ Works also while typing.
 
 | Keys | Action |
 |---|---|
-| Ctrl+K, also Ctrl+P, Ctrl+Space | Open the command palette |
+| Ctrl+K, also Ctrl+P | Open the command palette |
 | Ctrl+/ | Show keyboard shortcuts |
 | Ctrl+O, also Ctrl+T | Open a repository in a new tab |
 | Ctrl+Shift+N | Clone a repository |
-| Ctrl+Shift+I | Initialize a new repository |
+| Ctrl+Shift+I | Create a new repository |
 | Ctrl+W | Close the tab (not while typing) |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab. On macOS, also Cmd+Shift+] / Cmd+Shift+[ (unless a custom shortcut uses it). |
 | Ctrl+1 … Ctrl+9 | Go to tab 1–9 |
 | F5, also Ctrl+R | Refresh |
 | Ctrl+Shift+F | Fetch |
@@ -141,6 +157,7 @@ Only when no text field has focus.
 | Keys | Action |
 |---|---|
 | C | Write the commit message |
+| Not set | Focus the first changed line in Changes without selecting or staging it |
 | Space | Stage or unstage the selected file |
 | A | Stage all changes |
 | U | Unstage all changes |

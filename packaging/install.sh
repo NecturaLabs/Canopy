@@ -109,10 +109,17 @@ is_canopy_name() {
 # beside them keeps the folder.
 is_eframe_canopy() {
     found=1
-    if [ -f "$1/app.ron" ] && grep -q 'canopy-settings-v1' "$1/app.ron" 2>/dev/null; then found=0; fi
-    for f in "$1"/logs/canopy-*.jsonl "$1"/crashes/crash-*.txt; do
-        if [ -f "$f" ]; then found=0; fi
-    done
+    if [ ! -L "$1/app.ron" ] && [ -f "$1/app.ron" ] && grep -q 'canopy-settings-v1' "$1/app.ron" 2>/dev/null; then found=0; fi
+    if [ ! -L "$1/logs" ]; then
+        for f in "$1"/logs/canopy-*.jsonl; do
+            if [ ! -L "$f" ] && [ -f "$f" ]; then found=0; fi
+        done
+    fi
+    if [ ! -L "$1/crashes" ]; then
+        for f in "$1"/crashes/crash-*.txt; do
+            if [ ! -L "$f" ] && [ -f "$f" ]; then found=0; fi
+        done
+    fi
     [ "$found" = 0 ] || return 1
     for f in "$1"/* "$1"/.[!.]* "$1"/..?*; do
         if [ ! -e "$f" ] && [ ! -L "$f" ]; then continue; fi
@@ -619,7 +626,7 @@ purge_verdict() {
         return 0
     elif [ ! -d "$2" ]; then
         echo keep
-    elif [ -f "$2/.canopy-data" ] || [ "$1" = vendor ]; then
+    elif [ "$1" = vendor ] || { [ -f "$2/.canopy-data" ] && [ ! -L "$2/.canopy-data" ]; }; then
         echo delete
     elif [ "$1" = eframe ] && is_eframe_canopy "$2"; then
         echo delete

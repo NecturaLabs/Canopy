@@ -82,6 +82,30 @@ times and the first frame (items 1 and 2) were on this list too.
    `--log-filter` (for example `warn,canopy=debug,canopy_core=info`, which drops `git finished`) or
    raise the cap for stress runs.
 
+### Small local verification (not a stress run)
+
+On December 17, Linux/X11 with software rendering, build `8df64c7` showed three disposable
+one-commit repositories in the tab strip. Showing the second and third tab added two threads,
+one repository worker each. Both samples had one inotify instance. The Detailed JSON log
+confirmed a first snapshot for each hidden tab only after it was shown.
+
+To repeat on a private display and disposable profile:
+
+1. Launch Canopy with all three paths and `CANOPY_LOG=warn,canopy=debug,canopy_core=info`. Read
+   `Threads` in `/proc/<pid>/status` and count inotify descriptors in `/proc/<pid>/fd`, before
+   and after showing all tabs. Check the log's first-show and first-snapshot entries by path.
+2. While Changes is open, append a line to a tracked file from another shell, without staging
+   it. The active tab showed the edit without a new history snapshot; the repository's
+   `.git` files stayed byte-identical. Next, create a branch in a different, already-shown
+   tab's repository while that tab is hidden. The log recorded its snapshot before the tab
+   was selected, and the branch appeared in its sidebar.
+3. Wait until at least 30 seconds after launch, interact with the app again, then run
+   `python3 tools/stress_report.py --log <jsonl> --expect-repos 3`. The report read both
+   `first frame` and `frame stats` from this run.
+
+This checks the tab, watcher and log paths on small repositories. It does not measure
+working-tree refresh lag, queue wait, 30-repository load or physical-GPU performance.
+
 ## Machine to record
 
 `tools/stress.sh open` writes `meta.txt` into the run folder with the CPU model, thread count,
@@ -423,6 +447,15 @@ fails.
 | Child processes | peak at most 8 direct children of the process, sampled each second, when nothing is started by hand: at most 4 automatic fetches at once, plus the shown tab's own git work and a few short helpers (`--limit children_peak=N` for a run that includes the burst of fetches by hand in (d), which are never limited). All zero means the kernel has no `/proc/<pid>/task/<tid>/children` (`CONFIG_PROC_CHILDREN`) or nothing ran, and the report says n/a. This catches a herd, not a regression of the fetch limit alone: the staggered schedule keeps few fetches overlapping even without it | a, b, c, d (timer only), e |
 | Open descriptors | peak at most 70 % of `ulimit -n`; back within 50 of baseline | e |
 | Log not truncated | the 20 MiB cap not reached | all |
+
+The refresh-lag report uses successful Git changes inside the selected time window. It
+matches the full repository path under the cache listed in `meta.txt` and requires a prior
+snapshot to identify a loaded repository. Pass `--meta` when reporting standalone log files.
+Lag starts when the Git command completes, not at the exact filesystem change. If no
+new snapshot appears within 30 seconds and the log covers the full interval, the report
+counts a miss even when no refresh succeeded. An unmatched repository, an incomplete log
+or a possibly relevant snapshot taken while the command was still running can leave a
+change unmeasured.
 
 The memory and thread figures are first estimates from reading the code (one worker thread per
 tab that has been shown, and one watcher thread and one inotify backend thread in all; a tab that

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use git2::{BranchType, Oid, StatusOptions};
+use git2::{BranchType, Oid};
 
 use crate::flow::{MergeTree, merge_tree};
 use crate::{Error, Repo, Result, cli};
@@ -23,6 +23,8 @@ struct Upstream {
 pub struct PullPreview {
     /// The upstream, as `origin/main`.
     pub upstream: String,
+    /// Whether Git resolved the compared ref under refs/remotes/.
+    pub remote_tracking: bool,
     /// The upstream's commit this preview compared against. `None` only in a placeholder that
     /// did not come from a repository.
     pub tip: Option<Oid>,
@@ -89,28 +91,37 @@ impl Repo {
     /// branch would do, as [`Repo::compare_upstream`] works it out for the upstream; the
     /// preview's `upstream` is `base` as given. Does not fetch.
     pub fn compare_base(&self, base: &str) -> Result<PullPreview> {
+        self.compare_head_with(&self.base_ref(base)?, base.to_owned())
+    }
+
+    /// The full ref `base` names: a branch, also when a tag has the same name, or a tag.
+    pub(crate) fn base_ref(&self, base: &str) -> Result<String> {
         if base.starts_with('-') {
             return Err(Error::invalid(format!("'{base}' is not a valid base.")));
+        }
+        if let Some(branch) = self.branch_ref(base) {
+            return Ok(branch);
         }
         let reference = self
             .git()
             .resolve_reference_from_short_name(base)
             .map_err(|e| Error::invalid(format!("Could not resolve the base '{base}': {e}")))?;
-        let full = reference
+        reference
             .name()
             .ok()
             .map(str::to_owned)
-            .ok_or_else(|| Error::invalid(format!("The base '{base}' has no usable name.")))?;
-        self.compare_head_with(&full, base.to_owned())
+            .ok_or_else(|| Error::invalid(format!("The base '{base}' has no usable name.")))
     }
 
     fn compare_head_with(&self, reference: &str, shown: String) -> Result<PullPreview> {
         let git = self.git();
         let ours = git.head()?.peel_to_commit()?.id();
-        let theirs = git.refname_to_id(reference)?;
+        // A tag may have an object of its own.
+        let theirs = git.find_reference(reference)?.peel_to_commit()?.id();
         let (ahead, behind) = git.graph_ahead_behind(ours, theirs)?;
         let mut preview = PullPreview {
             upstream: shown,
+            remote_tracking: reference.starts_with("refs/remotes/"),
             tip: Some(theirs),
             ahead,
             behind,
@@ -166,7 +177,8 @@ impl Repo {
             .and_then(|b| b.upstream())
             .ok()?;
         let reference = upstream.get().name().ok()?.to_owned();
-        let shown = upstream.name().ok().flatten().unwrap_or(name).to_owned();
+        let shown = crate::branch_name(&upstream).ok().flatten();
+        let shown = shown.unwrap_or_else(|| name.to_owned());
         let remote = git
             .branch_upstream_remote(head_ref)
             .ok()
@@ -194,7 +206,7 @@ impl Repo {
 
     /// Every path with uncommitted changes, staged or not, untracked files included.
     fn uncommitted_paths(&self) -> Result<BTreeSet<String>> {
-        let mut options = StatusOptions::new();
+        let mut options = crate::status::options();
         options
             .include_untracked(true)
             .recurse_untracked_dirs(true)

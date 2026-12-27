@@ -383,14 +383,24 @@ fn resolves_to_same_path(
     Ok(None)
 }
 
+/// Where branches live, local before remote-tracking, and what git calls each in a merge message.
+const BRANCH_KINDS: [(&str, &str); 2] = [REF_KINDS[0], REF_KINDS[1]];
+/// The same with tags.
+const REF_KINDS: [(&str, &str); 3] = [
+    ("refs/heads/", "branch"),
+    ("refs/remotes/", "remote-tracking branch"),
+    ("refs/tags/", "tag"),
+];
+
 /// An untracked path `git reset --hard` would remove while restoring a tracked file, or an ignored
 /// one it would remove in either mode. Returning it lets Discard refuse before the first mutation.
 fn reset_obstruction(dir: &Path, keep_untracked: bool) -> Result<Option<(PathBuf, bool)>> {
     let repo = git2::Repository::open(dir)?;
+    let _excludes = crate::follow_git_excludes(&repo);
     let head = repo.head()?.peel_to_tree()?;
     let mut tracked = Vec::new();
     tree_paths(&repo, &head, Path::new(""), &mut tracked)?;
-    let mut options = git2::StatusOptions::new();
+    let mut options = crate::status::options();
     options
         .include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -476,13 +486,19 @@ impl Repo {
             .map(drop)
     }
 
-    /// Stages every change, including untracked files (`git add -A`), but leaves out untracked
-    /// folders that hold a Git repository of their own and are not submodules: `git add` would
+    /// Stages every change, including untracked files (`git add -A`), but no conflicted file, and
+    /// leaves out untracked folders that hold a Git repository of their own and are not submodules: `git add` would
     /// record each as a gitlink with no `.gitmodules` entry, which nobody can clone. Returns those
     /// folders (relative, ending in `/`) so the caller can ask what to do with them; staging one
     /// on purpose is [`Self::stage`] with its path.
     pub fn stage_all_except_repositories(&self) -> Result<Vec<String>> {
-        let repositories: Vec<String> = crate::status::collect_with(self.git(), usize::MAX)?
+        let status = crate::status::collect_with(self.git(), usize::MAX)?;
+        if !status.conflicted.is_empty() {
+            self.stage_all_but_conflicts()?;
+            let folders = status.untracked_dirs.into_iter();
+            return Ok(folders.filter(|d| d.repository).map(|d| d.path).collect());
+        }
+        let repositories: Vec<String> = status
             .untracked_dirs
             .into_iter()
             .filter(|d| d.repository)
@@ -506,6 +522,51 @@ impl Repo {
         Ok(repositories)
     }
 
+    /// The paths `git ls-files` lists with `options`, but no conflicted file and no untracked
+    /// repository (a folder, with a slash at its end), each ending in NUL. They go from git to git
+    /// as bytes, so any name works.
+    fn paths_but_conflicts(&self, options: &[&str]) -> Result<Vec<u8>> {
+        let list = |options: &[&str]| {
+            let mut args = vec!["ls-files", "-z"];
+            args.extend(options);
+            let out = cli::run_unchecked(self.workdir(), &args)?;
+            if out.code == Some(0) {
+                Ok(out.stdout)
+            } else {
+                Err(out.error(&args))
+            }
+        };
+        let unmerged = list(&["--unmerged"])?;
+        let conflicted: std::collections::HashSet<&[u8]> = unmerged
+            .split(|b| *b == 0)
+            .filter_map(|entry| entry.get(entry.iter().position(|b| *b == b'\t')? + 1..))
+            .collect();
+        let mut paths = Vec::new();
+        for path in list(options)?.split(|b| *b == 0) {
+            if !path.is_empty() && !path.ends_with(b"/") && !conflicted.contains(path) {
+                paths.extend_from_slice(path);
+                paths.push(0);
+            }
+        }
+        Ok(paths)
+    }
+
+    /// Stages every change but the conflicted files: staging one records it as resolved, conflict
+    /// markers and all, and `git add` does so even when a pathspec excludes it.
+    fn stage_all_but_conflicts(&self) -> Result<()> {
+        let changed = ["--modified", "--deleted", "--others", "--exclude-standard"];
+        let paths = self.paths_but_conflicts(&changed)?;
+        let args = [
+            "update-index",
+            "-z",
+            "--add",
+            "--remove",
+            "--replace",
+            "--stdin",
+        ];
+        cli::run_with_input(self.workdir(), &args, &paths).map(drop)
+    }
+
     /// Removes files from the index, keeping the working tree. Paths are literal, never globs.
     pub fn unstage(&self, paths: &[String]) -> Result<()> {
         if paths.is_empty() {
@@ -526,13 +587,29 @@ impl Repo {
         }
     }
 
-    /// Unstages everything.
+    /// Unstages everything but the conflicted files. A merge, cherry-pick or revert goes on: a
+    /// reset without paths would end it.
     pub fn unstage_all(&self) -> Result<()> {
         if self.is_unborn() {
-            self.git_cmd(&["rm", "--cached", "-r", "-q", "."]).map(drop)
-        } else {
-            self.git_cmd(&["reset", "-q"]).map(drop)
+            let paths = self.paths_but_conflicts(&["--cached"])?;
+            let args = ["update-index", "-z", "--force-remove", "--stdin"];
+            return cli::run_with_input(self.workdir(), &args, &paths).map(drop);
         }
+        let conflicted = crate::status::collect_with(self.git(), usize::MAX)?.conflicted;
+        if let Some(bad) = conflicted.iter().find(|f| f.path.contains('\u{FFFD}')) {
+            return Err(Error::invalid(format!(
+                "{} has conflicts and its name is not UTF-8, so Unstage all cannot leave it out. \
+                 Resolve it first, or unstage files one by one.",
+                bad.path
+            )));
+        }
+        let excludes: Vec<String> = conflicted
+            .iter()
+            .map(|f| format!(":(top,exclude,literal){}", f.path))
+            .collect();
+        let mut args = vec!["reset", "-q", "HEAD", "--", ":/"];
+        args.extend(excludes.iter().map(String::as_str));
+        self.git_cmd(&args).map(drop)
     }
 
     /// Throws away working-tree changes to `files`: tracked files go back to their staged (or
@@ -862,6 +939,65 @@ impl Repo {
             .map(drop)
     }
 
+    /// Starts an ordinary checkout bisect with the current commit as known bad.
+    /// Refuses when another operation started or the checkout changed after confirmation.
+    pub fn start_bisect(
+        &self,
+        expected: &crate::HeadInfo,
+        good: Option<Oid>,
+        allowed: &impl Fn() -> bool,
+    ) -> Result<()> {
+        let bad = expected
+            .oid
+            .ok_or_else(|| Error::Invalid("There is no commit to bisect.".into()))?;
+        // The display model replaces invalid UTF-8. Do not bind a mutation to that spelling.
+        if expected
+            .branch
+            .as_deref()
+            .is_some_and(|branch| branch.contains(char::REPLACEMENT_CHARACTER))
+        {
+            return Err(Error::Invalid(
+                "Canopy cannot identify the checked-out branch.".into(),
+            ));
+        }
+        if let Some(good) = good {
+            crate::bisect::refuse_good_after_bad(self.git(), good, bad)?;
+        }
+        let bad = bad.to_string();
+        let mut args = vec!["bisect", "start", bad.as_str()];
+        let good = if let Some(good) = good {
+            self.git().find_commit(good)?;
+            Some(good.to_string())
+        } else {
+            None
+        };
+        if let Some(good) = &good {
+            if good == &bad {
+                return Err(Error::Invalid(
+                    "The good and bad commits must be different.".into(),
+                ));
+            }
+            args.push(good);
+        }
+        args.push("--");
+        let options = Self::submodule_override();
+        let mut command: Vec<&str> = options.iter().map(String::as_str).collect();
+        command.extend(args);
+        if self.git().state() != git2::RepositoryState::Clean {
+            return Err(Error::Invalid(
+                "A Git operation is already in progress. Finish it before starting a bisect."
+                    .into(),
+            ));
+        }
+        if self.head()? != *expected {
+            return Err(Error::Invalid(
+                "The checkout changed. Open Start bisect again.".into(),
+            ));
+        }
+        crate::bisect::ensure_trusted(allowed)?;
+        self.git_cmd(&command).map(drop)
+    }
+
     /// Renames a local branch.
     pub fn rename_branch(&self, old: &str, new: &str) -> Result<()> {
         self.git_cmd(&["branch", "-m", "--", old, new]).map(drop)
@@ -931,8 +1067,22 @@ impl Repo {
     /// `git stash list`, so the edits vanish from the tree until the next commit restores them.
     /// A squash over files it changes is refused instead, as git refuses it without autostash.
     pub fn merge(&self, target: &str, mode: MergeMode) -> Result<String> {
+        let full = self.branch_ref(target);
+        let target = full.as_deref().map_or(target, |full| self.branch_rev(full));
+        let squash = matches!(mode, MergeMode::Squash);
+        let message = match &full {
+            Some(full) if !squash => {
+                let tip = self.git().refname_to_id(full)?;
+                let forwards = !matches!(mode, MergeMode::NoFastForward);
+                self.merge_message(full, target, tip, forwards)?
+            }
+            _ => None,
+        };
         let mut args = vec!["merge", "--no-edit", mode.flag()];
-        if matches!(mode, MergeMode::Squash) {
+        if let Some(message) = &message {
+            args.extend(["--no-log", "-m", message]);
+        }
+        if squash {
             let known = cli::version_number().is_some_and(|v| v >= cli::MERGE_AUTOSTASH_SINCE);
             args.extend(known.then_some("--no-autostash"));
         } else {
@@ -945,10 +1095,72 @@ impl Repo {
     /// Rebases the current branch onto `onto`, stashing uncommitted changes around it when
     /// [`crate::GitOptions::autostash`] says so.
     pub fn rebase(&self, onto: &str) -> Result<String> {
+        let full = self.branch_ref(onto);
+        let onto = full.as_deref().map_or(onto, |full| self.branch_rev(full));
         let mut args = Vec::new();
         args.extend(self.autostash_flag(true));
         args.extend(["--", onto]);
         self.rebase_cmd(&args)
+    }
+
+    /// The full ref of the branch `name` (a name or a full ref), a local one before a
+    /// remote-tracking one. Git itself would take a tag of the same name first. `None` when it
+    /// is no branch.
+    pub(crate) fn branch_ref(&self, name: &str) -> Option<String> {
+        let full = BRANCH_KINDS.iter().any(|(at, _)| name.starts_with(at));
+        full.then(|| name.to_owned())
+            .into_iter()
+            .chain(BRANCH_KINDS.iter().map(|(at, _)| format!("{at}{name}")))
+            .find(|full| self.git().find_reference(full).is_ok())
+    }
+
+    /// How to name the ref `full` to git: by its own name, so git's
+    /// messages read "Merge branch 'topic'", or as `full` when git would take that name for
+    /// something else (a tag, or a commit ID).
+    pub(crate) fn branch_rev<'a>(&self, full: &'a str) -> &'a str {
+        let git = self.git();
+        let short = REF_KINDS
+            .iter()
+            .find_map(|(at, _)| full.strip_prefix(at))
+            .unwrap_or(full);
+        let commit = |rev: &str| Some(git.revparse_single(rev).ok()?.peel_to_commit().ok()?.id());
+        let same_ref = git
+            .resolve_reference_from_short_name(short)
+            .is_ok_and(|found| found.name().ok() == Some(full));
+        if same_ref && commit(short) == commit(full) {
+            short
+        } else {
+            full
+        }
+    }
+
+    /// The message git would write itself for a merge of the ref `full` at `tip`, were it handed
+    /// the ref's name: for a merge that gets `rev` instead, which git would name the ref by
+    /// there. `None` when `rev` is that name, or when the branch only moves forward (`forwards`
+    /// says that it may) and no merge is made.
+    fn merge_message(
+        &self,
+        full: &str,
+        rev: &str,
+        tip: Oid,
+        forwards: bool,
+    ) -> Result<Option<String>> {
+        let (kind, name) = REF_KINDS
+            .iter()
+            .find_map(|(at, kind)| Some((*kind, full.strip_prefix(at)?)))
+            .unwrap_or(("branch", full));
+        let git = self.git();
+        let behind = || {
+            let head = git.head().and_then(|head| head.peel_to_commit());
+            head.is_ok_and(|head| git.graph_descendant_of(tip, head.id()).unwrap_or(false))
+        };
+        if rev == name || forwards && behind() {
+            return Ok(None);
+        }
+        let line = format!("{tip}\t\t{kind} '{name}' of .\n");
+        let (_, message) =
+            cli::run_answer(self.workdir(), &["fmt-merge-msg"], line.as_bytes(), &[0])?;
+        Ok(Some(String::from_utf8_lossy(&message).trim().to_owned()))
     }
 
     /// Continues or aborts the operation in progress.
@@ -956,12 +1168,63 @@ impl Repo {
         let Some(cmd) = state.command() else {
             return Err(Error::invalid("Nothing to continue or abort."));
         };
-        let flag = if abort { "--abort" } else { "--continue" };
+        // Git refuses to continue a cherry-pick or revert that changes nothing: that is a skip,
+        // unless its resolution is there and only waits to be staged.
+        let flag = if abort {
+            "--abort"
+        } else if matches!(cmd, "cherry-pick" | "revert")
+            && self.nothing_staged()?
+            && self.nothing_unstaged()?
+        {
+            "--skip"
+        } else {
+            "--continue"
+        };
         if cmd == "rebase" {
             self.rebase_cmd(&[flag])
         } else {
             self.conflicting_cmd(&[cmd, flag])
         }
+    }
+
+    /// Whether the index, without conflicts, is what `HEAD` has.
+    fn nothing_staged(&self) -> Result<bool> {
+        if self.index_conflicted()? {
+            return Ok(false);
+        }
+        // A commit staged for a submodule counts, whatever `submodule.<name>.ignore` says.
+        let args = ["diff", "--cached", "--quiet", "--ignore-submodules=none"];
+        Ok(cli::run_unchecked(self.workdir(), &args)?.code == Some(0))
+    }
+
+    /// Whether tracked files, submodule commits included, are what the index has.
+    fn nothing_unstaged(&self) -> Result<bool> {
+        let args = ["diff", "--quiet", "--ignore-submodules=dirty"];
+        Ok(cli::run_unchecked(self.workdir(), &args)?.code == Some(0))
+    }
+
+    /// Runs the cherry-pick or revert in `args`. When git stopped only because the branch
+    /// already has that change, whatever it left in progress is ended and the error says so.
+    fn replay(&self, args: &[&str]) -> Result<String> {
+        /// Git ran the command and had nothing to commit, or conflicts; other failures are 128.
+        const STOPPED: Option<i32> = Some(1);
+        // A sequence whose stopped commit was made by hand is still there while no operation
+        // shows: a skip would go on with its other commits.
+        let fresh = matches!(self.state(), RepoState::Clean | RepoState::Bisect)
+            && !self.git().path().join("sequencer").exists();
+        let style = self.conflict_override();
+        let mut all: Vec<&str> = style.iter().map(String::as_str).collect();
+        all.extend_from_slice(args);
+        let (code, result) = cli::run_coded(self.workdir(), &all)?;
+        if !fresh || code != STOPPED || !self.nothing_staged()? {
+            return result;
+        }
+        let cmd = args.first().copied().unwrap_or_default();
+        // A cherry-pick stays in progress, a revert does not.
+        if matches!(self.state(), RepoState::CherryPick | RepoState::Revert) {
+            self.git_cmd(&[cmd, "--skip"])?;
+        }
+        Err(Error::invalid("This branch already has that change."))
     }
 
     fn mainline_args(&self, oid: Oid) -> Result<Vec<String>> {
@@ -980,7 +1243,7 @@ impl Repo {
         let tail = self.mainline_args(oid)?;
         let mut args = vec!["cherry-pick"];
         args.extend(tail.iter().map(String::as_str));
-        self.conflicting_cmd(&args)
+        self.replay(&args)
     }
 
     /// Commits the inverse of `oid`.
@@ -988,7 +1251,7 @@ impl Repo {
         let tail = self.mainline_args(oid)?;
         let mut args = vec!["revert", "--no-edit"];
         args.extend(tail.iter().map(String::as_str));
-        self.conflicting_cmd(&args)
+        self.replay(&args)
     }
 
     /// `oids` without repeats, ancestors before their descendants whatever their dates (a
@@ -1259,6 +1522,72 @@ impl Repo {
         self.git_cmd(&["remote", "add", "--", name, url]).map(drop)
     }
 
+    /// Publishes a local-only repository to a new remote and sets the branch's upstream.
+    /// A failed push leaves the new remote in place so the user can retry Push.
+    pub fn publish_repository(
+        &self,
+        branch: &str,
+        name: &str,
+        url: &str,
+        progress: impl FnMut(&str),
+        allowed: &impl Fn() -> bool,
+    ) -> Result<String> {
+        let head = self.head()?;
+        if head.oid.is_none() {
+            return Err(Error::invalid("Create the first commit before publishing."));
+        }
+        if head.branch.is_none() {
+            return Err(Error::invalid("Check out a branch before publishing."));
+        }
+        if head.branch.as_deref() != Some(branch) {
+            return Err(Error::invalid(
+                "The checked-out branch changed. Open Publish again.",
+            ));
+        }
+        if !self.git().remotes()?.is_empty() {
+            return Err(Error::invalid(
+                "This repository already has a remote. Nothing was pushed.",
+            ));
+        }
+        if !allowed() {
+            return Err(Error::invalid("Trust this repository before publishing."));
+        }
+        self.add_remote(name, url)?;
+        if !allowed() {
+            return Err(Error::invalid(format!(
+                "Added remote {name}, but nothing was pushed because trust was removed."
+            )));
+        }
+        let url_key = format!("remote.{name}.url");
+        let push_url_key = format!("remote.{name}.pushurl");
+        let remote_urls = cli::run_unchecked(
+            self.workdir(),
+            &["config", "--null", "--get-all", "--", &url_key],
+        )?;
+        let push_urls = cli::run_unchecked(
+            self.workdir(),
+            &["config", "--null", "--get-all", "--", &push_url_key],
+        )?;
+        let expected_url = format!("{}\0", url.trim());
+        if remote_urls.code != Some(0)
+            || remote_urls.stdout != expected_url.as_bytes()
+            || push_urls.code != Some(1)
+        {
+            return Err(Error::invalid(format!(
+                "Remote {name} changed before push. Nothing was pushed."
+            )));
+        }
+        if !allowed() {
+            return Err(Error::invalid(format!(
+                "Added remote {name}, but nothing was pushed because trust was removed."
+            )));
+        }
+        self.publish_branch(branch, name, progress)
+            .map_err(|error| {
+                Error::invalid(format!("Added remote {name}, but push failed: {error}"))
+            })
+    }
+
     /// Removes a remote and its remote-tracking branches.
     pub fn remove_remote(&self, name: &str) -> Result<()> {
         self.git_cmd(&["remote", "remove", "--", name]).map(drop)
@@ -1273,7 +1602,8 @@ impl Repo {
             .map(drop)
     }
 
-    /// Fetches `remote`, or every remote when `None`, with tags. `prune` also deletes
+    /// Fetches `remote`, or every remote when `None`, with its tags unless the followed git
+    /// configuration says otherwise for it ([`Repo::tag_args`]). `prune` also deletes
     /// remote-tracking branches whose branch no longer exists on the remote; local tags are
     /// pruned only as [`crate::GitOptions::prune_tags`] says (by default never: that would delete
     /// tags not pushed yet). Where Canopy follows the git configuration and it sets either for a
@@ -1285,14 +1615,18 @@ impl Repo {
         progress: impl FnMut(&str),
     ) -> Result<String> {
         let (config, flags) = self.prune_args(prune);
-        let mut args: Vec<&str> = config.iter().map(String::as_str).collect();
-        args.extend(["fetch", "--progress", "--tags"]);
+        let (tag_config, tags) = self.tag_args(remote)?;
+        let config = config.iter().chain(&tag_config);
+        let mut args: Vec<&str> = config.map(String::as_str).collect();
+        args.extend(["fetch", "--progress"]);
+        args.extend(tags);
         args.extend(flags);
         match remote {
             Some(r) => args.extend(["--", r]),
             None => args.push("--all"),
         }
-        cli::run_streaming(Some(self.workdir()), &args, progress)
+        let env = [crate::options::ALL_TAGS];
+        cli::run_streaming_env(Some(self.workdir()), &args, &env, progress)
     }
 
     /// Pulls into the current branch with exactly `strategy`: its options are always passed to
@@ -1391,13 +1725,28 @@ impl Repo {
     /// The user's `merge.ff` and `rebase.*` settings cannot change the outcome.
     pub fn update_from_base(
         &self,
+        base: &str,
         strategy: PullStrategy,
         tip: Oid,
         progress: impl FnMut(&str),
     ) -> Result<String> {
         let conflicts = self.conflict_override();
         let mut args: Vec<&str> = conflicts.iter().map(String::as_str).collect();
-        let tip = tip.to_string();
+        // By its name while the base is still where the user saw it, so git's messages and the
+        // conflict markers name it; else by the commit that was shown.
+        let full = self.base_ref(base).ok();
+        let unmoved = full.as_deref().filter(|full| {
+            let found = self.git().find_reference(full);
+            found.is_ok_and(|found| found.peel_to_commit().is_ok_and(|at| at.id() == tip))
+        });
+        let rev = unmoved.map_or_else(|| tip.to_string(), |full| self.branch_rev(full).to_owned());
+        let message = match (strategy, &full) {
+            (PullStrategy::Merge | PullStrategy::MergeNoFastForward, Some(full)) => {
+                let forwards = strategy == PullStrategy::Merge;
+                self.merge_message(full, &rev, tip, forwards)?
+            }
+            _ => None,
+        };
         match strategy {
             PullStrategy::Rebase | PullStrategy::RebaseMerges => {
                 args.push("rebase");
@@ -1416,6 +1765,9 @@ impl Repo {
             | PullStrategy::FastForwardOnly => {
                 args.extend(["merge", "--no-edit"]);
                 args.extend(self.pull_autostash_flag(false)?);
+                if let Some(message) = &message {
+                    args.extend(["--no-log", "-m", message]);
+                }
                 args.push(match strategy {
                     PullStrategy::MergeNoFastForward => "--no-ff",
                     PullStrategy::FastForwardOnly => "--ff-only",
@@ -1423,7 +1775,7 @@ impl Repo {
                 });
             }
         }
-        args.extend(["--", &tip]);
+        args.extend(["--", &rev]);
         cli::run_streaming(Some(self.workdir()), &args, progress)
     }
 
@@ -1513,7 +1865,7 @@ impl Repo {
     /// The remote a branch with no upstream is pushed to: `origin`, else the only remote.
     fn remote_without_upstream(&self) -> Result<String> {
         let remotes = self.git().remotes()?;
-        let names: Vec<&str> = remotes.iter().flatten().flatten().collect();
+        let names: Vec<&str> = remotes.iter().flatten().collect();
         if names.contains(&"origin") {
             Ok("origin".to_owned())
         } else if let [only] = names.as_slice() {
@@ -1699,7 +2051,7 @@ impl Repo {
         let mut args = vec!["push", "--progress"];
         args.extend(self.follow_tags_flag());
         args.extend(self.push_submodules_flag());
-        args.extend(["--set-upstream", remote, &refspec]);
+        args.extend(["--set-upstream", "--", remote, &refspec]);
         cli::run_streaming(Some(self.workdir()), &args, progress)
     }
 

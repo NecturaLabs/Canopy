@@ -22,6 +22,7 @@ import calendar
 import csv
 import glob
 import json
+import math
 import os
 import re
 import statistics
@@ -71,11 +72,14 @@ TS_RE = re.compile(
 
 def parse_ts(text):
     """RFC 3339 timestamp -> seconds since the epoch (float), or None."""
-    m = TS_RE.match(text or "")
+    m = TS_RE.match(text) if isinstance(text, str) else None
     if not m:
         return None
     y, mo, d, h, mi, s, frac, tz = m.groups()
-    t = calendar.timegm((int(y), int(mo), int(d), int(h), int(mi), int(s), 0, 0, 0))
+    try:
+        t = calendar.timegm((int(y), int(mo), int(d), int(h), int(mi), int(s), 0, 0, 0))
+    except (ValueError, OverflowError):
+        return None
     if frac:
         t += float("0." + frac)
     if tz and tz != "Z":
@@ -196,7 +200,9 @@ class LogData:
         self.repo_problems = Counter()
         self.first_snapshot = {}  # repo -> epoch
         self.first_shown = {}  # repo -> epoch of "loading the tab shown for the first time"
-        self.snapshot_times = defaultdict(list)  # repo -> sorted epochs
+        self.refresh_snapshots = defaultdict(list)  # full log, including loads before --from
+        self.refresh_log_incomplete = False
+        self.refresh_log_capped_at = None
         self.open_ops = {}  # (repo, label) -> epoch started
         self.frames = []  # (epoch, dict)
         self.first_frame_ms = None
@@ -243,6 +249,19 @@ def read_log(path, t_from, t_until):
                 for k, v in fields.items():
                     obj.setdefault(k, v)
             ts = parse_ts(obj.get("timestamp"))
+            message = obj.get("message")
+            if isinstance(message, str) and "log size limit reached" in message:
+                if ts is None:
+                    d.refresh_log_incomplete = True
+                elif d.refresh_log_capped_at is None or ts < d.refresh_log_capped_at:
+                    d.refresh_log_capped_at = ts
+            if message == "snapshot":
+                span = obj.get("span")
+                repo = span.get("path") if isinstance(span, dict) and span.get("name") == "repo" else None
+                if isinstance(repo, str) and ts is not None and as_float(obj.get("ms")) is not None:
+                    d.refresh_snapshots[repo].append(ts)
+                else:
+                    d.refresh_log_incomplete = True
             events.append((ts, obj))
             if ts is not None:
                 d.first_ts = ts if d.first_ts is None else min(d.first_ts, ts)
@@ -312,7 +331,6 @@ def read_log(path, t_from, t_until):
                 d.note_repo_time(repo, ms, "snapshot")
                 if ts is not None:
                     d.first_snapshot.setdefault(repo, ts)
-                    d.snapshot_times[repo].append(ts)
         elif msg == "loading the tab shown for the first time" and ts is not None:
             # Logged by the UI thread (no repo span): the folder is a field. A tab loads when it
             # is first shown (#62), so its load time runs from here, not from process start.
@@ -348,7 +366,7 @@ def read_log(path, t_from, t_until):
         elif msg == "tabs loaded":
             d.tabs_loaded_event = (ts, obj)
 
-    for v in d.snapshot_times.values():
+    for v in d.refresh_snapshots.values():
         v.sort()
     d.event_times.sort()
     return d
@@ -902,31 +920,58 @@ def main():
         print(f"  index.lock collisions: {locks} (git could not take the lock: another process held it)")
 
         # Refresh lag: time from a change under .git to the next history snapshot of that repo.
-        if log is not None and log.snapshot_times and log.start:
-            by_key = {}
-            for repo, times in log.snapshot_times.items():
-                by_key["/".join(repo.replace("\\", "/").rstrip("/").split("/")[-2:]).lower()] = times
-            lags, missed = Dist(), 0
+        if log is not None and log.start is not None:
+            cache = meta.get("cache_dir", "")
+            cache = os.path.normpath(cache) if os.path.isabs(cache) else None
+            lo = log.start + args.t_from if args.t_from is not None else float("-inf")
+            hi = log.start + args.t_until if args.t_until is not None else float("inf")
+            observed_until = min(hi, log.last_ts) if log.last_ts is not None else float("-inf")
+            capped_at = log.refresh_log_capped_at if log.refresh_log_capped_at is not None else float("inf")
+            complete = not (log.refresh_log_incomplete or log.bad_lines)
+            lags, missed, unmeasured = Dist(), 0, 0
             for r in ch:
-                if r["rc"] != 0 or r["action"] not in REFRESH_ACTIONS:
+                t = r["ts"]
+                if r["rc"] != 0 or r["action"] not in REFRESH_ACTIONS or not lo <= t <= hi:
                     continue
-                times = by_key.get(r["repo"].lower())
-                if not times:
+                parts = r["repo"].split("/")
+                path = os.path.join(cache, *parts) if cache and len(parts) == 2 and all(
+                    p not in ("", ".", "..") for p in parts
+                ) else None
+                times = log.refresh_snapshots.get(path)
+                duration = r["ms"]
+                if not times or not math.isfinite(duration) or duration < 0:
+                    unmeasured += 1
                     continue
-                i = bisect.bisect_left(times, r["ts"])
-                if i < len(times) and times[i] - r["ts"] <= REFRESH_WINDOW_S:
-                    lags.add(times[i] - r["ts"])
-                else:
+                started = t - duration / 1000
+                if times[0] >= started:
+                    unmeasured += 1  # a first load cannot establish a refresh
+                    continue
+                i = bisect.bisect_left(times, t)
+                # A snapshot during the command may already reflect the change. A later
+                # snapshot cannot establish the lag, and its absence cannot establish a miss.
+                deadline = t + REFRESH_WINDOW_S
+                if times[i - 1] >= started:
+                    unmeasured += 1
+                elif i < len(times) and times[i] <= min(hi, deadline) and times[i] < capped_at:
+                    lags.add(times[i] - t)
+                elif complete and deadline <= observed_until and deadline < capped_at:
                     missed += 1
+                else:
+                    unmeasured += 1
             s = lags.stats()
+            print(f"  changes under .git: {len(lags)} observed refreshes, {missed} missed, {unmeasured} unmeasured")
             if s:
-                print(f"  refresh lag after changes under .git: n {s['n']}  p50 {s['p50']:.2f} s  "
-                      f"p95 {s['p95']:.2f} s  max {s['max']:.2f} s;  no refresh within {REFRESH_WINDOW_S:g} s: {missed}")
+                print(f"  refresh lag: n {s['n']}  p50 {s['p50']:.2f} s  "
+                      f"p95 {s['p95']:.2f} s  max {s['max']:.2f} s")
                 verdict.check("refresh lag p95", s["p95"] <= LIMITS["refresh_lag_p95_s"], f"{s['p95']:.2f} s",
                               f"<= {LIMITS['refresh_lag_p95_s']:g} s")
-                verdict.check("no missed refresh", missed <= LIMITS["refresh_missed"], missed, "0")
             else:
-                verdict.na("refresh lag", "no matching snapshots (Detailed log? same cache folder?)")
+                verdict.na("refresh lag p95", "no measured refreshes within the observation window")
+            if missed > LIMITS["refresh_missed"] or ((s or missed) and not unmeasured):
+                verdict.check("no missed refresh", missed <= LIMITS["refresh_missed"], missed,
+                              f"<= {LIMITS['refresh_missed']:g}")
+            else:
+                verdict.na("no missed refresh", "no eligible changes, missing cache identity, or incomplete observation")
         print("  (changes to working-tree files only trigger a status refresh, which the app does not log)")
 
     # ---- verdict -----------------------------------------------------------------------

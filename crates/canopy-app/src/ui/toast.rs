@@ -30,6 +30,7 @@ use super::kit::toast::{ACTIONS_GAP, COLUMN_GAP, Choice, TITLE_GAP, ToastCard, b
 use super::kit::{Button, KitResponse, Size, paint};
 use super::motion;
 use super::theme;
+use crate::number_format;
 use crate::settings::NotificationPrefs;
 use crate::worker::Pin;
 
@@ -150,25 +151,148 @@ pub enum Offer {
     Fetch(PathBuf),
     /// The hosting API refused the CLI's sign-in: open Settings at Accounts.
     Accounts,
-    /// Git's own configuration sets a choice against Canopy's recommendation: open Settings at
-    /// Git, where each choice names where it is set.
+    /// Open global Git settings (including old notifications without a repository target).
     GitSettings,
+    /// Review a configuration difference without using whichever repository is active now.
+    GitReview(GitReview),
     /// A new build is out: open its update dialog.
     ReviewUpdate,
     /// A new build is installed at this path: restart into it.
     Restart(PathBuf),
+    /// Open Git LFS's official installation page.
+    InstallGitLfs,
+    /// Open the fixed OpenSSH installation guide for this OS.
+    InstallOpenSsh,
+    /// Open `GnuPG`'s official download page.
+    InstallGnuPg,
+}
+
+/// Where a recommendation was read. A scoped notice without a usable saved path is
+/// unavailable, not a global notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitReviewTarget {
+    Global,
+    Repository(PathBuf),
+    RestoredRepository(String),
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitReview {
+    pub target: GitReviewTarget,
+    /// Identity of every finding, including the ones the compact notice leaves out.
+    fingerprint: String,
+}
+
+impl GitReview {
+    pub(crate) fn new(repo: &Path, global: bool, findings: &[String]) -> Self {
+        Self {
+            target: if global {
+                GitReviewTarget::Global
+            } else {
+                GitReviewTarget::Repository(repo.to_path_buf())
+            },
+            fingerprint: canopy_hosting::updates::sha256_hex(findings.join("\n\n").as_bytes()),
+        }
+    }
+
+    fn same_findings(&self, other: &Self) -> bool {
+        use GitReviewTarget::{Global, Repository, RestoredRepository, Unavailable};
+        self.fingerprint == other.fingerprint
+            && match (&self.target, &other.target) {
+                (Global, Global) => true,
+                (Repository(left), Repository(right)) => left == right,
+                (RestoredRepository(left), RestoredRepository(right)) => left == right,
+                (Repository(path), RestoredRepository(digest))
+                | (RestoredRepository(digest), Repository(path)) => {
+                    repository_digest(path).as_ref() == Some(digest)
+                }
+                (Global | Repository(_) | RestoredRepository(_) | Unavailable, _) => false,
+            }
+    }
+
+    fn save(&self) -> serde_json::Value {
+        let (global, repository) = match &self.target {
+            GitReviewTarget::Global => (true, None),
+            GitReviewTarget::Repository(path) => (false, repository_digest(path)),
+            GitReviewTarget::RestoredRepository(digest) => (false, Some(digest.clone())),
+            GitReviewTarget::Unavailable => (false, None),
+        };
+        serde_json::json!({
+            "global": global,
+            "repository": repository,
+            "fingerprint": self.fingerprint,
+        })
+    }
+
+    fn restore(raw: serde_json::Value) -> Self {
+        let unavailable = Self {
+            target: GitReviewTarget::Unavailable,
+            fingerprint: String::new(),
+        };
+        let Ok(saved) = serde_json::from_value::<SavedGitReview>(raw) else {
+            return unavailable;
+        };
+        if !is_digest(&saved.fingerprint) {
+            return unavailable;
+        }
+        let target = match (saved.global, saved.repository) {
+            (true, None) => GitReviewTarget::Global,
+            (false, Some(digest)) if is_digest(&digest) => {
+                GitReviewTarget::RestoredRepository(digest)
+            }
+            _ => return unavailable,
+        };
+        Self {
+            target,
+            fingerprint: saved.fingerprint,
+        }
+    }
+}
+
+fn is_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn repository_digest(path: &Path) -> Option<String> {
+    path.to_str()
+        .filter(|_| path.is_absolute())
+        .map(|path| canopy_hosting::updates::sha256_hex(path.as_bytes()))
+}
+
+impl GitReviewTarget {
+    /// Restored notices only compare digests against paths the app already has open.
+    pub(crate) fn matches_repository(&self, path: &Path) -> bool {
+        match self {
+            Self::Repository(target) => target == path,
+            Self::RestoredRepository(digest) => repository_digest(path).as_ref() == Some(digest),
+            Self::Global | Self::Unavailable => false,
+        }
+    }
 }
 
 impl Offer {
+    fn opens_git_settings(&self) -> bool {
+        matches!(self, Self::GitSettings | Self::GitReview(_))
+    }
+
     /// The buttons that ask for it, named for what they do.
     fn choice(&self) -> Choice<'static> {
         let (confirm, glyph, decline) = match self {
             Self::Pull(_) => ("Pull", icon::ARROW_DOWN, "Not now"),
             Self::Fetch(_) => ("Fetch", icon::ARROWS_CLOCKWISE, "Not now"),
             Self::Accounts => ("Open Accounts", icon::USER_CIRCLE, "Not now"),
-            Self::GitSettings => ("Open Git settings", icon::GIT_BRANCH, "Later"),
+            Self::GitSettings | Self::GitReview(_) => {
+                ("Open Git settings", icon::GIT_BRANCH, "Later")
+            }
             Self::ReviewUpdate => ("Review update", icon::DOWNLOAD_SIMPLE, "Later"),
             Self::Restart(_) => ("Restart now", icon::ARROW_CLOCKWISE, "Later"),
+            Self::InstallGitLfs | Self::InstallOpenSsh | Self::InstallGnuPg => {
+                ("Open install guide", icon::DOWNLOAD_SIMPLE, "Later")
+            }
         };
         Choice {
             confirm,
@@ -216,7 +340,7 @@ fn error_help(
         ))
     } else if lower.contains("permission denied (publickey)") {
         Some((
-            "SSH did not accept your key. Check the key's access to this repository.",
+            "SSH sign-in did not complete. Try again, or check that your SSH key has access to this repository.",
             None,
         ))
     } else if lower.contains("please tell me who you are")
@@ -368,6 +492,11 @@ fn clamp(text: &str) -> (Cow<'_, str>, bool) {
         shown.push('…');
     }
     (Cow::Owned(shown), true)
+}
+
+/// Whether a card and the center show all of `text`.
+pub fn fits_card(text: &str) -> bool {
+    !clamp(text).1
 }
 
 /// The first `limit` characters of `text`, back to the last space when that keeps most of
@@ -548,10 +677,33 @@ struct Saved {
     at: i64,
     source: Option<String>,
     offer: Option<SavedOffer>,
+    // Keep writing the old GitSettings offer tag so an older app can still read the list.
+    #[serde(
+        default,
+        deserialize_with = "read_git_review",
+        skip_serializing_if = "Option::is_none"
+    )]
+    git_review: Option<serde_json::Value>,
     #[serde(default)]
     unread: bool,
     #[serde(default = "one")]
     count: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedGitReview {
+    global: bool,
+    repository: Option<String>,
+    fingerprint: String,
+}
+
+/// An absent field means a legacy notice. An explicit null is present but unusable.
+/// Read raw JSON here so a malformed review cannot discard neighboring notices.
+fn read_git_review<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(Some)
 }
 
 /// The count of an entry kept before notices were grouped.
@@ -575,6 +727,9 @@ enum SavedOffer {
     Fetch(PathBuf),
     Accounts,
     GitSettings,
+    InstallGitLfs,
+    InstallOpenSsh,
+    InstallGnuPg,
 }
 
 impl Toasts {
@@ -599,15 +754,29 @@ impl Toasts {
                     || (matches!(
                         e.offer,
                         Some(
-                            Offer::Pull(_) | Offer::Fetch(_) | Offer::Accounts | Offer::GitSettings
+                            Offer::Pull(_)
+                                | Offer::Fetch(_)
+                                | Offer::Accounts
+                                | Offer::GitSettings
+                                | Offer::GitReview(_)
+                                | Offer::InstallGitLfs
+                                | Offer::InstallOpenSsh
+                                | Offer::InstallGnuPg
                         )
                     ) && self.items.iter().any(|t| t.id == e.id)),
                 offer: match &e.offer {
                     Some(Offer::Pull(path)) => Some(SavedOffer::Pull(path.clone())),
                     Some(Offer::Fetch(path)) => Some(SavedOffer::Fetch(path.clone())),
                     Some(Offer::Accounts) => Some(SavedOffer::Accounts),
-                    Some(Offer::GitSettings) => Some(SavedOffer::GitSettings),
+                    Some(Offer::GitSettings | Offer::GitReview(_)) => Some(SavedOffer::GitSettings),
+                    Some(Offer::InstallGitLfs) => Some(SavedOffer::InstallGitLfs),
+                    Some(Offer::InstallOpenSsh) => Some(SavedOffer::InstallOpenSsh),
+                    Some(Offer::InstallGnuPg) => Some(SavedOffer::InstallGnuPg),
                     Some(Offer::ReviewUpdate | Offer::Restart(_)) | None => None,
+                },
+                git_review: match &e.offer {
+                    Some(Offer::GitReview(review)) => Some(review.save()),
+                    _ => None,
                 },
             })
             .collect();
@@ -642,7 +811,12 @@ impl Toasts {
                     SavedOffer::Pull(path) => Offer::Pull(path),
                     SavedOffer::Fetch(path) => Offer::Fetch(path),
                     SavedOffer::Accounts => Offer::Accounts,
-                    SavedOffer::GitSettings => Offer::GitSettings,
+                    SavedOffer::GitSettings => s.git_review.map_or(Offer::GitSettings, |review| {
+                        Offer::GitReview(GitReview::restore(review))
+                    }),
+                    SavedOffer::InstallGitLfs => Offer::InstallGitLfs,
+                    SavedOffer::InstallOpenSsh => Offer::InstallOpenSsh,
+                    SavedOffer::InstallGnuPg => Offer::InstallGnuPg,
                 }),
             });
         }
@@ -665,7 +839,7 @@ impl Toasts {
         self.count_unread();
     }
 
-    /// Whether Settings is open; [`Offer::GitSettings`] has nothing to open then.
+    /// Whether Settings is open; hide offers that only open Settings.
     pub fn set_settings_open(&mut self, open: bool) {
         self.settings_open = open;
     }
@@ -838,6 +1012,44 @@ impl Toasts {
         );
     }
 
+    /// Keeps one missing-program notice while the center still holds it, including after restart.
+    pub fn push_missing_tool(
+        &mut self,
+        ctx: &egui::Context,
+        title: String,
+        body: String,
+        repo: &Path,
+        guide: Option<canopy_core::ToolGuide>,
+    ) {
+        let offer = guide.map(|guide| match guide {
+            canopy_core::ToolGuide::GitLfs => Offer::InstallGitLfs,
+            canopy_core::ToolGuide::OpenSsh => Offer::InstallOpenSsh,
+            canopy_core::ToolGuide::GnuPg => Offer::InstallGnuPg,
+        });
+        let source = repo
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        // The title names the program, so one notice stands for every repository that needs it.
+        if self
+            .history
+            .iter()
+            .any(|entry| entry.kind == ToastKind::Attention && entry.title == title)
+        {
+            return;
+        }
+        self.notify(
+            ctx,
+            ToastKind::Attention,
+            Topic::Attention,
+            title,
+            body,
+            None,
+            offer,
+            source,
+            true,
+        );
+    }
+
     /// Like [`Self::push_offer`] (an Info notice), about `repo`, and only when the center does not already hold
     /// the same notice (one kept from an earlier run included): the same words from several
     /// repositories, as one global git setting makes, are one notice.
@@ -853,11 +1065,18 @@ impl Toasts {
         let source = repo
             .file_name()
             .map(|name| name.to_string_lossy().into_owned());
-        if let Some(held) = self
-            .history
-            .iter_mut()
-            .find(|e| e.title == title && e.body == body)
-        {
+        if let Some(held) = self.history.iter_mut().find(|e| {
+            // Git summaries may hide different findings, and two repositories may
+            // have the same basename. Match the complete identity for these offers.
+            let same_review = match (&e.offer, &offer) {
+                (Some(Offer::GitReview(left)), Offer::GitReview(right)) => {
+                    left.same_findings(right)
+                }
+                (Some(Offer::GitReview(_)), _) | (_, Offer::GitReview(_)) => false,
+                _ => true,
+            };
+            e.title == title && e.body == body && same_review
+        }) {
             // The same words from another repository are about none of them in particular.
             if held.source != source {
                 held.source = None;
@@ -1081,7 +1300,7 @@ impl Toasts {
                             let offer = t
                                 .offer
                                 .as_ref()
-                                .filter(|o| !(settings_open && **o == Offer::GitSettings));
+                                .filter(|o| !(settings_open && o.opens_git_settings()));
                             // Toasts that arrived together enter one after another.
                             let stagger = self.items[..index]
                                 .iter()
@@ -1413,7 +1632,13 @@ impl Toasts {
                                                             // How many times it came, in the dim
                                                             // text after the title.
                                                             job.append(
-                                                                &format!("  {}\u{d7}", e.count),
+                                                                &format!(
+                                                                    "  {}×",
+                                                                    number_format::in_view(ui)
+                                                                        .integer(i128::from(
+                                                                            e.count
+                                                                        )),
+                                                                ),
                                                                 0.0,
                                                                 egui::TextFormat::simple(
                                                                     egui::FontId::proportional(
@@ -1479,7 +1704,7 @@ impl Toasts {
                                 let offer = e
                                     .offer
                                     .as_ref()
-                                    .filter(|o| !(settings_open && **o == Offer::GitSettings));
+                                    .filter(|o| !(settings_open && o.opens_git_settings()));
                                 if offer.is_none() && !copy {
                                     return;
                                 }
@@ -1674,6 +1899,22 @@ mod tests {
             Some(Offer::Fetch(repo.to_path_buf()))
         );
         assert!(restored.history[0].unread, "the decision is still waiting");
+    }
+
+    #[test]
+    fn ssh_publickey_failure_does_not_guess_why_sign_in_stopped() {
+        let body = "git fetch failed: git@fixture.invalid: Permission denied (publickey).\nfatal: Could not read from remote repository.";
+        let (help, offer) = error_help("Could not fetch", body, None).expect("a plain explanation");
+        assert_eq!(
+            card_text(ToastKind::Error, body, Some(help)),
+            CardText {
+                body: Some(Cow::Borrowed(
+                    "SSH sign-in did not complete. Try again, or check that your SSH key has access to this repository."
+                )),
+                details: Some(body),
+            }
+        );
+        assert!(offer.is_none());
     }
 
     #[test]
@@ -2015,7 +2256,7 @@ mod tests {
                 "fetch first",
             );
         }
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 375.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(450.0, 280.0));
         let mut seen = std::collections::HashSet::new();
         for frame in 0..60 {
             let mut events = vec![egui::Event::PointerMoved(egui::pos2(400.0, 180.0))];
@@ -2758,8 +2999,8 @@ mod tests {
                 "A body that says something about it.",
             );
         }
-        // 900x560 at zoom 1.6.
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(562.5, 350.0));
+        // 900x560 at zoom 2.
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(450.0, 280.0));
         let mut panel = egui::Rect::NOTHING;
         for _ in 0..3 {
             let mut out = ctx.run_ui(
@@ -2999,6 +3240,80 @@ mod tests {
     }
 
     #[test]
+    fn stock_tool_guides_are_kept_in_the_center_without_opening_them() {
+        use canopy_core::ToolGuide;
+
+        let ctx = egui::Context::default();
+        for (program, guide, offer) in [
+            ("git-lfs", ToolGuide::GitLfs, Offer::InstallGitLfs),
+            ("ssh", ToolGuide::OpenSsh, Offer::InstallOpenSsh),
+            ("gpg", ToolGuide::GnuPg, Offer::InstallGnuPg),
+        ] {
+            let mut before = Toasts::default();
+            before.push_missing_tool(
+                &ctx,
+                format!("{program} is not installed"),
+                "Required by this repository.".into(),
+                Path::new("workspace/showcase"),
+                Some(guide),
+            );
+            let mut after = Toasts::default();
+            after.restore_json(&before.to_json());
+            assert!(after.items.is_empty(), "a restart does not replay cards");
+            assert_eq!(after.unread, 1);
+            assert_eq!(after.history[0].offer, Some(offer));
+            assert_eq!(after.history[0].kind, ToastKind::Attention);
+            assert_eq!(after.history[0].source.as_deref(), Some("showcase"));
+            after.push_missing_tool(
+                &ctx,
+                format!("{program} is not installed"),
+                "Also required by this repository.".into(),
+                Path::new("workspace/another"),
+                Some(guide),
+            );
+            assert!(
+                after.items.is_empty(),
+                "a later check does not replay the card"
+            );
+            assert_eq!(after.history.len(), 1);
+            assert_eq!(after.unread, 1);
+        }
+    }
+
+    #[test]
+    fn restored_missing_tool_notices_do_not_hide_a_different_signer() {
+        let ctx = egui::Context::default();
+        let repo = Path::new("workspace/showcase");
+        let check = |toasts: &mut Toasts, program: &str, guide| {
+            toasts.push_missing_tool(
+                &ctx,
+                format!("{program} is not installed"),
+                "This repository is configured to sign commits or tags.".into(),
+                repo,
+                guide,
+            );
+        };
+        let gnu = Some(canopy_core::ToolGuide::GnuPg);
+        let mut before = Toasts::default();
+        check(&mut before, "custom-signer", None);
+        check(&mut before, "gpg", gnu);
+        let mut after = Toasts::default();
+        after.restore_json(&before.to_json());
+        check(&mut after, "custom-signer", None);
+        check(&mut after, "gpg", gnu);
+        assert_eq!(after.counts(), (0, 2));
+        check(&mut after, "gpgsm", gnu);
+        assert_eq!(
+            after.counts(),
+            (1, 3),
+            "gpgsm shares the guide, not the notice"
+        );
+        assert!(after.history.iter().any(|entry| {
+            entry.title == "custom-signer is not installed" && entry.offer.is_none()
+        }));
+    }
+
+    #[test]
     fn unread_notifications_and_error_severity_survive_restart() {
         let ctx = egui::Context::default();
         let mut before = Toasts::default();
@@ -3018,6 +3333,143 @@ mod tests {
         let mut empty = Toasts::default();
         empty.restore_json(&read.to_json());
         assert_eq!(empty.unread, 0);
+    }
+
+    fn push_review(toasts: &mut Toasts, repo: &Path, global: bool, omitted: &str) {
+        let findings = vec!["Visible part".to_owned(), omitted.to_owned()];
+        toasts.push_offer_for(
+            &egui::Context::default(),
+            Topic::Attention,
+            "Git settings differ",
+            "Visible part".into(),
+            Offer::GitReview(GitReview::new(repo, global, &findings)),
+            repo,
+        );
+    }
+
+    #[test]
+    fn a_scoped_git_review_dedupes_only_the_same_path_and_full_findings() {
+        let mut toasts = Toasts::default();
+        let first = Path::new("left").join("canopy");
+        let second = Path::new("right").join("canopy");
+        push_review(&mut toasts, &first, false, "A");
+        push_review(&mut toasts, &first, false, "A");
+        assert_eq!(toasts.history.len(), 1);
+        push_review(&mut toasts, &second, false, "A");
+        push_review(&mut toasts, &first, false, "B");
+        assert_eq!(toasts.history.len(), 3);
+        assert!(
+            toasts
+                .history
+                .iter()
+                .all(|e| e.source.as_deref() == Some("canopy"))
+        );
+    }
+
+    #[test]
+    fn identical_global_git_reviews_are_still_combined() {
+        let mut toasts = Toasts::default();
+        push_review(&mut toasts, Path::new("first"), true, "A");
+        push_review(&mut toasts, Path::new("second"), true, "A");
+        assert_eq!(toasts.history.len(), 1);
+        assert_eq!(toasts.history[0].source, None);
+        push_review(&mut toasts, Path::new("second"), true, "B");
+        assert_eq!(toasts.history.len(), 2);
+    }
+
+    #[test]
+    fn scoped_git_review_round_trips_without_a_new_saved_offer_tag() {
+        #[derive(Deserialize)]
+        struct Legacy {
+            offer: Option<SavedOffer>,
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut toasts = Toasts::default();
+        push_review(&mut toasts, dir.path(), false, "A hidden finding");
+        let json = toasts.to_json();
+        assert!(!json.contains("A hidden finding"));
+        let legacy: Vec<Legacy> = serde_json::from_str(&json).unwrap();
+        assert!(matches!(legacy[0].offer, Some(SavedOffer::GitSettings)));
+        let mut restored = Toasts::default();
+        restored.restore_json(&json);
+        let Some(Offer::GitReview(restored_review)) = &restored.history[0].offer else {
+            panic!("expected scoped Git review")
+        };
+        assert!(restored_review.target.matches_repository(dir.path()));
+        assert!(
+            !restored_review
+                .target
+                .matches_repository(&dir.path().join("other"))
+        );
+        assert!(
+            !json.contains(dir.path().to_str().unwrap()),
+            "do not store the navigation path"
+        );
+        push_review(&mut restored, dir.path(), false, "A hidden finding");
+        assert_eq!(
+            restored.history.len(),
+            1,
+            "keep deduplication across restart"
+        );
+    }
+
+    #[test]
+    fn legacy_pathless_git_settings_still_restore_as_a_generic_offer() {
+        let json = r#"[{"kind":"Info","title":"Git settings differ","body":"Old notice",
+                        "at":0,"source":"canopy","offer":"GitSettings"}]"#;
+        let mut toasts = Toasts::default();
+        toasts.restore_json(json);
+        assert_eq!(toasts.history[0].offer, Some(Offer::GitSettings));
+    }
+
+    #[test]
+    fn a_saved_scoped_review_never_falls_back_to_global_for_a_bad_path() {
+        let mut toasts = Toasts::default();
+        push_review(&mut toasts, Path::new("relative/canopy"), false, "A");
+        let mut restored = Toasts::default();
+        restored.restore_json(&toasts.to_json());
+        assert!(matches!(
+            &restored.history[0].offer,
+            Some(Offer::GitReview(GitReview {
+                target: GitReviewTarget::Unavailable,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn malformed_review_metadata_leaves_neighbors_intact_and_fails_closed() {
+        let entry = |title: &str| {
+            serde_json::json!({
+                "kind": "Info", "title": title, "body": "Review", "at": 0,
+                "source": "canopy", "offer": "GitSettings",
+            })
+        };
+        for bad in [
+            serde_json::Value::Null,
+            serde_json::json!("bad"),
+            serde_json::json!({"global": true, "fingerprint": 7}),
+            serde_json::json!({"global": false, "repo": "/should/not/be/loaded", "fingerprint": "x"}),
+        ] {
+            let mut corrupt = entry("Scoped");
+            corrupt["git_review"] = bad;
+            let mixed = serde_json::json!([entry("First"), corrupt, entry("Last")]);
+            let mut toasts = Toasts::default();
+            toasts.restore_json(&mixed.to_string());
+            assert_eq!(toasts.history.len(), 3);
+            assert_eq!(toasts.history[0].title, "First");
+            assert_eq!(toasts.history[2].title, "Last");
+            assert_eq!(toasts.history[0].offer, Some(Offer::GitSettings));
+            assert_eq!(toasts.history[2].offer, Some(Offer::GitSettings));
+            assert!(matches!(
+                toasts.history[1].offer,
+                Some(Offer::GitReview(GitReview {
+                    target: GitReviewTarget::Unavailable,
+                    ..
+                }))
+            ));
+        }
     }
 
     #[test]
@@ -3303,6 +3755,98 @@ mod tests {
             restored.history.iter().map(|e| e.count).collect::<Vec<_>>(),
             [3, 1, 1, 1, 11]
         );
+    }
+
+    #[test]
+    fn notification_center_repeat_count_follows_number_format() {
+        use crate::number_format::{self, NumberFormat};
+
+        let ctx = crate::ui::kit::testkit::ctx();
+        let mut toasts = Toasts::default();
+        toasts.set_prefs(NotificationPrefs {
+            cards: false,
+            ..Default::default()
+        });
+        toasts.push(&ctx, ToastKind::Error, Topic::Error, "Single notice", "");
+        for _ in 0..1_234 {
+            toasts.push(&ctx, ToastKind::Error, Topic::Error, "Repeated notice", "");
+        }
+
+        let mut restored = Toasts::default();
+        restored.restore_json(&toasts.to_json());
+        assert_eq!(
+            restored.history.iter().map(|e| e.count).collect::<Vec<_>>(),
+            [1_234, 1]
+        );
+        for (format, exact) in [
+            (None, "Repeated notice  1,234×"),
+            (Some(NumberFormat::Plain), "Repeated notice  1234×"),
+            (Some(NumberFormat::Comma), "Repeated notice  1,234×"),
+            (Some(NumberFormat::Dot), "Repeated notice  1.234×"),
+        ] {
+            if let Some(format) = format {
+                number_format::set_for_frame(&ctx, format);
+            }
+            let titles = notification_texts(&ctx, |ui| {
+                ui.set_max_width(CENTER_WIDTH);
+                let _ = restored.center(ui);
+            });
+            assert_eq!(
+                titles
+                    .iter()
+                    .filter(|t| t.starts_with("Repeated notice") || t.starts_with("Single notice"))
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                [exact, "Single notice"],
+                "{format:?}"
+            );
+        }
+        assert_eq!(restored.history[0].count, 1_234);
+    }
+
+    #[test]
+    fn notification_bell_keeps_its_visual_cap_in_every_number_format() {
+        use crate::number_format::{self, NumberFormat};
+
+        let ctx = crate::ui::kit::testkit::ctx();
+        let mut toasts = Toasts::default();
+        toasts.set_prefs(NotificationPrefs {
+            cards: false,
+            ..Default::default()
+        });
+        for i in 0..HISTORY + 5 {
+            toasts.push(
+                &ctx,
+                ToastKind::Error,
+                Topic::Error,
+                format!("Notice {i}"),
+                "",
+            );
+        }
+        assert_eq!(toasts.history.len(), HISTORY);
+        assert_eq!(toasts.unread, HISTORY, "one unread per retained notice");
+        for format in NumberFormat::ALL {
+            number_format::set_for_frame(&ctx, format);
+            let texts = notification_texts(&ctx, |ui| {
+                let _ = toasts.bell(ui);
+            });
+            assert!(texts.iter().any(|t| t == "99+"), "{format:?}: {texts:?}");
+        }
+    }
+
+    fn notification_texts(ctx: &egui::Context, mut show: impl FnMut(&mut Ui)) -> Vec<String> {
+        // Give the scroll area a settled layout before inspecting its painted labels.
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = crate::ui::kit::testkit::frame(ctx, Vec::new(), &mut show)
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+        }
+        texts
     }
 
     /// A center kept before notices were grouped has no `count` (nor `unread`): each entry is

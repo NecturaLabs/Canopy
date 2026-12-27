@@ -16,7 +16,7 @@ const ISOLATED: &str = "CANOPY_TEST_ISOLATED_GIT";
 /// when the isolated child should then be started from that process.
 ///
 /// libgit2 still reads the system-level configuration (`/etc/gitconfig`, and on Windows Git for
-/// Windows' `etc\gitconfig` and `%PROGRAMDATA%\Git\config`): `GIT_CONFIG_NOSYSTEM` stops only
+/// Windows' `etc\gitconfig`): `GIT_CONFIG_NOSYSTEM` stops only
 /// Git itself, and hiding the file from libgit2 needs `git2::opts::set_search_path`, which is
 /// `unsafe`.
 macro_rules! isolate_git {

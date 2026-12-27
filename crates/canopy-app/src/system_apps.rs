@@ -1337,8 +1337,11 @@ mod windows {
     )]
     fn app_paths() -> Vec<(String, String)> {
         let mut found = Vec::new();
+        let Some(reg) = crate::platform::registry_tool() else {
+            return found;
+        };
         for root in ["HKCU", "HKLM"] {
-            let mut cmd = Command::new("reg");
+            let mut cmd = Command::new(&reg);
             cmd.args([
                 "query",
                 &format!(r"{root}\Software\Microsoft\Windows\CurrentVersion\App Paths"),

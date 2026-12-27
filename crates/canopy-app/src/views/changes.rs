@@ -112,6 +112,25 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
             let w = seam.width;
             paint::seam_line_v(ui.painter(), edge.right() - w * 0.5, edge.y_range(), seam);
             let list_frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 8));
+            let column = ui.available_height();
+            let notice = identity_notice(tab.identity.as_ref(), tab.identity_error.is_some());
+            if column < pinned_column_min(notice.is_some()) {
+                // Too short for both: the lists and the composer scroll as one page.
+                egui::CentralPanel::default()
+                    .frame(list_frame)
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let mut flip = list_motion(ui, tab);
+                                lists(ui, tab, &snap, actions, &mut flip);
+                                flip.end(ui, |key| listed(&snap.status, key));
+                                ui.add_space(theme::MD);
+                                composer(ui, tab, &snap, ComposerPlace::InPage, actions);
+                            });
+                    });
+                return;
+            }
             // The composer is pinned to the bottom of the column, as tall as it needs; the lists
             // scroll above it.
             let (default, min, max) = pinned_composer_sizes(
@@ -119,6 +138,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
                 lists_height(&snap.status),
                 composer_height(ui, tab),
             );
+            let margin = composer_margin(column);
             egui::Panel::bottom("composer")
                 .default_size(default)
                 .min_size(min)
@@ -126,9 +146,12 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
                 .frame(
                     egui::Frame::new()
                         .fill(s.pane)
-                        .inner_margin(egui::Margin::same(12)),
+                        .inner_margin(egui::Margin::same(crate::ui::points_i8(margin))),
                 )
-                .show(ui, |ui| composer(ui, tab, &snap, actions));
+                .show(ui, |ui| {
+                    let place = ComposerPlace::Pinned { margin };
+                    composer(ui, tab, &snap, place, actions);
+                });
             egui::CentralPanel::default()
                 .frame(list_frame)
                 .show(ui, |ui| {
@@ -171,20 +194,50 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
     Some((rect, handle.id))
 }
 
-/// The smallest the composer gets: the commit button and a little of the fields, which scroll.
+/// The usual minimum for the composer: the commit button and a little of the scrolling fields.
 const PINNED_COMPOSER_MIN: f32 = 150.0;
+/// Space to show the file list header and first row in a short window.
+const FIRST_FILE_SPACE: f32 = 72.0;
 /// The share of the column the file lists keep, at most, above the composer.
 const LISTS_SHARE: f32 = 0.6;
+/// The same in a column shorter than [`SHORT_COLUMN`], where the larger share would hide the
+/// Amend checkbox.
+const LISTS_SHARE_SHORT: f32 = 0.5;
+const SHORT_COLUMN: f32 = 420.0;
 
 /// The default, smallest and largest height of the composer under the lists, in a column
 /// `available` points tall whose lists would take `lists` to show whole: the lists keep what
-/// they need up to [`LISTS_SHARE`] of the column, so every section shows its first files, and
+/// they need up to their share of the column, so every section shows its first files, and
 /// the composer takes the rest up to `cap`, its fields scrolling when it is squeezed.
 fn pinned_composer_sizes(available: f32, lists: f32, cap: f32) -> (f32, f32, f32) {
-    let kept = lists.min(available * LISTS_SHARE);
-    let max = (available - kept).clamp(PINNED_COMPOSER_MIN, cap);
-    let default = (available * 0.60).clamp(PINNED_COMPOSER_MIN, max);
+    let share = if available < SHORT_COLUMN {
+        LISTS_SHARE_SHORT
+    } else {
+        LISTS_SHARE
+    };
+    let kept = lists.min(available * share);
+    // Below the usual height, keep the file list usable and let the extra composer fields scroll.
+    let minimum = (available - lists.min(FIRST_FILE_SPACE)).clamp(0.0, PINNED_COMPOSER_MIN);
+    let max = (available - kept).clamp(minimum, cap);
+    let default = (available * 0.60).clamp(minimum, max);
     (default, max.min(250.0), max)
+}
+
+/// Padding around the composer in a column `available` points tall: less where every line counts.
+fn composer_margin(available: f32) -> f32 {
+    if available < FIRST_FILE_SPACE + PINNED_COMPOSER_MIN {
+        theme::SM
+    } else {
+        theme::MD
+    }
+}
+
+/// The shortest column that shows a first file, the subject field and the commit button, with
+/// the identity notice above the button when there is one.
+fn pinned_column_min(notice: bool) -> f32 {
+    let m = theme::metrics();
+    let notice = if notice { IDENTITY_NOTICE_HEIGHT } else { 0.0 };
+    FIRST_FILE_SPACE + theme::SM * 3.0 + m.control * 2.0 + notice
 }
 
 /// Gap between two file lists, and the height of an empty list's placeholder line.
@@ -227,7 +280,7 @@ fn composer_height(ui: &Ui, tab: &RepoTab) -> f32 {
     let short = ui.ctx().content_rect().height() < 600.0;
     let mut h = if short { 174.0 } else { 190.0 };
     if identity_notice(tab.identity.as_ref(), tab.identity_error.is_some()).is_some() {
-        h += 56.0;
+        h += IDENTITY_NOTICE_HEIGHT;
     }
     h += message_hints(tab)
         .iter()
@@ -235,6 +288,9 @@ fn composer_height(ui: &Ui, tab: &RepoTab) -> f32 {
         .sum::<f32>();
     h + 24.0
 }
+
+/// What the identity notice takes above the commit button: two lines and Edit identity.
+const IDENTITY_NOTICE_HEIGHT: f32 = 56.0;
 
 /// What one message hint takes in the composer: a small line and the gap under it. A hint
 /// that wraps in a narrow column takes more; the composer scrolls, so none is cut off.
@@ -357,7 +413,7 @@ fn untracked_folders(ui: &mut Ui, dirs: &[canopy_core::UntrackedDir], actions: &
         } else if d.files == 1 {
             "1 file".to_owned()
         } else {
-            format!("{} files", d.files)
+            format!("{} files", crate::number_format::count(ui, d.files))
         };
         let tip = if d.repository {
             format!(
@@ -491,7 +547,8 @@ fn clean_home(
                 ),
                 (a, 0) => (
                     format!(
-                        "{a} commit{} to push to {upstream}",
+                        "{} commit{} to push to {upstream}",
+                        crate::number_format::count(ui, a),
                         if a == 1 { "" } else { "s" }
                     ),
                     "Push",
@@ -499,20 +556,33 @@ fn clean_home(
                 ),
                 (0, n) => (
                     format!(
-                        "{n} commit{} to pull from {upstream}",
+                        "{} commit{} to pull from {upstream}",
+                        crate::number_format::count(ui, n),
                         if n == 1 { "" } else { "s" }
                     ),
                     "Pull",
                     Action::Pull,
                 ),
                 (a, n) => (
-                    format!("{a} ahead, {n} behind {upstream}"),
+                    format!(
+                        "{} ahead, {} behind {upstream}",
+                        crate::number_format::count(ui, a),
+                        crate::number_format::count(ui, n)
+                    ),
                     "Pull",
                     Action::Pull,
                 ),
             }
         }
-        (Some(_), false) => ("Not pushed yet".to_owned(), "Push", Action::Push),
+        (Some(b), false) => (
+            match super::statusbar::untracked_remote(snap, b) {
+                Some((there, true)) => format!("Same as {there}"),
+                Some((there, false)) => format!("Not tracking {there}"),
+                None => "Not pushed yet".to_owned(),
+            },
+            "Push",
+            Action::Push,
+        ),
         (None, false) => (snap.head.label(), "Fetch", Action::Fetch),
     };
     let mut state = EmptyState::new("Working tree clean")
@@ -526,7 +596,16 @@ fn clean_home(
         state = state.link("Amend last commit");
     }
     let clicked = ui
-        .add_enabled_ui(tab.running.is_none(), |ui| state.show(ui).value)
+        .add_enabled_ui(tab.running.is_none(), |ui| {
+            if tab.running.is_some() {
+                crate::ui::kit::a11y::group(
+                    ui,
+                    egui::accesskit::Role::Group,
+                    "Wait for the current Git operation to finish.",
+                );
+            }
+            state.show(ui).value
+        })
         .inner;
     match clicked {
         Some(EmptyAction::Primary) => actions.push(action),
@@ -606,13 +685,24 @@ pub(crate) fn submodule_discard(delete_untracked: bool) -> &'static str {
 }
 
 /// Whether Discard deletes untracked files inside a submodule, by the options the worker has.
-fn delete_untracked(tab: &RepoTab) -> bool {
+pub(crate) fn delete_untracked(tab: &RepoTab) -> bool {
     tab.git_options
         .is_some_and(|o| o.discard_untracked_in_submodules)
 }
 
 /// The confirmation before the unstaged changes to `entry` are thrown away.
-fn discard_one(entry: &FileEntry, delete_untracked: bool) -> Action {
+pub(crate) fn discard_one(entry: &FileEntry, delete_untracked: bool) -> Action {
+    if entry.kind == canopy_core::ChangeKind::Untracked {
+        return Action::Confirm {
+            title: format!("Delete {}?", entry.path),
+            body: "Git does not track this file, so discarding it deletes it. It cannot be \
+                   recovered."
+                .into(),
+            confirm: "Delete file".into(),
+            danger: true,
+            op: Op::Discard(vec![entry.clone()]),
+        };
+    }
     Action::Confirm {
         title: format!("Discard changes to {}?", entry.path),
         body: if entry.is_submodule() {
@@ -626,14 +716,36 @@ fn discard_one(entry: &FileEntry, delete_untracked: bool) -> Action {
     }
 }
 
+/// Unstaging everything: at once, or after a question while a merge or another operation is in
+/// progress, whose commit would leave out what is unstaged. A bisect stages nothing.
+pub(crate) fn unstage_all(tab: &RepoTab) -> Action {
+    use canopy_core::RepoState;
+    let state = tab.snap.as_ref().map(|snap| snap.state);
+    if matches!(state, None | Some(RepoState::Clean | RepoState::Bisect)) {
+        return Action::Op(Op::UnstageAll);
+    }
+    Action::Confirm {
+        title: "Unstage every file?".into(),
+        body: "The operation in progress staged some of them. What you do not stage again is left \
+               out of its commit."
+            .into(),
+        confirm: "Unstage all".into(),
+        danger: false,
+        op: Op::UnstageAll,
+    }
+}
+
 /// The confirmation before every unstaged change in `files` is thrown away.
-fn discard_all(files: &[FileEntry], delete_untracked: bool) -> Action {
+fn discard_all(ui: &Ui, files: &[FileEntry], delete_untracked: bool) -> Action {
     let n = files.len();
     Action::Confirm {
         title: if n == 1 {
             "Discard changes to 1 file?".to_owned()
         } else {
-            format!("Discard changes to all {n} files?")
+            format!(
+                "Discard changes to all {} files?",
+                crate::number_format::count(ui, n)
+            )
         },
         body: if !files.iter().any(FileEntry::is_submodule) {
             "Every unstaged change is thrown away, untracked files included. This cannot be \
@@ -686,7 +798,10 @@ fn list(
                 // The header lays out right to left: the picked files' button is added first, so
                 // it sits to the right of Stage all.
                 if picked {
-                    let label = format!("Stage {} files", staging.len());
+                    let label = format!(
+                        "Stage {} files",
+                        crate::number_format::count(ui, staging.len())
+                    );
                     let selected = if compact {
                         IconButton::new(icon::PLUS_CIRCLE, &label)
                             .size(Size::Sm)
@@ -741,7 +856,7 @@ fn list(
                         .show(m.ui)
                         .clicked()
                     {
-                        actions.push(discard_all(files, delete_untracked(tab)));
+                        actions.push(discard_all(ui, files, delete_untracked(tab)));
                     }
                 });
             }
@@ -761,7 +876,7 @@ fn list(
                         .show(ui)
                 };
                 if unstage.clicked() {
-                    actions.push(Action::Op(Op::UnstageAll));
+                    actions.push(unstage_all(tab));
                 }
             }
             _ => {}
@@ -808,7 +923,9 @@ fn list(
         let action = RowAction {
             glyph,
             tip,
-            labelled: conflicted,
+            // The file's own name matters more than the action's in a narrow column.
+            labelled: conflicted
+                && ui.available_width() >= labelled_action_width(ui, tip) + NAME_MIN_WIDTH,
         };
         let missing = if tab.not_downloaded.contains(&(source, f.path.clone())) {
             commit_detail::Missing::PartialClone
@@ -874,7 +991,10 @@ fn list(
         let entry = f.clone();
         menu::context(&resp, |m| {
             let first = match &group {
-                Some(group) => m.item(glyph, format!("Stage {} files", group.len())),
+                Some(group) => {
+                    let count = crate::number_format::count(m.ui, group.len());
+                    m.item(glyph, format!("Stage {count} files"))
+                }
                 None => m.item(glyph, tip),
             };
             let first = if conflicted {
@@ -1122,6 +1242,9 @@ fn file_row(
     (row, acted)
 }
 
+/// What a row keeps for its file's icon and name before its action may spell itself out.
+const NAME_MIN_WIDTH: f32 = 100.0;
+
 /// Room a labelled Ghost `Size::Sm` action takes at a row's end: its text, the button's side
 /// padding and a gap before the line counts.
 fn labelled_action_width(ui: &Ui, label: &str) -> f32 {
@@ -1138,12 +1261,22 @@ fn labelled_action_width(ui: &Ui, label: &str) -> f32 {
     text + 2.0 * m.button_pad_x_sm + theme::XS
 }
 
-/// The commit composer, pinned to the bottom of the column: the fields scroll above the commit
-/// button when the panel is short.
+/// Where the composer is drawn.
+#[derive(Clone, Copy)]
+enum ComposerPlace {
+    /// At the bottom of the column, `margin` inside its panel: the button stays in place and the
+    /// fields scroll above it when the panel is short.
+    Pinned { margin: f32 },
+    /// Under the lists in one scrolling page.
+    InPage,
+}
+
+/// The commit composer: the message fields, then the identity notice and the commit button.
 fn composer(
     ui: &mut Ui,
     tab: &mut RepoTab,
     snap: &canopy_core::RepoSnapshot,
+    place: ComposerPlace,
     actions: &mut Vec<Action>,
 ) {
     let p = palette(ui.ctx());
@@ -1174,7 +1307,11 @@ fn composer(
     } else if tab.amend {
         vec![format!("Amend {branch}"), "Amend".to_owned()]
     } else if staged > 0 {
-        let files = format!("{staged} file{}", if staged == 1 { "" } else { "s" });
+        let files = format!(
+            "{} file{}",
+            crate::number_format::count(ui, staged),
+            if staged == 1 { "" } else { "s" }
+        );
         vec![
             format!("Commit {files} to {branch}"),
             format!("Commit {files}"),
@@ -1231,6 +1368,19 @@ fn composer(
             actions.push(Action::Commit);
         }
     };
+    let margin = match place {
+        ComposerPlace::Pinned { margin } => margin,
+        ComposerPlace::InPage => {
+            // A panel or a scroll area of its own would paint and take clicks past the page's edge.
+            let area = ui.available_rect_before_wrap();
+            paint::seam_h(ui.painter(), area.x_range(), area.min.y, s.border);
+            ui.add_space(theme::MD);
+            composer_fields(ui, tab, actions);
+            ui.add_space(theme::SM);
+            footer(ui, actions);
+            return;
+        }
+    };
     // The button and the identity warning sit at the bottom; the fields take the rest, so a
     // warning that wraps never pushes the button out of the panel.
     egui::Panel::bottom("commit-footer")
@@ -1245,7 +1395,7 @@ fn composer(
             paint::seam_h(
                 ui.painter(),
                 ui.max_rect().x_range(),
-                ui.max_rect().min.y - 12.0,
+                ui.max_rect().min.y - margin,
                 s.border,
             );
             composer_fields(ui, tab, actions);
@@ -1339,6 +1489,8 @@ fn composer_fields(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         .show(ui);
     if tab.amend && !was && tab.message_is_unwritten() {
         actions.push(Action::PrefillAmend);
+    } else if was && !tab.amend {
+        tab.restore_message();
     }
     ui.add_space(theme::SM);
 }
@@ -1395,6 +1547,16 @@ mod tests {
         }
     }
 
+    fn discard_all_of(files: &[FileEntry], delete_untracked: bool) -> Action {
+        let mut action = None;
+        egui::Context::default()
+            .run_ui(egui::RawInput::default(), |ui| {
+                action = Some(discard_all(ui, files, delete_untracked));
+            })
+            .drop_without_applying_deltas();
+        action.expect("a confirmation")
+    }
+
     /// Mop-up D24: the titles ask a question naming what goes, the answers are verb + object.
     #[test]
     fn discarding_asks_about_the_files_by_name() {
@@ -1410,16 +1572,63 @@ mod tests {
             )
         );
         assert_eq!(
-            confirm_of(discard_all(&[entry("a"), entry("b")], false)),
+            confirm_of(discard_all_of(&[entry("a"), entry("b")], false)),
             (
                 "Discard changes to all 2 files?".to_owned(),
                 "Discard all changes".to_owned()
             )
         );
         assert_eq!(
-            confirm_of(discard_all(&[entry("a")], false)).0,
+            confirm_of(discard_all_of(&[entry("a")], false)).0,
             "Discard changes to 1 file?"
         );
+    }
+
+    /// Git has no copy of an untracked file: the question says the file itself goes.
+    #[test]
+    fn discarding_an_untracked_file_says_it_is_deleted() {
+        let mut new = entry("notes.txt");
+        new.kind = canopy_core::ChangeKind::Untracked;
+        let Action::Confirm {
+            title,
+            body,
+            confirm,
+            danger,
+            ..
+        } = discard_one(&new, false)
+        else {
+            panic!("not a confirmation");
+        };
+        assert_eq!(title, "Delete notes.txt?");
+        assert_eq!(confirm, "Delete file");
+        assert!(body.contains("deletes it") && danger, "{body}");
+    }
+
+    /// Unstaging what a merge staged changes its commit, so it is asked about first.
+    #[test]
+    fn unstaging_everything_asks_while_an_operation_is_in_progress() {
+        let dir = tempfile::tempdir().expect("temporary tab");
+        let mut tab = RepoTab::new(
+            dir.path().into(),
+            &egui::Context::default(),
+            100,
+            crate::settings::DiffPrefs::default(),
+        );
+        let mut snap = unstaged_snapshot();
+        tab.snap = Some(std::sync::Arc::new(snap.clone()));
+        assert!(matches!(unstage_all(&tab), Action::Op(Op::UnstageAll)));
+        snap.state = canopy_core::RepoState::Bisect;
+        tab.snap = Some(std::sync::Arc::new(snap.clone()));
+        assert!(matches!(unstage_all(&tab), Action::Op(Op::UnstageAll)));
+        snap.state = canopy_core::RepoState::Merge;
+        tab.snap = Some(std::sync::Arc::new(snap));
+        assert!(matches!(
+            unstage_all(&tab),
+            Action::Confirm {
+                op: Op::UnstageAll,
+                ..
+            }
+        ));
     }
 
     /// #185: discarding a submodule says what goes (tracked changes inside, the commit it moved
@@ -1437,15 +1646,15 @@ mod tests {
         assert_eq!(body_of(discard_one(&sub, false)), submodule_discard(false));
         assert!(body_of(discard_one(&sub, true)).contains("untracked files are deleted"));
         assert!(
-            body_of(discard_all(&[entry("a"), sub.clone()], true))
+            body_of(discard_all_of(&[entry("a"), sub.clone()], true))
                 .contains("untracked files included, inside submodules too")
         );
         assert!(
-            body_of(discard_all(&[entry("a"), sub], false))
+            body_of(discard_all_of(&[entry("a"), sub], false))
                 .contains("untracked files inside them stay")
         );
         assert!(!body_of(discard_one(&entry("a"), true)).contains("submodule"));
-        assert!(!body_of(discard_all(&[entry("a")], true)).contains("Submodules"));
+        assert!(!body_of(discard_all_of(&[entry("a")], true)).contains("Submodules"));
     }
 
     fn entry(path: &str) -> FileEntry {
@@ -1949,6 +2158,65 @@ mod tests {
     }
 
     #[test]
+    fn number_format_applies_to_changes_folder_totals() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        crate::number_format::set_for_frame(&ctx, crate::number_format::NumberFormat::Dot);
+        let directories = [canopy_core::UntrackedDir {
+            path: "generated".into(),
+            files: 1_234,
+            repository: false,
+            contains_repository: false,
+        }];
+        let nodes = crate::ui::kit::testkit::spoken(&ctx, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                untracked_folders(ui, &directories, &mut Vec::new());
+            });
+        });
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.label.as_deref()
+                    == Some("generated, untracked folder, 1.234 files")),
+            "{nodes:?}"
+        );
+    }
+
+    #[test]
+    fn clean_tree_actions_announce_why_they_are_unavailable() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        let ctx = ctx();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        tab.running = Some("Fetching".into());
+        let snap = canopy_core::RepoSnapshot::default();
+        let nodes = spoken(&ctx, |ui| clean_home(ui, &mut tab, &snap, &mut Vec::new()));
+        assert!(
+            nodes.iter().any(|node| {
+                node.role == egui::accesskit::Role::Group
+                    && node.label.as_deref()
+                        == Some("Wait for the current Git operation to finish.")
+            }),
+            "{nodes:?}"
+        );
+        assert!(
+            nodes.iter().any(|node| {
+                node.disabled
+                    && node
+                        .label
+                        .as_deref()
+                        .is_some_and(|name| name.starts_with("Publish…"))
+            }),
+            "{nodes:?}"
+        );
+    }
+
+    #[test]
     fn clean_branches_offer_the_next_sync_action() {
         for (ahead, behind, expected) in [
             (0, 0, "Fetch"),
@@ -2108,7 +2376,13 @@ mod tests {
                     },
                     |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
-                            composer(ui, &mut tab, &snap, &mut Vec::new());
+                            composer(
+                                ui,
+                                &mut tab,
+                                &snap,
+                                ComposerPlace::Pinned { margin: theme::MD },
+                                &mut Vec::new(),
+                            );
                         });
                     },
                 );
@@ -2202,7 +2476,13 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        composer(ui, &mut tab, &snap, &mut Vec::new());
+                        composer(
+                            ui,
+                            &mut tab,
+                            &snap,
+                            ComposerPlace::Pinned { margin: theme::MD },
+                            &mut Vec::new(),
+                        );
                     });
                 },
             );
@@ -2410,10 +2690,12 @@ mod tests {
         let warning = unusable.warning().expect("identity warning");
         tab.identity = Some(unusable);
         tab.snap = Some(std::sync::Arc::new(unstaged_snapshot()));
-        for _ in 0..3 {
+        // The smallest window at 160% and at 200% zoom.
+        let sizes = [vec2(562.5, 350.0), vec2(450.0, 280.0)];
+        for size in sizes.into_iter().flat_map(|size| [size; 3]) {
             let mut output = ctx.run_ui(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(562.5, 350.0))),
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
                     ..Default::default()
                 },
                 |ui| {
@@ -2427,19 +2709,30 @@ mod tests {
                 },
             );
             output.textures_delta.clear();
-            let warning_rect = output
-                .shapes
-                .iter()
-                .find_map(|shape| {
-                    if let egui::Shape::Text(text) = &shape.shape
-                        && text.galley.text().contains(warning)
-                    {
-                        Some(text.visual_bounding_rect())
-                    } else {
-                        None
+            let warning_rect = output.shapes.iter().find_map(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.text().contains(warning)
+                {
+                    Some(text.visual_bounding_rect())
+                } else {
+                    None
+                }
+            });
+            // At 200% the notice is further down the page: looked at while it scrolls by.
+            let Some(warning_rect) = warning_rect else {
+                let mut seen = false;
+                scroll_through(&mut tab, size, 0.1, |texts| {
+                    let notice = texts.iter().find(|(text, _)| text.contains(warning));
+                    let subject = texts.iter().find(|(text, _)| text == "Subject");
+                    seen |= notice.is_some();
+                    if let (Some((_, notice)), Some((_, subject))) = (notice, subject) {
+                        assert!(!notice.intersects(*subject), "{notice:?} {subject:?}");
                     }
-                })
-                .expect("painted identity notice");
+                    None
+                });
+                assert!(seen, "the identity notice is reached at {size:?}");
+                continue;
+            };
             let summary = output
                 .shapes
                 .iter()
@@ -2458,6 +2751,337 @@ mod tests {
                 "identity notice {warning_rect:?} overlaps painted summary {summary:?}",
             );
         }
+    }
+
+    /// The smallest window at 200% zoom and small tiles of a tiling window manager.
+    const SMALL_PANES: [egui::Vec2; 4] = [
+        vec2(450.0, 280.0),
+        vec2(480.0, 520.0),
+        vec2(562.5, 350.0),
+        vec2(640.0, 520.0),
+    ];
+
+    /// No two texts of the Changes view cover each other in any of [`SMALL_PANES`], and each
+    /// text painted in `whole` is not cut at the window's right edge.
+    fn assert_texts_apart(tab: &mut RepoTab, whole: &[&str]) {
+        for size in SMALL_PANES {
+            let ctx = egui::Context::default();
+            crate::ui::fonts::install(&ctx);
+            theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+            let mut texts: Vec<(String, Rect, Rect)> = Vec::new();
+            for _ in 0..4 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::Panel::top("test-actions")
+                            .exact_size(100.0)
+                            .show(ui, |_| {});
+                        egui::Panel::bottom("test-status")
+                            .exact_size(26.0)
+                            .show(ui, |_| {});
+                        show(ui, tab, &mut Vec::new());
+                    },
+                );
+                output.textures_delta.clear();
+                texts = output
+                    .shapes
+                    .iter()
+                    .flat_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) => text
+                            .galley
+                            .rows
+                            .iter()
+                            .filter(|row| !row.text().trim().is_empty())
+                            .map(|row| {
+                                let mut whole = row.rect().translate(text.pos.to_vec2());
+                                // A label that continues a line starts after what is there.
+                                let indent = row.glyphs.first().map_or(0.0, |glyph| glyph.pos.x);
+                                whole.min.x += indent;
+                                (row.text(), whole, whole.intersect(shape.clip_rect))
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    })
+                    .filter(|(_, _, seen)| seen.is_positive())
+                    .collect();
+            }
+            for (i, (text, _, seen)) in texts.iter().enumerate() {
+                for (other, _, seen_other) in &texts[i + 1..] {
+                    let both = seen.intersect(*seen_other);
+                    assert!(
+                        both.width() < 1.0 || both.height() < 1.0,
+                        "{text:?} {seen:?} covers {other:?} {seen_other:?} at {size:?}"
+                    );
+                }
+            }
+            for (text, rect, _) in &texts {
+                assert!(
+                    !whole.contains(&text.as_str()) || rect.right() <= size.x,
+                    "{text:?} {rect:?} is cut at {size:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_identity_covers_nothing_in_a_small_window() {
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        tab.identity = Some(identity("", "", None, false));
+        let mut snap = unstaged_snapshot();
+        snap.status.staged = vec![entry("src/lib.rs")];
+        tab.snap = Some(std::sync::Arc::new(snap));
+        assert_texts_apart(&mut tab, &["Commit", "Edit identity"]);
+    }
+
+    /// A tab with `kind` in src/retry.rs open in the resolver, during a merge or a rebase.
+    fn conflicted_tab(
+        state: canopy_core::RepoState,
+        kind: canopy_core::ConflictKind,
+        file: Result<&str, &str>,
+    ) -> RepoTab {
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let changed = entry("src/retry.rs");
+        let mut snap = canopy_core::RepoSnapshot {
+            state,
+            ..Default::default()
+        };
+        snap.head.branch = Some("feature/a-long-branch-name".into());
+        snap.status.conflicted = vec![changed.clone()];
+        tab.snap = Some(std::sync::Arc::new(snap));
+        tab.file = Some(FileSelection {
+            source: DiffSource::Unstaged,
+            entry: changed,
+            conflicted: true,
+        });
+        let mut resolver = crate::tab::Resolver::new("src/retry.rs".into());
+        resolver.reload(
+            Some(kind),
+            file.map(|text| std::sync::Arc::new(canopy_core::ConflictFile::parse(text)))
+                .map_err(str::to_owned),
+        );
+        tab.resolver = Some(resolver);
+        tab
+    }
+
+    const CONFLICT: &str =
+        "a\n<<<<<<< HEAD\nlet kept = 4;\n=======\nlet kept = 5;\n>>>>>>> topic\nb\n";
+
+    /// Draws the view at `size` and scrolls to the end with the pointer `across` the width.
+    /// `look` gets each frame's whole texts (not cut by the window or a pane) with their places,
+    /// and returns what the pointer clicks before the next step; all actions come back.
+    fn scroll_through(
+        tab: &mut RepoTab,
+        size: egui::Vec2,
+        across: f32,
+        mut look: impl FnMut(&[(String, Rect)]) -> Option<egui::Pos2>,
+    ) -> Vec<Action> {
+        const STEPS: usize = 100;
+        // A longer step would be animated over the next frames.
+        const STEP: f32 = 7.0;
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let over = pos2(size.x * across, f32::midpoint(size.y, 74.0));
+        let window = Rect::from_min_size(egui::Pos2::ZERO, size - vec2(0.0, 26.0));
+        let mut actions = Vec::new();
+        let mut draw = |events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Panel::top("test-actions")
+                        .exact_size(100.0)
+                        .show(ui, |_| {});
+                    egui::Panel::bottom("test-status")
+                        .exact_size(26.0)
+                        .show(ui, |_| {});
+                    show(ui, tab, &mut actions);
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else {
+                        return None;
+                    };
+                    let rect = text.galley.rect.translate(text.pos.to_vec2());
+                    let seen = shape.clip_rect.intersect(window).expand(0.5);
+                    seen.contains_rect(rect)
+                        .then(|| (text.galley.text().to_owned(), rect))
+                })
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..3 {
+            draw(Vec::new());
+        }
+        for _ in 0..STEPS {
+            let whole = draw(vec![
+                egui::Event::PointerMoved(over),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -STEP),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            let Some(pos) = look(&whole) else { continue };
+            draw(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                draw(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        }
+        actions
+    }
+
+    #[test]
+    fn every_way_to_resolve_a_conflict_can_be_reached_in_a_small_window() {
+        use canopy_core::{ConflictKind, RepoState};
+        let lines: &[&str] = &[
+            "Accept current",
+            "Accept incoming",
+            "Accept both",
+            "Save resolved file",
+        ];
+        let sides: &[&str] = &["Keep current version", "Keep incoming version"];
+        let deleted: &[&str] = &["Keep current version", "Delete the file"];
+        let resolved: &[&str] = &["Mark resolved"];
+        for state in [RepoState::Merge, RepoState::Rebase] {
+            for (kind, file, buttons) in [
+                (ConflictKind::BothModified, Ok(CONFLICT), lines),
+                (ConflictKind::BothModified, Err("It is binary."), sides),
+                (ConflictKind::DeletedByThem, Ok("a\n"), deleted),
+                (ConflictKind::BothModified, Ok("a\n"), resolved),
+            ] {
+                for size in SMALL_PANES
+                    .into_iter()
+                    .chain([vec2(450.0, 300.0), vec2(480.0, 300.0)])
+                {
+                    let mut tab = conflicted_tab(state, kind, file);
+                    let mut seen = std::collections::HashSet::new();
+                    scroll_through(&mut tab, size, 0.8, |texts| {
+                        seen.extend(texts.iter().map(|(text, _)| text.trim().to_owned()));
+                        None
+                    });
+                    for button in buttons {
+                        assert!(
+                            seen.contains(*button),
+                            "{button:?} cannot be reached at {size:?} during {state:?}: {seen:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Between the first resolution and the last, progress can be saved in a small window too.
+    #[test]
+    fn half_resolved_conflicts_can_be_saved_in_a_small_window() {
+        for size in SMALL_PANES {
+            let mut tab = conflicted_tab(
+                canopy_core::RepoState::Merge,
+                canopy_core::ConflictKind::BothModified,
+                Ok(&CONFLICT.repeat(2)),
+            );
+            let resolver = tab.resolver.as_mut().expect("a resolver");
+            resolver.choose(canopy_core::Choice::Ours);
+            // From the top, not from the next conflict.
+            resolver.reveal = false;
+            let mut seen = std::collections::HashSet::new();
+            scroll_through(&mut tab, size, 0.8, |texts| {
+                seen.extend(texts.iter().map(|(text, _)| text.trim().to_owned()));
+                None
+            });
+            for button in ["Save progress", "Save resolved file", "Undo all choices"] {
+                assert!(seen.contains(button), "{button:?} at {size:?}: {seen:?}");
+            }
+            // Its icon alone where the header is narrow.
+            assert!(
+                seen.contains("Open in editor") || seen.contains(icon::ARROW_SQUARE_OUT),
+                "Open in editor at {size:?}: {seen:?}"
+            );
+        }
+    }
+
+    /// However far the page is scrolled, the commit button takes no click outside the page.
+    #[test]
+    fn a_click_in_the_status_bar_never_commits() {
+        let staged = || {
+            let (worker, _, _) = crate::worker::Worker::detached();
+            let mut tab = RepoTab::with_worker(
+                "fixture".into(),
+                100,
+                crate::settings::DiffPrefs::default(),
+                worker,
+            );
+            tab.identity = Some(identity("", "", None, false));
+            tab.commit_summary = "Subject line".into();
+            let mut snap = unstaged_snapshot();
+            snap.status.staged = vec![entry("src/lib.rs")];
+            tab.snap = Some(std::sync::Arc::new(snap));
+            tab
+        };
+        let commits = |actions: &[Action]| actions.iter().any(|a| matches!(a, Action::Commit));
+        for size in SMALL_PANES {
+            for up in [6.0, 14.0, 22.0] {
+                let actions =
+                    scroll_through(&mut staged(), size, 0.1, |_| Some(pos2(60.0, size.y - up)));
+                assert!(!commits(&actions), "{up} from the bottom at {size:?}");
+            }
+            let mut warned = false;
+            let actions = scroll_through(&mut staged(), size, 0.1, |texts| {
+                warned |= texts.iter().any(|(text, _)| text == "Edit identity");
+                let button = texts.iter().rfind(|(text, _)| text.starts_with("Commit"));
+                button.map(|(_, rect)| rect.center())
+            });
+            assert!(commits(&actions), "the button is reached at {size:?}");
+            assert!(warned, "the identity notice is reached at {size:?}");
+        }
+    }
+
+    #[test]
+    fn a_merge_with_conflicts_covers_nothing_in_a_small_window() {
+        let mut tab = conflicted_tab(
+            canopy_core::RepoState::Merge,
+            canopy_core::ConflictKind::BothModified,
+            Ok(CONFLICT),
+        );
+        assert_texts_apart(
+            &mut tab,
+            &[
+                "retry.rs",
+                "Continue",
+                "0 of 1 resolved",
+                "Save resolved file",
+                "Accept current",
+                "Accept incoming",
+                "Accept both",
+            ],
+        );
     }
 
     /// Every text the Changes view paints for `tab` in a window of `size`, after a few frames.
@@ -2625,7 +3249,13 @@ mod tests {
                     },
                     |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
-                            composer(ui, &mut tab, &snap, &mut Vec::new());
+                            composer(
+                                ui,
+                                &mut tab,
+                                &snap,
+                                ComposerPlace::Pinned { margin: theme::MD },
+                                &mut Vec::new(),
+                            );
                         });
                     },
                 );
@@ -2675,6 +3305,15 @@ mod tests {
                 assert_eq!(label.0, "Commit 2 files to feature/dark-mode");
             }
         }
+    }
+
+    #[test]
+    fn a_short_changes_pane_keeps_room_for_the_first_file_and_commit_button() {
+        let available = 160.0;
+        let (default, minimum, maximum) = pinned_composer_sizes(available, 200.0, 198.0);
+        assert!(available - maximum >= FIRST_FILE_SPACE);
+        assert!(minimum <= default && default <= maximum);
+        assert!(minimum >= 70.0, "leave room for the commit action");
     }
 
     #[test]

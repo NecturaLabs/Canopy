@@ -1,5 +1,8 @@
 # Security policy
 
+For what Canopy protects, what it trusts, and how those boundaries are enforced, see the
+[security and trust document](docs/security.md).
+
 ## Reporting a vulnerability
 
 Report security problems privately, never in a public issue or pull request:

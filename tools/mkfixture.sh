@@ -15,6 +15,7 @@
 #             deleted file.
 #   conflict  a repository stopped mid-merge with one conflicted file.
 #   linear    100 linear commits.
+#   worktrees  100 linear commits, with clean, dirty, locked and missing linked worktrees.
 #   big       BIG_COMMITS (default 5000) mainline commits written with `git fast-import`, with a
 #             three-commit topic branch merged back every 50 commits; for performance checks.
 #
@@ -32,7 +33,7 @@ KIND=${2:-showcase}
 REMOTE="$DIR.remote.git"
 MARKER=canopy-fixture
 
-case $KIND in showcase | conflict | linear | big) ;; *) echo "unknown kind: $KIND" >&2; usage; exit 2 ;; esac
+case $KIND in showcase | conflict | linear | worktrees | big) ;; *) echo "unknown kind: $KIND" >&2; usage; exit 2 ;; esac
 
 # Isolate from the user's environment: no global/system config, hooks, signing or templates.
 export GIT_CONFIG_NOSYSTEM=1
@@ -554,6 +555,19 @@ make_linear() {
     append CHANGES.txt "change $i"
     commit $((i % 5)) "${types[i % 8]}(${areas[(i * 3) % 8]}): change number $i"
   done
+}
+
+make_worktrees() {
+  make_linear
+  local area="$REPO/.canopy-worktrees" name
+  mkdir -p "$area"
+  printf '\n/.canopy-worktrees/\n' >>"$REPO/.git/info/exclude"
+  for name in 01-clean 02-dirty 03-locked 04-missing; do
+    g worktree add --quiet -b "$name" "$area/wt-$name" main
+  done
+  printf 'Untracked worktree fixture text.\n' >"$area/wt-02-dirty/notes.txt"
+  g worktree lock --reason "Fixture: drive unplugged" "$area/wt-03-locked"
+  mv -- "$area/wt-04-missing" "$area/relocated-copy"
 }
 
 make_big() {

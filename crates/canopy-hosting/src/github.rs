@@ -6,12 +6,13 @@ use std::fmt::Write as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::client::{PER_PAGE, is_login, optional, search_words, unix};
+use crate::client::{PER_PAGE, is_login, optional_pages, search_words, unix};
 use crate::error::{Error, Result, map_head_conflict};
-use crate::http::{Http, Method, encode, visible_name};
+use crate::http::{DetailPageOrder, Http, Method, encode, visible_name};
 use crate::model::{
-    Check, CheckState, Comment, ListPage, MergeMethod, NewRequest, RequestDetails, RequestQuery,
-    RequestState, RequestSummary, Review, ReviewDecision, Rollup, SearchOrder, StateFilter,
+    Check, CheckState, Comment, DetailsIncomplete, ListPage, MergeMethod, NewRequest,
+    RequestDetails, RequestLabel, RequestQuery, RequestState, RequestSummary, Review,
+    ReviewDecision, Rollup, SearchOrder, StateFilter, label_rgb,
 };
 use crate::preview::description_preview;
 
@@ -46,12 +47,14 @@ struct Branch {
 #[serde(default)]
 struct Label {
     name: String,
+    color: Value,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct Pull {
     number: u64,
+    node_id: Option<String>,
     title: String,
     user: Option<User>,
     state: String,
@@ -81,9 +84,13 @@ fn login(user: Option<&User>) -> String {
         .unwrap_or_else(|| "ghost".to_owned())
 }
 
-/// A label's name as shown; `None` when nothing of it is visible.
-fn label_name(label: &Label) -> Option<String> {
-    Some(visible_name(&label.name)).filter(|name| !name.is_empty())
+/// Keep the visible label even if the provider's optional colour cannot be read.
+fn request_label(label: &Label) -> Option<RequestLabel> {
+    let name = visible_name(&label.name);
+    (!name.is_empty()).then(|| RequestLabel {
+        name,
+        colour: label.color.as_str().and_then(label_rgb),
+    })
 }
 
 impl Pull {
@@ -113,8 +120,9 @@ impl Pull {
             created_at: unix(self.created_at.as_deref()),
             updated_at: unix(self.updated_at.as_deref()),
             web_url: self.html_url.clone(),
-            labels: self.labels.iter().filter_map(label_name).collect(),
+            labels: self.labels.iter().filter_map(request_label).collect(),
             description: description_preview(self.body.as_deref().unwrap_or_default()),
+            comment_count: None,
             rollup: None,
         }
     }
@@ -287,7 +295,7 @@ const SEARCH_QUERY: &str = "query($q: String!, $first: Int!, $after: String) { \
      search(query: $q, type: ISSUE, first: $first, after: $after) { \
      pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number title isDraft state \
      createdAt updatedAt url body headRefName baseRefName isCrossRepository \
-     author { login } labels(first: 20) { nodes { name } } } } } }";
+     author { login } labels(first: 20) { nodes { name color } } comments(first: 1) { totalCount } } } } }";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -327,6 +335,13 @@ struct SearchPull {
     is_cross_repository: bool,
     author: Option<User>,
     labels: LabelNodes,
+    comments: Option<CommentCount>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CommentCount {
+    total_count: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -353,8 +368,9 @@ impl SearchPull {
             created_at: unix(self.created_at.as_deref()),
             updated_at: unix(self.updated_at.as_deref()),
             web_url: self.url.clone(),
-            labels: self.labels.nodes.iter().filter_map(label_name).collect(),
+            labels: self.labels.nodes.iter().filter_map(request_label).collect(),
             description: description_preview(self.body.as_deref().unwrap_or_default()),
+            comment_count: self.comments.as_ref().and_then(|c| c.total_count),
             rollup: None,
         })
     }
@@ -431,7 +447,8 @@ pub(crate) fn search_page(
 
 /// What [`rollup`] reads for each pull request.
 const ROLLUP_FRAGMENT: &str = "fragment Rollup on PullRequest { number reviewDecision \
-     statusCheckRollup { state } latestOpinionatedReviews(first: 50) { nodes { state } } }";
+     statusCheckRollup { state } latestOpinionatedReviews(first: 50) { nodes { state } } \
+     comments(first: 1) { totalCount } }";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -447,6 +464,7 @@ struct PullRollup {
     review_decision: Option<String>,
     status_check_rollup: Option<StateJson>,
     latest_opinionated_reviews: Option<ReviewNodes>,
+    comments: Option<CommentCount>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -489,6 +507,7 @@ impl PullRollup {
                 .as_ref()
                 .map(|s| status_state(&s.state.to_ascii_lowercase())),
             review: review_decision(self.review_decision.as_deref(), &opinions),
+            comment_count: self.comments.as_ref().and_then(|c| c.total_count),
         }
     }
 }
@@ -532,63 +551,136 @@ pub(crate) fn rollup(http: &Http, path: &str, numbers: &[u64]) -> Result<Vec<(u6
         .collect())
 }
 
-pub(crate) fn details(http: &Http, repo: &str, number: u64) -> Result<RequestDetails> {
+const CURRENT_REVIEW_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { \
+    repository(owner: $owner, name: $name) { pullRequest(number: $number) { \
+    id number headRefOid reviewDecision } } }";
+
+#[derive(Deserialize)]
+struct ReviewDecisionData {
+    repository: Option<ReviewDecisionRepository>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewDecisionRepository {
+    pull_request: Option<ReviewDecisionPull>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewDecisionPull {
+    id: String,
+    number: u64,
+    head_ref_oid: String,
+    review_decision: Option<String>,
+}
+
+fn current_review_decision(
+    http: &Http,
+    path: &str,
+    number: u64,
+    head: &str,
+    node_id: &str,
+) -> Result<Option<ReviewDecision>> {
+    let (Some((owner, name)), Ok(n)) = (path.split_once('/'), i32::try_from(number)) else {
+        return Ok(None);
+    };
+    let data: ReviewDecisionData = match http.graphql(
+        CURRENT_REVIEW_QUERY,
+        &json!({ "owner": owner, "name": name, "number": n }),
+    ) {
+        Ok(data) => data,
+        Err(Error::Stopped) => return Err(Error::Stopped),
+        Err(_) => return Ok(None),
+    };
+    Ok(data
+        .repository
+        .and_then(|repo| repo.pull_request)
+        .filter(|pull| pull.id == node_id && pull.number == number && pull.head_ref_oid == head)
+        .and_then(|pull| review_decision(pull.review_decision.as_deref(), &[])))
+}
+
+pub(crate) fn details(http: &Http, repo: &str, path: &str, number: u64) -> Result<RequestDetails> {
     let pull: Pull = http.json(Method::Get, &format!("{repo}/pulls/{number}"), None)?;
     let summary = pull.summary();
     let head_sha = Some(pull.head.sha.clone()).filter(|s| !s.is_empty());
 
-    let reviews = optional(
+    let reviews = optional_pages(
         "reviews",
-        http.json::<Vec<ReviewJson>>(
-            Method::Get,
+        http.detail_pages(
             &format!("{repo}/pulls/{number}/reviews?per_page={PER_PAGE}"),
-            None,
+            DetailPageOrder::LatestReviews,
+            |page: Vec<ReviewJson>| page,
         ),
-    )
-    .map(fold_reviews)
-    .unwrap_or_default();
-
-    let comments = optional(
+    )?;
+    let comments = optional_pages(
         "comments",
-        http.json::<Vec<CommentJson>>(
-            Method::Get,
+        http.detail_pages(
             &format!("{repo}/issues/{number}/comments?per_page={PER_PAGE}"),
-            None,
+            DetailPageOrder::Forward,
+            |page: Vec<CommentJson>| page,
         ),
-    )
-    .unwrap_or_default()
-    .into_iter()
-    .map(|c| Comment {
-        author: login(c.user.as_ref()),
-        body: c.body.unwrap_or_default(),
-        created_at: unix(c.created_at.as_deref()),
-    })
-    .collect();
+    )?;
+    let mut incomplete = DetailsIncomplete {
+        reviews: reviews.incomplete,
+        comments: comments.incomplete,
+        checks: false,
+    };
+    let review_cap_hit = reviews.capped;
+    let reviews = fold_reviews(reviews.items);
+    let comments = comments
+        .items
+        .into_iter()
+        .map(|c| Comment {
+            author: login(c.user.as_ref()),
+            body: c.body.unwrap_or_default(),
+            created_at: unix(c.created_at.as_deref()),
+        })
+        .collect();
 
     let mut checks = Vec::new();
     if let Some(sha) = &head_sha {
         let sha = encode(sha);
-        if let Some(runs) = optional(
+        let runs = optional_pages(
             "check runs",
-            http.json::<CheckRuns>(
-                Method::Get,
+            http.detail_pages(
                 &format!("{repo}/commits/{sha}/check-runs?per_page={PER_PAGE}"),
-                None,
+                DetailPageOrder::Forward,
+                |page: CheckRuns| page.check_runs,
             ),
-        ) {
-            checks.extend(runs.check_runs.into_iter().map(check_from_run));
-        }
-        if let Some(combined) = optional(
+        )?;
+        let statuses = optional_pages(
             "commit statuses",
-            http.json::<Combined>(
-                Method::Get,
+            http.detail_pages(
                 &format!("{repo}/commits/{sha}/status?per_page={PER_PAGE}"),
-                None,
+                DetailPageOrder::Forward,
+                |page: Combined| page.statuses,
             ),
-        ) {
-            checks.extend(combined.statuses.into_iter().map(check_from_status));
-        }
+        )?;
+        incomplete.checks = runs.incomplete || statuses.incomplete;
+        checks.extend(runs.items.into_iter().map(check_from_run));
+        checks.extend(statuses.items.into_iter().map(check_from_status));
     }
+
+    // The REST client may read by repository ID after a rename. Do not combine that PR
+    // with a different repository that later took the configured GraphQL owner/name.
+    let same_project = pull.number == number
+        && pull
+            .base
+            .repo
+            .as_ref()
+            .is_some_and(|repo| repo.full_name.eq_ignore_ascii_case(path));
+    let current_review_decision = if review_cap_hit
+        && same_project
+        && http.has_token()
+        && !http.graphql_paused()
+        && let Some(head) = head_sha.as_deref()
+        && let Some(node_id) = pull.node_id.as_deref().filter(|id| !id.is_empty())
+    {
+        current_review_decision(http, path, number, head, node_id)?
+    } else {
+        None
+    };
 
     Ok(RequestDetails {
         summary,
@@ -600,8 +692,10 @@ pub(crate) fn details(http: &Http, repo: &str, number: u64) -> Result<RequestDet
         additions: pull.additions,
         deletions: pull.deletions,
         reviews,
+        current_review_decision,
         checks,
         comments,
+        incomplete,
     })
 }
 
@@ -734,26 +828,59 @@ mod tests {
     }
 
     #[test]
+    fn pull_and_search_label_colours_are_optional_rgb() {
+        let labels = json!([
+            {"name": "dark", "color": "14325a"},
+            {"name": "pale", "color": "FFFADA"},
+            {"name": "bad", "color": 42},
+            {"name": "other", "color": "beige"},
+            {"name": "absent"}
+        ]);
+        let pull: Pull = serde_json::from_value(json!({"labels": labels})).unwrap();
+        let search: SearchPull =
+            serde_json::from_value(json!({"number": 1, "labels": {"nodes": labels}})).unwrap();
+        let got = pull.summary().labels;
+        assert_eq!(
+            got.iter().map(|l| l.colour).collect::<Vec<_>>(),
+            [
+                Some([0x14, 0x32, 0x5a]),
+                Some([0xff, 0xfa, 0xda]),
+                None,
+                None,
+                None
+            ]
+        );
+        assert_eq!(got, search.summary().unwrap().labels);
+    }
+
+    #[test]
     fn labels_are_cleaned_and_blank_ones_dropped() {
         let pull = Pull {
             labels: ["\u{2800}", "good\u{2800}first\u{200B} issue", "\u{202E}"]
-                .map(|name| Label { name: name.into() })
+                .map(|name| Label {
+                    name: name.into(),
+                    ..Label::default()
+                })
                 .into(),
             ..Pull::default()
         };
-        assert_eq!(pull.summary().labels, ["good first issue"]);
+        assert_eq!(
+            pull.summary().labels,
+            [RequestLabel::from("good first issue")]
+        );
         let search = SearchPull {
             number: 1,
             labels: LabelNodes {
                 nodes: vec![Label {
                     name: "\u{2800}".into(),
+                    ..Label::default()
                 }],
             },
             ..SearchPull::default()
         };
         assert_eq!(
             search.summary().expect("a pull").labels,
-            Vec::<String>::new()
+            Vec::<RequestLabel>::new()
         );
     }
 
@@ -917,7 +1044,8 @@ mod tests {
             reviewed.rollup(),
             Rollup {
                 checks: None,
-                review: Some(ReviewDecision::Approved)
+                review: Some(ReviewDecision::Approved),
+                comment_count: None
             }
         );
     }

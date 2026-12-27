@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use canopy_core::forge::{Forge, ForgeKind};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::http::{GITHUB_API_ROOT, Http, redact_userinfo};
 use crate::model::{
     ListPage, MergeMethod, NewRequest, RequestDetails, RequestQuery, RequestSummary, StateFilter,
@@ -70,6 +70,23 @@ pub(crate) fn optional<T>(what: &str, result: Result<T>) -> Option<T> {
             tracing::warn!(part = what, error = %e, "skipping part of the request details");
             None
         }
+    }
+}
+
+/// Like `optional`, but stop loading details after a paged endpoint reports a rate limit.
+pub(crate) fn optional_pages<T>(
+    what: &str,
+    result: Result<crate::http::DetailPages<T>>,
+) -> Result<crate::http::DetailPages<T>> {
+    match result {
+        Err(e @ (Error::RateLimited { .. } | Error::Stopped)) => Err(e),
+        other => Ok(
+            optional(what, other).unwrap_or_else(|| crate::http::DetailPages {
+                items: Vec::new(),
+                incomplete: true,
+                capped: false,
+            }),
+        ),
     }
 }
 
@@ -303,7 +320,9 @@ impl Client {
     /// read (for example a token without the checks scope) are logged and left empty.
     pub fn details(&self, number: u64) -> Result<RequestDetails> {
         match self.kind {
-            ForgeKind::GitHub => github::details(&self.http, &self.project, number),
+            ForgeKind::GitHub => {
+                github::details(&self.http, &self.project, &self.forge.path, number)
+            }
             ForgeKind::GitLab => gitlab::details(&self.http, &self.project, number),
         }
     }

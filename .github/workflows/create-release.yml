@@ -10,13 +10,13 @@
 # "channel: beta" publishes the build to the beta update channel. "dry-run" only reports the
 # build number it would release.
 #
-# It tags the tested commit and runs the Release workflow (release.yml) on the tag, which builds,
-# publishes and updates the feed.
+# It tags the tested commit and starts the Release workflow (release.yml) on the tag as a run of its
+# own, which builds, publishes and updates the feed.
 #
 # Secrets: RELEASE_TOKEN only if tags are protected against creation by the workflow's own token:
 # a token allowed to push the tag (best: a GitHub App on the ruleset's bypass list; a
 # fine-grained token works too). Otherwise the workflow's own token is used. The Release workflow's
-# feed jobs read APP_UPDATES_TOKEN from the `release` environment themselves, so nothing is passed.
+# feed jobs read APP_UPDATES_TOKEN from the `release` environment themselves.
 name: Create release
 
 on:
@@ -138,16 +138,21 @@ jobs:
           echo "tag=build-$BUILD" >> "$GITHUB_OUTPUT"
 
   publish:
-    name: Build and publish
+    name: Start Release
     needs: prepare
     if: needs.prepare.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      contents: write
-      id-token: write # the build provenance attestation (release.yml)
-      attestations: write
-    uses: ./.github/workflows/release.yml
-    with:
-      tag: ${{ needs.prepare.outputs.tag }}
-      channel: ${{ inputs.channel }}
-    # No secrets: RELEASE_TOKEN, which can push tags, stays in this workflow, and the feed token is
-    # the `release` environment's.
+      actions: write # starts the Release workflow, nothing else
+    steps:
+      # A run of its own: a workflow called from here gets the `release` environment's secrets as
+      # empty values unless every secret is inherited, so its feed job could not publish.
+      - name: Run Release on the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$TAG" -f channel="$CHANNEL"
+          echo "::notice::Started Release for $TAG on the $CHANNEL channel. The build is out when that run succeeds."

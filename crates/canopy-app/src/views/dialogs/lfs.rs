@@ -150,7 +150,10 @@ fn files(ui: &mut Ui, tab: &RepoTab, can: bool, why: &str, actions: &mut Vec<Act
     if missing > LISTED_FILES {
         note(
             ui,
-            format!("and {} more", missing - LISTED_FILES),
+            format!(
+                "and {} more",
+                crate::number_format::count(ui, missing - LISTED_FILES)
+            ),
             p.text_faint,
         );
     }
@@ -190,8 +193,11 @@ fn patterns(
 ) {
     let p = palette(ui.ctx());
     match &tab.lfs.patterns {
+        None if tab.lfs.is_missing() => {
+            note(ui, "Install Git LFS to list tracked patterns.", p.text_dim);
+        }
         None => working(ui, "Reading the tracked patterns…"),
-        Some(Err(error)) => note(ui, error, p.danger),
+        Some(Err(error)) => failed(ui, "The tracked patterns could not be read.", error),
         Some(Ok(list)) if list.is_empty() => {
             note(ui, "No pattern is stored with Git LFS yet.", p.text_dim);
         }
@@ -275,15 +281,18 @@ fn locks(
     actions: &mut Vec<Action>,
 ) {
     let p = palette(ui.ctx());
-    note(
-        ui,
-        "Locks live on the Git LFS server. This list asks it each time it opens or refreshes.",
-        p.text_dim,
-    );
-    ui.add_space(theme::SM);
+    if !tab.lfs.is_missing() {
+        note(
+            ui,
+            "Locks live on the Git LFS server. This list asks it each time it opens or refreshes.",
+            p.text_dim,
+        );
+        ui.add_space(theme::SM);
+    }
     match &tab.lfs.locks {
+        None if tab.lfs.is_missing() => note(ui, "Install Git LFS to list locks.", p.text_dim),
         None => working(ui, "Asking the LFS server for its locks…"),
-        Some(Err(error)) => note(ui, error, p.danger),
+        Some(Err(error)) => failed(ui, "The locks could not be read from the server.", error),
         Some(Ok(list)) if list.is_empty() => note(ui, "No file is locked.", p.text_dim),
         Some(Ok(list)) => {
             egui::ScrollArea::vertical()
@@ -373,12 +382,22 @@ fn locks(
         if Button::new("Refresh")
             .secondary()
             .icon(icon::ARROWS_CLOCKWISE)
+            .enabled(can)
+            .disabled_reason(why)
             .show(ui)
             .clicked()
+            && can
         {
             actions.push(Action::LfsLists);
         }
     });
+}
+
+/// A list that could not be read: what failed in Canopy's words, then what git printed.
+fn failed(ui: &mut Ui, what: &str, error: &str) {
+    let p = palette(ui.ctx());
+    note(ui, what, p.danger);
+    note(ui, error, p.text_dim);
 }
 
 #[cfg(test)]
@@ -471,6 +490,38 @@ mod tests {
         assert!(said.iter().any(|s| s.contains("Download")), "{said:?}");
     }
 
+    /// What failed is said in words before git's own output.
+    #[test]
+    fn a_list_that_cannot_be_read_says_what_failed_and_why() {
+        let mut tab = tab();
+        tab.lfs.set(Arc::new(LfsInfo {
+            in_use: true,
+            files: Vec::new(),
+            missing: None,
+        }));
+        let why = "git lfs failed: missing protocol";
+        let serial = tab.lfs.next_patterns_serial();
+        tab.lfs.accept_patterns(serial, Err(why.into()));
+        let serial = tab.lfs.next_locks_serial();
+        tab.lfs.accept_locks(serial, Err(why.into()));
+        for (page, what) in [
+            (LfsPage::Patterns, "The tracked patterns could not be read."),
+            (
+                LfsPage::Locks,
+                "The locks could not be read from the server.",
+            ),
+        ] {
+            let said = draw_nodes(&mut LfsForm::new(PathBuf::from("fixture"), page), &tab);
+            let top = |text: &str| {
+                said.iter()
+                    .find(|s| s.value.as_deref() == Some(text))
+                    .and_then(|s| s.bounds)
+                    .map(|b| b.top())
+            };
+            assert!(top(what).is_some() && top(what) < top(why), "{said:?}");
+        }
+    }
+
     #[test]
     fn without_git_lfs_the_actions_are_disabled() {
         let mut tab = tab();
@@ -478,31 +529,58 @@ mod tests {
             in_use: true,
             files: vec![file("a.bin", false)],
             missing: Some(MissingTool {
+                guide: Some(canopy_core::ToolGuide::GitLfs),
                 program: "git-lfs".into(),
                 needed_for: "Git LFS files",
                 install: vec!["Install git-lfs with your package manager.".into()],
             }),
         }));
-        let said = draw_nodes(
-            &mut LfsForm::new(PathBuf::from("fixture"), LfsPage::Files),
-            &tab,
-        );
-        // The reason is in the dialog's text (see `LfsState::unavailable`); what a screen reader
-        // hears of the actions is that they cannot run, and why. Linux's adapter does not say a
-        // button is disabled, so there the name says it.
-        let suffix = if cfg!(all(unix, not(target_os = "macos"))) {
-            ", unavailable"
-        } else {
-            ""
-        };
-        for action in ["Download", "Fetch objects only"] {
-            let name = format!("{action}{suffix}");
-            let node = said
-                .iter()
-                .find(|s| s.label.as_deref() == Some(name.as_str()))
-                .unwrap_or_else(|| panic!("{name} in {said:?}"));
-            assert!(node.disabled, "{node:?}");
-            assert_eq!(node.description, tab.lfs.unavailable(), "{node:?}");
+        for (page, actions, still_visible, misleading) in [
+            (
+                LfsPage::Files,
+                &["Download", "Fetch objects only"][..],
+                "a.bin",
+                "",
+            ),
+            (
+                LfsPage::Patterns,
+                &["Track"][..],
+                "Tracked patterns",
+                "Reading the tracked patterns",
+            ),
+            (
+                LfsPage::Locks,
+                &["Lock", "Refresh"][..],
+                "Locks",
+                "Asking the LFS server",
+            ),
+        ] {
+            let mut form = LfsForm::new(PathBuf::from("fixture"), page);
+            form.pattern = "*.bin".into();
+            form.lock_path = "a.bin".into();
+            let said = draw_nodes(&mut form, &tab);
+            let suffix = if cfg!(all(unix, not(target_os = "macos"))) {
+                ", unavailable"
+            } else {
+                ""
+            };
+            let labels: Vec<&str> = said.iter().filter_map(|s| s.label.as_deref()).collect();
+            assert!(labels.contains(&still_visible), "{said:?}");
+            if !misleading.is_empty() {
+                assert!(
+                    !labels.iter().any(|label| label.contains(misleading)),
+                    "{said:?}"
+                );
+            }
+            for action in actions {
+                let name = format!("{action}{suffix}");
+                let node = said
+                    .iter()
+                    .find(|s| s.label.as_deref() == Some(name.as_str()))
+                    .unwrap_or_else(|| panic!("{name} in {said:?}"));
+                assert!(node.disabled, "{node:?}");
+                assert_eq!(node.description, tab.lfs.unavailable(), "{node:?}");
+            }
         }
     }
 }

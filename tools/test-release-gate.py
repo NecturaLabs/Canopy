@@ -102,6 +102,40 @@ def run_text(step):
 
 
 class ReleaseGateTests(unittest.TestCase):
+    def test_feed_publish_requires_both_release_secrets(self):
+        script = step_script(job("release.yml", "publish-update"), "Check release secrets")
+        for token, key, missing in (
+            ("false", "true", "APP_UPDATES_TOKEN"),
+            ("false", "false", "APP_UPDATES_TOKEN"),
+            ("true", "false", "MANIFEST_SIGNING_KEY"),
+            ("true", "true", None),
+        ):
+            with self.subTest(token=token, key=key):
+                result = subprocess.run(
+                    ["bash", "-eu", "-c", script],
+                    env={"HAS_TOKEN": token, "HAS_KEY": key},
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, 1 if missing else 0, result.stderr)
+                if missing:
+                    self.assertIn(f"::error::{missing} is not set", result.stdout)
+
+    def test_prune_fails_before_using_an_empty_feed_token(self):
+        script = step_script(job("release.yml", "prune"), "Keep the notes and remove the previous releases")
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash)
+        with tempfile.TemporaryDirectory() as temp:
+            # Keep credentials out of the subprocess and make external commands unavailable.
+            result = subprocess.run(
+                [bash, "-eu", "-c", script],
+                cwd=temp,
+                env={"PATH": temp, "APP_UPDATES_TOKEN": ""},
+                text=True, capture_output=True, check=False, timeout=10,
+            )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("::error::APP_UPDATES_TOKEN is not set", result.stdout)
+        self.assertEqual(result.stderr, "")
+
     def test_setup_rust_uses_an_exact_toolchain(self):
         setup = (ROOT / ".github/actions/setup-rust/action.yml").read_text()
         self.assertNotRegex(setup, r"(?m)^\s*toolchain:\s*['\"]?stable\b")
@@ -544,6 +578,16 @@ class ReleaseGateTests(unittest.TestCase):
         # Nothing hands the token over as a workflow secret, which any branch could read.
         self.assertNotIn("secrets.APP_UPDATES_TOKEN", text.split("\njobs:\n", 1)[0])
         self.assertNotIn("APP_UPDATES_TOKEN", (ROOT / ".github/workflows/create-release.yml").read_text().split("\njobs:\n", 1)[1])
+
+    def test_release_runs_on_its_own_so_its_environment_secrets_arrive(self):
+        # A called workflow gets the environment's secrets as empty values (builds 1996 and 2625).
+        self.assertNotIn("workflow_call", (ROOT / ".github/workflows/release.yml").read_text())
+        publish = job("create-release.yml", "publish")
+        self.assertNotIn("uses:", publish)
+        self.assertRegex(publish, r"(?m)^    permissions:\n      actions: write\b.*\n    steps:$")
+        script = step_script(publish, "Run Release on the tag")
+        self.assertIn("gh workflow run release.yml", script)
+        self.assertIn('-f tag="$TAG" -f channel="$CHANNEL"', script)
 
     def test_releases_take_every_file_before_they_are_published(self):
         # Immutable releases refuse files once published: each is a draft until the end.

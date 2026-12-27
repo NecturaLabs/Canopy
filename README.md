@@ -97,6 +97,10 @@ Screenshots are rendered by Canopy itself from the deterministic fixture reposit
 
 ## Install
 
+By default, these commands select the latest stable build listed in
+[Canopy’s stable manifest](https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy/latest.json).
+They do not replace a newer installed build unless you request a specific build number.
+
 One command installs Canopy for the current user, with no `sudo` or administrator rights, and
 running it again upgrades in place.
 
@@ -112,18 +116,20 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy/install.ps1 | iex
 ```
 
-Builds exist for Linux x86_64 (glibc 2.35 or newer, e.g. Ubuntu 22.04), Linux arm64
-(experimental), macOS 11 or newer on Apple silicon, macOS on Intel (experimental) and Windows
-x86_64. The macOS builds are signed ad hoc, not notarised: the install
+The stable feed ships Linux x86_64 and arm64 (glibc 2.35 or newer, e.g. Ubuntu 22.04),
+macOS 11 or newer on Apple silicon and Intel, and Windows x86_64. Linux arm64 and Intel
+macOS are experimental; check the [downloads page](https://canopy.necturalabs.com/#download)
+for the archives available in the current build. The macOS builds are signed ad hoc, not notarised: the install
 command is not affected, but an archive downloaded in a browser is blocked the first time it opens,
 until you choose Open Anyway in System Settings → Privacy & Security.
 
 The installer reads Canopy's update manifest, downloads the build for your system over HTTPS,
 checks its SHA-256 against the manifest and refuses anything that does not match. It never asks
 for elevated rights and never installs git; it tells you whether `git` and `git-lfs` are present
-and how to install them. Options: `--beta` (beta builds), `--version N` (a build number such as 412), `--no-path`,
-`--uninstall` (`--purge` also deletes settings and logs), `--help`; on Windows `-Beta`,
-`-Version N`, `-NoPath`, `-Uninstall`, `-Purge`, `-Help`.
+and how to install them. Use `--beta` on Linux and macOS or `-Beta` on Windows to get the
+pre-release if it is newer than stable; otherwise the installer uses stable.
+Other options: `--version N` (a build number such as 412), `--no-path`,
+`--uninstall` (`--purge` also deletes settings and logs), `--help`; on Windows `-Version N`, `-NoPath`, `-Uninstall`, `-Purge`, `-Help`.
 
 Canopy gets a folder of its own:
 

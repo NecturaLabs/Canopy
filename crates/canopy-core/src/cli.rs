@@ -264,7 +264,7 @@ pub fn loggable(args: &[&str]) -> Vec<String> {
             // A history search for text that may be a secret.
             out.push(format!("{flag}<redacted>"));
         } else {
-            out.push(redact_url(a));
+            out.push(redact_diagnostic(a));
         }
     }
     out
@@ -295,6 +295,197 @@ pub fn redact_url(text: &str) -> String {
     out
 }
 
+/// Known GitHub and GitLab token prefixes shared by Git, API and crash-report redaction.
+pub const TOKEN_PREFIXES: [&str; 21] = [
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "gldt-",
+    "glptt-",
+    "glrt-",
+    "gloas-",
+    "glcbt-",
+    "glft-",
+    "glimt-",
+    "glagent-",
+    "glsoat-",
+    "glffct-",
+    "glrtr-",
+    "glwt-",
+    "glhcat-",
+    "gljsrt-",
+];
+
+/// Known prefixes alone are useful diagnostic text, not tokens.
+const MIN_TOKEN_VALUE_LEN: usize = 8;
+
+/// Labels whose value is a secret: the value after them is hidden, the label kept.
+const SECRET_LABELS: [&str; 11] = [
+    "Bearer ",
+    "Basic ",
+    "PRIVATE-TOKEN=",
+    "private_token=",
+    "access_token=",
+    // The variables the GitHub and GitLab CLIs read tokens from: Canopy reads none of them, but an
+    // environment dump in a report could carry them.
+    "GH_TOKEN=",
+    "GITHUB_TOKEN=",
+    "GITLAB_TOKEN=",
+    "GL_TOKEN=",
+    // Git's credential protocol.
+    "password=",
+    // The credential prompt's token (see `askpass`), should an environment dump reach a report.
+    "CANOPY_ASKPASS_TOKEN=",
+];
+
+/// Which words before a value make it a secret.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Labels {
+    /// Headers, variables and the bare words `Bearer` and `Basic`.
+    All,
+    /// The same without the bare words, for text that can hold a commit's subject.
+    Unambiguous,
+    /// None: only tokens their prefix gives away.
+    None,
+}
+
+/// Where the secret of an HTTP header starting at `text` begins: after `Authorization:` and a
+/// scheme, or after `PRIVATE-TOKEN:`. Any case, quoting and spacing counts (a debug print, JSON,
+/// git's `http.extraHeader`).
+fn header_secret(text: &str) -> Option<usize> {
+    let strip = |text: &'_ str, word: &str| -> Option<usize> {
+        text.get(..word.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(word))
+            .then_some(word.len())
+    };
+    let skip = |at: usize, extra: &[char]| {
+        let rest = text.get(at..).unwrap_or_default();
+        at + rest.len()
+            - rest
+                .trim_start_matches(|c| matches!(c, ' ' | '\t') || extra.contains(&c))
+                .len()
+    };
+    let (name, needs_scheme) = strip(text, "authorization")
+        .map(|len| (len, true))
+        .or_else(|| strip(text, "private-token").map(|len| (len, false)))?;
+    let colon = skip(name, &['"', '\'']);
+    if !text.get(colon..)?.starts_with(':') {
+        return None;
+    }
+    let value = skip(colon + 1, &['"', '\'']);
+    if !needs_scheme {
+        return Some(value);
+    }
+    let scheme = ["bearer", "basic", "token"]
+        .iter()
+        .find_map(|word| strip(text.get(value..)?, word))?;
+    let secret = skip(value + scheme, &[]);
+    (secret > value + scheme).then_some(secret)
+}
+
+/// Characters a token is made of.
+fn token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
+}
+
+/// How many bytes of `value` belong to the token it starts with. A dot counts between two token
+/// characters: GitHub's installation tokens hold a JSON web token.
+pub fn token_len(value: &str) -> usize {
+    let mut chars = value.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let inside = c == '.' && at > 0 && chars.peek().is_some_and(|&(_, next)| token_char(next));
+        if !token_char(c) && !inside {
+            return at;
+        }
+    }
+    value.len()
+}
+
+/// Hides GitHub and GitLab tokens, which their prefixes give away, and URL credentials in text the
+/// user wrote, such as a commit's subject. Its other words stay: "Basic layout" is no password.
+pub fn redact_known_tokens(text: &str) -> String {
+    redact(&redact_url(text), Labels::None)
+}
+
+/// [`redact_diagnostic`] for Git's report of what it did, which can quote a commit's subject:
+/// `Bearer` and `Basic` count only in an `Authorization` header.
+pub fn redact_report(text: &str) -> String {
+    redact(&redact_url(text), Labels::Unambiguous)
+}
+
+/// Replaces recognized tokens and values after known secret labels with `<token>`.
+pub fn redact_tokens(text: &str) -> String {
+    redact(text, Labels::All)
+}
+
+#[expect(
+    clippy::string_slice,
+    reason = "offsets come from find, match_indices and ASCII lengths, so they fall between characters"
+)]
+fn redact(text: &str, labels: Labels) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    'scan: while i < text.len() {
+        let rest = &text[i..];
+        let at_word_start = text[..i].chars().next_back().is_none_or(|c| !token_char(c));
+        if at_word_start {
+            for prefix in TOKEN_PREFIXES {
+                if let Some(value) = rest.strip_prefix(prefix) {
+                    let len = token_len(value);
+                    // Real tokens are long; a bare prefix in prose is left alone.
+                    if len >= MIN_TOKEN_VALUE_LEN {
+                        out.push_str("<token>");
+                        i += prefix.len() + len;
+                        continue 'scan;
+                    }
+                }
+            }
+        }
+        if labels != Labels::None {
+            let secret = header_secret(rest).or_else(|| {
+                SECRET_LABELS.iter().find_map(|label| {
+                    // A scheme on its own is also an ordinary word: it counts only as it is
+                    // usually written.
+                    let scheme = matches!(*label, "Bearer " | "Basic ");
+                    let given = rest.get(..label.len())?;
+                    let named = if scheme {
+                        labels == Labels::All && given == *label
+                    } else {
+                        given.eq_ignore_ascii_case(label)
+                    };
+                    named.then_some(label.len())
+                })
+            });
+            if let Some(start) = secret {
+                // A password can hold any character: the value runs to the end of its word.
+                let value = &rest[start..];
+                let len = value
+                    .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '&' | '<' | '>'))
+                    .unwrap_or(value.len());
+                if len > 0 {
+                    out.push_str(&rest[..start]);
+                    out.push_str("<token>");
+                    i += start + len;
+                    continue 'scan;
+                }
+            }
+        }
+        let Some(c) = rest.chars().next() else { break };
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// Removes URL credentials and recognized token values from Git diagnostics.
+pub fn redact_diagnostic(text: &str) -> String {
+    redact_tokens(&redact_url(text))
+}
+
 /// Where the user name and password lie in `after`, the text after a URL's `://`.
 ///
 /// They run from the end of any further slashes (git and libcurl skip them) to the last `@`
@@ -314,13 +505,14 @@ pub fn userinfo(after: &str, stop: impl Fn(char) -> bool) -> Option<std::ops::Ra
     Some(start..start + at)
 }
 
-/// Whether `git args…` finished with an answer: success, or `git config` reporting an unset key
-/// (exit 1 with nothing on standard error).
+/// An unset config key and an absent ref in a quiet lookup both give an answer
+/// with exit 1 and no diagnostic.
 fn answered(args: &[&str], status: Option<i32>, stderr: &[u8]) -> bool {
     status == Some(0)
         || (status == Some(1)
-            && subcommand(args) == "config"
-            && stderr.iter().all(u8::is_ascii_whitespace))
+            && stderr.iter().all(u8::is_ascii_whitespace)
+            && (subcommand(args) == "config"
+                || args.starts_with(&["rev-parse", "--verify", "--quiet"])))
 }
 
 /// Logs a finished git command: at debug level when it answered, at warn level when it failed.
@@ -331,32 +523,43 @@ fn record(args: &[&str], started: Instant, status: Option<i32>, stderr: &[u8]) {
     if answered(args, status, stderr) {
         tracing::debug!(%command, args = ?shown, ms, "git finished");
     } else {
-        let text = String::from_utf8_lossy(stderr);
-        let tail: String = text
-            .trim()
-            .chars()
-            .rev()
-            .take(ERROR_TAIL_CHARS)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        tracing::warn!(%command, args = ?shown, exit = ?status, ms, stderr = %redact_url(&tail), "git failed");
+        let tail = diagnostic_tail(&String::from_utf8_lossy(stderr));
+        tracing::warn!(%command, args = ?shown, exit = ?status, ms, stderr = %tail, "git failed");
     }
+}
+
+fn diagnostic_tail(text: &str) -> String {
+    // An identifying label can be before the cutoff.
+    redact_diagnostic(text.trim())
+        .chars()
+        .rev()
+        .take(ERROR_TAIL_CHARS)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
 }
 
 /// Runs `git args…` in `workdir` and returns its standard output.
 pub fn run(workdir: &Path, args: &[&str]) -> Result<String> {
+    run_coded(workdir, args)?.1
+}
+
+/// [`run`] with the exit code beside the result, for a command whose code tells its failures
+/// apart. The outer error is git not starting.
+pub(crate) fn run_coded(workdir: &Path, args: &[&str]) -> Result<(Option<i32>, Result<String>)> {
     let started = Instant::now();
     let out = with_args(&mut command(Some(workdir)), args)
         .output()
         .map_err(Error::GitMissing)?;
-    record(args, started, out.status.code(), &out.stderr);
-    if out.status.success() {
+    let code = out.status.code();
+    record(args, started, code, &out.stderr);
+    let result = if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         Err(failure(args, &out.stdout, &out.stderr))
-    }
+    };
+    Ok((code, result))
 }
 
 /// Runs `git args… path` with a native, possibly non-UTF-8 final path argument. The path is
@@ -385,6 +588,25 @@ pub(crate) fn output_within(cmd: Command, args: &[&str], limit: Duration) -> Res
     output_within_input(cmd, args, limit, None)
 }
 
+/// An English Git read that refuses output larger than `bytes` on either stream.
+pub(crate) fn output_bounded(
+    workdir: &Path,
+    args: &[&str],
+    limit: Duration,
+    bytes: usize,
+) -> Result<Output> {
+    let mut cmd = command(Some(workdir));
+    english(&mut cmd);
+    let out = output_within_inner(cmd, args, limit, None, Some(bytes))?;
+    if out.stdout.len() > bytes || out.stderr.len() > bytes {
+        return Err(Error::invalid(format!(
+            "git {} returned too much data.",
+            subcommand(args)
+        )));
+    }
+    Ok(out)
+}
+
 /// A git child whose standard output and error are each drained by a thread of its own, so that
 /// no pipe waits on another: git may answer while it still reads (`check-ignore --stdin`), and a
 /// caller writing everything before reading anything would block once the answer fills the pipe.
@@ -398,12 +620,27 @@ struct Piped {
 
 /// Starts `cmd` (a git command built with [`command`]) with `args`, giving it a pipe for standard
 /// input when `feed` is set and the null device otherwise.
-fn spawn_piped(mut cmd: Command, args: &[&str], feed: bool) -> Result<Piped> {
-    fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+fn spawn_piped(
+    mut cmd: Command,
+    args: &[&str],
+    feed: bool,
+    max_output: Option<usize>,
+) -> Result<Piped> {
+    fn drain<R: Read + Send + 'static>(
+        pipe: Option<R>,
+        max_output: Option<usize>,
+    ) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut buf);
+                if let Some(max) = max_output {
+                    // Keep one extra byte to distinguish an exact fit from a truncated answer.
+                    let max = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+                    let _ = (&mut pipe).take(max).read_to_end(&mut buf);
+                    let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+                } else {
+                    let _ = pipe.read_to_end(&mut buf);
+                }
             }
             buf
         })
@@ -416,8 +653,8 @@ fn spawn_piped(mut cmd: Command, args: &[&str], feed: bool) -> Result<Piped> {
         .map_err(Error::GitMissing)?;
     Ok(Piped {
         stdin: child.stdin.take(),
-        stdout: drain(child.stdout.take()),
-        stderr: drain(child.stderr.take()),
+        stdout: drain(child.stdout.take(), max_output),
+        stderr: drain(child.stderr.take(), max_output),
         child,
     })
 }
@@ -432,13 +669,23 @@ pub(crate) fn output_within_input(
     limit: Duration,
     input: Option<Vec<u8>>,
 ) -> Result<Output> {
+    output_within_inner(cmd, args, limit, input, None)
+}
+
+fn output_within_inner(
+    cmd: Command,
+    args: &[&str],
+    limit: Duration,
+    input: Option<Vec<u8>>,
+    max_output: Option<usize>,
+) -> Result<Output> {
     let started = Instant::now();
     let Piped {
         mut child,
         stdin,
         stdout,
         stderr,
-    } = spawn_piped(cmd, args, input.is_some())?;
+    } = spawn_piped(cmd, args, input.is_some(), max_output)?;
     if let (Some(input), Some(mut stdin)) = (input, stdin) {
         // A git that exits early closes its end; its exit status and stderr say why. A writer
         // still blocked on a git that timed out is left to end when the pipe closes.
@@ -510,7 +757,7 @@ pub fn run_unchecked(workdir: &Path, args: &[&str]) -> Result<Output> {
 
 /// Asks git for its messages in English: `LC_ALL=C` outranks every other locale variable and
 /// `LANGUAGE` is set as well, which gettext reads first when the locale is not `C`.
-fn english(cmd: &mut Command) {
+pub(crate) fn english(cmd: &mut Command) {
     cmd.env("LC_ALL", "C").env("LANGUAGE", "C");
 }
 
@@ -570,7 +817,7 @@ fn output_with_input(cmd: Command, args: &[&str], input: &[u8]) -> Result<Output
         stdin,
         stdout,
         stderr,
-    } = spawn_piped(cmd, args, !input.is_empty())?;
+    } = spawn_piped(cmd, args, !input.is_empty(), None)?;
     // No input: the null device gives git its end at once, as a pipe closed at once would.
     if let Some(mut stdin) = stdin {
         // Dropping `stdin` afterwards closes the pipe, which is git's end of the input.
@@ -640,23 +887,14 @@ pub fn run_streaming(
     run_streaming_env(workdir, args, &[], progress)
 }
 
-/// [`run_streaming`] with extra environment variables for the command (`GIT_LFS_FORCE_PROGRESS`
-/// for git-lfs, which shows no progress unless it writes to a terminal).
+/// [`run_streaming`] with extra environment variables for the command.
 pub fn run_streaming_env(
     workdir: Option<&Path>,
     args: &[&str],
     env: &[(&str, &str)],
-    mut progress: impl FnMut(&str),
+    progress: impl FnMut(&str),
 ) -> Result<String> {
-    let started = Instant::now();
-    tracing::info!(command = %subcommand(args), args = ?loggable(args), "git started");
-    let mut child = with_args(&mut command(workdir), args)
-        .envs(env.iter().copied())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(Error::GitMissing)?;
-
+    let (mut child, started) = start_streaming(workdir, args, env)?;
     let mut stdout = child.stdout.take();
     let stdout_reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -665,56 +903,156 @@ pub fn run_streaming_env(
         }
         buf
     });
+    let stderr = read_git_progress(child.stderr.take(), progress)?;
+    let status = child.wait()?;
+    let stdout = stdout_reader.join().unwrap_or_default();
+    finish_streaming(args, started, status, &stdout, &stderr)
+}
 
-    // Standard error as a terminal would show it: a carriage return starts the line over, so
-    // git's progress ("Receiving objects: 40%", "Rebasing (1/3)") is replaced by what follows
-    // it on the same line instead of being glued to it.
-    let mut stderr_all = Vec::new();
-    if let Some(mut err) = child.stderr.take() {
-        let mut segment = Vec::new();
-        let mut shown = Vec::new();
-        let mut chunk = [0u8; STDERR_CHUNK];
-        loop {
-            let n = match err.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e.into()),
-            };
-            for &b in &chunk[..n] {
-                if b == b'\r' || b == b'\n' {
-                    if !segment.is_empty() {
-                        progress(String::from_utf8_lossy(&segment).trim());
-                        shown = std::mem::take(&mut segment);
-                    }
-                    if b == b'\n' {
-                        stderr_all.append(&mut shown);
-                        stderr_all.push(b'\n');
-                    }
-                } else {
-                    segment.push(b);
+/// Sends sanitized status to the UI while keeping Git’s transcript for interpretation.
+fn read_git_progress(
+    stderr: Option<impl Read>,
+    mut progress: impl FnMut(&str),
+) -> std::io::Result<Vec<u8>> {
+    read_progress(stderr, |line| progress(&redact_diagnostic(line)))
+}
+
+/// Git LFS can send transfer status to stdout even when forced to show progress. Forward both
+/// streams but keep them separate so stderr still takes precedence on failure.
+pub(crate) fn run_lfs_streaming(
+    workdir: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    progress: impl FnMut(&str),
+) -> Result<String> {
+    let (mut child, started) = start_streaming(Some(workdir), args, env)?;
+    let (stdout, stderr) = read_lfs_progress(child.stdout.take(), child.stderr.take(), progress)?;
+    let status = child.wait()?;
+    finish_streaming(args, started, status, &stdout, &stderr)
+}
+
+fn start_streaming(
+    workdir: Option<&Path>,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Result<(Child, Instant)> {
+    let started = Instant::now();
+    tracing::info!(command = %subcommand(args), args = ?loggable(args), "git started");
+    let child = with_args(&mut command(workdir), args)
+        .envs(env.iter().copied())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(Error::GitMissing)?;
+    Ok((child, started))
+}
+
+/// Allow each pipe reader to stay ahead of the progress callback by only a few lines.
+const LFS_PROGRESS_QUEUE: usize = 16;
+
+fn read_lfs_progress(
+    stdout: Option<impl Read + Send>,
+    stderr: Option<impl Read + Send>,
+    mut progress: impl FnMut(&str),
+) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+    std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::sync_channel::<String>(LFS_PROGRESS_QUEUE);
+        let send_stdout = send.clone();
+        let out = scope.spawn(move || {
+            read_progress(stdout, |line| {
+                // stdout is new to the UI. Keep its reference/transfer status, not arbitrary
+                // diagnostics or a URL that may contain credentials outside its user info.
+                if !line.contains("://")
+                    && ["fetch: Fetching reference ", "Downloading LFS objects:"]
+                        .iter()
+                        .any(|prefix| line.starts_with(prefix))
+                {
+                    let _ = send_stdout.send(lfs_progress_text(line));
                 }
+            })
+        });
+        let err = scope.spawn(move || {
+            read_progress(stderr, |line| {
+                let _ = send.send(lfs_progress_text(line));
+            })
+        });
+        for line in receive {
+            progress(&line);
+        }
+        let out = out
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        let err = err
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        Ok((out, err))
+    })
+}
+
+/// The activity banner needs plain status text; the original output stays available to errors.
+fn lfs_progress_text(line: &str) -> String {
+    let text: String = line.chars().filter(|c| !c.is_control()).collect();
+    redact_diagnostic(&text)
+}
+
+/// Read progress as a terminal would show it. A carriage return starts the line over, so the
+/// final transcript contains only the most recent update on each line.
+fn read_progress(
+    stream: Option<impl Read>,
+    mut progress: impl FnMut(&str),
+) -> std::io::Result<Vec<u8>> {
+    let mut all = Vec::new();
+    let Some(mut stream) = stream else {
+        return Ok(all);
+    };
+    let mut segment = Vec::new();
+    let mut shown = Vec::new();
+    let mut chunk = [0u8; STDERR_CHUNK];
+    loop {
+        let n = match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        for &b in &chunk[..n] {
+            if b == b'\r' || b == b'\n' {
+                if !segment.is_empty() {
+                    progress(String::from_utf8_lossy(&segment).trim());
+                    shown = std::mem::take(&mut segment);
+                }
+                if b == b'\n' {
+                    all.append(&mut shown);
+                    all.push(b'\n');
+                }
+            } else {
+                segment.push(b);
             }
         }
-        if !segment.is_empty() {
-            progress(String::from_utf8_lossy(&segment).trim());
-            shown = segment;
-        }
-        stderr_all.append(&mut shown);
     }
+    if !segment.is_empty() {
+        progress(String::from_utf8_lossy(&segment).trim());
+        shown = segment;
+    }
+    all.append(&mut shown);
+    Ok(all)
+}
 
-    let status = child.wait()?;
-    record(args, started, status.code(), &stderr_all);
+fn finish_streaming(
+    args: &[&str],
+    started: Instant,
+    status: std::process::ExitStatus,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<String> {
+    record(args, started, status.code(), stderr);
     if status.success() {
         tracing::info!(command = %subcommand(args), ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), "git succeeded");
-    }
-    let stdout = stdout_reader.join().unwrap_or_default();
-    if status.success() {
-        let text = String::from_utf8_lossy(&stderr_all);
+        let text = String::from_utf8_lossy(stderr);
         let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         Ok(lines.join("\n"))
     } else {
-        Err(failure(args, &stdout, &stderr_all))
+        Err(failure(args, stdout, stderr))
     }
 }
 
@@ -730,8 +1068,18 @@ pub fn version() -> Result<String> {
 /// The installed git's major and minor version, e.g. `(2, 43)`; `None` when git cannot run or
 /// prints something unexpected.
 pub fn version_number() -> Option<(u32, u32)> {
-    static VERSION: OnceLock<Option<(u32, u32)>> = OnceLock::new();
-    *VERSION.get_or_init(|| parse_version(&version().ok()?))
+    static VERSION: OnceLock<(u32, u32)> = OnceLock::new();
+    remembered(&VERSION, || parse_version(&version().ok()?))
+}
+
+/// What `read` answered the first time it did. No answer is not kept: git may be installed while
+/// Canopy runs.
+fn remembered<T: Copy>(kept: &OnceLock<T>, read: impl FnOnce() -> Option<T>) -> Option<T> {
+    if let Some(known) = kept.get() {
+        return Some(*known);
+    }
+    let value = read()?;
+    Some(*kept.get_or_init(|| value))
 }
 
 /// Parses `git version 2.43.0` (or `git version 2.39.3 (Apple Git-146)`, or
@@ -755,6 +1103,119 @@ pub(crate) fn has_merge_tree_write_tree() -> bool {
 #[cfg(test)]
 mod tests {
     use crate::test_support::isolate_git;
+
+    #[test]
+    fn labelled_values_are_hidden_however_the_header_is_written() {
+        isolate_git!(labelled_values_are_hidden_however_the_header_is_written);
+        for text in [
+            "Authorization: Basic opaquevalue",
+            "AUTHORIZATION: basic opaquevalue",
+            "authorization: bearer opaquevalue",
+            "Authorization:Bearer opaquevalue",
+            "Authorization:  Bearer opaquevalue",
+            r#""authorization": "Bearer opaquevalue""#,
+            r#""Authorization": "bearer opaquevalue""#,
+            "sent Bearer opaquevalue",
+            "AUTHORIZATION: token opaquevalue",
+            "private-token: opaquevalue",
+            "AUTHORIZATION:token opaquevalue",
+            "Authorization:  token opaquevalue",
+            r#""Authorization": "token opaquevalue""#,
+            "PRIVATE-TOKEN:opaquevalue",
+            r#""private-token": "opaquevalue""#,
+            "Authorization: Basic  opaquevalue",
+            "Authorization: Bearer\topaquevalue",
+            "gh_token=opaquevalue",
+        ] {
+            let shown = redact_tokens(text);
+            assert_eq!(shown, text.replace("opaquevalue", "<token>"));
+        }
+        for text in [
+            "basic layout",
+            "Set up authorization basic flow",
+            "HTTP authorization bearer tokens expired",
+            "Authorization: required",
+            "Authorization: Basic",
+        ] {
+            assert_eq!(redact_tokens(text), text);
+        }
+        let picked = "[main d98b3a9] Basic layout, GH_TOKEN=opaque";
+        assert_eq!(
+            redact_report(picked),
+            "[main d98b3a9] Basic layout, GH_TOKEN=<token>"
+        );
+    }
+
+    #[test]
+    fn a_missing_answer_is_asked_for_again_and_a_given_one_is_kept() {
+        isolate_git!(a_missing_answer_is_asked_for_again_and_a_given_one_is_kept);
+        let kept = OnceLock::new();
+        assert_eq!(remembered(&kept, || None), None);
+        assert_eq!(remembered(&kept, || Some((2, 56))), Some((2, 56)));
+        assert_eq!(remembered(&kept, || Some((2, 1))), Some((2, 56)));
+    }
+
+    #[test]
+    fn the_users_own_words_keep_everything_but_real_tokens() {
+        isolate_git!(the_users_own_words_keep_everything_but_real_tokens);
+        for text in ["Basic layout", "Accept password=empty in the form"] {
+            assert_eq!(redact_known_tokens(text), text);
+        }
+        assert_eq!(
+            redact_known_tokens("Drop ghp_abcdefgh1234 from https://ada:pw@example.invalid/r"),
+            "Drop <token> from https://<redacted>@example.invalid/r"
+        );
+        // GitHub's installation tokens hold a JSON web token; the sentence's own full stop stays.
+        assert_eq!(
+            redact_known_tokens("Used ghs_123456_eyJhbGciOi.eyJpc3MiOi.c2lnbmF0dXJl. Then stopped"),
+            "Used <token>. Then stopped"
+        );
+        for prefix in ["glrtr-", "glwt-", "glhcat-", "gljsrt-"] {
+            assert_eq!(
+                redact_known_tokens(&format!("{prefix}abcdefghijkl")),
+                "<token>"
+            );
+        }
+    }
+
+    #[test]
+    fn failed_git_diagnostics_keep_context_without_credentials() {
+        isolate_git!(failed_git_diagnostics_keep_context_without_credentials);
+        let fake = "canopy-fake-example";
+        let fake_url = "https://fixture-user:fixture-password@example.invalid/repo";
+        let text = format!("fixture failure GH_TOKEN={fake} {fake_url}");
+        let error = failure(&["fetch"], b"", text.as_bytes());
+        let expected = "fixture failure GH_TOKEN=<token> https://<redacted>@example.invalid/repo";
+        assert_eq!(error.to_string(), format!("git fetch failed: {expected}"));
+        let Error::Cli { stderr, .. } = error else {
+            panic!("expected a Git error");
+        };
+        assert_eq!(
+            stderr, text,
+            "internal classification keeps the original text"
+        );
+        assert_eq!(lfs_progress_text(&text), expected);
+        let mut shown = Vec::new();
+        let transcript =
+            read_git_progress(Some(text.as_bytes()), |line| shown.push(line.to_owned()))
+                .expect("fixture progress");
+        assert_eq!(shown, [expected]);
+        assert_eq!(transcript, text.as_bytes());
+        let long = format!(
+            "GH_TOKEN={} diagnostic end",
+            "x".repeat(ERROR_TAIL_CHARS * 2)
+        );
+        assert_eq!(diagnostic_tail(&long), "GH_TOKEN=<token> diagnostic end");
+        assert_eq!(
+            loggable(&["fetch", fake_url, &format!("access_token={fake}")]),
+            [
+                "fetch",
+                "https://<redacted>@example.invalid/repo",
+                "access_token=<token>"
+            ]
+        );
+    }
+
     #[test]
     fn msys_never_expands_wildcards_and_keeps_the_users_options() {
         isolate_git!(msys_never_expands_wildcards_and_keeps_the_users_options);
@@ -793,6 +1254,86 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn lfs_reports_both_streams_before_the_pipes_close() {
+        isolate_git!(lfs_reports_both_streams_before_the_pipes_close);
+        let (stdout, mut write_out) = std::io::pipe().expect("stdout pipe");
+        let (stderr, mut write_err) = std::io::pipe().expect("stderr pipe");
+        let (ack, seen) = std::sync::mpsc::channel();
+
+        let diagnostic = "diagnostic from https://example.invalid/?token=fixture-secret";
+        let warning = "LFS warning at https://name:fixture-secret@example.invalid";
+        let summary = "Downloading LFS objects: 100%, done";
+        std::thread::scope(|scope| {
+            let child = scope.spawn(move || {
+                writeln!(write_out, "{diagnostic}").expect("stdout diagnostic");
+                write!(
+                    write_out,
+                    "Downloading LFS objects: \x071%\rDownloading LFS objects: 90%\r"
+                )
+                .expect("stdout progress");
+                writeln!(write_err, "{warning}").expect("stderr warning");
+                seen.recv_timeout(Duration::from_secs(5))
+                    .expect("callbacks must run before either pipe closes");
+                writeln!(write_out, "{summary}").expect("stdout summary");
+            });
+            let mut lines = Vec::new();
+            let (out, err) = read_lfs_progress(Some(stdout), Some(stderr), |line| {
+                lines.push(line.to_owned());
+                if lines.len() == 3 {
+                    ack.send(()).expect("signal progress was reported");
+                }
+            })
+            .expect("pipe readers");
+            child.join().expect("producer");
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line == "Downloading LFS objects: 1%")
+            );
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line == "Downloading LFS objects: 90%")
+            );
+            assert!(lines.iter().any(|line| {
+                line.starts_with("LFS warning at https://") && line.ends_with("example.invalid")
+            }));
+            assert_eq!(lines.last().map(String::as_str), Some(summary));
+            assert_eq!(lines.len(), 4);
+            assert!(lines.iter().all(
+                |line| !line.contains("fixture-secret") && !line.chars().any(char::is_control)
+            ));
+            assert_eq!(out, format!("{diagnostic}\n{summary}\n").as_bytes());
+            assert_eq!(err, format!("{warning}\n").as_bytes());
+            let Error::Cli { stderr, .. } = failure(&["lfs", "fetch"], &out, &err) else {
+                panic!("expected LFS error");
+            };
+            assert_eq!(stderr, warning, "stderr keeps precedence over stdout");
+            let Error::Cli { stderr, .. } = failure(&["lfs", "fetch"], &out, b" \n") else {
+                panic!("expected LFS error");
+            };
+            assert_eq!(
+                stderr,
+                format!("{diagnostic}\n{summary}"),
+                "stdout is still the fallback"
+            );
+        });
+    }
+
+    #[test]
+    fn bounded_output_refuses_truncation() {
+        isolate_git!(bounded_output_refuses_truncation);
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let args = ["--version"];
+        let limit = Duration::from_secs(3);
+        let whole = output_bounded(dir.path(), &args, limit, 1024).expect("version");
+        assert_eq!(whole.code, Some(0));
+        assert!(whole.stdout.starts_with(b"git version "));
+        let error = output_bounded(dir.path(), &args, limit, 4).expect_err("oversized output");
+        assert!(error.to_string().contains("too much data"), "{error}");
+    }
 
     /// Output that is parsed is asked for in the C locale, whatever the user's language is.
     #[test]
@@ -1068,8 +1609,32 @@ mod tests {
             .expect("git config");
         assert!(!broken.status.success() && !broken.stderr.is_empty());
         assert!(!answered(&get, broken.status.code(), &broken.stderr));
-        // Exit 1 from anything else is still a failure.
+        // An unsuccessful fetch is still a failure.
         assert!(!answered(&["fetch", "origin"], Some(1), b""));
+    }
+
+    #[test]
+    fn quiet_bisect_ref_lookup_can_report_absence_without_a_warning() {
+        isolate_git!(quiet_bisect_ref_lookup_can_report_absence_without_a_warning);
+        let dir = tempfile::tempdir().expect("tempdir");
+        run(dir.path(), &["init", "-q"]).expect("init");
+        for args in [
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--symbolic-full-name",
+                "BISECT_HEAD",
+            ][..],
+            &["rev-parse", "--verify", "--quiet", "BISECT_EXPECTED_REV"],
+        ] {
+            let out = run_unchecked(dir.path(), args).expect("lookup");
+            assert_eq!(out.code, Some(1));
+            assert!(answered(args, out.code, &out.stderr));
+            assert!(!answered(args, out.code, b"read error"));
+            assert!(!answered(args, Some(128), b""));
+        }
+        assert!(!answered(&["rev-parse", "--verify", "HEAD"], Some(1), b""));
     }
 
     #[test]

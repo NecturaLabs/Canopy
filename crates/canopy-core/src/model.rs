@@ -97,6 +97,15 @@ pub struct BranchInfo {
     pub worktree: Option<PathBuf>,
 }
 
+/// The hosted source of a local branch's upstream, before Git maps it to a tracking ref.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchUpstream {
+    /// Configured remote name; may contain slashes.
+    pub remote: String,
+    /// Branch on the remote, without `refs/heads/`.
+    pub branch: String,
+}
+
 /// One of the repository's working folders (`git worktree list`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeInfo {
@@ -566,8 +575,22 @@ pub struct RepoSnapshot {
     pub head: HeadInfo,
     /// In-progress operation.
     pub state: RepoState,
+    /// The branch being rebased: `HEAD` is detached meanwhile.
+    pub rebasing: Option<String>,
+    /// The candidate or result read by the trusted worker for an ordinary checkout bisect.
+    pub bisect: Option<crate::BisectView>,
+    /// The ordinary bisect session the trusted worker observed.
+    pub bisect_reset: Option<crate::BisectReset>,
+    /// The bad commit, when Git is waiting for the first good one.
+    pub bisect_waiting_for_good: Option<Oid>,
+    /// Last logged good, bad or skip mark on each commit.
+    pub bisect_marks: HashMap<Oid, crate::BisectMark>,
+    /// Remaining revisions and steps reported by Git for the current candidate.
+    pub bisect_progress: Option<crate::BisectProgress>,
     /// Local branches, current first, then by name.
     pub branches: Vec<BranchInfo>,
+    /// Resolved upstream destinations keyed by local branch name.
+    pub branch_upstreams: HashMap<String, BranchUpstream>,
     /// Remote-tracking branches by remote then name.
     pub remote_branches: Vec<RemoteBranchInfo>,
     /// Remotes.

@@ -49,10 +49,17 @@ impl UrlBuilder {
         })
     }
 
-    /// A GitLab host with user information must not silently lose credentials while normalising.
+    /// Reports invalid GitLab HTTPS hosts and refuses credentials for either protocol.
     fn host_problem(&self) -> Option<&'static str> {
-        (self.source == UrlSource::GitLab && self.host.contains('@'))
-            .then_some("Remove the user name and password from the host.")
+        let host = self.host.trim();
+        if self.source != UrlSource::GitLab || host.is_empty() {
+            return None;
+        }
+        if host.contains('@') {
+            return Some("Remove the user name and password from the host.");
+        }
+        (!self.ssh && forge::normalise_https_clone_host(host).is_none())
+            .then_some("Enter a valid host or host:port.")
     }
 
     /// The URL as typed or built, before it is checked.
@@ -100,11 +107,16 @@ impl UrlBuilder {
             UrlSource::GitHub | UrlSource::GitLab => {
                 if self.source == UrlSource::GitLab {
                     let host_error = self.host_problem();
+                    let placeholder = if self.ssh {
+                        "gitlab.example.com"
+                    } else {
+                        "gitlab.example.com:8443"
+                    };
                     field_with_error(
                         ui,
                         "Host (empty for gitlab.com)",
                         &mut self.host,
-                        "gitlab.example.com",
+                        placeholder,
                         false,
                         host_error,
                     );
@@ -189,13 +201,46 @@ mod tests {
     use crate::settings::Settings;
 
     #[test]
+    fn gitlab_provider_preview_keeps_the_https_port() {
+        let mut builder = UrlBuilder::new(&Settings::default());
+        builder.source = UrlSource::GitLab;
+        builder.project = "team/repo".to_owned();
+        builder.host = "gitlab.example.invalid:8443".to_owned();
+        builder.ssh = false;
+        assert_eq!(
+            builder.resolve().as_deref(),
+            Some("https://gitlab.example.invalid:8443/team/repo.git")
+        );
+        builder.ssh = true;
+        assert_eq!(
+            builder.resolve().as_deref(),
+            Some("git@gitlab.example.invalid:team/repo.git")
+        );
+    }
+
+    #[test]
+    fn invalid_gitlab_https_ports_are_reported_on_the_host_field() {
+        let mut builder = UrlBuilder::new(&Settings::default());
+        builder.source = UrlSource::GitLab;
+        builder.project = "team/repo".to_owned();
+        builder.host = "gitlab.example.invalid:0".to_owned();
+        builder.ssh = false;
+        assert_eq!(
+            builder.host_problem(),
+            Some("Enter a valid host or host:port.")
+        );
+        assert_eq!(builder.problem(), builder.host_problem());
+        assert!(builder.resolve().is_none());
+    }
+
+    #[test]
     fn credentials_in_gitlab_host_are_refused_at_host_field() {
         let mut builder = UrlBuilder::new(&Settings::default());
         builder.source = UrlSource::GitLab;
         builder.project = "team/repo".to_owned();
 
         for host in [
-            "https://user:secret@gitlab.example.com",
+            "https://user:secret@gitlab.example.com:8443",
             "user@gitlab.example.com",
         ] {
             builder.host = host.to_owned();

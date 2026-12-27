@@ -8,6 +8,7 @@ besides the binary lives here and in `assets/`.
 | `install.sh` | One-line installer for Linux and macOS (POSIX `sh`). Published as `canopy/install.sh` in NecturaLabs/app-updates. |
 | `install.ps1` | One-line installer for Windows (Windows PowerShell 5.1 and PowerShell 7). Published as `canopy/install.ps1`. |
 | `test-install.sh` | End-to-end test of `install.sh` against a fake feed on 127.0.0.1 in a temporary `HOME`, on Linux and macOS (run by `tools/check.sh` and CI). |
+| `test-purge-confirmation.ps1` | Tests which folders the Windows installer approves for removal, using in-memory fixtures; it deletes nothing. |
 | `linux/io.necturalabs.Canopy.desktop` | freedesktop.org desktop entry. The app ID, the icon name and `StartupWMClass` are all `io.necturalabs.Canopy`, which must match the Wayland app ID / X11 `WM_CLASS` the binary sets. The installer rewrites `Exec=` to the absolute path of the installed binary. |
 | `linux/io.necturalabs.Canopy.metainfo.xml` | AppStream metadata for software centres. The release workflow adds this build's `<release>` entry to the copy in the archive; the file in the repository needs none. |
 | `macos/Info.plist` | `Info.plist` of `Canopy.app` (bundle id `io.necturalabs.Canopy`); the release fills in `@BUILD@` (the build number) as both bundle versions. |
@@ -28,6 +29,12 @@ package metadata and the corresponding entries in `Cargo.lock`. The earlier
 ```sh
 curl -fsSL https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy/install.sh | sh
 ```
+
+**On Windows, use a dedicated folder for Canopy.** Older installers could remove unrelated
+files on upgrade. The current script moves only the listed installer-owned entries, keeps the
+install receipt in place during the swap, and cleans only this attempt's backup. Older backups
+may contain unrelated files, so an upgrade leaves them alone
+([#39](https://github.com/NecturaLabs/Canopy/issues/39)).
 
 ```powershell
 irm https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy/install.ps1 | iex
@@ -142,13 +149,14 @@ uninstall the folder they sit in.
 Canopy's own data folders are separate from the install folder and untouched unless `--purge`.
 Their list is in one marked block near the top of each script (`purge_targets`,
 `Get-PurgeTargets`). `--purge` lists what it will delete and what it leaves, asks, and never
-follows a symlink (or junction). It deletes:
+follows a symlink (or junction). The installer checks the approved folders again before deleting
+them. It deletes:
 
 - a folder with a **vendor-specific name** (`io.necturalabs.Canopy`, `NecturaLabs\Canopy`, and the
   leftover app-id folder of earlier builds: `${XDG_DATA_HOME:-~/.local/share}/io.necturalabs.canopy`
   on Linux, `%APPDATA%\io.necturalabs.Canopy` on Windows) when it exists;
 - a folder with a **generic name** (anything called just `canopy` or `Canopy`) only when it holds
-  the marker file `.canopy-data`; for the folder eframe used (`canopy`, which is also Linux's data
+  a regular marker file named `.canopy-data`; for the folder eframe used (`canopy`, which is also Linux's data
   folder), also when it holds Canopy's own files and nothing else: an `app.ron` with Canopy's
   settings key `canopy-settings-v1`, `logs/canopy-*.jsonl` or `crashes/crash-*.txt`, and no entry
   named other than `tokens.json` (an old build's, which the app deletes), `settings.json*`,
@@ -182,13 +190,18 @@ A new folder, or a new name, needs the same change in both scripts and in this t
 
 ### Testing
 
+Run `pwsh -NoProfile -File packaging/test-purge-confirmation.ps1` to check Windows purge
+confirmation with in-memory fixtures. The test runs on Linux too; it does not replace a native
+Windows uninstall check.
+
 `packaging/test-install.sh` builds fake releases with a dummy `canopy`, serves them with
 `python3 -m http.server` on 127.0.0.1 and runs the installer in a temporary `HOME` through the
 test-only `CANOPY_INSTALL_BASE_URL`. The scripts accept that only as `http://127.0.0.1:<port>`
 or `http://localhost:<port>` with at most a trailing `/` (so not `http://127.0.0.1:1@elsewhere`),
 and then allow plain HTTP to exactly that base. On Linux it runs the Linux flow and then the
-macOS flow under a fake `uname`; on macOS it runs the macOS flow natively (`tools/check.sh`
-runs it on either; CI does not). It covers install, reinstall, upgrade, checksum and tampering refusal, a
+macOS flow under a fake `uname`; on macOS it runs the macOS flow natively. `tools/check.sh`
+runs the suite on either host. CI runs it in the Ubuntu checks job; it does not run a native
+macOS installer test. It covers install, reinstall, upgrade, checksum and tampering refusal, a
 manifest URL outside Canopy's releases, `--version` (and a number spanning two lines, a semantic version, a leading zero), builds ordered as integers (99 below 100), an installation from before builds were numbered, `--beta`
 and the refusal to downgrade from it, a missing platform, `--no-path`, a foreign
 `~/.local/bin/canopy`, a foreign or symlinked desktop entry and icons, malformed test feeds, no
@@ -202,12 +215,17 @@ script cut short at several points. `CANOPY_TEST_SHELL` picks the shell (default
 `busybox-static`) bypasses the test's stub `mv` and fake `uname`, so use one that runs commands
 from `PATH`.
 
-Nothing in CI runs `install.ps1` today: its Windows job (parse with Windows PowerShell 5.1 and
-PowerShell 7, argument handling, the malformed test feeds with `CANOPY_INSTALL_DIR` under
-`RUNNER_TEMP`, an unchanged Start Menu, Apps & features and user `PATH`, a run through `iex` that
-leaves nothing in the session, PSScriptAnalyzer) was dropped from `ci.yml`. Run those checks by
-hand on Windows before publishing a change to it; the installer fixes made to `install.sh` are not
-yet in `install.ps1` ([#39](https://github.com/NecturaLabs/Canopy/issues/39)).
+Run `pwsh -NoProfile -File packaging/test-windows-swap.ps1` to check the swap helpers in
+temporary folders. The Windows CI job runs the same test with Windows PowerShell. It parses the
+installer and exercises the swap helpers, without running the installer or touching Start Menu,
+registry or PATH entries.
+
+CI does not run the full Windows installer. The former Windows smoke checks covered parsing with
+Windows PowerShell 5.1 and PowerShell 7, arguments, rejected test feeds, unchanged Start Menu,
+Apps & features and user `PATH` entries, and cleanup after `iex`. They did not test a successful
+install or upgrade. Windows installer hardening and native verification are still open
+([#39](https://github.com/NecturaLabs/Canopy/issues/39) and
+[#70](https://github.com/NecturaLabs/Canopy/issues/70)).
 
 ## Release archives
 
@@ -251,9 +269,39 @@ compiled in without HTTPS or SSH, so there is no OpenSSL or libssh2 dependency. 
 from Finder sees only the system `PATH` (`/usr/bin`), so on macOS it finds the Xcode Command Line
 Tools' git there.
 
+## Local Debian package prototype
+
+`packaging/linux/deb/build.py` builds an amd64 `.deb` without uploading or installing it.
+Use a clean checkout of a `build-N` tag, including the component submodule, and the release notes
+for that build. The build needs Python 3.9 or later, the Rust toolchain, the locked crate sources
+in Cargo's cache, and `dpkg-dev` on a Debian-family system with its normal package database.
+
+```sh
+python3 packaging/linux/deb/build.py \
+  --build "$BUILD_NUMBER" --commit "$(git rev-parse HEAD)" --date "$RELEASE_DATE" \
+  --notes "$RELEASE_NOTES" --output "$SCRATCH/canopy-${BUILD_NUMBER}_amd64.deb"
+```
+
+The build disables Canopy's in-app updater and uses the build number as the Debian package
+version. `dpkg-shlibdeps` sets the linked library dependencies. The package also requires the
+graphics libraries Canopy opens at runtime for X11 and Wayland. glibc 2.35 is the minimum; the
+binary may require a newer version. Build on the oldest distribution you plan to support. If
+shared-library dependency metadata is missing, the script stops without writing a package.
+
+The package stages its application under `/usr` without install or uninstall scripts. Inspect
+it with `dpkg-deb --info` and `dpkg-deb --contents`. For a local trial, use a disposable Debian
+or Ubuntu system and install the package with its package manager. A desktop entry from the
+one-line installer in `~/.local/share/applications` still takes precedence over the system entry
+while both copies are installed.
+
+Run the package tests with `python3 -m unittest discover -s packaging/linux/deb -v`.
+The prototype is not part of the release workflow. Before distributing packages, choose the
+release channel and check clean installation, update, removal and desktop launch on the systems
+the package will support.
+
 ## Planned
 
 Tracked in GitHub Issues ([#95](https://github.com/NecturaLabs/Canopy/issues/95), [#97](https://github.com/NecturaLabs/Canopy/issues/97)): Flatpak (Flathub manifest with `--filesystem=home` and host `git`
-via `flatpak-spawn` or a bundled git), AUR (`canopy-bin` and a source package), `.deb` with
-`cargo-deb`, `.rpm` with `cargo-generate-rpm`, AppImage, a signed and notarised macOS app, and a
+via `flatpak-spawn` or a bundled git), AUR (`canopy-bin` and a source package), published
+`.deb` builds, `.rpm` with `cargo-generate-rpm`, AppImage, a signed and notarised macOS app, and a
 signed Windows binary.

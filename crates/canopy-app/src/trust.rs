@@ -125,6 +125,13 @@ pub fn add_for_tests(folder: PathBuf) {
     state.test_folders.push(folder);
 }
 
+/// Undoes [`add_for_tests`].
+#[cfg(test)]
+pub fn remove_for_tests(folder: &Path) {
+    let mut state = TRUST.state.write().unwrap_or_else(PoisonError::into_inner);
+    state.test_folders.retain(|kept| kept != folder);
+}
+
 /// The trusted folders, whether trust is checked, and the version of that decision.
 pub fn snapshot() -> Snapshot {
     TRUST.snapshot()

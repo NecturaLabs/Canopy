@@ -1,6 +1,7 @@
 //! What a repository is in the middle of, shown the same way above History, Changes and the
 //! request list: a kit warning [`Banner`]. A merge, rebase, cherry-pick or revert in progress has
-//! Continue and Abort at its right; a repository that is not trusted has Trust.
+//! Continue and Abort at its right; a bisect can reveal the checked-out commit. A repository
+//! that is not trusted has Trust.
 
 use egui::{Align, Layout, Rect, Ui, UiBuilder, pos2, vec2};
 use egui_phosphor::regular as icon;
@@ -27,18 +28,49 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
         return;
     }
     let state = snap.state;
+    if state == canopy_core::RepoState::Bisect {
+        let reset = tab.bisect_reset_action();
+        if let Some(canopy_core::BisectView::FirstBad(result)) = &snap.bisect {
+            bisect_result(
+                ui,
+                result,
+                tab.snap_index.bisect_result_in_history,
+                reset,
+                actions,
+            );
+            return;
+        }
+        bisect(
+            ui,
+            snap.head.oid,
+            tab.snap_index.bisect_checkout_in_history,
+            snap.bisect_waiting_for_good.is_some(),
+            snap.bisect_progress,
+            reset,
+            actions,
+        );
+        if let Some(target) = tab.bisect_mark_target() {
+            bisect_marks(ui, &tab.path, target, actions);
+        }
+        return;
+    }
     let conflicts = snap.status.conflicted.len();
     let busy = tab.running.is_some();
     egui::Panel::top("repository-operation-state")
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
-            let banner = Banner::new(
-                Tone::Warning,
-                format!("{} in progress on {}", state.label(), snap.head.label()),
-            )
-            .body(conflicts_left(conflicts))
-            .id_salt("repository-operation-state")
-            .show(ui);
+            let (title, body) = fitting_words(
+                ui,
+                state.label(),
+                &snap.rebasing.clone().unwrap_or_else(|| snap.head.label()),
+                conflicts_left(ui.ctx(), conflicts),
+            );
+            let mut banner =
+                Banner::new(Tone::Warning, title).id_salt("repository-operation-state");
+            if let Some(body) = body {
+                banner = banner.body(body);
+            }
+            let banner = banner.show(ui);
             let Some(command) = state.command() else {
                 return;
             };
@@ -88,12 +120,211 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
                 .disabled_reason(why)
                 .id_salt("state-continue")
                 .show(&mut child);
+            let buttons = child.min_rect().width();
+            let kept = egui::Id::new(BUTTONS_WIDTH);
+            if child.data(|d| d.get_temp::<f32>(kept)) != Some(buttons) {
+                child.data_mut(|d| d.insert_temp(kept, buttons));
+                child.ctx().request_repaint();
+            }
             if crate::views::commit_detail::say_unavailable(continue_button, why).clicked() {
                 actions.push(Action::Op(Op::ContinueOrAbort {
                     state,
                     abort: false,
                 }));
             }
+        });
+}
+
+/// Where the banner of an operation keeps the room its buttons took, for the next frame's words.
+const BUTTONS_WIDTH: &str = "state-buttons-width";
+
+/// The banner's title and body for `operation` on `branch`: in a narrow window the body goes
+/// first, then the branch, so no word runs under the buttons. The file list and the status bar
+/// still show both.
+fn fitting_words(ui: &Ui, operation: &str, branch: &str, body: String) -> (String, Option<String>) {
+    let m = theme::metrics();
+    let width = |text: &str, font: egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let title = |text: &str| width(text, egui::FontId::new(m.body_size, theme::semibold()));
+    let buttons: f32 = ui
+        .data(|d| d.get_temp(egui::Id::new(BUTTONS_WIDTH)))
+        .unwrap_or_default();
+    let room = ui.available_width() - buttons - m.icon_lg - theme::MD - theme::SM * 3.0;
+    let long = format!("{operation} in progress on {branch}");
+    let body_width = theme::SM + width(&body, egui::FontId::proportional(m.body_size));
+    if title(&long) + body_width <= room {
+        (long, Some(body))
+    } else if title(&long) <= room {
+        (long, None)
+    } else {
+        (format!("{operation} in progress"), None)
+    }
+}
+
+/// Report the checkout, not the bisect candidate: Git can wait for a good commit, test without
+/// checkout, or finish while leaving a different commit checked out.
+fn bisect(
+    ui: &mut Ui,
+    head: Option<canopy_core::Oid>,
+    in_history: bool,
+    waiting_for_good: bool,
+    progress: Option<canopy_core::BisectProgress>,
+    reset: Option<Action>,
+    actions: &mut Vec<Action>,
+) {
+    let (title, mut body) = if waiting_for_good {
+        (
+            "Bisect needs a good commit",
+            "In History, open the menu for a known good commit.".to_owned(),
+        )
+    } else {
+        (
+            "Git bisect is active",
+            head.map_or_else(
+                || "No commit is checked out.".to_owned(),
+                |oid| format!("Checked-out commit {}", canopy_core::short_id(oid)),
+            ),
+        )
+    };
+    if let Some(progress) = progress {
+        body.push_str(" · ");
+        body.push_str(&progress.label());
+    }
+    bisect_notice(
+        ui,
+        Banner::new(Tone::Warning, title).body(body),
+        head.filter(|_| in_history),
+        reset,
+        actions,
+    );
+}
+
+fn bisect_result(
+    ui: &mut Ui,
+    result: &canopy_core::BisectResult,
+    in_history: bool,
+    reset: Option<Action>,
+    actions: &mut Vec<Action>,
+) {
+    let body = match (&result.subject, &result.author) {
+        (Some(subject), Some(author)) => format!("{subject} · {author}"),
+        (Some(subject), None) => subject.clone(),
+        (None, _) => "Commit details are not available locally.".to_owned(),
+    };
+    bisect_notice(
+        ui,
+        Banner::new(
+            Tone::Success,
+            format!("First bad commit {}", canopy_core::short_id(result.oid)),
+        )
+        .body(body),
+        // Only a loaded row can be selected and scrolled to.
+        (in_history && result.subject.is_some()).then_some(result.oid),
+        reset,
+        actions,
+    );
+}
+
+pub(crate) const RESET_BISECT: &str = "Reset bisect";
+
+fn bisect_notice(
+    ui: &mut Ui,
+    mut banner: Banner,
+    reveal: Option<canopy_core::Oid>,
+    reset: Option<Action>,
+    actions: &mut Vec<Action>,
+) {
+    banner = banner.id_salt("repository-operation-state");
+    if reveal.is_some() {
+        banner = banner.action(NoticeAction::new("Show in History").icon(icon::GIT_COMMIT));
+    }
+    if reset.is_some() {
+        banner = banner.action(NoticeAction::new(RESET_BISECT).icon(icon::ARROW_COUNTER_CLOCKWISE));
+    }
+    egui::Panel::top("repository-operation-state")
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| {
+            if let Some(index) = banner.show(ui).value {
+                match (index, reveal, reset) {
+                    (0, Some(oid), _) => actions.push(Action::Reveal(oid)),
+                    (0, None, Some(reset)) | (1, Some(_), Some(reset)) => actions.push(reset),
+                    _ => {}
+                }
+            }
+        });
+}
+
+pub(crate) const BISECT_MARKS: [(canopy_core::BisectMark, &str, &str); 3] = [
+    (
+        canopy_core::BisectMark::Good,
+        "Mark good",
+        "The bug is absent",
+    ),
+    (
+        canopy_core::BisectMark::Bad,
+        "Mark bad",
+        "The bug is present",
+    ),
+    (
+        canopy_core::BisectMark::Skip,
+        "Skip commit",
+        "This commit cannot be tested",
+    ),
+];
+
+pub(crate) fn bisect_mark_command(mark: canopy_core::BisectMark) -> crate::keymap::Command {
+    use crate::keymap::Command;
+    match mark {
+        canopy_core::BisectMark::Good => Command::BisectMarkGood,
+        canopy_core::BisectMark::Bad => Command::BisectMarkBad,
+        canopy_core::BisectMark::Skip => Command::BisectSkip,
+    }
+}
+
+pub(crate) fn mark_bisect(
+    repo: &std::path::Path,
+    target: &canopy_core::BisectCandidate,
+    mark: canopy_core::BisectMark,
+) -> Action {
+    Action::OpIn {
+        repo: repo.to_path_buf(),
+        op: Op::MarkBisect {
+            candidate: target.clone(),
+            mark,
+        },
+    }
+}
+
+fn bisect_marks(
+    ui: &mut Ui,
+    repo: &std::path::Path,
+    target: &canopy_core::BisectCandidate,
+    actions: &mut Vec<Action>,
+) {
+    egui::Panel::top("bisect-mark-actions")
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(
+            crate::ui::points_i8(theme::MD),
+            crate::ui::points_i8(theme::XS),
+        )))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Test result");
+                for (mark, label, tip) in BISECT_MARKS {
+                    if Button::new(label)
+                        .size(Size::Sm)
+                        .tooltip(tip)
+                        .shortcut(bisect_mark_command(mark))
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(mark_bisect(repo, target, mark));
+                    }
+                }
+            });
         });
 }
 
@@ -131,11 +362,11 @@ fn untrusted(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
 }
 
 /// The banner's body: how many conflicted files are left.
-fn conflicts_left(conflicts: usize) -> String {
+fn conflicts_left(ctx: &egui::Context, conflicts: usize) -> String {
     match conflicts {
         0 => "No conflicts left".to_owned(),
         1 => "1 conflict left".to_owned(),
-        n => format!("{n} conflicts left"),
+        n => format!("{} conflicts left", crate::number_format::count_in(ctx, n)),
     }
 }
 
@@ -155,6 +386,116 @@ fn abort(state: canopy_core::RepoState, command: &str) -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bisect_banner_names_the_checkout_and_only_reveals_loaded_history() {
+        use crate::ui::kit::testkit;
+        use egui::accesskit::Role;
+
+        let oid = canopy_core::Oid::from_bytes(&[0x12; 20]).expect("fixture oid");
+        for (head, loaded) in [(Some(oid), true), (Some(oid), false), (None, false)] {
+            let mut snap = canopy_core::RepoSnapshot {
+                state: canopy_core::RepoState::Bisect,
+                ..Default::default()
+            };
+            // HEAD may stay attached in a bisect; the banner must not call it the candidate.
+            snap.head.branch = Some("main".into());
+            snap.head.oid = head;
+            if loaded {
+                snap.commits.push(canopy_core::CommitSummary {
+                    oid,
+                    summary: "Synthetic checkout".into(),
+                    author: canopy_core::Signature {
+                        name: "Fixture".into(),
+                        email: "fixture@example.com".into(),
+                        time: 0,
+                        offset_minutes: 0,
+                    },
+                    parents: Vec::new(),
+                });
+            }
+            let tab = crate::app::test_tab(snap);
+            let ctx = testkit::ctx();
+            let mut actions = Vec::new();
+            let draw = |ui: &mut Ui, actions: &mut Vec<Action>| show(ui, &tab, actions);
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes = testkit::spoken(&ctx, |ui| draw(ui, &mut actions));
+            }
+            let contains = |needle| {
+                nodes
+                    .iter()
+                    .any(|n| n.label.as_deref().or(n.value.as_deref()) == Some(needle))
+            };
+            assert!(
+                contains(if head.is_some() {
+                    "Git bisect is active: Checked-out commit 1212121"
+                } else {
+                    "Git bisect is active: No commit is checked out."
+                }),
+                "the banner announces its title and checkout together: {nodes:?}"
+            );
+            assert!(!contains(
+                "Bisecting in progress on main: No conflicts left"
+            ));
+            let reveal = nodes
+                .iter()
+                .find(|n| n.role == Role::Button && n.label.as_deref() == Some("Show in History"));
+            assert_eq!(reveal.is_some(), loaded);
+            if let Some(reveal) = reveal {
+                let at = reveal.bounds.expect("reveal button bounds").center();
+                testkit::click(&ctx, at, |ui| draw(ui, &mut actions));
+                assert!(matches!(actions.as_slice(), [Action::Reveal(target)] if *target == oid));
+            } else {
+                assert!(actions.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn first_bad_commit_is_revealed_only_when_history_has_its_row() {
+        use crate::ui::kit::testkit;
+        use egui::accesskit::Role;
+
+        let oid = canopy_core::Oid::from_bytes(&[0x34; 20]).expect("fixture oid");
+        for loaded in [true, false] {
+            let mut snap = canopy_core::RepoSnapshot {
+                state: canopy_core::RepoState::Bisect,
+                bisect: Some(canopy_core::BisectView::FirstBad(
+                    canopy_core::BisectResult {
+                        oid,
+                        subject: Some("Break the parser".into()),
+                        author: Some("Fixture".into()),
+                    },
+                )),
+                ..Default::default()
+            };
+            if loaded {
+                snap.commits.push(canopy_core::CommitSummary {
+                    oid,
+                    summary: "Break the parser".into(),
+                    author: canopy_core::Signature {
+                        name: "Fixture".into(),
+                        email: "fixture@example.com".into(),
+                        time: 0,
+                        offset_minutes: 0,
+                    },
+                    parents: Vec::new(),
+                });
+            }
+            let tab = crate::app::test_tab(snap);
+            let ctx = testkit::ctx();
+            let mut actions = Vec::new();
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes = testkit::spoken(&ctx, |ui| show(ui, &tab, &mut actions));
+            }
+            let reveal = nodes
+                .iter()
+                .any(|n| n.role == Role::Button && n.label.as_deref() == Some("Show in History"));
+            assert_eq!(reveal, loaded, "{nodes:?}");
+        }
+    }
 
     /// Mop-up D24: the title asks a question naming what goes, the answer is verb + object.
     #[test]
@@ -242,8 +583,9 @@ mod tests {
 
     #[test]
     fn the_body_counts_the_conflicts_left() {
-        assert_eq!(conflicts_left(0), "No conflicts left");
-        assert_eq!(conflicts_left(1), "1 conflict left");
-        assert_eq!(conflicts_left(3), "3 conflicts left");
+        let ctx = egui::Context::default();
+        assert_eq!(conflicts_left(&ctx, 0), "No conflicts left");
+        assert_eq!(conflicts_left(&ctx, 1), "1 conflict left");
+        assert_eq!(conflicts_left(&ctx, 1234), "1,234 conflicts left");
     }
 }
