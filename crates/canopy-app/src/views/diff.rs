@@ -1468,9 +1468,9 @@ fn hunk_header(
     };
     let actions_right = right.min(visible_left + HUNK_ACTIONS_MAX_X);
     let icon_only = visible_x.span() < HUNK_ACTIONS_ICON_ONLY;
-    let width_id = ui
-        .id()
-        .with(("hunk-actions-width", h, icon_only, buttons.len()));
+    // Hunks whose buttons read the same share one width, so scrolling to a new one measures nothing.
+    let labels: Vec<&str> = buttons.iter().map(|(_, _, label)| label.as_str()).collect();
+    let width_id = ui.id().with(("hunk-actions-width", icon_only, labels));
     let known: f32 = ui.ctx().data(|d| d.get_temp(width_id)).unwrap_or(0.0);
     let area = Rect::from_min_max(
         pos2((actions_right - known).max(visible_left), band.top()),
