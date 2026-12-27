@@ -267,7 +267,6 @@ impl Repo {
         names
             .iter()
             .flatten()
-            .flatten()
             .filter_map(|name| self.git().find_remote(name).ok())
             .any(|remote| remote.url().is_ok_and(is_ssh_url))
     }

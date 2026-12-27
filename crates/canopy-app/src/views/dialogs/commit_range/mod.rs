@@ -238,7 +238,7 @@ fn body(
         Some(CommitRange::Ready(rows, upstream)) => {
             let count = match rows.len() {
                 1 => "1 commit".to_owned(),
-                n => format!("{n} commits"),
+                n => format!("{} commits", crate::number_format::count(ui, n)),
             };
             note(
                 ui,

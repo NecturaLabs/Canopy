@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use git2::{Repository, Status, StatusOptions, StatusShow};
+use git2::{Repository, Status, StatusShow};
 
 use crate::diff::mode_of;
 use crate::model::{ChangeKind, FileEntry, UntrackedDir, UntrackedListing, WorkingStatus};
@@ -82,8 +82,22 @@ pub fn collect_with(repo: &Repository, untracked_limit: usize) -> Result<Working
     }
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "made only by `options`, with the index write off"
+)]
+pub(crate) type Options = git2::StatusOptions;
+
+/// Status options that leave the index file alone. By default libgit2 writes the times it finds
+/// there, and here it only reads (ADR 0001).
+pub(crate) fn options() -> Options {
+    let mut opts = Options::new();
+    opts.update_index(false);
+    opts
+}
+
 fn statuses(repo: &Repository, untracked_limit: usize, renames: bool) -> Result<WorkingStatus> {
-    let mut opts = StatusOptions::new();
+    let mut opts = options();
     opts.include_untracked(true)
         .recurse_untracked_dirs(false)
         .include_ignored(false)
@@ -206,9 +220,32 @@ fn statuses(repo: &Repository, untracked_limit: usize, renames: bool) -> Result<
         list.sort_by(|a, b| a.path.cmp(&b.path));
     }
     out.untracked_dirs.sort_by(|a, b| a.path.cmp(&b.path));
+    out.unstaged.retain(|e| {
+        !(e.is_submodule() && e.kind == ChangeKind::Modified && only_ignored_inside(repo, &e.path))
+    });
     lfs::mark(repo, &mut out);
     lfs::drop_unchanged(repo, &mut out);
     Ok(out)
+}
+
+/// Whether the submodule `name` (a path does too) is as recorded but for files that git's own
+/// excludes file ignores. The handle libgit2 opens for a submodule does not read that file when
+/// `GIT_CONFIG_GLOBAL` names another configuration ([`crate::follow_git_excludes`]).
+pub(crate) fn only_ignored_inside(repo: &Repository, name: &str) -> bool {
+    if std::env::var_os("GIT_CONFIG_GLOBAL").is_none() {
+        return false;
+    }
+    let moved = repo
+        .submodule_status(name, git2::SubmoduleIgnore::None)
+        .map_or(true, |status| {
+            status.contains(git2::SubmoduleStatus::WD_MODIFIED)
+        });
+    let inside = repo.find_submodule(name).and_then(|sub| sub.open());
+    let Some(inside) = inside.ok().filter(|_| !moved) else {
+        return false;
+    };
+    let _excludes = crate::follow_git_excludes(&inside);
+    collect_with(&inside, 0).is_ok_and(|status| status.is_clean())
 }
 
 /// Untracked files below some folders, and the repositories of their own found among them.
@@ -220,7 +257,7 @@ struct Inside {
 /// Lists every untracked, unignored file below the untracked folders `dirs` (each relative and
 /// ending in `/`). Folders holding a repository of their own are returned as such, not entered.
 fn untracked_under(repo: &Repository, dirs: &[&[u8]]) -> Result<Inside> {
-    let mut opts = StatusOptions::new();
+    let mut opts = options();
     opts.show(StatusShow::Workdir)
         .include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -228,7 +265,7 @@ fn untracked_under(repo: &Repository, dirs: &[&[u8]]) -> Result<Inside> {
         .exclude_submodules(true)
         .disable_pathspec_match(true);
     for d in dirs {
-        opts.pathspec(d.strip_suffix(b"/").unwrap_or(d));
+        opts.pathspec(d.strip_suffix(b"/").unwrap_or(d))?;
     }
     let statuses = repo.statuses(Some(&mut opts))?;
     let mut inside = Inside {

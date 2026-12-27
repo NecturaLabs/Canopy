@@ -372,6 +372,31 @@ fn right_cluster(
     }
 }
 
+/// The remote branch with the name of `branch`, which has no upstream, as `remote/branch`, and
+/// whether it is at the same commit. Where several remotes have one, it is the one a push goes to.
+pub(crate) fn untracked_remote(
+    snap: &canopy_core::RepoSnapshot,
+    branch: &canopy_core::BranchInfo,
+) -> Option<(String, bool)> {
+    let to = pushes_to(snap);
+    let there = snap
+        .remote_branches
+        .iter()
+        .filter(|r| r.branch == branch.name)
+        .min_by_key(|r| Some(r.remote.as_str()) != to)?;
+    let same = branch.target.is_some() && branch.target == there.target;
+    Some((format!("{}/{}", there.remote, there.branch), same))
+}
+
+/// Where a push without an upstream goes (`Repo::push`): `origin`, else the only remote.
+fn pushes_to(snap: &canopy_core::RepoSnapshot) -> Option<&str> {
+    match snap.remotes.as_slice() {
+        remotes if remotes.iter().any(|r| r.name == "origin") => Some("origin"),
+        [only] => Some(only.name.as_str()),
+        _ => None,
+    }
+}
+
 /// What the status bar says about a branch with no upstream, and a tooltip for it: that it is
 /// not published, or, when a remote branch of the same name exists, that it is there but not
 /// tracked.
@@ -379,36 +404,21 @@ fn unpublished(
     snap: &canopy_core::RepoSnapshot,
     branch: &canopy_core::BranchInfo,
 ) -> (String, String, Option<String>) {
-    // Where a push without an upstream goes (`Repo::push`): `origin`, else the only remote.
-    let pushes_to = match snap.remotes.as_slice() {
-        remotes if remotes.iter().any(|r| r.name == "origin") => Some("origin"),
-        [only] => Some(only.name.as_str()),
-        _ => None,
-    };
-    let there = snap
-        .remote_branches
-        .iter()
-        .filter(|r| r.branch == branch.name)
-        .min_by_key(|r| Some(r.remote.as_str()) != pushes_to);
-    let Some(there) = there else {
+    let pushes_to = pushes_to(snap);
+    let Some((name, same)) = untracked_remote(snap, branch) else {
         return (
             "not published".to_owned(),
             "No remote has this branch. Push publishes it.".to_owned(),
             None,
         );
     };
-    let name = format!("{}/{}", there.remote, there.branch);
-    let same = branch.target.is_some() && branch.target == there.target;
-    let text = if same {
-        format!("same as {name}, not tracking it")
-    } else {
-        format!("{name} exists, not tracking it")
-    };
-    let tip = if same && pushes_to == Some(there.remote.as_str()) {
+    let there = name.strip_suffix(&format!("/{}", branch.name));
+    let text = format!("not tracking {name}");
+    let tip = if same && pushes_to == there {
         format!(
             "This branch has no upstream. Push sets {name}, at the same commit, as its upstream."
         )
-    } else if let Some(remote) = pushes_to.filter(|r| *r != there.remote) {
+    } else if let Some(remote) = pushes_to.filter(|r| Some(*r) != there) {
         format!(
             "This branch has no upstream, and {name} is not where Push goes: it publishes the \
              branch to {remote}/{} and sets that as its upstream.",
@@ -460,12 +470,15 @@ mod tests {
         snap.remote_branches = vec![remote("origin", "feature/graph", a)];
         assert_eq!(
             unpublished(&snap, &branch).0,
-            "same as origin/feature/graph, not tracking it"
+            "not tracking origin/feature/graph"
         );
+        let there = |same| Some(("origin/feature/graph".to_owned(), same));
+        assert_eq!(untracked_remote(&snap, &branch), there(true));
         snap.remote_branches = vec![remote("origin", "feature/graph", b)];
+        assert_eq!(untracked_remote(&snap, &branch), there(false));
         assert_eq!(
             unpublished(&snap, &branch).0,
-            "origin/feature/graph exists, not tracking it"
+            "not tracking origin/feature/graph"
         );
     }
 

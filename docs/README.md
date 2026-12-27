@@ -19,6 +19,7 @@ in a document no longer exists.
 | Who Canopy is for, what it is for, its positioning and principles | [../PRODUCT.md](../PRODUCT.md) |
 | Which key does what | [keybindings.md](keybindings.md) (the table itself is `BINDINGS` in `crates/canopy-app/src/keymap.rs`) |
 | How to run the app live, test an update end to end, release, what the checks are | [playbook.md](playbook.md) |
+| How to check a single flow in the running app, and what the last check showed | [playbook/native-checks.md](playbook/native-checks.md) |
 | Rules that hold for every task, commands, product limits | [../AGENTS.md](../AGENTS.md) |
 | Setup and library notes for people writing code | [../CONTRIBUTING.md](../CONTRIBUTING.md) |
 | How to do a recurring job step by step | `.claude/skills/<name>/SKILL.md`: `add-git-operation`, `add-keybinding`, `add-theme`, `hosting-api`, `release`, `screenshot`, `fixture-repo`, and the process skills `testing`, `independent-review`, `project-docs`, `memory-hygiene`, `agent-instructions`, `agent-orchestration` |
@@ -53,9 +54,8 @@ in a document no longer exists.
   [specs/git-identity.md](specs/git-identity.md) (findings and design of the shipped identity
   settings). Where one disagrees with the code, the code is right: fix or delete the sentence.
 - **Temporary, delete when the status line says so** (check `git log` before trusting any state in
-  them): [specs/HANDOFF-canopy-2-core-safety.md](specs/HANDOFF-canopy-2-core-safety.md) and
-  [specs/HANDOFF-canopy-3-core-workflows.md](specs/HANDOFF-canopy-3-core-workflows.md) (what two
-  merged branches added and the app still has to wire up). The `memory-hygiene` skill tends them. A
+  it): [specs/HANDOFF-canopy-2-core-safety.md](specs/HANDOFF-canopy-2-core-safety.md) (what a
+  merged branch added and the app still has to wire up). The `memory-hygiene` skill tends it. A
   session never leaves a standing handoff at the repository root: each item goes where it lives.
 - **Generated, do not edit**: `legal/third-party-notices.txt` (`tools/notices.py`), the site's
   [legal pages and notices](../site/README.md), and the images in `screenshots/`

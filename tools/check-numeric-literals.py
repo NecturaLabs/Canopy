@@ -27,6 +27,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCOPES = ("crates/canopy-core/src/", "crates/canopy-hosting/src/")
 ALLOWED = {"0", "1", "0.0", "1.0"}
+# A comment, or a string that may hold what looks like one ("https://...").
+COMMENT = re.compile(
+    r'''(r(?P<hashes>#*)".*?"(?P=hashes)|"(?:\\.|[^"\\])*"|'(?:\\.[^']*|[^\\'])')|//.*|/\*.*?\*/'''
+)
+NAMED_ITEM = re.compile(
+    r"(?:pub(?:\([^)]*\))?\s+)?"
+    r"(?:const\s+(?!(?:fn|async|unsafe|extern)\b|\{)|static\s)"
+)
 SUFFIX = re.compile(r"_?(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64)$")
 NUMBER = re.compile(r"\d[\w]*(?:\.\d[\w]*)?(?:[eE][+-]?\d+)?")
 
@@ -108,13 +116,13 @@ def unnamed(text: str) -> list[tuple[int, str]]:
     in_item = in_attribute = False
     for number, raw in enumerate(lines, 1):
         stripped = raw.strip()
-        if re.match(r"(pub(\([a-z]+\))? )?(const|static) ", stripped):
+        if NAMED_ITEM.match(stripped):
             in_item = True
         if stripped.startswith("#[") or stripped.startswith("#!["):
             in_attribute = True
         if in_item or in_attribute:
             exempt.add(number)
-        if in_item and stripped.endswith(";"):
+        if in_item and COMMENT.sub(lambda m: m.group(1) or "", stripped).rstrip().endswith(";"):
             in_item = False
         if in_attribute and stripped.endswith("]"):
             in_attribute = False
@@ -153,6 +161,22 @@ def selftest() -> int:
     assert lits("let a = 2 + 3;") == ["2", "3"]
     assert lits("let a = x.take(2000); // lines kept") == []
     assert lits("const LIMIT: usize = 2000;") == []
+    assert lits("const fn count() -> u32 { 9 }\nfn run() { f(11); }") == ["9", "11"]
+    assert lits("const A: u32 = 4; // why\nfn f() { g(77); }") == ["77"]
+    assert lits('const A: &str = "https://a.example";\nfn f() { g(77); }') == ["77"]
+    assert lits("const A: u32 = 4; /* why */\nfn f() { g(77); }") == ["77"]
+    assert lits("const Q: char = '\"'; // \"\nfn f() { g(77); }") == ["77"]
+    assert lits('const R: &str = r#"a "// b"#;\nfn f() { g(77); }') == ["77"]
+    assert lits("fn f() { const { g(77) } }\nconst { g(78) };") == ["77", "78"]
+    assert lits('const extern "C" fn raw() -> u32 { 9 }') == ["9"]
+    assert lits("const async fn soon() -> u32 { 9 }") == ["9"]
+    assert lits("pub(in crate::scan) const LIMIT: usize = 2000;") == []
+    assert lits("const LIMIT\n    : usize = 12;") == []
+    assert lits("const LIMIT /* amount */: usize =\n    12;") == []
+    assert lits('pub const unsafe fn raw() -> u32 { 9 }') == ["9"]
+    assert lits("const r#fn: usize =\n    12;") == []
+    assert lits("const safe: usize = 12;") == []
+    assert lits("pub(crate) static mut VALUES: [u8; 2] = [3, 4];") == []
     assert lits("pub(crate) static T: [u8; 2] = [\n 3,\n 4,\n];\nlet x = 5;") == ["5"]
     assert lits('#[expect(clippy::x, reason = "see 42")]\nfn f() {}') == []
     assert lits('let m = "status 404 on 12 lines"; let r = r#"first: 50"#;') == []

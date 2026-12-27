@@ -94,7 +94,9 @@ fn parse(out: &str, path: &str) -> Vec<FileHistoryEntry> {
         else {
             continue;
         };
-        let Ok(oid) = Oid::from_str(id) else { continue };
+        let Ok(oid) = crate::parse_oid(id) else {
+            continue;
+        };
         let status = tokens.next().unwrap_or_default().trim_start();
         let old_path = if status.starts_with(['R', 'C'])
             && let (Some(old), Some(new)) = (tokens.next(), tokens.next())

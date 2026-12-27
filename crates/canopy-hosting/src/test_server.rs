@@ -21,7 +21,12 @@ pub(crate) enum Reply {
 pub(crate) struct Scripted {
     /// `http://127.0.0.1:<port>`.
     pub base: String,
-    seen: Arc<Mutex<Vec<String>>>,
+    seen: Arc<Mutex<Vec<Seen>>>,
+}
+
+struct Seen {
+    target: String,
+    authorization: Option<String>,
 }
 
 impl Scripted {
@@ -29,7 +34,7 @@ impl Scripted {
     pub fn start(reply: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let base = format!("http://{}", listener.local_addr().expect("addr"));
-        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
         let (log, reply) = (Arc::clone(&seen), Arc::new(reply));
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -42,11 +47,25 @@ impl Scripted {
 
     /// The request targets received so far.
     pub fn seen(&self) -> Vec<String> {
-        self.seen.lock().expect("seen").clone()
+        self.seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .map(|r| r.target.clone())
+            .collect()
+    }
+
+    pub(crate) fn authorization(&self) -> Vec<Option<String>> {
+        self.seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .map(|r| r.authorization.clone())
+            .collect()
     }
 }
 
-fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, reply: &dyn Fn(&str) -> Reply) {
+fn serve(stream: TcpStream, log: &Mutex<Vec<Seen>>, reply: &dyn Fn(&str) -> Reply) {
     let Ok(clone) = stream.try_clone() else {
         return;
     };
@@ -60,13 +79,22 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, reply: &dyn Fn(&str) -> Re
         .nth(1)
         .unwrap_or_default()
         .to_owned();
+    let mut authorization = None;
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim_end().is_empty() {
             break;
         }
+        if let Some((name, value)) = header.split_once(':')
+            && name.eq_ignore_ascii_case("authorization")
+        {
+            authorization = Some(value.trim().to_owned());
+        }
     }
-    log.lock().expect("seen").push(target.clone());
+    log.lock().expect("seen").push(Seen {
+        target: target.clone(),
+        authorization,
+    });
     let mut stream = stream;
     match reply(&target) {
         Reply::Status(status, headers, body) => {

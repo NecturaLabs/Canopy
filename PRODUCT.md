@@ -37,7 +37,7 @@ daily Git work in Canopy faster and with more confidence than in the CLI or anot
 Open all day beside an editor and a terminal; used in short, frequent bursts (check history,
 stage, commit, pull, push) and occasional long sessions (reviewing a pull request, resolving a
 conflict, an interactive rebase). Repositories range from tiny to very large. Window sizes range
-from a tiled half-screen (minimum 900×560) to 4K, at interface zoom up to 160%.
+from a tiled half-screen (minimum 900×560) to 4K, at interface zoom up to 200%.
 
 ## Capabilities and Constraints
 

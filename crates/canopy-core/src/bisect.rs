@@ -8,12 +8,11 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::{Error, HeadInfo, Oid, Repo, Result, cli};
+use crate::{Error, HeadInfo, Oid, Repo, Result, SHA1_HEX_LEN, SHA256_HEX_LEN, cli};
 
 /// Bounds a read of the replayable log; the log is never executed or shown.
 const LOG_BYTES: usize = 64 * 1024;
 const START_BYTES: u64 = 4096;
-const SHA1_HEX_LEN: usize = 40;
 const SHA256_BYTES: usize = 32;
 const READ_LIMIT: Duration = Duration::from_secs(3);
 const PROGRESS_LIMIT: Duration = Duration::from_millis(600);
@@ -524,9 +523,10 @@ impl Repo {
 
 fn full_oid(text: &str) -> Option<Oid> {
     let text = text.trim();
-    (text.len() == SHA1_HEX_LEN && text.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| text.parse().ok())
-        .flatten()
+    (matches!(text.len(), SHA1_HEX_LEN | SHA256_HEX_LEN)
+        && text.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then(|| crate::parse_oid(text).ok())
+    .flatten()
 }
 
 fn parse_bisect_vars(text: &str, expected: Oid) -> Option<BisectProgress> {

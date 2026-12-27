@@ -186,9 +186,9 @@ impl Updater {
         !UPDATE_FEED.trim().is_empty()
     }
 
-    /// Starts a check unless one is running.
+    /// Starts or joins a check unless updates are disabled or a build is waiting for restart.
     pub fn start(&mut self, ctx: &egui::Context, include_beta: bool, manual: bool) {
-        if !Self::enabled() {
+        if !Self::enabled() || matches!(self.install, InstallState::Done { .. }) {
             return;
         }
         if self.rx.is_some() {
@@ -291,9 +291,11 @@ impl Updater {
                     self.install = match result {
                         Ok(installed) => {
                             tracing::info!(build, notes = ?installed.notes, "update installed");
-                            // The running copy is the old build until it restarts, but there is
-                            // nothing left to offer.
-                            self.state = UpdateState::UpToDate;
+                            // A check started before installation must not report that the old
+                            // running copy is current or offer a build before restart.
+                            self.rx = None;
+                            self.manual = false;
+                            self.state = UpdateState::Idle;
                             InstallState::Done { build, installed }
                         }
                         Err(error) => {
@@ -329,10 +331,6 @@ impl Updater {
         };
         self.rx = None;
         self.state = match result {
-            // A build installed this run waits for a restart: do not offer it again.
-            Ok(Some(a)) if matches!(&self.install, InstallState::Done { build, .. } if *build >= a.build) => {
-                UpdateState::UpToDate
-            }
             Ok(Some(a)) => UpdateState::Available(Box::new(a)),
             Ok(None) => UpdateState::UpToDate,
             Err(e) => {
@@ -452,8 +450,31 @@ mod tests {
                 installed
             }
         );
-        assert_eq!(u.state, UpdateState::UpToDate, "nothing left to offer");
+        assert_eq!(u.state, UpdateState::Idle, "nothing left to offer");
         assert!(!u.poll_install(), "reported once");
+    }
+
+    #[test]
+    fn a_finished_install_discards_a_concurrent_check_and_waits_for_restart() {
+        let (install_tx, install_rx) = unbounded();
+        let (check_tx, check_rx) = unbounded();
+        let mut u = running(install_rx);
+        u.rx = Some(check_rx);
+        u.manual = true;
+        u.state = UpdateState::Checking;
+        check_tx.send(Ok(None)).expect("old build's result");
+        install_tx
+            .send(InstallMsg::Finished(Ok(Installed {
+                exe: None,
+                notes: vec![],
+            })))
+            .expect("installed build");
+        assert!(u.poll_install());
+        assert!(!u.poll(), "the stale check cannot be reported");
+        assert!(!u.manual);
+        u.start(&egui::Context::default(), false, true);
+        assert!(u.rx.is_none());
+        assert_eq!(u.state, UpdateState::Idle);
     }
 
     #[test]

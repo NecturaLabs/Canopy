@@ -6,15 +6,35 @@ use canopy_core::Oid;
 use canopy_core::identity::Scope;
 use canopy_hosting::RequestSummary;
 
-use crate::hosting::HostJob;
+use crate::hosting::{HostJob, HostTarget};
 use crate::keymap::Command;
-use crate::settings::DiffPrefs;
-use crate::tab::View;
+use crate::settings::{ContrastPref, DiffPrefs};
+use crate::tab::{RepoTab, View};
 use crate::ui::motion::MotionPref;
 use crate::ui::theme::{Density, Style, ThemeId};
 use crate::views::dialogs::Dialog;
 use crate::views::settings_screen::Section;
 use crate::worker::Op;
+
+/// The fixed install guide used by Settings and the notification center.
+pub(crate) fn tool_install_guide(guide: canopy_core::ToolGuide) -> (&'static str, &'static str) {
+    use canopy_core::ToolGuide;
+
+    match guide {
+        ToolGuide::GitLfs => ("Install Git LFS", "https://git-lfs.com"),
+        ToolGuide::OpenSsh => {
+            let address = if cfg!(target_os = "macos") {
+                "https://formulae.brew.sh/formula/openssh"
+            } else if cfg!(windows) {
+                "https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse"
+            } else {
+                "https://www.openssh.org/portable.html"
+            };
+            ("Install OpenSSH", address)
+        }
+        ToolGuide::GnuPg => ("Install GnuPG", "https://www.gnupg.org/download/"),
+    }
+}
 
 /// An Appearance option the command palette can set, as Settings → Appearance sets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,13 +42,22 @@ pub enum AppearanceChoice {
     Style(Style),
     Density(Density),
     Translucent(bool),
-    HighContrast(bool),
+    HighContrast(ContrastPref),
     Motion(MotionPref),
 }
 
 /// Something the user asked for, collected during a frame and applied after it.
 #[derive(Debug, Clone)]
 pub enum Action {
+    BrowseAccountRepositories,
+    MoreAccountRepositories,
+    RefreshAccountRepositories,
+    ReviewAccountRepository {
+        generation: u64,
+        row: usize,
+    },
+    /// Recheck Git and the tools needed by the repository shown in Settings.
+    CheckPrograms(Option<PathBuf>),
     CleanStale,
     /// Remove this linked working folder of the active repository, after a confirmation that
     /// lists what it would delete.
@@ -59,9 +88,11 @@ pub enum Action {
         repo: PathBuf,
         closed: std::collections::BTreeSet<String>,
     },
-    /// The request list's filters and sort for the repository identified like the sidebar's.
+    /// A request view drawn for this worktree and parsed hosting project.
     RememberRequestView {
-        repo: PathBuf,
+        path: PathBuf,
+        forge: Option<canopy_core::forge::Forge>,
+        pinned: bool,
         view: crate::request_view::RequestView,
     },
     RepositoryInsights(PathBuf),
@@ -80,6 +111,7 @@ pub enum Action {
     ShowFileVersion(canopy_core::FileHistoryEntry),
     /// Show who last changed each line of the selected file, in place of its diff.
     BlameFile,
+    FocusChangedLine(crate::views::diff::FocusChangedLine),
     /// Open the Git LFS dialog on one page and read its lists.
     Lfs(crate::views::dialogs::LfsPage),
     /// Read the Git LFS dialog's lists again (the LFS server is asked for its locks).
@@ -87,6 +119,14 @@ pub enum Action {
     ReadIgnore {
         repo: PathBuf,
         query: crate::worker::IgnoreQuery,
+    },
+    BranchDrop {
+        repo: PathBuf,
+        request: crate::worker::IntegrationRequest,
+        head: String,
+        other: String,
+        rebase: bool,
+        rebase_only: bool,
     },
     Op(Op),
     /// `op` in the repository at `repo`, whichever tab is active (a confirmation answered after
@@ -126,6 +166,8 @@ pub enum Action {
     ForcePush,
     LoadMore,
     Fetch,
+    /// Fetch in the repository at this path, whichever tab is in front.
+    FetchIn(PathBuf),
     Pull,
     /// Pull the repository at `repo` with `mode`, chosen when a fast-forward was not possible;
     /// `remember` keeps it as the pull strategy of that repository or of every repository.
@@ -220,7 +262,10 @@ pub enum Action {
         source: String,
     },
     /// Run a pull/merge request API action.
-    Host(HostJob),
+    Host {
+        target: Option<Box<HostTarget>>,
+        job: HostJob,
+    },
     /// Load the next page of the pull/merge request list.
     LoadMoreRequests,
     CheckoutRequest(RequestSummary),
@@ -254,4 +299,18 @@ pub enum Remember {
     No,
     Repository,
     Everywhere,
+}
+
+impl Action {
+    /// Capture the visible tab's request target before this action is queued for dispatch.
+    pub fn host(tab: &RepoTab, job: HostJob) -> Self {
+        Self::Host {
+            target: tab.host_target(),
+            job,
+        }
+    }
+
+    pub(crate) fn install_tool(guide: canopy_core::ToolGuide) -> Self {
+        Self::OpenUrl(tool_install_guide(guide).1.to_owned())
+    }
 }

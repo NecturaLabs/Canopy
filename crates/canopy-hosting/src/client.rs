@@ -84,6 +84,7 @@ pub(crate) fn optional_pages<T>(
             optional(what, other).unwrap_or_else(|| crate::http::DetailPages {
                 items: Vec::new(),
                 incomplete: true,
+                capped: false,
             }),
         ),
     }
@@ -319,7 +320,9 @@ impl Client {
     /// read (for example a token without the checks scope) are logged and left empty.
     pub fn details(&self, number: u64) -> Result<RequestDetails> {
         match self.kind {
-            ForgeKind::GitHub => github::details(&self.http, &self.project, number),
+            ForgeKind::GitHub => {
+                github::details(&self.http, &self.project, &self.forge.path, number)
+            }
             ForgeKind::GitLab => gitlab::details(&self.http, &self.project, number),
         }
     }

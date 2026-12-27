@@ -42,11 +42,11 @@ fn strategy_for(preview: &canopy_core::PullPreview, mode: PullMode) -> Option<Pu
     }
 }
 
-fn commits(n: usize) -> String {
+fn commits(ui: &Ui, n: usize) -> String {
     if n == 1 {
         "1 commit".to_owned()
     } else {
-        format!("{n} commits")
+        format!("{} commits", crate::number_format::count(ui, n))
     }
 }
 
@@ -83,27 +83,30 @@ pub(super) fn show(
             match &tab.base_result {
                 None => working(ui, &format!("Comparing with {}…", form.base)),
                 Some(Err(error)) => note(ui, error, p.danger),
-                Some(Ok(pv)) if pv.behind == 0 => note(
-                    ui,
-                    format!("{branch} already has everything {} has.", form.base),
-                    p.text_dim,
-                ),
+                Some(Ok(pv)) if pv.behind == 0 => {
+                    note(
+                        ui,
+                        format!("{branch} already has everything {} has.", form.base),
+                        p.text_dim,
+                    );
+                    as_last_fetched(ui, pv, &form.base);
+                }
                 Some(Ok(pv)) => {
                     let ahead = if pv.ahead == 0 {
                         String::new()
                     } else {
-                        format!(" and has {} of its own", commits(pv.ahead))
+                        format!(" and has {} of its own", commits(ui, pv.ahead))
                     };
                     note(
                         ui,
                         format!(
-                            "{} has {} that {branch} lacks{ahead}. Canopy compares with {} as last fetched; fetch first to see newer commits.",
+                            "{} has {} that {branch} lacks{ahead}.",
                             form.base,
-                            commits(pv.behind),
-                            form.base
+                            commits(ui, pv.behind),
                         ),
                         p.text_dim,
                     );
+                    as_last_fetched(ui, pv, &form.base);
                     if pv.diverged() {
                         ui.add_space(theme::SM);
                         let options = [
@@ -163,6 +166,19 @@ pub(super) fn show(
     })
 }
 
+/// Says that a remote-tracking base stands where the last fetch left it.
+fn as_last_fetched(ui: &mut Ui, preview: &canopy_core::PullPreview, base: &str) {
+    if preview.remote_tracking {
+        note(
+            ui,
+            format!(
+                "Canopy compares with {base} as last fetched; fetch first to see newer commits."
+            ),
+            palette(ui.ctx()).text_dim,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,6 +191,63 @@ mod tests {
             behind,
             ..canopy_core::PullPreview::default()
         }
+    }
+
+    fn update_caption(base: &str, remote_tracking: bool, behind: usize) -> Vec<String> {
+        use crate::ui::kit::testkit::spoken;
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let mut snap = canopy_core::RepoSnapshot::default();
+        snap.head.branch = Some("feature/update".into());
+        tab.snap = Some(std::sync::Arc::new(snap));
+        tab.base_result = Some(Ok(canopy_core::PullPreview {
+            upstream: base.into(),
+            remote_tracking,
+            ..preview(0, behind)
+        }));
+        let mut form = UpdateBaseForm::new(tab.path.clone(), base.into(), tab.base_serial);
+        let dialog = Dialog::UpdateFromBase(Box::new(form.clone()));
+        let mut words = Vec::new();
+        for _ in 0..3 {
+            words = spoken(&ctx, |_| {
+                show(
+                    &ctx,
+                    ("dialog", std::mem::discriminant(&dialog)),
+                    &mut form,
+                    Some(&tab),
+                );
+            });
+        }
+        words
+            .into_iter()
+            .filter_map(|node| node.value.or(node.label))
+            .collect()
+    }
+
+    #[test]
+    fn update_from_a_local_slash_named_base_does_not_tell_you_to_fetch() {
+        let words = update_caption("topic/base", false, 1);
+        assert!(words.iter().any(|s| s.contains("topic/base has 1 commit")));
+        assert!(!words.iter().any(|s| s.contains("fetch first")));
+    }
+
+    #[test]
+    fn update_from_a_remote_tracking_base_explains_the_fetched_tip() {
+        let words = update_caption("origin/main", true, 1);
+        assert!(words.iter().any(|s| s.contains("origin/main has 1 commit")));
+        assert!(words.iter().any(|s| s.contains("fetch first")));
+        // Up to date with what was fetched is where a fetch matters most.
+        let words = update_caption("origin/main", true, 0);
+        assert!(words.iter().any(|s| s.contains("already has everything")));
+        assert!(words.iter().any(|s| s.contains("fetch first")));
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Digit grouping for counts, not identifiers or decimal separators.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,19 +50,37 @@ impl NumberFormat {
     }
 }
 
+/// The preference for text that is written off the UI thread, as an index in [`NumberFormat::ALL`].
+static CURRENT: AtomicUsize = AtomicUsize::new(NumberFormat::Comma as usize);
+
 /// Bind the current preference once per frame; offscreen views default to comma grouping.
 pub fn set_for_frame(ctx: &egui::Context, format: NumberFormat) {
+    CURRENT.store(format as usize, Ordering::Relaxed);
     ctx.data_mut(|data| data.insert_temp(egui::Id::new("number-format"), format));
 }
 
+/// `value` as the preference shows it, for a message the worker writes.
+pub fn count_in_message(value: usize) -> String {
+    let format = NumberFormat::ALL.get(CURRENT.load(Ordering::Relaxed));
+    format.copied().unwrap_or_default().integer(value as i128)
+}
+
 pub fn in_view(ui: &egui::Ui) -> NumberFormat {
-    ui.ctx()
-        .data(|data| data.get_temp(egui::Id::new("number-format")))
+    current(ui.ctx())
+}
+
+fn current(ctx: &egui::Context) -> NumberFormat {
+    ctx.data(|data| data.get_temp(egui::Id::new("number-format")))
         .unwrap_or_default()
 }
 
 pub fn count(ui: &egui::Ui, value: usize) -> String {
     in_view(ui).integer(value as i128)
+}
+
+/// [`count`] where a text is made before its place in the interface.
+pub fn count_in(ctx: &egui::Context, value: usize) -> String {
+    current(ctx).integer(value as i128)
 }
 
 #[cfg(test)]

@@ -50,9 +50,6 @@ const DOWNLOAD_MINUTES: u64 = 10;
 /// How many fetch-and-retry rounds a read may take: trees (treeless clones), then blobs, then a
 /// last round for anything the read needed that the first estimate missed.
 const MAX_ROUNDS: usize = 4;
-/// The length of a SHA-1 and of a SHA-256 object id in hex.
-const SHA1_HEX_LEN: usize = 40;
-const SHA256_HEX_LEN: usize = 64;
 
 /// Whether `e` is libgit2 failing to find an object in the object database.
 pub(crate) fn is_missing_object(e: &git2::Error) -> bool {
@@ -300,9 +297,13 @@ fn oid_in_message(e: &git2::Error) -> Option<Oid> {
     let msg = e.message();
     let (_, after) = msg.rsplit_once('(')?;
     let (id, _) = after.split_once(')')?;
-    let full = matches!(id.len(), SHA1_HEX_LEN | SHA256_HEX_LEN)
+    let full = matches!(id.len(), crate::SHA1_HEX_LEN | crate::SHA256_HEX_LEN)
         && id.bytes().all(|b| b.is_ascii_hexdigit());
-    if full { Oid::from_str(id).ok() } else { None }
+    if full {
+        crate::parse_oid(id).ok()
+    } else {
+        None
+    }
 }
 
 /// The error for a read that needs objects this partial clone does not have. `remote` is the
@@ -311,8 +312,10 @@ fn oid_in_message(e: &git2::Error) -> Option<Oid> {
 pub(crate) fn not_downloaded(repo: &Repository, reason: Option<String>) -> Error {
     let all = promisor_remotes(repo);
     let remote = usable(&all).next().cloned();
-    let reason =
-        reason.or_else(|| (remote.is_none() && !all.is_empty()).then(|| refused_reason(&all)));
+    // Git's own words, and a server's: shown and logged from here on.
+    let reason = reason
+        .or_else(|| (remote.is_none() && !all.is_empty()).then(|| refused_reason(&all)))
+        .map(|reason| cli::redact_diagnostic(&reason));
     Error::NotDownloaded { remote, reason }
 }
 
@@ -473,6 +476,24 @@ pub(crate) fn missing_head_tree(repo: &Repository) -> Option<Oid> {
 #[cfg(test)]
 mod tests {
     use crate::test_support::isolate_git;
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test builds its repository with libgit2"
+    )]
+    fn a_failed_download_hides_the_tokens_in_its_reason() {
+        isolate_git!(a_failed_download_hides_the_tokens_in_its_reason);
+        let dir = tempfile::tempdir().expect("tmp");
+        let repo = Repository::init(dir.path()).expect("init");
+        let said = "remote: rejected token glpat-abcdefgh1234, GH_TOKEN=opaque";
+        let shown = not_downloaded(&repo, Some(said.into())).to_string();
+        assert!(
+            shown.contains("rejected token <token>, GH_TOKEN=<token>"),
+            "{shown}"
+        );
+    }
+
     /// A download that outlasted its limit can be retried; other errors pass through.
     #[test]
     #[expect(

@@ -26,7 +26,7 @@ enum IdentityStep {
 fn notice_route(ok: bool, delivery: Delivery) -> (ToastKind, Topic) {
     match (ok, delivery) {
         (true, _) => (ToastKind::Success, Topic::Finished),
-        (false, Delivery::Attention | Delivery::InstallGuide(_)) => {
+        (false, Delivery::Attention | Delivery::MissingTool(_)) => {
             (ToastKind::Attention, Topic::Attention)
         }
         (false, Delivery::Card | Delivery::Quiet | Delivery::ForcePushStopped(_)) => {
@@ -43,8 +43,8 @@ pub(super) fn announce_notice(toasts: &mut Toasts, ctx: &egui::Context, repo: &P
         Delivery::ForcePushStopped(pin) => {
             toasts.push_force_push_stopped(ctx, n.title, n.body, repo, pin);
         }
-        Delivery::InstallGuide(guide) => {
-            toasts.push_tool_install(ctx, n.title, n.body, repo, guide);
+        Delivery::MissingTool(guide) => {
+            toasts.push_missing_tool(ctx, n.title, n.body, repo, guide);
         }
         Delivery::Card | Delivery::Attention => {
             toasts.push_for(ctx, kind, topic, n.title, n.body, Some(repo));
@@ -209,11 +209,13 @@ impl CanopyApp {
     }
 
     pub(super) fn request_identity(&mut self, job: IdentityJob) {
+        let after_git_recovery = matches!(job, IdentityJob::ReadGlobalAfterGitRecovery);
         if self
             .identity_worker
             .as_ref()
             .is_some_and(|worker| worker.send(job))
         {
+            self.identity_recovery_reads += usize::from(after_git_recovery);
             return;
         }
         tracing::error!("could not queue Git identity work");
@@ -227,6 +229,9 @@ impl CanopyApp {
     }
 
     pub(super) fn offer_identity_step(&mut self) {
+        if !self.git_version.starts_with("git version ") || self.identity_recovery_reads != 0 {
+            return;
+        }
         let step = identity_step(
             self.settings.identity_asked,
             crate::ui::legal::pending(&self.settings).is_some(),
@@ -315,7 +320,16 @@ impl CanopyApp {
                         }
                     }
                 }
-                IdentityEvent::Global(result) => {
+                IdentityEvent::Global {
+                    result,
+                    after_git_recovery,
+                } => {
+                    if after_git_recovery {
+                        self.identity_recovery_reads -= 1;
+                    }
+                    if self.identity_recovery_reads != 0 {
+                        continue;
+                    }
                     match result {
                         Ok(identity) => {
                             self.global_identity = Some(identity);
@@ -400,12 +414,21 @@ impl CanopyApp {
         };
         self.git_version_check = None;
         if version.starts_with("git version ") {
+            let restored = self.git_version == GIT_NOT_FOUND;
             self.git_version = version;
+            if restored && !self.settings.identity_asked {
+                // The earlier read ran without Git; ask again before offering identity.
+                self.global_identity = None;
+                self.global_identity_error = None;
+                self.request_identity(IdentityJob::ReadGlobalAfterGitRecovery);
+            }
+            self.offer_identity_step();
         } else {
-            self.git_version = "git not found".into();
-            if !self.dialogs.any(|d| matches!(d, Dialog::GitMissing)) {
+            if self.git_version.is_empty() && !self.dialogs.any(|d| matches!(d, Dialog::GitMissing))
+            {
                 self.dialogs.open(Dialog::GitMissing);
             }
+            self.git_version = GIT_NOT_FOUND.into();
         }
     }
 
@@ -446,7 +469,11 @@ impl CanopyApp {
         self.poll_leftover_reads(ctx);
         self.poll_swept(ctx);
         self.poll_identity(ctx);
+        self.sync_hosting_remotes();
         for tab in &mut self.tabs {
+            tab.lfs.dialog_open = self
+                .dialogs
+                .any(|d| matches!(d, Dialog::Lfs(form) if form.repo == tab.path));
             tab.requests.refresh.interval =
                 requests_refresh_interval(self.settings.auto_fetch_for(&tab.path));
             for n in tab.poll(&self.gitlab_hosts) {
@@ -460,11 +487,26 @@ impl CanopyApp {
                 }
                 tab.sidebar_restored = true;
             }
+            if !tab.request_view_restored {
+                tab.reconcile_request_view_forge();
+            }
             if !tab.request_view_restored
                 && let Some(key) = tab.sidebar_key()
             {
-                if let Some(view) = self.settings.repo_requests.get(key) {
+                if !tab.hosting_remote_is_pinned()
+                    && let Some(view) = self.settings.repo_requests.get(key)
+                {
+                    let target_matches = self
+                        .settings
+                        .repo_request_targets
+                        .get(key)
+                        .zip(tab.forge())
+                        .is_some_and(|(target, (name, forge))| target.matches(name, forge));
                     tab.request_view = view.clone();
+                    if !target_matches {
+                        tab.request_view.text.clear();
+                        tab.request_view.author = None;
+                    }
                     tab.request_view_changed();
                 }
                 tab.request_view_restored = true;
@@ -866,6 +908,67 @@ fn force_delete_body(name: &str, snap: Option<&canopy_core::RepoSnapshot>) -> St
 mod tests {
 
     #[test]
+    fn a_tab_knows_whether_its_lfs_dialog_is_open() {
+        use crate::views::dialogs::{LfsForm, LfsPage};
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.tabs
+            .push(test_tab(canopy_core::RepoSnapshot::default()));
+        app.dialogs.open(Dialog::Lfs(Box::new(LfsForm::new(
+            app.tabs[0].path.clone(),
+            LfsPage::Locks,
+        ))));
+        app.poll(&ctx);
+        assert!(app.tabs[0].lfs.dialog_open);
+        app.dialogs.close();
+        app.poll(&ctx);
+        assert!(!app.tabs[0].lfs.dialog_open);
+    }
+
+    #[test]
+    fn startup_restores_a_hosting_remote_without_bypassing_consent_or_settings() {
+        use crate::settings::HostingRemote;
+        use crate::ui::legal::{PRIVACY_VERSION, TERMS_VERSION};
+        use canopy_core::model::RemoteInfo;
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let mut tab = test_tab(canopy_core::RepoSnapshot {
+            remotes: vec![
+                RemoteInfo {
+                    name: "origin".into(),
+                    url: Some("https://github.com/example/default.git".into()),
+                    default_branch: None,
+                },
+                RemoteInfo {
+                    name: "review".into(),
+                    url: Some("https://gitlab.com/example/chosen.git".into()),
+                    default_branch: None,
+                },
+            ],
+            ..canopy_core::RepoSnapshot::default()
+        });
+        tab.update_forges(&[]);
+        assert_eq!(tab.forge().map(|(name, _)| name.as_str()), Some("origin"));
+        let forge = tab.forge_of("review").expect("eligible");
+        app.settings.repo_mut(&tab.path).hosting_remote = Some(HostingRemote::new("review", forge));
+        app.tabs.push(tab);
+        app.settings.hosting_api = true;
+        app.poll(&ctx);
+        assert_eq!(
+            app.tabs[0].forge().map(|(name, _)| name.as_str()),
+            Some("review")
+        );
+        assert!(app.tabs[0].host.is_none(), "consent is unanswered");
+        app.settings.accepted_terms = TERMS_VERSION.into();
+        app.settings.accepted_privacy = PRIVACY_VERSION.into();
+        app.settings.crash_reports = Some(false);
+        app.settings.hosting_api = false;
+        app.poll(&ctx);
+        assert!(app.tabs[0].host.is_none(), "hosting is off");
+    }
+
+    #[test]
     fn git_version_check_leaves_pending_startup_nonblocking() {
         let mut app = test_app();
         let (send, receive) = crossbeam_channel::bounded(1);
@@ -919,6 +1022,101 @@ mod tests {
         assert!(matches!(app.dialogs.current(), Some(Dialog::GitMissing)));
         app.dialogs.close();
         assert!(app.dialogs.current().is_none());
+    }
+
+    #[test]
+    fn first_launch_waits_for_git_before_offering_identity() {
+        for (version, identity_first) in [
+            ("", true),
+            ("git version 2.56.0", true),
+            ("git version 2.56.0", false),
+        ] {
+            let mut app = test_app();
+            app.settings.accepted_terms = crate::ui::legal::TERMS_VERSION.to_owned();
+            app.settings.accepted_privacy = crate::ui::legal::PRIVACY_VERSION.to_owned();
+            app.settings.crash_reports = Some(false);
+            app.settings.crash_reports_version = crate::crash_reports::DATA_VERSION;
+            let (send, receive) = crossbeam_channel::bounded(1);
+            app.git_version_check = Some(receive);
+            if identity_first {
+                app.global_identity_error = Some("Git identity is unavailable.".into());
+            }
+
+            app.offer_identity_step();
+            assert!(app.dialogs.current().is_none(), "the Git check is pending");
+            assert!(!app.settings.identity_asked);
+
+            send.send(version.to_owned()).expect("Git probe result");
+            app.poll_git_version();
+            if version.is_empty() {
+                assert!(matches!(app.dialogs.current(), Some(Dialog::GitMissing)));
+                app.dialogs.close();
+                app.offer_identity_step();
+                assert!(app.dialogs.current().is_none(), "Git is still missing");
+                assert!(!app.settings.identity_asked);
+            } else {
+                if !identity_first {
+                    assert!(app.dialogs.current().is_none(), "identity is still pending");
+                    app.global_identity = Some(identity("Maya", "maya@example.com", false));
+                    app.offer_identity_step();
+                }
+                assert!(matches!(
+                    app.dialogs.current(),
+                    Some(Dialog::Identity { .. })
+                ));
+                assert!(app.settings.identity_asked);
+            }
+        }
+    }
+
+    #[test]
+    fn restoring_git_ignores_an_identity_failure_from_before_recovery() {
+        let mut app = test_app();
+        app.settings.accepted_terms = crate::ui::legal::TERMS_VERSION.to_owned();
+        app.settings.accepted_privacy = crate::ui::legal::PRIVACY_VERSION.to_owned();
+        app.settings.crash_reports = Some(false);
+        app.settings.crash_reports_version = crate::crash_reports::DATA_VERSION;
+
+        let (worker, jobs, events) = IdentityWorker::test_channels();
+        app.identity_worker = Some(worker);
+        app.git_version = GIT_NOT_FOUND.into();
+        let (send, receive) = crossbeam_channel::bounded(1);
+        app.git_version_check = Some(receive);
+        send.send("git version 2.56.0".into())
+            .expect("Git probe result");
+        events
+            .send(IdentityEvent::Global {
+                result: Err("Git was missing".into()),
+                after_git_recovery: false,
+            })
+            .expect("prior identity result");
+        app.poll_git_version();
+        assert!(
+            matches!(jobs.try_recv(), Ok(IdentityJob::ReadGlobalAfterGitRecovery)),
+            "recovery requests fresh identity"
+        );
+        app.poll_identity(&egui::Context::default());
+        assert!(
+            app.dialogs.current().is_none(),
+            "the recovery read is pending"
+        );
+        assert!(!app.settings.identity_asked);
+
+        events
+            .send(IdentityEvent::Global {
+                result: Ok(identity("Maya", "maya@example.com", true)),
+                after_git_recovery: true,
+            })
+            .expect("fresh identity result");
+        app.poll_identity(&egui::Context::default());
+        assert!(
+            app.settings.identity_asked,
+            "configured identity settles onboarding"
+        );
+        assert!(
+            app.dialogs.current().is_none(),
+            "configured identity never prompts"
+        );
     }
 
     /// #266: the force-delete question names what git compared the branch with (its upstream,

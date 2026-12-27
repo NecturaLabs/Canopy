@@ -579,6 +579,16 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertNotIn("secrets.APP_UPDATES_TOKEN", text.split("\njobs:\n", 1)[0])
         self.assertNotIn("APP_UPDATES_TOKEN", (ROOT / ".github/workflows/create-release.yml").read_text().split("\njobs:\n", 1)[1])
 
+    def test_release_runs_on_its_own_so_its_environment_secrets_arrive(self):
+        # A called workflow gets the environment's secrets as empty values (builds 1996 and 2625).
+        self.assertNotIn("workflow_call", (ROOT / ".github/workflows/release.yml").read_text())
+        publish = job("create-release.yml", "publish")
+        self.assertNotIn("uses:", publish)
+        self.assertRegex(publish, r"(?m)^    permissions:\n      actions: write\b.*\n    steps:$")
+        script = step_script(publish, "Run Release on the tag")
+        self.assertIn("gh workflow run release.yml", script)
+        self.assertIn('-f tag="$TAG" -f channel="$CHANNEL"', script)
+
     def test_releases_take_every_file_before_they_are_published(self):
         # Immutable releases refuse files once published: each is a draft until the end.
         for name, repo in (("release", '"$GITHUB_REPOSITORY"'), ("publish-update", "NecturaLabs/app-updates")):

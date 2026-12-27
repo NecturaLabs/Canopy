@@ -128,7 +128,7 @@ impl Repo {
             let tree = stderr.lines().find_map(|line| {
                 line.strip_prefix("fatal: unable to read tree (")
                     .and_then(|rest| rest.strip_suffix(')'))
-                    .and_then(|id| Oid::from_str(id).ok())
+                    .and_then(|id| crate::parse_oid(id).ok())
                     .filter(|id| !partial::has_object(git, *id))
             });
             if let Some(tree) = tree {
@@ -139,7 +139,7 @@ impl Repo {
             let unfetched = stderr.lines().find_map(|line| {
                 line.strip_prefix("fatal: could not fetch ")
                     .and_then(|rest| rest.strip_suffix(" from promisor remote"))
-                    .and_then(|id| Oid::from_str(id).ok())
+                    .and_then(|id| crate::parse_oid(id).ok())
                     .filter(|id| !partial::has_object(git, *id))
             });
             if let Some(id) = unfetched {
@@ -253,7 +253,7 @@ impl Repo {
             let warning = stderr;
             return Err(Error::invalid(format!(
                 "Git could not read every attribute for {path}, so Canopy can't tell whether blaming the uncommitted file would run a filter. Trust the folder in Settings, or blame a commit.\n\n{}",
-                warning.trim_end()
+                cli::redact_diagnostic(warning.trim_end())
             )));
         }
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -321,7 +321,7 @@ fn parse(porcelain: &str) -> Blame {
             continue;
         }
         let (key, value) = line.split_once(' ').unwrap_or((line, ""));
-        if let Ok(oid) = Oid::from_str(key) {
+        if let Ok(oid) = crate::parse_oid(key) {
             let next = blame.commits.len();
             let at = *index.entry(oid).or_insert(next);
             if at == next {

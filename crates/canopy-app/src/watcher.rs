@@ -293,6 +293,7 @@ impl Tab {
             }
         };
         let root = repo.workdir()?.to_path_buf();
+        let excludes = canopy_core::follow_git_excludes(&repo);
         let mut git_dirs = vec![repo.path().to_path_buf()];
         if !git_dirs.iter().any(|d| d == repo.commondir()) {
             git_dirs.push(repo.commondir().to_path_buf());
@@ -300,7 +301,10 @@ impl Tab {
         let mut tab = Self::new(
             root,
             git_dirs,
-            Box::new(move |rel| repo.is_path_ignored(rel).unwrap_or(false)),
+            Box::new(move |rel| {
+                let _kept = &excludes;
+                repo.is_path_ignored(rel).unwrap_or(false)
+            }),
             command.jobs,
             command.stop,
             command.ended,

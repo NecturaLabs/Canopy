@@ -12,8 +12,9 @@ pub enum Error {
     #[error("{}", .0.message())]
     Git(#[from] git2::Error),
 
-    /// A `git` command line invocation failed. `stderr` holds git's own explanation.
-    #[error("git {command} failed: {stderr}")]
+    /// A `git` command line invocation failed. Display redacts credentials; internal
+    /// classification still has Git's original explanation.
+    #[error("git {command} failed: {}", crate::cli::redact_diagnostic(.stderr))]
     Cli {
         /// The sub-command, e.g. `push`.
         command: String,
@@ -76,11 +77,6 @@ pub enum Error {
         /// The promisor remote named by `extensions.partialClone`.
         remote: String,
     },
-    /// `extensions.refStorage = reftable`, a ref format libgit2 cannot read.
-    #[error(
-        "Canopy cannot open this repository yet: it stores its references in Git's reftable format. Git itself still works with it."
-    )]
-    Reftable,
 }
 
 /// The message for [`Error::LegacyPartialClone`]. The remote name comes from the repository's own

@@ -123,7 +123,7 @@ impl Repo {
     /// [`crate::paths::write_atomic`]'s whose process is gone, ignored ones included (`*.tmp` is
     /// a common rule). Only reports them; the user decides what happens to them. At most 200.
     pub fn abandoned_staging_files(&self) -> Result<Vec<PathBuf>> {
-        let mut options = git2::StatusOptions::new();
+        let mut options = crate::status::options();
         options
             .include_untracked(true)
             .recurse_untracked_dirs(true)

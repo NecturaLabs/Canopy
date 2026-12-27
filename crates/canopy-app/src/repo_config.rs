@@ -64,6 +64,8 @@ pub struct Remote {
 pub struct GitFacts {
     /// The checked-out branch, when there is one.
     pub branch: Option<String>,
+    /// Git's own system files, without what they include.
+    pub system_files: Vec<PathBuf>,
     /// What the configuration asks a pull to do (`branch.<name>.rebase`, `pull.rebase`,
     /// `pull.ff`, `merge.ff`), resolved in git's order by `canopy_core::Repo::pull_config`
     /// (globally `canopy_core::global_pull_config`); `None` when it could not be read.
@@ -279,6 +281,31 @@ pub fn read_async(ctx: &egui::Context, workdir: Option<PathBuf>) -> Receiver<Git
     rx
 }
 
+/// The files git reads its system configuration from. Included files are left out: an include
+/// can depend on the repository. Empty when there are none or git could not say.
+fn system_files(dir: &Path) -> Vec<PathBuf> {
+    let args = [
+        "config",
+        "--system",
+        "--no-includes",
+        "--show-origin",
+        "--null",
+        "--list",
+    ];
+    let Ok(out) = canopy_core::cli::run_unchecked(dir, &args) else {
+        return Vec::new();
+    };
+    // An origin, then the key and its value, each ended by a NUL.
+    let mut files: Vec<PathBuf> = String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .step_by(2)
+        .filter_map(|origin| origin.strip_prefix("file:"))
+        .map(PathBuf::from)
+        .collect();
+    files.dedup();
+    files
+}
+
 /// Reads the facts now (blocking: never on the UI thread).
 pub fn read(workdir: Option<&Path>) -> GitFacts {
     let home = crate::settings::home_dir();
@@ -323,6 +350,7 @@ pub fn read(workdir: Option<&Path>) -> GitFacts {
             }
         }
     }
+    facts.system_files = system_files(dir);
     facts.prune_tags = boolean("fetch.pruneTags")
         .into_iter()
         .chain(

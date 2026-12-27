@@ -49,6 +49,7 @@ pub const NOT_PREFERENCES: &[&str] = &[
     "open_tabs",
     "repo_sidebar",
     "repo_requests",
+    "repo_request_targets",
     "seen_intro",
     "last_crash_seen",
     "dark",
@@ -73,9 +74,13 @@ pub const THIS_COMPUTER: &[(&str, &str)] = &[
 /// message's words for them.
 pub const NETWORK_SWITCHES: &[(&str, &str)] = &[
     ("hosting_api", "pull and merge requests"),
+    (
+        "browse_github_repositories",
+        "browse my GitHub repositories",
+    ),
     ("download_avatars", "profile pictures"),
     ("check_updates", "update checks"),
-    ("include_prereleases", "beta builds"),
+    ("include_prereleases", "pre-release builds"),
 ];
 
 /// How often a file may have Canopy fetch on its own, with the import message's words: never more
@@ -412,6 +417,25 @@ mod tests {
     use crate::ui::theme::ThemeId;
 
     #[test]
+    fn a_cleared_shortcut_survives_settings_export_and_import() {
+        use crate::keymap;
+        let mut current = Settings::default();
+        current
+            .keybindings
+            .insert("ToggleStage.Changes".to_owned(), keymap::UNBOUND.to_owned());
+        let exported = export(&current).expect("export profile");
+        let restored = import(&Settings::default(), &exported).expect("import profile");
+        assert_eq!(restored.ignored_shortcuts, 0);
+        assert_eq!(restored.settings.keybindings, current.keybindings);
+        assert!(
+            reset(&restored.settings)
+                .expect("reset profile")
+                .keybindings
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn number_format_round_trips_and_an_unknown_format_is_refused() {
         use crate::number_format::NumberFormat;
 
@@ -540,6 +564,33 @@ mod tests {
     }
 
     #[test]
+    fn an_import_can_disable_account_repositories_but_cannot_enable_it() {
+        let default = Settings::default();
+        assert!(!default.browse_github_repositories);
+        let turn_on = r#"{ "format": "canopy-settings", "version": 1,
+            "settings": { "browse_github_repositories": true } }"#;
+        assert!(
+            !import(&default, turn_on)
+                .unwrap()
+                .settings
+                .browse_github_repositories
+        );
+        let on = Settings {
+            browse_github_repositories: true,
+            ..default
+        };
+        let turn_off = r#"{ "format": "canopy-settings", "version": 1,
+            "settings": { "browse_github_repositories": false } }"#;
+        assert!(
+            !import(&on, turn_off)
+                .unwrap()
+                .settings
+                .browse_github_repositories
+        );
+        assert!(!reset(&on).unwrap().browse_github_repositories);
+    }
+
+    #[test]
     fn a_file_cannot_choose_programs_gitlab_hosts_or_network_features() {
         let here = Settings {
             editor: "code --wait %f".to_owned(),
@@ -556,6 +607,7 @@ mod tests {
             "repo_diff": {"/srv/secret": {}},
             "repo_sidebar": {"/srv/private/.git": ["branches"]},
             "repo_requests": {"/srv/private/.git": {"text": "secret"}},
+            "repo_request_targets": {"/srv/private/.git": {"name":"origin","host":"github.com","project":"private/demo"}},
             "hosting_api": true, "download_avatars": true, "check_updates": false,
             "zoom": 1.2}}"#;
         let back = import(&here, text).unwrap().settings;
@@ -566,6 +618,7 @@ mod tests {
         assert_eq!(back.clone_dir, here.clone_dir);
         assert!(back.repos.is_empty() && back.repo_diff.is_empty());
         assert!(back.repo_sidebar.is_empty() && back.repo_requests.is_empty());
+        assert!(back.repo_request_targets.is_empty());
         // A network feature switched off here stays off; one the file switches off goes off.
         assert!(!back.hosting_api && !back.download_avatars && !back.check_updates);
         assert!(
@@ -611,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_cannot_fetch_more_often_or_turn_on_beta_builds() {
+    fn a_file_cannot_fetch_more_often_or_turn_on_pre_release_builds() {
         let off = Settings::default();
         let every_ten = Settings {
             auto_fetch_minutes: 10,
@@ -628,10 +681,11 @@ mod tests {
         );
         assert!(
             !imported.settings.include_prereleases,
-            "beta builds stay off"
+            "pre-release builds stay off"
         );
         assert!(
-            imported.kept.contains(&"automatic fetching") && imported.kept.contains(&"beta builds"),
+            imported.kept.contains(&"automatic fetching")
+                && imported.kept.contains(&"pre-release builds"),
             "{:?}",
             imported.kept
         );
@@ -750,6 +804,14 @@ mod tests {
             PathBuf::from("/home/ada/secret-project"),
             crate::settings::RepoSettings {
                 display_name: Some("Secret".to_owned()),
+                hosting_remote: Some(crate::settings::HostingRemote::new(
+                    "review",
+                    &canopy_core::forge::Forge::parse(
+                        "https://gitlab.com/private/hosting-choice.git",
+                        &[],
+                    )
+                    .expect("eligible remote"),
+                )),
                 ..Default::default()
             },
         );
@@ -765,9 +827,21 @@ mod tests {
                 ..Default::default()
             },
         );
+        s.repo_request_targets.insert(
+            PathBuf::from("/private/repository/.git"),
+            crate::settings::HostingRemote::new(
+                "origin",
+                &canopy_core::forge::Forge::parse(
+                    "https://github.com/private/request-target.git",
+                    &[],
+                )
+                .expect("eligible remote"),
+            ),
+        );
         let text = export(&s).unwrap();
         for key in [
             "secret-project",
+            "request-target",
             "/home/ada",
             "gitlab_hosts",
             "\"editor\"",
@@ -776,6 +850,7 @@ mod tests {
             "\"repo_diff\"",
             "\"repo_sidebar\"",
             "\"repo_requests\"",
+            "\"repo_request_targets\"",
         ] {
             assert!(!text.contains(key), "{key} must not be exported:\n{text}");
         }
@@ -809,7 +884,7 @@ mod tests {
         )
         .unwrap()
         .settings;
-        assert!(big.zoom <= 1.6);
+        assert_eq!(big.zoom, 2.0);
     }
 
     #[test]
