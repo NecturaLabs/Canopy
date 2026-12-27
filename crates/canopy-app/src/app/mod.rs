@@ -299,6 +299,10 @@ pub struct CanopyApp {
     system: SystemMode,
     /// Whether the system is being followed: Match system is on and the answer is not fixed.
     following_system: bool,
+    /// The mode the window toolkit reported last, so only a change replaces the known answer.
+    seen_system: Option<egui::Theme>,
+    /// The light or dark mode last asked of the native window's frame.
+    window_theme: Option<egui::SystemTheme>,
     system_high_contrast: Option<bool>,
     contrast_query: Option<Receiver<Option<bool>>>,
     /// The gallery overlay (`--overlay gallery`) and the page it shows.
@@ -427,7 +431,12 @@ impl CanopyApp {
         // which saved commands name a program file that is gone.
         crate::system_apps::refresh(None, &settings.launcher_commands());
         crate::ui::fonts::install(&cc.egui_ctx);
-        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        cc.egui_ctx.options_mut(|o| {
+            o.zoom_with_keyboard = false;
+            // `match_window_frame` does it: egui would fix the window's mode even while it follows
+            // the system's, and macOS then stops saying when that changes.
+            o.sync_window_theme = false;
+        });
         if let Some(style) = launch.style {
             settings.style = style;
         }
@@ -513,6 +522,8 @@ impl CanopyApp {
                 (fixed, _) => SystemMode::Fixed(fixed),
             },
             following_system: false,
+            seen_system: None,
+            window_theme: None,
             system_high_contrast: None,
             contrast_query: None,
             gallery: (launch.overlay.as_deref() == Some("gallery")).then_some(launch.gallery_page),
@@ -1005,9 +1016,9 @@ impl CanopyApp {
     }
 
     /// Whether the system is dark, for Match system (`None` while it has not said).
-    fn system_dark(&self, ctx: &egui::Context) -> Option<bool> {
+    fn system_dark(&self) -> Option<bool> {
         match self.system {
-            SystemMode::Live => crate::system_theme::dark(ctx),
+            SystemMode::Live => crate::system_theme::dark(),
             SystemMode::Fixed(dark) => dark,
         }
     }
@@ -1018,16 +1029,43 @@ impl CanopyApp {
         let follow = self.settings.match_system && self.system == SystemMode::Live;
         if follow != self.following_system {
             self.following_system = follow;
-            self.ask_system(ctx);
+            self.seen_system = None;
+            if follow {
+                self.ask_system(ctx);
+            } else {
+                crate::system_theme::stop();
+            }
         }
-        let system_dark = self.system_dark(ctx);
+        if follow {
+            let reported = ctx.system_theme();
+            if reported != self.seen_system {
+                self.seen_system = reported;
+                if let Some(theme) = reported {
+                    crate::system_theme::report(theme == egui::Theme::Dark);
+                }
+            }
+        }
+        let system_dark = self.system_dark();
         self.settings.follow_system(system_dark);
     }
 
-    /// Asks the system whether it is dark while it is being followed.
+    /// Listens for the system's changes and asks for its mode now, while it is being followed.
     fn ask_system(&self, ctx: &egui::Context) {
         if self.following_system {
-            crate::system_theme::query(ctx);
+            crate::system_theme::follow(ctx);
+        }
+    }
+
+    /// Gives the native window's frame the theme's light or dark mode when that changes.
+    fn match_window_frame(&mut self, ctx: &egui::Context) {
+        let wanted = window_theme(
+            self.settings.is_dark(self.settings.theme),
+            self.following_system,
+            cfg!(target_os = "macos"),
+        );
+        if self.window_theme != Some(wanted) {
+            self.window_theme = Some(wanted);
+            ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(wanted));
         }
     }
 
@@ -1248,6 +1286,16 @@ fn name_window(ctx: &egui::Context, repository: Option<&str>) {
     ctx.accesskit_node_builder(egui::accesskit_root_id(), |node| node.set_label(name));
 }
 
+/// The mode to give the native window's frame: the theme's own. A followed macOS window keeps the
+/// system's instead, which is the same one: macOS announces a change only to such a window.
+fn window_theme(dark: bool, following: bool, macos: bool) -> egui::SystemTheme {
+    match (following && macos, dark) {
+        (true, _) => egui::SystemTheme::SystemDefault,
+        (false, true) => egui::SystemTheme::Dark,
+        (false, false) => egui::SystemTheme::Light,
+    }
+}
+
 /// Where Match system's answer comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SystemMode {
@@ -1371,6 +1419,7 @@ impl eframe::App for CanopyApp {
         update_window_minimum(&ctx);
         self.poll_system_contrast();
         self.apply_look(&ctx);
+        self.match_window_frame(&ctx);
         let p = palette(&ctx);
         let compact = ctx.content_rect().width() < theme::COMPACT_WIDTH;
         self.poll(&ctx);
@@ -1752,6 +1801,7 @@ impl eframe::App for CanopyApp {
         if let Some(writer) = &mut self.settings_writer {
             writer.finish();
         }
+        crate::system_theme::stop();
         // Stop every repository's threads, then wait for them all at once.
         self.tabs.clear();
         crate::worker::wait_for_threads(Duration::from_secs(1));
@@ -2216,6 +2266,8 @@ pub(super) fn test_app() -> CanopyApp {
         applied: None,
         system: SystemMode::Fixed(None),
         following_system: false,
+        seen_system: None,
+        window_theme: None,
         system_high_contrast: None,
         contrast_query: None,
         gallery: None,

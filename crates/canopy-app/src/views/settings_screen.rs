@@ -8982,6 +8982,7 @@ mod tests {
         };
         frame(vec![egui::Event::AccessKitActionRequest(request)]);
         for (key, label) in [
+            (egui::Key::ArrowDown, "Match system"),
             (egui::Key::ArrowDown, "Standard"),
             (egui::Key::ArrowRight, "Deeper"),
             (egui::Key::ArrowLeft, "Standard"),

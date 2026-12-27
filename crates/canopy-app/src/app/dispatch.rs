@@ -2003,6 +2003,43 @@ mod tests {
         assert_eq!(theme::active(), ThemeId::Daylight);
     }
 
+    /// macOS and Windows say through the toolkit when the system's mode changes: the theme follows
+    /// on that frame, with the window unfocused throughout.
+    #[test]
+    fn match_system_follows_a_reported_change_without_focus() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.system = SystemMode::Live;
+        app.settings.match_system = true;
+        // Already following: the test starts no helper program.
+        app.following_system = true;
+        let mut frame = |system| {
+            let input = egui::RawInput {
+                system_theme: Some(system),
+                focused: false,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.apply_look(ui.ctx()));
+            out.textures_delta.clear();
+            theme::active()
+        };
+        assert_eq!(frame(egui::Theme::Light), ThemeId::Daylight);
+        assert_eq!(frame(egui::Theme::Dark), ThemeId::Midnight);
+        assert_eq!(frame(egui::Theme::Light), ThemeId::Daylight);
+    }
+
+    /// The window's frame has the theme's mode, except on macOS while the system is followed:
+    /// a window with a mode of its own is not told when the system's changes.
+    #[test]
+    fn a_followed_macos_window_keeps_the_system_mode() {
+        use egui::SystemTheme::{Dark, Light, SystemDefault};
+        assert_eq!(window_theme(true, true, true), SystemDefault);
+        assert_eq!(window_theme(false, true, true), SystemDefault);
+        assert_eq!(window_theme(true, false, true), Dark);
+        assert_eq!(window_theme(true, true, false), Dark);
+        assert_eq!(window_theme(false, true, false), Light);
+    }
+
     /// With an update installed, looking for another says what is waiting instead of checking.
     #[test]
     fn checking_for_updates_after_an_install_opens_its_page() {

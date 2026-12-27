@@ -141,6 +141,8 @@ mod tests {
             applied: None,
             system: SystemMode::Fixed(None),
             following_system: false,
+            seen_system: None,
+            window_theme: None,
             system_high_contrast: None,
             contrast_query: None,
             gallery: None,
