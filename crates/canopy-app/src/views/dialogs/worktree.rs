@@ -49,6 +49,14 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+fn ignored(removal: &WorktreeRemoval) -> String {
+    plural(
+        removal.ignored.count,
+        "ignored file or folder",
+        "ignored files and folders",
+    )
+}
+
 /// One kind of loss: how many, then the first of them.
 fn loss(ui: &mut Ui, heading: &str, loss: &WorktreeLoss, color: egui::Color32) {
     if loss.count == 0 {
@@ -129,12 +137,17 @@ pub(super) fn show(
                         Callout::new(
                             Tone::Danger,
                             format!(
-                                "Removing {name} will permanently delete {}.",
+                                "Removing {name} will permanently delete {}{}.",
                                 plural(
                                     removal.changed_files(),
                                     "uncommitted file",
                                     "uncommitted files"
-                                )
+                                ),
+                                if removal.ignored.count > 0 {
+                                    format!(" and {}", ignored(removal))
+                                } else {
+                                    String::new()
+                                }
                             ),
                         )
                         .show(ui);
@@ -154,7 +167,9 @@ pub(super) fn show(
                     }
                     loss(ui, &format!("{} to delete:", plural(removal.modified.count, "modified tracked file", "modified tracked files")), &removal.modified, p.danger);
                     loss(ui, &format!("{} to delete:", plural(removal.untracked.count, "untracked file", "untracked files")), &removal.untracked, p.danger);
-                    loss(ui, &format!("{} to delete:", plural(removal.ignored.count, "ignored file or folder", "ignored files and folders")), &removal.ignored, p.warning);
+                    // While a second question follows, it asks about these too.
+                    let last = if removal.needs_force() && !deleting { "" } else { ", without asking again" };
+                    loss(ui, &format!("{} to delete{last}:", ignored(removal)), &removal.ignored, p.warning);
                     if removal.unreachable_commits > 0 {
                         ui.add_space(theme::XS);
                         Callout::new(
@@ -649,15 +664,18 @@ mod tests {
             count: 1,
             first: vec!["target/".into()],
         };
+        let mut ignored_only = one.clone();
+        ignored_only.untracked = WorktreeLoss::default();
+        ignored_only.ignored.count = 2;
         for (removal, deleting, expected) in [
             (
                 &one,
                 true,
                 &[
                     "Remove canopy-wt and delete 1 changed file?",
-                    "Removing canopy-wt will permanently delete 1 uncommitted file.",
+                    "Removing canopy-wt will permanently delete 1 uncommitted file and 1 ignored file or folder.",
                     "1 untracked file to delete:",
-                    "1 ignored file or folder to delete:",
+                    "1 ignored file or folder to delete, without asking again:",
                 ][..],
             ),
             (
@@ -670,13 +688,26 @@ mod tests {
                     "2 untracked files to delete:",
                 ],
             ),
-            (&one, false, &["1 untracked file to delete:"]),
+            // A second question follows, and counts the ignored ones too.
+            (
+                &one,
+                false,
+                &[
+                    "1 untracked file to delete:",
+                    "1 ignored file or folder to delete:",
+                ],
+            ),
+            (
+                &ignored_only,
+                false,
+                &["2 ignored files and folders to delete, without asking again:"],
+            ),
         ] {
             let said = read(removal, deleting);
             for text in expected {
                 assert!(said.iter().any(|s| s == text), "{text:?} not in {said:?}");
             }
-            for wrong in ["1 file that are", " deleted:", "without asking"] {
+            for wrong in ["1 file that are", " deleted:"] {
                 assert!(
                     !said.iter().any(|s| s.contains(wrong)),
                     "{wrong:?}: {said:?}"

@@ -119,7 +119,7 @@ In a trusted repository git runs these as in a terminal.
 | Commit graph with coloured lanes | Done | Yes | Yes | Yes |
 | Ref labels (HEAD, local, remote, tags) | Done | Yes | Yes | Yes |
 | Author avatars | Done (GitHub/GitLab pictures, initials fallback) | Yes | Yes | Yes |
-| On-demand History search by message, author or commit ID (Ctrl+F or `/` toggles it): counts what it found ("2 of 29 commits") and selects the first result. Clearing it returns to the commit, file and place in the list from before; a result you clicked or moved to stays selected instead. A search that finds nothing says so in place of the table and the details, with Clear search, and offers Load more commits while older ones are not loaded | Done | Yes | Yes | Yes |
+| On-demand History search by message, author or commit ID (Ctrl+F or `/` toggles it): counts what it found ("2 of 29 commits") and selects the first result. Clearing it returns to the commit, file and place in the list from before; a result you clicked, moved to or opened (its details or a file) stays selected instead, and so does a branch, tag or file version you go to. While older commits are not loaded, Load more commits ends the results. A search that finds nothing says so in place of the table and the details, with Clear search | Done | Yes | Yes | Yes |
 | Commit details: summary, copyable commit ID, parent links and author picture/name in the header; scrolling description and changed-file card, per-file diff, expand/return and compact full view | Done | Yes | Yes | Yes |
 | Incremental loading ("Load more") | Done | ? | ? | ? |
 | Search the history for changed text (Shift+F in History, or the palette): the commits and files whose change added or removed a string (`git log -S`) or touched lines matching a regular expression (`-G`), newest first, up to 300 commits; a result opens that commit with the file's diff; reads blobs through the git CLI with lazy fetch off and no textconv or external diff, so a partial clone downloads nothing (an object it lacks fails the search with git's message) and a repository's own diff programs never run; the searched text is not logged | Done | Yes | ? | ? |
@@ -410,8 +410,9 @@ With no list to show, one message takes the place of the list and the details, u
 switch. A list that could not load says why, with Retry, and with Open Accounts only where a
 sign-in would change the answer: the CLI is signed out or its sign-in was refused, and the host
 itself did not fail. A project without open (or closed) requests offers Show all. A reload that
-fails keeps the rows, their later pages and the open request, and says over them why and when they
-were loaded, with Retry; a search that fails leaves the loaded rows filtered here.
+fails keeps the rows, their later pages and the open request, however many loads fail, and says over
+them why and when they were loaded, with Retry; an open request that alone could not be read again
+says so itself. A search that fails leaves the loaded rows filtered here.
 
 The request list stays current without pressing Reload: a fetch (manual or the background one),
 pull or push that succeeds refreshes it, and the open request, quietly (no spinner or toast; the
@@ -467,7 +468,7 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Custom theme: Midnight or Daylight recoloured from an accent (swatches, hue, intensity) and a tint (swatches, hue, strength); text and lines keep their contrast; works with High contrast | Done | No | Yes | No |
 | Confirmation for destructive operations | Done | Yes | Yes | Yes |
 | Toast notifications with git's error output and a viewport-bounded overflow stack | Done | ? | ? | ? |
-| Notification cards that stay as long as their words take to read (5–10 s, errors 8–15 s, decisions 15 s then the center), paused while pointed at, focused or the window is away; decisions as two named buttons, no close button; the stack takes at most 30% of the height, and older cards fold into a "2 more" button that opens the notification center, waiting their turn on screen | Done | ? | ? | ? |
+| Notification cards that stay as long as their words take to read (5–10 s, errors 8–15 s, decisions 15 s then the center), paused while pointed at, focused or the window is away; decisions as two named buttons, no close button; the stack takes at most 30% of the height, and older cards fold into a "2 more" button that opens the notification center, also while a clone runs, waiting their turn on screen | Done | ? | ? | ? |
 | Notification settings (Settings → Notifications): cards on or off, and per type — errors, needs your attention, updates, finished operations, confirmations; by default only the first three show as cards | Done | ? | ? | ? |
 | Tooltip settings (Appearance → Tooltips): Helpful (default; only what the screen does not show), All, or Off (only why a control is unavailable), and a Quick, Normal or Slow delay | Done | ? | ? | ? |
 | Links: a web link shows its address and offers Copy link; links in text are underlined; a cut-off field value shows whole in a tooltip | Done | ? | ? | ? |

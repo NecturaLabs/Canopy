@@ -375,7 +375,11 @@ impl CanopyApp {
                 }
             }
             C::Tag => {
-                if let Some(oid) = self.tabs.get(self.active).and_then(|t| t.selected_commit) {
+                if let Some(oid) = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(RepoTab::commit_in_reach)
+                {
                     actions.push(Action::OpenDialog(Dialog::NewTag {
                         name: String::new(),
                         target: oid,
@@ -402,7 +406,7 @@ impl CanopyApp {
                 {
                     let good = if command == C::BisectStartFromGood {
                         if tab.view != View::History
-                            || tab.selected_commit.is_none()
+                            || tab.commit_in_reach().is_none()
                             || tab.selected_commit == snap.head.oid
                         {
                             return;
@@ -421,7 +425,7 @@ impl CanopyApp {
                     .tabs
                     .get(self.active)
                     .filter(|tab| tab.view == View::History)
-                    && let Some(good) = tab.selected_commit
+                    && let Some(good) = tab.commit_in_reach()
                     && let Some(action) = tab.bisect_first_good_action(good)
                 {
                     actions.push(action);
@@ -451,7 +455,11 @@ impl CanopyApp {
                 }
             }
             C::CopySha => {
-                if let Some(oid) = self.tabs.get(self.active).and_then(|t| t.selected_commit) {
+                if let Some(oid) = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(RepoTab::commit_in_reach)
+                {
                     actions.push(Action::Copy(oid.to_string()));
                 }
             }
@@ -459,7 +467,7 @@ impl CanopyApp {
                 if let Some(t) = self.tabs.get(self.active)
                     && let Some((_, forge)) = t.forge()
                 {
-                    let url = match (t.view, t.selected_commit, &t.requests.list) {
+                    let url = match (t.view, t.commit_in_reach(), &t.requests.list) {
                         (View::Requests, _, Some(Ok(list))) => t
                             .requests
                             .selected
@@ -681,6 +689,41 @@ mod tests {
         );
         app.tabs[0].trust = RepoTrust::Untrusted;
         assert!(run(&mut app, Command::BisectStart).is_empty());
+    }
+
+    /// The commit behind a search with no result is out of sight, so no key acts on it.
+    #[test]
+    fn commit_keys_leave_a_hidden_commit_alone() {
+        let mut app = test_app();
+        let mut tab = requests_tab(0);
+        tab.trust = RepoTrust::Trusted;
+        tab.view = View::History;
+        tab.snap = Some(std::sync::Arc::new(canopy_core::RepoSnapshot {
+            head: canopy_core::HeadInfo {
+                branch: Some("main".into()),
+                oid: canopy_core::Oid::from_bytes(&[1; 20]).ok(),
+                detached: false,
+            },
+            ..Default::default()
+        }));
+        tab.selected_commit = canopy_core::Oid::from_bytes(&[2; 20]).ok();
+        app.tabs.push(tab);
+        let keys = [Command::Tag, Command::BisectStartFromGood, Command::CopySha];
+        for key in keys {
+            assert_eq!(run(&mut app, key).len(), 1, "{key:?} on a commit in view");
+        }
+        app.tabs[0].filter = "no such commit".into();
+        app.tabs[0].filtered_rows();
+        for key in keys {
+            let actions = run(&mut app, key);
+            assert!(
+                actions.is_empty(),
+                "{key:?} on a hidden commit: {actions:?}"
+            );
+        }
+        if let [Action::OpenUrl(url)] = run(&mut app, Command::OpenOnForge).as_slice() {
+            assert!(!url.contains("0202020"), "{url}");
+        }
     }
 
     #[test]

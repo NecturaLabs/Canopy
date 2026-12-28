@@ -41,8 +41,10 @@ pub struct HistorySearch {
     offset: f32,
     /// The result the search selected. Any other selection is the user's own.
     first: Option<Oid>,
-    /// The user clicked a result.
-    pub(super) picked: bool,
+    /// The words matched no loaded commit when they were last looked for.
+    nothing: bool,
+    /// The user chose the selected result: clicked it, or opened its details or a file of it.
+    picked: bool,
 }
 
 impl HistorySearch {
@@ -62,17 +64,25 @@ impl HistorySearch {
                 .map(|commit| (commit.oid, offset - crate::ui::count_f32(row) * row_h)),
             offset,
             first: None,
+            nothing: false,
             picked: false,
         }
     }
 
-    /// Whether the selection is one the user made since the search began.
+    /// The user chose the result that is selected.
+    pub fn choose(&mut self) {
+        self.picked = true;
+    }
+
+    /// Whether the selection is one the user made since the search began. Nothing selected, as
+    /// after a rebase that took the commit away, is not.
     fn chosen(&self, selected: Option<Oid>) -> bool {
-        self.picked || selected != self.first.or(self.selected)
+        selected.is_some() && (self.picked || selected != self.first.or(self.selected))
     }
 
     /// The graph as it was before the search: the commit, its file and the place in the list. A
-    /// result the user chose is what they were looking for, so it stays and is scrolled to.
+    /// result the user chose is what they were looking for, so it stays and is scrolled to. The
+    /// checked-out commit stands in for one that is gone.
     fn give_back(self, ctx: &egui::Context, tab: &mut RepoTab) {
         if self.chosen(tab.selected_commit) {
             tab.scroll_to_selected = true;
@@ -87,6 +97,15 @@ impl HistorySearch {
             if let Some(file) = self.file.filter(|file| tab.file.as_ref() != Some(file)) {
                 tab.select_file(file);
             }
+        } else if tab.selected_commit.is_none()
+            && let Some(head) = snap
+                .head
+                .oid
+                .or_else(|| snap.commits.first().map(|commit| commit.oid))
+        {
+            tab.select_commit(head);
+            tab.scroll_to_selected = true;
+            return;
         }
         let id = super::history::scroll_id(&tab.path);
         if let Some(mut state) = egui::scroll_area::State::load(ctx, id) {
@@ -103,8 +122,9 @@ impl HistorySearch {
 }
 
 /// Brings the results, the selection and the place in the list up to date with the words typed.
-/// New words select their first result, unless the user's own choice is still among them; a
-/// refresh of the repository moves nothing.
+/// New words select their first result, unless the user's own choice is still among them. So do
+/// the first results to arrive with more commits, and a refresh that took the selected one away;
+/// any other refresh moves nothing.
 pub(super) fn follow(ctx: &egui::Context, tab: &mut RepoTab) {
     let Some(rows) = tab.filtered_rows() else {
         if let Some(search) = tab.history_search.take() {
@@ -113,11 +133,10 @@ pub(super) fn follow(ctx: &egui::Context, tab: &mut RepoTab) {
         return;
     };
     let first = rows.first().copied();
-    if tab
-        .history_search
-        .as_ref()
-        .is_some_and(|search| search.query == tab.filter_for)
-    {
+    let gone = tab.selected_commit.is_none();
+    if tab.history_search.as_ref().is_some_and(|search| {
+        search.query == tab.filter_for && (first.is_none() || !(search.nothing || gone))
+    }) {
         return;
     }
     let mut search = tab
@@ -125,6 +144,7 @@ pub(super) fn follow(ctx: &egui::Context, tab: &mut RepoTab) {
         .take()
         .unwrap_or_else(|| HistorySearch::begin(ctx, tab));
     search.query.clone_from(&tab.filter_for);
+    search.nothing = first.is_none();
     let commit = |row: usize| tab.snap.as_ref()?.commits.get(row).map(|c| c.oid);
     let kept = search.chosen(tab.selected_commit)
         && tab
@@ -150,12 +170,12 @@ pub(super) fn follow(ctx: &egui::Context, tab: &mut RepoTab) {
 }
 
 /// Whether the words typed match no loaded commit.
-pub(super) fn found_nothing(tab: &RepoTab) -> bool {
+pub fn found_nothing(tab: &RepoTab) -> bool {
     tab.filtered.as_ref().is_some_and(Vec::is_empty)
 }
 
 /// Whether more commits were asked for and have not arrived.
-fn reading_more(tab: &RepoTab) -> bool {
+pub(super) fn reading_more(tab: &RepoTab) -> bool {
     tab.load_error.is_none()
         && tab
             .snap

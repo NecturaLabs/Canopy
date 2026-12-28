@@ -1324,6 +1324,9 @@ impl Toasts {
     }
 
     fn show_cards(&mut self, ctx: &egui::Context) -> Vec<Offer> {
+        // The bell takes this in the frame after the click, or nobody does: the center never
+        // opens later by itself.
+        self.open_center = false;
         // Taken every frame, cards or not: a view asks again each frame its row shows.
         let clear = ctx
             .data_mut(|d| d.remove_temp::<KeepClear>(keep_clear_id()))

@@ -215,7 +215,10 @@ pub fn show(
                         layout.expanded = false;
                         tab.history_layout.expanded = false;
                     }
-                    (CompactPane::History, CompactPane::Details) => layout.compact_details = true,
+                    (CompactPane::History, CompactPane::Details) => {
+                        layout.compact_details = true;
+                        tab.choose_search_result();
+                    }
                     _ => {}
                 }
                 if layout.compact_details && selected {
@@ -638,7 +641,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     let outer = ui.available_rect_before_wrap();
     let header = PaneHeader::new(HeaderKind::Table).top_of_pane(!tab.history_filter_open);
     let view_h = (outer.height() - header.height()).max(row_h);
-    let total_rows = row_count + usize::from(snap.truncated && filtered.is_none());
+    let total_rows = row_count + usize::from(snap.truncated);
     let loaded_h = crate::ui::count_f32(row_count) * row_h;
     let gutter_id = minimap::gutter_id(&tab.path);
     let gutter = (settings.history_minimap && !tab.history_filter_open && filtered.is_none())
@@ -935,9 +938,11 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                                 Layout::left_to_right(Align::Center).with_main_align(Align::Center),
                             ),
                     );
+                    slot.add_space(CELL_PAD);
                     if Button::new("Load more commits")
                         .secondary()
                         .icon(icon::ARROW_DOWN)
+                        .loading(search::reading_more(tab))
                         .id_salt("history-load-more")
                         .show(&mut slot)
                         .clicked()
@@ -1249,9 +1254,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     }
     if let Some(oid) = clicked {
         tab.select_commit(oid);
-        if let Some(search) = &mut tab.history_search {
-            search.picked = true;
-        }
+        tab.choose_search_result();
         return true;
     }
     false
@@ -3075,6 +3078,146 @@ mod tests {
         tab.filter_for = "\u{0}".into();
         visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
         assert_eq!(tab.selected_commit, oid(&tab, 22));
+    }
+
+    /// A search over 29 commits for "commit 2" from a selection of commit 10.
+    fn searching_from_ten() -> (egui::Context, RepoTab, tempfile::TempDir) {
+        let (ctx, mut tab, dir) = searching(29);
+        tab.selected_commit = Some(commit_id(&tab, 10));
+        visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+        search(&ctx, &mut tab, "commit 2");
+        assert_eq!(tab.selected_commit, Some(commit_id(&tab, 2)));
+        (ctx, tab, dir)
+    }
+
+    fn commit_id(tab: &RepoTab, index: usize) -> Oid {
+        tab.snap.as_ref().expect("snapshot").commits[index].oid
+    }
+
+    /// A branch, a tag or a file's version asked for during a search is where the user goes, also
+    /// when the search had selected that commit by itself.
+    #[test]
+    fn going_to_a_commit_during_a_search_stays_there() {
+        for by_file in [false, true] {
+            let (ctx, mut tab, _dir) = searching_from_ten();
+            let two = commit_id(&tab, 2);
+            if by_file {
+                let commit = tab.snap.as_ref().expect("snapshot").commits[2].clone();
+                tab.show_file_version(&canopy_core::FileHistoryEntry {
+                    oid: two,
+                    summary: commit.summary,
+                    author: commit.author.name,
+                    time: commit.author.time,
+                    path: "older.rs".into(),
+                    old_path: None,
+                    kind: None,
+                });
+            } else {
+                tab.reveal_commit(two);
+            }
+            visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+            assert_eq!(tab.selected_commit, Some(two), "by file: {by_file}");
+            if by_file {
+                let path = tab.file.as_ref().map(|file| file.entry.path.as_str());
+                assert_eq!(path, Some("older.rs"));
+            }
+        }
+    }
+
+    /// The first result can come with the commits loaded after the search began.
+    #[test]
+    fn results_that_arrive_with_more_commits_are_selected() {
+        let (ctx, mut tab, _dir) = searching(10);
+        std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot")).truncated = true;
+        search(&ctx, &mut tab, "commit 25");
+        let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+        let author = snap.commits[0].author.clone();
+        snap.commits
+            .extend((10..30).map(|i| canopy_core::CommitSummary {
+                oid: Oid::from_bytes(&[i + 1; 20]).expect("fixture oid"),
+                summary: format!("Commit {i}"),
+                author: author.clone(),
+                parents: Vec::new(),
+            }));
+        tab.commit_limit = 30;
+        tab.filter_for = "\u{0}".into();
+        let visible = visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+        assert!(
+            visible.iter().any(|t| t == "1 of 30 loaded commits"),
+            "{visible:?}"
+        );
+        assert_eq!(tab.selected_commit, Some(commit_id(&tab, 25)));
+        search(&ctx, &mut tab, "");
+        assert_eq!(tab.selected_commit, Some(commit_id(&tab, 0)));
+    }
+
+    /// A rebase or an amend takes the selected result away: the next one is selected, and the
+    /// place from before the search is still there to go back to.
+    #[test]
+    fn a_result_rebased_away_does_not_lose_the_place() {
+        for all in [false, true] {
+            let (ctx, mut tab, _dir) = searching_from_ten();
+            let from = commit_id(&tab, 10);
+            let mut snap = (**tab.snap.as_ref().expect("snapshot")).clone();
+            if all {
+                for commit in &mut snap.commits {
+                    commit.summary = "Reworded".into();
+                }
+            }
+            snap.commits.remove(2);
+            snap.head.oid = Some(snap.commits[0].oid);
+            // As the snapshot arrives, and once more as the next refresh does.
+            for _ in 0..2 {
+                tab.take_snapshot(snap.clone());
+                visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+            }
+            if !all {
+                assert_eq!(tab.selected_commit, Some(commit_id(&tab, 19)), "Commit 20");
+            }
+            search(&ctx, &mut tab, "");
+            assert_eq!(tab.selected_commit, Some(from), "every result gone: {all}");
+        }
+        // With both gone, the checked-out commit is shown, as when a repository opens.
+        let (ctx, mut tab, _dir) = searching_from_ten();
+        let mut snap = (**tab.snap.as_ref().expect("snapshot")).clone();
+        snap.commits.truncate(2);
+        snap.head.oid = Some(snap.commits[1].oid);
+        tab.take_snapshot(snap);
+        visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+        search(&ctx, &mut tab, "");
+        assert_eq!(tab.selected_commit, Some(commit_id(&tab, 1)));
+    }
+
+    /// Opening one of its files, or its details, is choosing the result the search selected.
+    #[test]
+    fn working_in_a_result_is_choosing_it() {
+        for by_file in [true, false] {
+            let (ctx, mut tab, _dir) = searching_from_ten();
+            let two = commit_id(&tab, 2);
+            if by_file {
+                let mut other = searching(3).1.file.expect("a file");
+                other.source = canopy_core::DiffSource::Commit(two);
+                other.entry.path = "other.rs".into();
+                tab.select_file(other);
+            } else {
+                tab.toggle_expanded_details();
+                tab.toggle_expanded_details();
+            }
+            search(&ctx, &mut tab, "");
+            assert_eq!(tab.selected_commit, Some(two), "by file: {by_file}");
+        }
+    }
+
+    /// Results from the loaded commits only: the older ones can be searched too.
+    #[test]
+    fn a_search_with_results_can_load_more_commits() {
+        let (ctx, mut tab, _dir) = searching(29);
+        let all = search(&ctx, &mut tab, "commit 2");
+        assert!(all.iter().all(|t| t != "Load more commits"), "{all:?}");
+        std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot")).truncated = true;
+        let some = visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+        assert!(some.iter().any(|t| t == "Load more commits"), "{some:?}");
+        assert!(some.iter().any(|t| t == "Commit 28"), "{some:?}");
     }
 
     /// Two crosses stood 38 points apart, one to clear and one to close.

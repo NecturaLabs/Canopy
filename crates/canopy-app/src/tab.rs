@@ -990,6 +990,8 @@ pub struct Requests {
     pub refresh_error: Option<String>,
     /// What the list on screen was loaded with, while a reload the user asked for is on its way.
     before_reload: Option<LoadedList>,
+    /// Why the newest load of the open request failed, while what was loaded before it stays.
+    pub details_error: Option<String>,
     /// The timer that refreshes the list while the view stays open.
     pub refresh: RefreshTimer,
     /// The host holds requests after the pages loaded.
@@ -1052,6 +1054,7 @@ impl Default for Requests {
             quiet_refresh: false,
             refresh_error: None,
             before_reload: None,
+            details_error: None,
             refresh: RefreshTimer::default(),
             more: false,
             pages: 1,
@@ -1889,14 +1892,52 @@ impl RepoTab {
         });
     }
 
-    /// Opens `entry`'s commit in History with the file's diff at that commit: the working tree
-    /// is only read, never changed.
-    pub fn show_file_version(&mut self, entry: &canopy_core::FileHistoryEntry) {
+    /// Expands the selected commit's details over the list, or puts them back below it.
+    pub fn toggle_expanded_details(&mut self) {
+        self.history_layout.expanded = !self.history_layout.expanded;
+        self.history_layout.compact_details = true;
+        self.choose_search_result();
+    }
+
+    /// Hands the tab `snap` as the worker does.
+    #[cfg(test)]
+    pub fn take_snapshot(&mut self, snap: RepoSnapshot) {
+        let (worker, events, _jobs) = Worker::detached();
+        self.worker = worker;
+        let _ = events.send(Event::Snapshot(Arc::new(snap)));
+        self.poll(&[]);
+    }
+
+    /// The user works with the commit a history search selected by itself: it is their choice, so
+    /// it stays selected when the search ends.
+    pub fn choose_search_result(&mut self) {
+        if let Some(search) = &mut self.history_search {
+            search.choose();
+        }
+    }
+
+    /// The commit the commit keys act on: the selected one, unless a search with no result has
+    /// put it out of sight.
+    pub fn commit_in_reach(&self) -> Option<Oid> {
+        self.selected_commit
+            .filter(|_| !crate::views::history_search::found_nothing(self))
+    }
+
+    /// Shows `oid` in the whole history: a search in progress ends there, with nothing to go back
+    /// to.
+    pub fn reveal_commit(&mut self, oid: Oid) {
         self.view = View::History;
         self.history_layout.show_list();
         self.filter.clear();
-        self.select_commit(entry.oid);
+        self.history_search = None;
+        self.select_commit(oid);
         self.scroll_to_selected = true;
+    }
+
+    /// Opens `entry`'s commit in History with the file's diff at that commit: the working tree
+    /// is only read, never changed.
+    pub fn show_file_version(&mut self, entry: &canopy_core::FileHistoryEntry) {
+        self.reveal_commit(entry.oid);
         self.select_file(FileSelection {
             source: DiffSource::Commit(entry.oid),
             entry: FileEntry {
@@ -2413,11 +2454,11 @@ impl RepoTab {
             // what was loaded before it.
             self.requests.details_cache.clear();
             self.requests.quiet_refresh = false;
-            self.requests.loading = true;
+            let waiting = std::mem::replace(&mut self.requests.loading, true);
             if !matches!(self.requests.list, Some(Ok(_))) {
                 self.requests.before_reload = None;
                 self.requests.refresh_error = None;
-            } else if self.requests.before_reload.is_none() {
+            } else if !waiting || self.requests.before_reload.is_none() {
                 self.requests.before_reload = Some(LoadedList {
                     query: self.requests.query.clone(),
                     more: self.requests.more,
@@ -2443,6 +2484,13 @@ impl RepoTab {
                 self.requests.details_loading = true;
                 self.request_details(n);
             }
+        }
+    }
+
+    /// Asks for the list again after a failure, once: not while an answer is on its way.
+    pub fn retry_requests(&mut self) {
+        if !self.requests.loading {
+            self.load_requests();
         }
     }
 
@@ -2472,6 +2520,9 @@ impl RepoTab {
         }
         self.requests.quiet_refresh = true;
         self.requests.refresh.in_flight = true;
+        if !self.requests.loading {
+            self.requests.before_reload = None;
+        }
         // The list is being revalidated, so what was cached before it may disagree with its rows.
         self.requests.details_cache.clear();
         self.host_job(HostJob::List(self.list_key()));
@@ -2574,6 +2625,7 @@ impl RepoTab {
         self.request_comments = self.request_comment_drafts();
         self.requests.selected = Some(number);
         self.requests.details = None;
+        self.requests.details_error = None;
         self.requests.comment = self
             .host
             .as_ref()
@@ -2851,6 +2903,14 @@ impl RepoTab {
 
     /// Shows the diff of a file.
     pub fn select_file(&mut self, sel: FileSelection) {
+        if self.view == View::History {
+            self.choose_search_result();
+        }
+        self.open_file(sel);
+    }
+
+    /// [`Self::select_file`] for the file Canopy opens by itself.
+    fn open_file(&mut self, sel: FileSelection) {
         let key = self.diff_key(&sel);
         if self.file.as_ref() == Some(&sel)
             && self.diff.is_some()
@@ -3316,7 +3376,9 @@ impl RepoTab {
                     self.update_forges(gitlab_hosts);
                     self.load_error = None;
                     self.filter_for = String::from("\u{0}");
-                    if !had || self.selected_commit.is_none() {
+                    // A search selects by itself among what it finds, and gives back a commit
+                    // when it ends.
+                    if !had || (self.selected_commit.is_none() && self.history_search.is_none()) {
                         // A restored working-copy draft must survive initial history setup.
                         if self.file.is_none()
                             && let Some(h) = head.or_else(|| {
@@ -3421,7 +3483,7 @@ impl RepoTab {
                             && self.file.is_none()
                             && let Some(entry) = first
                         {
-                            self.select_file(FileSelection {
+                            self.open_file(FileSelection {
                                 source: DiffSource::Commit(oid),
                                 entry,
                                 conflicted: false,
@@ -4011,6 +4073,8 @@ impl RepoTab {
                 }
                 HostEvent::More { key, more, cursor } => {
                     if key == self.list_key() && self.requests.pages <= 1 {
+                        // Only the answer to a load says this, not the checks that follow it.
+                        self.requests.before_reload = None;
                         self.requests.more = more;
                         self.requests.cursor = cursor;
                         if key.query.is_empty() {
@@ -4066,38 +4130,38 @@ impl RepoTab {
                     let current = key == self.list_key();
                     self.note_token(&result);
                     let result = result.map(|head| self.requests.with_tail(head));
-                    let kept_through_failure = self.requests.quiet_refresh
-                        && result.is_err()
-                        && matches!(self.requests.list, Some(Ok(_)));
-                    if kept_through_failure && current {
-                        // A quiet refresh failed (a network blip, a rate limit): the list on
-                        // screen is still the best there is. The next sync tries again.
-                        tracing::debug!("a quiet request refresh failed; keeping the list");
-                        self.requests.quiet_refresh = false;
-                        let timer = &mut self.requests.refresh;
-                        timer.in_flight = false;
-                        timer.failures = timer.failures.saturating_add(1);
-                        timer.failed_at = Some(Instant::now());
-                    } else if current
+                    if current
                         && let Err(error) = &result
-                        && let Some(loaded) = self.requests.before_reload.take()
-                        && matches!(self.requests.list, Some(Ok(_)))
+                        && let Some(Ok(rows)) = self.requests.list.clone()
                     {
-                        // The rows from before are still true of the time they were loaded: they
-                        // stay, with the failure said over them.
+                        // The rows are still true of the time they were loaded, and the best there
+                        // is: they stay, whatever failed. A failure of what the user asked for is
+                        // said over them; the next sync tries a quiet refresh again.
+                        let asked = self.requests.loading || !self.requests.quiet_refresh;
                         self.requests.loading = false;
-                        self.requests.refresh_error = Some(error.clone());
-                        self.requests.query = loaded.query;
-                        self.requests.more = loaded.more;
-                        self.requests.pages = loaded.pages;
-                        self.requests.tail = loaded.tail;
-                        self.requests.cursor = loaded.cursor;
+                        self.requests.quiet_refresh = false;
+                        if asked {
+                            self.requests.refresh_error = Some(error.clone());
+                            if let Some(loaded) = self.requests.before_reload.take() {
+                                self.requests.query = loaded.query;
+                                self.requests.more = loaded.more;
+                                self.requests.pages = loaded.pages;
+                                self.requests.tail = loaded.tail;
+                                self.requests.cursor = loaded.cursor;
+                                // The checks that came meanwhile brought the first page alone.
+                                let all = self.requests.with_tail(rows.to_vec());
+                                if all.len() != rows.len() {
+                                    self.requests.list = Some(Ok(all.into()));
+                                }
+                            }
+                        } else {
+                            tracing::debug!("a quiet request refresh failed; keeping the list");
+                        }
                         let timer = &mut self.requests.refresh;
                         timer.in_flight = false;
                         timer.failures = timer.failures.saturating_add(1);
                         timer.failed_at = Some(Instant::now());
                     } else if current {
-                        self.requests.before_reload = None;
                         self.requests.refresh_error = None;
                         self.requests.loading = false;
                         self.requests.loaded_at = Some(Instant::now());
@@ -4141,10 +4205,17 @@ impl RepoTab {
                         && self.requests.details_generation == generation
                     {
                         self.requests.details_loading = false;
-                        // A quiet refresh of the open request that fails leaves it shown.
-                        let kept = self.requests.details_quiet_refresh
-                            && result.is_err()
-                            && matches!(self.requests.details, Some(Ok(_)));
+                        // The request that is open stays when it cannot be read again.
+                        let kept = result.is_err()
+                            && matches!(&self.requests.details, Some(Ok(d)) if d.summary.number == n);
+                        match &*result {
+                            Err(error) if kept => {
+                                if !self.requests.details_quiet_refresh {
+                                    self.requests.details_error = Some(error.clone());
+                                }
+                            }
+                            _ => self.requests.details_error = None,
+                        }
                         if !kept {
                             let result = result.map(|mut details| {
                                 self.requests.colour_labels(&mut details.summary.labels);
@@ -4171,7 +4242,11 @@ impl RepoTab {
                                 title: format!("{} #{} created", kind.request_abbrev(), r.number),
                                 body: r.title.clone(),
                             });
-                            self.requests.filter = StateFilter::Open;
+                            // The rows of another state are not the ones to show meanwhile.
+                            if self.requests.filter != StateFilter::Open {
+                                self.requests.filter = StateFilter::Open;
+                                self.requests.list = None;
+                            }
                             self.load_requests();
                             self.select_request(r.number);
                         }
@@ -8255,7 +8330,9 @@ mod tests {
         assert!(matches!(&tab.requests.details, Some(Ok(kept)) if Arc::ptr_eq(kept, &details)));
         assert!(!tab.requests.details_loading);
 
-        // The next manual reload must still surface its failure.
+        assert_eq!(tab.requests.details_error, None);
+
+        // The next manual reload must still surface its failure, over the request it leaves.
         tab.load_requests();
         host_events.send(HostEvent::Details(
             7,
@@ -8263,7 +8340,8 @@ mod tests {
             Box::new(Err("offline".into())),
         ))?;
         tab.poll(&[]);
-        assert!(matches!(&tab.requests.details, Some(Err(_))));
+        assert!(matches!(&tab.requests.details, Some(Ok(kept)) if Arc::ptr_eq(kept, &details)));
+        assert_eq!(tab.requests.details_error.as_deref(), Some("offline"));
         Ok(())
     }
 
@@ -8299,6 +8377,130 @@ mod tests {
         assert!(matches!(tab.requests.list, Some(Ok(_))));
         assert!(tab.requests.refresh_error.is_some());
         Ok(())
+    }
+
+    /// A tab showing one open request, with the ends of its hosting thread.
+    fn tab_with_a_list() -> (
+        RepoTab,
+        crossbeam_channel::Sender<HostEvent>,
+        crossbeam_channel::Receiver<HostJob>,
+    ) {
+        let (mut tab, _events, _jobs) = tab_showing_requests();
+        let forge = tab.host.as_ref().expect("a host").forge.clone();
+        let (host, answers, jobs) = HostWorker::detached(forge);
+        tab.host = Some(host);
+        tab.requests.cli = Some(Ok(crate::hosting::demo_account()));
+        tab.load_requests();
+        let list = HostEvent::List(StateFilter::Open.into(), Ok(vec![listed(3, 30)]));
+        answers.send(list).expect("the tab listens");
+        tab.poll(&[]);
+        assert_eq!(rows_of(&tab), [3]);
+        jobs.try_iter().count();
+        (tab, answers, jobs)
+    }
+
+    fn rows_of(tab: &RepoTab) -> Vec<u64> {
+        match &tab.requests.list {
+            Some(Ok(list)) => list.iter().map(|r| r.number).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn answer(tab: &mut RepoTab, answers: &crossbeam_channel::Sender<HostEvent>, event: HostEvent) {
+        answers.send(event).expect("the tab listens");
+        tab.poll(&[]);
+    }
+
+    fn bad_gateway() -> HostEvent {
+        HostEvent::List(StateFilter::Open.into(), Err("Bad Gateway".into()))
+    }
+
+    /// However many loads fail, and whichever answers first, the rows stay.
+    #[test]
+    fn no_failure_takes_the_rows_away() {
+        for quietly in [false, true] {
+            let (mut tab, answers, _jobs) = tab_with_a_list();
+            if quietly {
+                tab.refresh_requests_quietly();
+            } else {
+                tab.load_requests();
+            }
+            tab.load_requests();
+            for time in 1..=2 {
+                answer(&mut tab, &answers, bad_gateway());
+                assert_eq!(rows_of(&tab), [3], "failure {time}, quietly: {quietly}");
+                assert!(tab.requests.refresh_error.is_some());
+                assert!(!tab.requests.loading);
+            }
+        }
+    }
+
+    /// The checks of the list on screen can arrive after a reload was asked for. They are not its
+    /// answer, so its failure still says so and gives back what was loaded.
+    #[test]
+    fn late_checks_do_not_hide_that_a_reload_failed() {
+        let (mut tab, answers, _jobs) = tab_with_a_list();
+        let open = || ListKey::from(StateFilter::Open);
+        tab.requests.more = true;
+        tab.load_more_requests();
+        let page = HostEvent::Page {
+            key: open(),
+            page: 2,
+            result: Ok((vec![listed(2, 20)], true)),
+            cursor: None,
+        };
+        answer(&mut tab, &answers, page);
+        assert_eq!(rows_of(&tab), [3, 2]);
+        tab.load_requests();
+        let checks = HostEvent::List(open(), Ok(vec![listed(3, 30)]));
+        answer(&mut tab, &answers, checks);
+        answer(&mut tab, &answers, bad_gateway());
+        assert_eq!(rows_of(&tab), [3, 2], "the later page went");
+        assert!(tab.requests.more, "the host still holds more");
+        assert_eq!(tab.requests.refresh_error.as_deref(), Some("Bad Gateway"));
+    }
+
+    /// The list switches to open requests for one just created: rows of another state are not
+    /// shown under it, whatever the load says.
+    #[test]
+    fn a_created_request_never_lists_closed_ones_as_open() {
+        let (mut tab, answers, _jobs) = tab_with_a_list();
+        tab.requests.filter = StateFilter::Closed;
+        tab.requests.list = None;
+        tab.load_requests();
+        let mut closed = listed(2, 20);
+        closed.state = canopy_hosting::RequestState::Merged;
+        let list = HostEvent::List(StateFilter::Closed.into(), Ok(vec![closed]));
+        answer(&mut tab, &answers, list);
+        assert_eq!(rows_of(&tab), [2]);
+        answer(&mut tab, &answers, HostEvent::Created(Ok(listed(9, 90))));
+        assert_eq!(tab.requests.filter, StateFilter::Open);
+        assert!(rows_of(&tab).is_empty(), "closed rows under Open");
+        answer(&mut tab, &answers, bad_gateway());
+        assert!(matches!(tab.requests.list, Some(Err(_))));
+    }
+
+    /// The open request stays through a reload that fails, and says that it is not the newest;
+    /// one that never loaded, or another one, has only its failure.
+    #[test]
+    fn a_failed_reload_keeps_the_open_request() {
+        let (mut tab, answers, _jobs) = tab_with_a_list();
+        let failed = |tab: &RepoTab| {
+            let generation = tab.requests.details_generation;
+            HostEvent::Details(3, generation, Box::new(Err("Bad Gateway".into())))
+        };
+        tab.requests.selected = Some(3);
+        tab.requests.details = Some(Ok(Arc::new(details_of(3))));
+        tab.load_requests();
+        let event = failed(&tab);
+        answer(&mut tab, &answers, event);
+        assert!(matches!(tab.requests.details, Some(Ok(_))));
+        assert_eq!(tab.requests.details_error.as_deref(), Some("Bad Gateway"));
+        tab.requests.details = None;
+        let event = failed(&tab);
+        answer(&mut tab, &answers, event);
+        assert!(matches!(tab.requests.details, Some(Err(_))));
+        assert_eq!(tab.requests.details_error, None);
     }
 
     /// A reload that fails says so and leaves what was loaded: the rows, their later pages, the

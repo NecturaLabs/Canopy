@@ -745,12 +745,16 @@ fn refresh_failed(ui: &mut Ui, tab: &mut RepoTab) {
     ui.add_space(theme::SM);
     let retry = Callout::new(Tone::Warning, text)
         .title("Could not refresh")
-        .action("Retry")
+        .action(
+            NoticeAction::new("Retry")
+                .enabled(!tab.requests.loading)
+                .disabled_reason("Loading…"),
+        )
         .id_salt("requests-refresh-failed")
         .show_actions(ui)
         .value;
     if retry.is_some() {
-        tab.load_requests();
+        tab.retry_requests();
     }
 }
 
@@ -1858,7 +1862,7 @@ fn without_list(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut V
     };
     match state.body(body).id_salt("request-error").show(ui).value {
         Some(EmptyAction::Primary) if sign_in => actions.push(ACCOUNTS),
-        Some(_) => tab.load_requests(),
+        Some(_) => tab.retry_requests(),
         None => {}
     }
 }
@@ -2034,6 +2038,7 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                             }
                         }
                         (None, Some(d)) => {
+                            details_refresh_failed(ui, tab, number);
                             body(ui, d, now, actions);
                             comment_box(ui, tab, number, actions);
                         }
@@ -2047,6 +2052,32 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                 });
         });
     paint::scroll_fade(ui, &out, ground);
+}
+
+/// Why the open request is not the newest, when it could not be read again. Said once: a list
+/// that failed with it says so for both.
+fn details_refresh_failed(ui: &mut Ui, tab: &mut RepoTab, number: u64) {
+    let Some(error) = &tab.requests.details_error else {
+        return;
+    };
+    if tab.requests.refresh_error.is_some() {
+        return;
+    }
+    let retry = Callout::new(Tone::Warning, error.clone())
+        .title("Could not refresh")
+        .action(
+            NoticeAction::new("Retry")
+                .enabled(!tab.requests.details_loading)
+                .disabled_reason(LOADING),
+        )
+        .id_salt("details-refresh-failed")
+        .show_actions(ui)
+        .value;
+    if retry.is_some() {
+        tab.requests.details_loading = true;
+        tab.request_details(number);
+    }
+    ui.add_space(theme::LG);
 }
 
 /// How many placeholder lines the body shows while the details load.
@@ -4722,6 +4753,64 @@ mod tests {
             assert!(frame.has(text), "{text}: {:?}", frame.texts);
         }
         assert!(frame.mentions("Bad Gateway"), "{:?}", frame.texts);
+    }
+
+    /// Retry asks once: while its answer is on its way there is nothing to ask again.
+    #[test]
+    fn retry_asks_once_while_it_loads() {
+        for listed in [true, false] {
+            let mut tab = on_github(tab_with(vec![request(1, "Add help", "ann", "")]));
+            let forge = tab.forges[0].1.clone();
+            let (host, _answers, jobs) = crate::hosting::HostWorker::detached(forge);
+            tab.host = Some(host);
+            if listed {
+                tab.requests.refresh_error = Some("Bad Gateway".into());
+            } else {
+                tab.requests.list = Some(Err("Bad Gateway".into()));
+            }
+            let ctx = kit::testkit::ctx();
+            let mut draw = |ui: &mut Ui| {
+                show(ui, &mut tab, true, &mut Vec::new());
+            };
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes = kit::testkit::spoken(&ctx, &mut draw);
+            }
+            for _ in 0..3 {
+                let at = nodes
+                    .iter()
+                    .find(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Retry")))
+                    .and_then(|n| n.bounds)
+                    .expect("Retry")
+                    .center();
+                kit::testkit::click(&ctx, at, &mut draw);
+                nodes = kit::testkit::spoken(&ctx, &mut draw);
+            }
+            let asked = jobs
+                .try_iter()
+                .filter(|j| matches!(j, HostJob::List(_)))
+                .count();
+            assert_eq!(asked, 1, "over rows: {listed}");
+        }
+    }
+
+    /// The open request says when it could not be read again, unless the list says it for both.
+    #[test]
+    fn an_open_request_that_is_not_the_newest_says_so() {
+        for list_failed in [false, true] {
+            let mut tab = on_github(loaded_tab(RequestState::Open));
+            tab.requests.details_error = Some("Bad Gateway".into());
+            if list_failed {
+                tab.requests.refresh_error = Some("Bad Gateway".into());
+            }
+            let (frame, _) = whole(&mut tab, vec2(1200.0, 900.0));
+            let said = frame
+                .texts
+                .iter()
+                .filter(|(t, _)| t == "Could not refresh")
+                .count();
+            assert_eq!(said, 1, "{:?}", frame.texts);
+        }
     }
 
     /// The placeholder rows stand where the real ones will: under the same filter field, their
