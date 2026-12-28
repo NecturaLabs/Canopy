@@ -5,12 +5,15 @@
     reason = "helpers outside #[test] functions may panic too: that is a failed test"
 )]
 
+#[path = "support/prepared.rs"]
+mod prepared;
 mod support;
 
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use support::isolate_git;
 
@@ -59,13 +62,18 @@ fn fixture() -> (tempfile::TempDir, Repo) {
     let dir = tempfile::tempdir().expect("tempdir");
     let p = dir.path();
     git(p, &["init", "-q", "-b", "main"]);
-    git(p, &["config", "user.name", "Ada Lovelace"]);
-    git(p, &["config", "user.email", "ada@example.com"]);
-    git(p, &["config", "commit.gpgsign", "false"]);
-    git(p, &["config", "tag.gpgsign", "false"]);
-    // Git for Windows sets core.autocrlf=true system-wide, which would rewrite
-    // the fixtures' LF files as CRLF whenever git writes them.
-    git(p, &["config", "core.autocrlf", "false"]);
+    prepared::configure(
+        p,
+        &[
+            ("user.name", "Ada Lovelace"),
+            ("user.email", "ada@example.com"),
+            ("commit.gpgsign", "false"),
+            ("tag.gpgsign", "false"),
+            // Git for Windows sets core.autocrlf=true system-wide, which would rewrite
+            // the fixtures' LF files as CRLF whenever git writes them.
+            ("core.autocrlf", "false"),
+        ],
+    );
     fs::write(
         p.join("a.txt"),
         "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n",
@@ -1846,14 +1854,19 @@ fn push_and_fetch_against_a_local_remote() {
 /// Gives a repository the fixed test identity and turns off signing and automatic pruning, so
 /// tests do not depend on the user's global configuration.
 fn configure(p: &Path) {
-    git(p, &["config", "user.name", "Ada Lovelace"]);
-    git(p, &["config", "user.email", "ada@example.com"]);
-    git(p, &["config", "commit.gpgsign", "false"]);
-    git(p, &["config", "tag.gpgsign", "false"]);
-    git(p, &["config", "fetch.prune", "false"]);
-    // As in `fixture`: Git for Windows' system-wide core.autocrlf=true would check files out
-    // with CRLF.
-    git(p, &["config", "core.autocrlf", "false"]);
+    prepared::configure(
+        p,
+        &[
+            ("user.name", "Ada Lovelace"),
+            ("user.email", "ada@example.com"),
+            ("commit.gpgsign", "false"),
+            ("tag.gpgsign", "false"),
+            ("fetch.prune", "false"),
+            // As in `fixture`: Git for Windows' system-wide core.autocrlf=true would check files
+            // out with CRLF.
+            ("core.autocrlf", "false"),
+        ],
+    );
 }
 
 /// The fixture as upstream plus a clone of it made with `ops::clone`.
@@ -1869,6 +1882,33 @@ fn upstream_and_clone() -> (tempfile::TempDir, Repo, tempfile::TempDir, Repo) {
     git(&dest, &["checkout-index", "--all", "--force", "-u"]);
     let copy = canopys_choices(Repo::open(&dest).expect("open clone"));
     (up_dir, up, clone_dir, copy)
+}
+
+/// An [`upstream_and_clone`] to copy, for a test that needs many: a copy starts one git process
+/// where building the pair starts a dozen.
+struct CloneTemplate {
+    up_dir: tempfile::TempDir,
+    clone_dir: tempfile::TempDir,
+}
+
+impl CloneTemplate {
+    fn new() -> Self {
+        let (up_dir, _up, clone_dir, _clone) = upstream_and_clone();
+        Self { up_dir, clone_dir }
+    }
+
+    /// An upstream and its clone of their own, as [`upstream_and_clone`] makes them.
+    fn copy(&self) -> (tempfile::TempDir, tempfile::TempDir, Repo) {
+        let up_dir = tempfile::tempdir().expect("tempdir");
+        prepared::copy_dir(self.up_dir.path(), up_dir.path());
+        let clone_dir = tempfile::tempdir().expect("tempdir");
+        let dest = clone_dir.path().join("clone");
+        prepared::copy_dir(&self.clone_dir.path().join("clone"), &dest);
+        let url = up_dir.path().to_string_lossy();
+        git(&dest, &["remote", "set-url", "origin", &url]);
+        let copy = canopys_choices(Repo::open(&dest).expect("open copy"));
+        (up_dir, clone_dir, copy)
+    }
 }
 
 #[test]
@@ -2550,69 +2590,78 @@ fn pull_scenario(config: &[&str], diverged: bool) -> (tempfile::TempDir, tempfil
         git(up_dir.path(), &["add", "."]);
         git(up_dir.path(), &["commit", "-q", "-m", "feat: upstream"]);
     }
-    for setting in config {
-        let (key, value) = setting.split_once('=').expect("key=value");
-        git(copy.workdir(), &["config", key, value]);
-    }
+    configure_pull(copy.workdir(), config);
     (up_dir, clone_dir, copy)
 }
 
-/// The diverged and the behind [`pull_scenario`] a pull matrix copies, each with its upstream's
-/// HEAD. A pull leaves the upstream as it was, so the copies of one scenario share its upstream,
-/// and a matrix of pulls builds two repositories, not hundreds: starting git processes is slow
-/// on Windows. The template clone is closed, so nothing holds its files while they are copied.
-fn pull_templates() -> [(bool, tempfile::TempDir, tempfile::TempDir, String); 2] {
-    [true, false].map(|diverged| {
-        let (up_dir, clone_dir, _template) = pull_scenario(&[], diverged);
-        let head = git(up_dir.path(), &["rev-parse", "HEAD"]);
-        (diverged, up_dir, clone_dir, head)
-    })
+/// Sets each `key=value` of `config` in the configuration of the repository at `repo`.
+fn configure_pull(repo: &Path, config: &[&str]) {
+    let settings: Vec<_> = config
+        .iter()
+        .map(|setting| setting.split_once('=').expect("key=value"))
+        .collect();
+    prepared::configure(repo, &settings);
 }
 
-/// That no pull of a matrix changed the upstream its copies share.
-fn assert_upstreams_unchanged(templates: &[(bool, tempfile::TempDir, tempfile::TempDir, String)]) {
-    for (_, up_dir, _, head) in templates {
+/// A [`pull_scenario`] that the cases of a pull matrix copy. A pull leaves the upstream as it
+/// was, so the copies share it, and a matrix builds one repository for each state, not hundreds.
+struct PullTemplate {
+    diverged: bool,
+    up_dir: tempfile::TempDir,
+    /// Holds the clone, closed, so nothing holds its files while they are copied.
+    clone_dir: tempfile::TempDir,
+    up_head: canopy_core::Oid,
+}
+
+impl PullTemplate {
+    fn new(diverged: bool) -> Self {
+        let (up_dir, clone_dir, _clone) = pull_scenario(&[], diverged);
+        let up_head = rev_parse_head(up_dir.path());
+        Self {
+            diverged,
+            up_dir,
+            clone_dir,
+            up_head,
+        }
+    }
+
+    /// A copy of the clone with each `key=value` of `config` set in its own configuration.
+    fn copy(&self, config: &[&str]) -> (tempfile::TempDir, Repo) {
+        copy_clone(self.clone_dir.path(), config)
+    }
+
+    /// That no pull of the matrix changed the upstream its copies share.
+    fn assert_upstream_unchanged(&self) {
         assert_eq!(
-            &git(up_dir.path(), &["rev-parse", "HEAD"]),
-            head,
+            rev_parse_head(self.up_dir.path()),
+            self.up_head,
             "a pull changed its upstream"
         );
     }
 }
 
-/// A copy of the clone at `clone_dir/clone` from [`pull_templates`], without its sample hooks,
-/// with each `key=value` of `config` set in its own configuration.
-fn pull_copy(clone_dir: &Path, config: &[&str]) -> (tempfile::TempDir, Repo) {
-    fn copy_dir(from: &Path, to: &Path) {
-        fs::create_dir_all(to).expect("mkdir");
-        for entry in fs::read_dir(from).expect("read dir") {
-            let entry = entry.expect("entry");
-            let target = to.join(entry.file_name());
-            if entry.path().ends_with(Path::new(".git").join("hooks")) {
-                continue;
-            }
-            if entry.file_type().expect("file type").is_dir() {
-                copy_dir(&entry.path(), &target);
-            } else {
-                fs::copy(entry.path(), &target).expect("copy");
-            }
-        }
-    }
+fn rev_parse_head(repo: &Path) -> canopy_core::Oid {
+    git(repo, &["rev-parse", "HEAD"])
+        .trim()
+        .parse()
+        .expect("a commit")
+}
+
+/// A copy of the clone at `clone_dir/clone` with each `key=value` of `config` set in its own
+/// configuration.
+fn copy_clone(clone_dir: &Path, config: &[&str]) -> (tempfile::TempDir, Repo) {
     let dir = tempfile::tempdir().expect("tempdir");
     let dest = dir.path().join("clone");
-    copy_dir(&clone_dir.join("clone"), &dest);
-    for setting in config {
-        let (key, value) = setting.split_once('=').expect("key=value");
-        git(&dest, &["config", key, value]);
-    }
+    prepared::copy_dir(&clone_dir.join("clone"), &dest);
+    configure_pull(&dest, config);
     let copy = canopys_choices(Repo::open(&dest).expect("open copy"));
     (dir, copy)
 }
 
-/// Classifies the result of a pull in `copy`, whose upstream is `up`, and checks that a refusal
-/// left the repository as it was.
+/// Classifies the result of a pull in `copy`, whose upstream is at `up_head`, and checks that a
+/// refusal left the repository as it was.
 fn pulled(
-    up: &Path,
+    up_head: canopy_core::Oid,
     copy: &Repo,
     before: Option<canopy_core::Oid>,
     pull_succeeded: bool,
@@ -2624,8 +2673,7 @@ fn pulled(
         assert!(snap.status.is_clean());
         return Pulled::Refused;
     }
-    let upstream_head = git(up, &["rev-parse", "HEAD"]);
-    if git(copy.workdir(), &["rev-parse", "HEAD"]) == upstream_head {
+    if copy.head().expect("head").oid == Some(up_head) {
         Pulled::FastForward
     } else if head_parents(copy) == 2 {
         Pulled::MergeCommit
@@ -2678,60 +2726,83 @@ const PULL_SETTINGS: &[&[&str]] = &[
     &["branch.other.rebase=true", "pull.rebase=false"],
 ];
 
-/// Runs `check` on every combination in [`PULL_SETTINGS`], spread over the machine's cores. Each
-/// combination pulls copies of its own; one after another, the matrices took minutes on Windows,
-/// where starting git is slow.
-fn for_each_pull_setting(check: impl Fn(&[&str]) + Sync) {
+/// Runs `check` on every one of `combinations`, spread over the machine's cores. Each combination
+/// pulls copies of its own; one after another, the matrices took minutes on Windows, where
+/// starting git is slow.
+fn for_each_pull_setting(combinations: &[&[&str]], check: impl Fn(&[&str]) + Sync) {
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        for chunk in PULL_SETTINGS.chunks(PULL_SETTINGS.len().div_ceil(threads)) {
-            let check = &check;
-            scope.spawn(move || chunk.iter().for_each(|settings| check(settings)));
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(settings) = combinations.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    check(settings);
+                }
+            });
         }
     });
 }
 
-#[test]
-fn pull_config_matches_what_git_pull_does() {
-    // For every combination of settings: a pull with the strategy the configuration asks for
-    // does what a bare `git pull` does, refusals included; and where it asks for nothing, git
-    // itself refuses diverged branches.
-    isolate_git!(pull_config_matches_what_git_pull_does);
-    let templates = pull_templates();
-    for_each_pull_setting(|settings| {
-        for &(diverged, ref up_dir, ref clone_dir, _) in &templates {
-            let (_copy_dir, copy) = pull_copy(clone_dir.path(), settings);
-            let before = copy.head().expect("head").oid;
-            let config = copy.pull_config().expect("pull_config");
-            let bare = pulled(
-                up_dir.path(),
-                &copy,
-                before,
-                canopy_core::cli::run(copy.workdir(), &["pull"]).is_ok(),
-            );
-            let what = format!("{settings:?} diverged={diverged}: {config:?}");
-            match config.strategy {
-                Some(strategy) => {
-                    let (_copy_dir, copy) = pull_copy(clone_dir.path(), settings);
-                    let before = copy.head().expect("head").oid;
-                    let ours = pulled(
-                        up_dir.path(),
-                        &copy,
-                        before,
-                        copy.pull(strategy, |_| {}).is_ok(),
-                    );
-                    assert_eq!(ours, bare, "{what} with {strategy:?}");
-                    assert!(!config.sources.is_empty(), "{what}: no source named");
-                }
-                None if diverged => {
-                    assert_eq!(bare, Pulled::Refused, "{what}: git pulled on its own");
-                    assert!(config.sources.is_empty(), "{what}");
-                }
-                None => {}
+/// For every combination of settings: a pull with the strategy the configuration asks for does
+/// what a bare `git pull` does, refusals included; and where it asks for nothing, git itself
+/// refuses diverged branches. One test for each state of the clone, to share out between CI jobs.
+fn pull_config_matches_a_bare_git_pull(diverged: bool) {
+    let template = PullTemplate::new(diverged);
+    for_each_pull_setting(PULL_SETTINGS, |settings| {
+        let (_copy_dir, copy) = template.copy(settings);
+        let before = copy.head().expect("head").oid;
+        let config = copy.pull_config().expect("pull_config");
+        let bare = pulled(
+            template.up_head,
+            &copy,
+            before,
+            canopy_core::cli::run(copy.workdir(), &["pull"]).is_ok(),
+        );
+        let what = format!("{settings:?} diverged={diverged}: {config:?}");
+        match config.strategy {
+            Some(strategy) => {
+                let (_copy_dir, copy) = template.copy(settings);
+                let before = copy.head().expect("head").oid;
+                let ours = pulled(
+                    template.up_head,
+                    &copy,
+                    before,
+                    copy.pull(strategy, |_| {}).is_ok(),
+                );
+                assert_eq!(ours, bare, "{what} with {strategy:?}");
+                assert!(!config.sources.is_empty(), "{what}: no source named");
             }
+            None if diverged => {
+                assert_eq!(bare, Pulled::Refused, "{what}: git pulled on its own");
+                assert!(config.sources.is_empty(), "{what}");
+            }
+            None => {}
         }
     });
-    assert_upstreams_unchanged(&templates);
+    template.assert_upstream_unchanged();
+}
+
+#[test]
+fn pull_config_matches_what_git_pull_does_when_diverged() {
+    isolate_git!(pull_config_matches_what_git_pull_does_when_diverged);
+    pull_config_matches_a_bare_git_pull(true);
+}
+
+#[test]
+fn pull_config_matches_what_git_pull_does_when_behind() {
+    isolate_git!(pull_config_matches_what_git_pull_does_when_behind);
+    pull_config_matches_a_bare_git_pull(false);
+}
+
+/// What a pull with `strategy` does to a clone, whatever the configuration says.
+fn pull_outcome(strategy: PullStrategy, diverged: bool) -> Pulled {
+    let (on_diverged, on_behind) = match strategy {
+        PullStrategy::Merge => (Pulled::MergeCommit, Pulled::FastForward),
+        PullStrategy::MergeNoFastForward => (Pulled::MergeCommit, Pulled::MergeCommit),
+        PullStrategy::Rebase | PullStrategy::RebaseMerges => (Pulled::Rebased, Pulled::FastForward),
+        PullStrategy::FastForwardOnly => (Pulled::Refused, Pulled::FastForward),
+    };
+    if diverged { on_diverged } else { on_behind }
 }
 
 /// Pulls with `strategy` under every combination in [`PULL_SETTINGS`], on a diverged and on a
@@ -2743,44 +2814,86 @@ fn pull_passes_the_strategy_under_every_setting(strategy: PullStrategy) {
         5,
         "give the new strategy a test of its own below"
     );
-    let (on_diverged, on_behind) = match strategy {
-        PullStrategy::Merge => (Pulled::MergeCommit, Pulled::FastForward),
-        PullStrategy::MergeNoFastForward => (Pulled::MergeCommit, Pulled::MergeCommit),
-        PullStrategy::Rebase | PullStrategy::RebaseMerges => (Pulled::Rebased, Pulled::FastForward),
-        PullStrategy::FastForwardOnly => (Pulled::Refused, Pulled::FastForward),
-    };
-    let templates = pull_templates();
-    for_each_pull_setting(|settings| {
-        for &(diverged, ref up_dir, ref clone_dir, _) in &templates {
-            let want = if diverged { on_diverged } else { on_behind };
-            let (_copy_dir, copy) = pull_copy(clone_dir.path(), settings);
+    let templates = [true, false].map(PullTemplate::new);
+    for_each_pull_setting(PULL_SETTINGS, |settings| {
+        for template in &templates {
+            let diverged = template.diverged;
+            let (_copy_dir, copy) = template.copy(settings);
             let before = copy.head().expect("head").oid;
             let got = pulled(
-                up_dir.path(),
+                template.up_head,
                 &copy,
                 before,
                 copy.pull(strategy, |_| {}).is_ok(),
             );
             assert_eq!(
-                got, want,
+                got,
+                pull_outcome(strategy, diverged),
                 "{strategy:?} with {settings:?} diverged={diverged}"
             );
-            // The same pull in two steps: the fetch, then the fetched upstream brought in.
-            let (_copy_dir, copy) = pull_copy(clone_dir.path(), settings);
-            copy.fetch(Some("origin"), false, |_| {}).expect("fetch");
+        }
+    });
+    for template in &templates {
+        template.assert_upstream_unchanged();
+    }
+}
+
+/// The same pulls in two steps: the fetch, then the fetched upstream brought in with each
+/// strategy. The fetch takes no strategy, so the strategies start from copies of one fetched
+/// clone. `combined` picks the combinations of several settings, else those of one or none: with
+/// `diverged` that makes four tests, which together cover every combination.
+fn pull_fetched_passes_every_strategy(diverged: bool, combined: bool) {
+    let template = PullTemplate::new(diverged);
+    let combinations: Vec<_> = PULL_SETTINGS
+        .iter()
+        .copied()
+        .filter(|settings| (settings.len() > 1) == combined)
+        .collect();
+    for_each_pull_setting(&combinations, |settings| {
+        let (fetched_dir, fetched) = template.copy(settings);
+        let before = fetched.head().expect("head").oid;
+        fetched.fetch(Some("origin"), false, |_| {}).expect("fetch");
+        drop(fetched);
+        for strategy in PullStrategy::ALL {
+            let (_copy_dir, copy) = copy_clone(fetched_dir.path(), &[]);
             let got = pulled(
-                up_dir.path(),
+                template.up_head,
                 &copy,
                 before,
                 copy.pull_fetched(strategy, None, |_| {}).is_ok(),
             );
             assert_eq!(
-                got, want,
+                got,
+                pull_outcome(strategy, diverged),
                 "fetched {strategy:?} with {settings:?} diverged={diverged}"
             );
         }
     });
-    assert_upstreams_unchanged(&templates);
+    template.assert_upstream_unchanged();
+}
+
+#[test]
+fn a_fetched_pull_when_diverged_ignores_a_single_setting() {
+    isolate_git!(a_fetched_pull_when_diverged_ignores_a_single_setting);
+    pull_fetched_passes_every_strategy(true, false);
+}
+
+#[test]
+fn a_fetched_pull_when_diverged_ignores_combined_settings() {
+    isolate_git!(a_fetched_pull_when_diverged_ignores_combined_settings);
+    pull_fetched_passes_every_strategy(true, true);
+}
+
+#[test]
+fn a_fetched_pull_when_behind_ignores_a_single_setting() {
+    isolate_git!(a_fetched_pull_when_behind_ignores_a_single_setting);
+    pull_fetched_passes_every_strategy(false, false);
+}
+
+#[test]
+fn a_fetched_pull_when_behind_ignores_combined_settings() {
+    isolate_git!(a_fetched_pull_when_behind_ignores_combined_settings);
+    pull_fetched_passes_every_strategy(false, true);
 }
 
 #[test]
@@ -4238,6 +4351,7 @@ fn the_git_configuration_decides_what_it_sets_while_canopy_follows_it() {
             ..GitOptions::default()
         });
     };
+    let template = CloneTemplate::new();
 
     // Conflict style: Canopy's zdiff3 shows the base; the configuration's merge style does not.
     for (configured, base_shown) in [(None, true), (Some("merge"), false)] {
@@ -4278,7 +4392,7 @@ fn the_git_configuration_decides_what_it_sets_while_canopy_follows_it() {
     // Tags: Canopy never prunes local tags; fetch.pruneTags=true does, on a pruning fetch (the
     // clone's fetch.prune=false would decide against that).
     for (configured, kept) in [(None, true), (Some("true"), false)] {
-        let (_up_dir, _up, _clone_dir, copy) = upstream_and_clone();
+        let (_up_dir, _clone_dir, copy) = template.copy();
         follow(&copy);
         git(copy.workdir(), &["config", "fetch.prune", "true"]);
         if let Some(value) = configured {
@@ -4292,7 +4406,7 @@ fn the_git_configuration_decides_what_it_sets_while_canopy_follows_it() {
 
     // Autostash: Canopy's lets a rebase run over changes; rebase.autoStash=false refuses.
     for (configured, runs) in [(None, true), (Some("false"), false)] {
-        let (up_dir, _up, _clone_dir, copy) = upstream_and_clone();
+        let (up_dir, _clone_dir, copy) = template.copy();
         follow(&copy);
         if let Some(value) = configured {
             git(copy.workdir(), &["config", "rebase.autoStash", value]);
@@ -4305,7 +4419,7 @@ fn the_git_configuration_decides_what_it_sets_while_canopy_follows_it() {
 
     // Tags, per remote: remote.origin.pruneTags=true prunes them for origin.
     {
-        let (_up_dir, _up, _clone_dir, copy) = upstream_and_clone();
+        let (_up_dir, _clone_dir, copy) = template.copy();
         follow(&copy);
         git(copy.workdir(), &["config", "fetch.prune", "true"]);
         git(
@@ -4325,7 +4439,7 @@ fn the_git_configuration_decides_what_it_sets_while_canopy_follows_it() {
         (Some("remote.origin.prune"), true),
         (Some("remote.mirror.prune"), false),
     ] {
-        let (up_dir, _up, _clone_dir, copy) = upstream_and_clone();
+        let (up_dir, _clone_dir, copy) = template.copy();
         follow(&copy);
         git(copy.workdir(), &["config", "--unset", "fetch.prune"]);
         git(up_dir.path(), &["branch", "gone"]);
@@ -4346,7 +4460,7 @@ fn the_git_configuration_decides_what_it_sets_while_canopy_follows_it() {
     // Autostash for merges: Canopy's lets a merge run over changes; merge.autoStash=false
     // refuses.
     for (configured, runs) in [(None, true), (Some("false"), false)] {
-        let (up_dir, _up, _clone_dir, copy) = upstream_and_clone();
+        let (up_dir, _clone_dir, copy) = template.copy();
         follow(&copy);
         if let Some(value) = configured {
             git(copy.workdir(), &["config", "merge.autoStash", value]);
@@ -4366,7 +4480,7 @@ fn the_git_configuration_decides_what_it_sets_while_canopy_follows_it() {
         (Some("push.followTags"), "false", false, false),
         (Some("push.default"), "upstream", true, true),
     ] {
-        let (up_dir, _up, _clone_dir, copy) = upstream_and_clone();
+        let (up_dir, _clone_dir, copy) = template.copy();
         follow(&copy);
         let p = copy.workdir();
         git(up_dir.path(), &["checkout", "-q", "--detach"]);
@@ -4401,7 +4515,7 @@ fn the_git_configuration_decides_what_it_sets_while_canopy_follows_it() {
         ("push.default", "matching"),
         ("remote.origin.push", "refs/heads/*:refs/heads/*"),
     ] {
-        let (up_dir, _up, _clone_dir, copy) = upstream_and_clone();
+        let (up_dir, _clone_dir, copy) = template.copy();
         follow(&copy);
         let p = copy.workdir();
         git(up_dir.path(), &["checkout", "-q", "-b", "feature"]);
