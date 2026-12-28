@@ -237,11 +237,10 @@ fn missing_objects(p: &Path) -> usize {
         .count()
 }
 
-#[test]
-fn a_partial_clone_downloads_nothing_to_follow_a_rename() {
-    isolate_git!(a_partial_clone_downloads_nothing_to_follow_a_rename);
-    let dir = tempfile::tempdir().expect("tmp");
-    let source = dir.path().join("source");
+/// A clone made with `filter`, without a checkout, of a source where `a.txt` was renamed to `b.txt`
+/// and edited in one commit: finding the rename means reading both files.
+fn partial_clone_of_a_rename(dir: &Path, filter: &str) -> std::path::PathBuf {
+    let source = dir.join("source");
     fs::create_dir(&source).expect("dir");
     git(&source, &["init", "-q", "-b", "main"]);
     git(&source, &["config", "uploadpack.allowFilter", "true"]);
@@ -252,32 +251,64 @@ fn a_partial_clone_downloads_nothing_to_follow_a_rename() {
     write(&source, "a.txt", &text(30));
     git(&source, &["add", "."]);
     git(&source, &["commit", "-q", "-m", "add a"]);
-    // Renamed and edited in one commit: finding the rename means reading both blobs.
     git(&source, &["mv", "a.txt", "b.txt"]);
     write(&source, "b.txt", &text(31));
     git(&source, &["commit", "-q", "-am", "rename and edit"]);
-
-    let clone = dir.path().join("clone");
+    write(&source, "b.txt", &text(32));
+    git(&source, &["commit", "-q", "-am", "edit b"]);
     let url = format!("file://{}", source.display());
+    let filter = format!("--filter={filter}");
     git(
-        dir.path(),
+        dir,
         &[
             "-c",
             "protocol.file.allow=always",
             "clone",
             "-q",
-            "--filter=blob:none",
+            &filter,
             "--no-checkout",
             &url,
             "clone",
         ],
     );
+    dir.join("clone")
+}
+
+/// Without the old contents a blobless clone cannot tell a rename from an added file. It still
+/// has every folder listing, so the history under the file's present name is complete.
+#[test]
+fn a_blobless_clone_lists_the_history_without_renames_and_downloads_nothing() {
+    isolate_git!(a_blobless_clone_lists_the_history_without_renames_and_downloads_nothing);
+    let dir = tempfile::tempdir().expect("tmp");
+    let clone = partial_clone_of_a_rename(dir.path(), "blob:none");
     let before = missing_objects(&clone);
     assert!(before > 0, "the clone has every blob");
+    let history = Repo::open(&clone)
+        .expect("repo")
+        .file_history(None, "b.txt", 10)
+        .expect("a history");
+    let said: Vec<_> = history.entries.iter().map(|e| e.summary.as_str()).collect();
+    assert_eq!(said, ["edit b", "rename and edit"]);
+    assert!(!history.renames_followed);
+    assert_eq!(missing_objects(&clone), before);
+}
 
-    let repo = Repo::open(&clone).expect("repo");
-    // Git either follows the rename from what it has or says what it lacks; it never downloads.
-    let _ = repo.file_history(None, "b.txt", 10);
+/// A treeless clone has no folder listings to walk: the error says so, not in git's words about
+/// fetching one object.
+#[test]
+fn a_treeless_clone_says_the_history_is_not_downloaded() {
+    isolate_git!(a_treeless_clone_says_the_history_is_not_downloaded);
+    let dir = tempfile::tempdir().expect("tmp");
+    let clone = partial_clone_of_a_rename(dir.path(), "tree:0");
+    let before = missing_objects(&clone);
+    let error = Repo::open(&clone)
+        .expect("repo")
+        .file_history(None, "b.txt", 10)
+        .expect_err("no trees");
+    assert!(
+        matches!(error, canopy_core::Error::NotDownloaded { .. }),
+        "{error}"
+    );
     assert_eq!(missing_objects(&clone), before);
 }
 
