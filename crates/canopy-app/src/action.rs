@@ -86,7 +86,9 @@ pub enum Action {
         repo: PathBuf,
         worker: std::sync::Weak<crate::read_limit::Lane>,
         head: canopy_core::HeadInfo,
-        base: Oid,
+        base: canopy_core::RangeStart,
+        /// What `base` puts the commits on, by name.
+        onto: Option<String>,
     },
     /// Bring the base branch's new commits into the checked-out branch.
     UpdateFromBase,
@@ -123,6 +125,16 @@ pub enum Action {
     },
     /// A commit of a file's history, opened in History with the file's diff there.
     ShowFileVersion(canopy_core::FileHistoryEntry),
+    /// The reflog of a local branch of the active repository, or of its `HEAD`.
+    Reflog(Option<String>),
+    /// A commit the reflog lists, opened in History even when no branch holds it any more.
+    ShowReflogCommit(Oid),
+    /// Ask to undo the last operation of the repository at this path; with an ID, only if that
+    /// is still the operation.
+    UndoLast {
+        repo: PathBuf,
+        id: Option<u64>,
+    },
     /// Show who last changed each line of the selected file, in place of its diff.
     BlameFile,
     FocusChangedLine(crate::views::diff::FocusChangedLine),

@@ -586,6 +586,8 @@ pub enum Delivery {
     Attention,
     /// A program is missing; stock tools may offer a fixed installation guide.
     MissingTool(Option<canopy_core::ToolGuide>),
+    /// A card for an operation that worked and can be undone: it offers that.
+    Undoable(u64),
     /// Work the user did not start failed, or changed something: the center and the bell hold
     /// it, no card.
     Quiet,
@@ -646,6 +648,7 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Syncing", "Synced", "sync"),
     ("Unstaging", "Unstaged", "unstage"),
     ("Updating", "Updated", "update"),
+    ("Undoing", "Undid", "undo"),
     ("Untracking", "Stopped tracking", "stop tracking"),
 ];
 
@@ -822,6 +825,7 @@ fn success_body(kind: &OpKind, out: &str, subject: &str, branch: Option<&str>) -
         | OpKind::Pop
         | OpKind::Branch
         | OpKind::Lfs
+        | OpKind::Undo(_)
         | OpKind::Publish => {
             if let Some(told) = changes.describe() {
                 told
@@ -1501,6 +1505,14 @@ pub struct RepoTab {
     /// The commit just made, by its short ID, and when: the commit button is its receipt for a
     /// moment.
     pub committed: Option<(String, Instant)>,
+    /// The last operation that can be undone, while the refs are as it left them.
+    pub undo: Option<crate::undo::LastOperation>,
+    /// The commit the reflog dialog opened: no branch may hold it, so it is not among the loaded
+    /// ones, and it stays selected all the same.
+    reflog_commit: Option<Oid>,
+    reflog_serial: u64,
+    /// The newest [`Self::read_reflog`] answer, `None` while it is on its way.
+    pub reflog: Option<Result<Arc<canopy_core::Reflog>, String>>,
     pub finished: Option<Finished>,
     /// The sole Finish in flight, or its answer until the next Finish is sent.
     flow_finish: Option<FlowFinishRun>,
@@ -1759,6 +1771,10 @@ impl RepoTab {
             running_kind: None,
             finished: None,
             committed: None,
+            undo: None,
+            reflog_commit: None,
+            reflog_serial: 0,
+            reflog: None,
             flow_finish: None,
             pull: PullChoice::default(),
             git_options: None,
@@ -1985,6 +2001,22 @@ impl RepoTab {
             from,
             path,
         });
+    }
+
+    /// Asks for the reflog of the local branch `branch`, or of `HEAD`.
+    pub fn read_reflog(&mut self, branch: Option<String>) {
+        self.reflog_serial = self.reflog_serial.wrapping_add(1);
+        self.reflog = None;
+        self.worker.send(Job::Reflog {
+            serial: self.reflog_serial,
+            branch,
+        });
+    }
+
+    /// Shows a commit the reflog lists in History, also when no branch or tag holds it any more.
+    pub fn show_reflog_commit(&mut self, oid: Oid) {
+        self.reflog_commit = Some(oid);
+        self.reveal_commit(oid);
     }
 
     /// Searches the history for commits that added or removed `query` (or, with `regex`, changed
@@ -3505,6 +3537,8 @@ impl RepoTab {
     /// Applies events from the workers. Returns notices for the app to show.
     pub fn poll(&mut self, gitlab_hosts: &[String]) -> Vec<Notice> {
         let mut notices = Vec::new();
+        // The operation whose end comes next can be undone.
+        let mut undoable = None;
         while let Ok(ev) = self.worker.events.try_recv() {
             match ev {
                 Event::MergedBranches {
@@ -3600,6 +3634,8 @@ impl RepoTab {
                     let after_bisect = Self::displayed_bisect_candidate(&s);
                     let state = s.state;
                     self.snap_index = SnapIndex::new(&s);
+                    // Something else moved what it is about: there is nothing left to undo.
+                    self.undo.take_if(|last| !last.step.still_applies(&s));
                     self.snap = Some(s);
                     self.read_merged(false);
                     self.prune_marked();
@@ -3632,6 +3668,7 @@ impl RepoTab {
                                 .map(SidebarItem::Branch);
                         }
                     } else if let Some(sel) = self.selected_commit
+                        && self.reflog_commit != Some(sel)
                         && self
                             .snap
                             .as_ref()
@@ -3881,6 +3918,15 @@ impl RepoTab {
                     }
                     self.file_history = Some(result);
                 }
+                Event::Reflog { serial, result } => {
+                    if serial == self.reflog_serial {
+                        self.reflog = Some(result);
+                    }
+                }
+                Event::Undoable(last) => {
+                    undoable = Some(last.id);
+                    self.undo = Some(*last);
+                }
                 Event::ChangeSearch { serial, result } => {
                     if serial != self.change_search_serial {
                         continue;
@@ -4094,6 +4140,19 @@ impl RepoTab {
                                 self.worker.send(Job::SquashMessage(target.clone()));
                                 self.view = View::Changes;
                             }
+                            if let OpKind::Undo(message) = &kind {
+                                self.undo = None;
+                                self.committed = None;
+                                if let Some(message) = message
+                                    && !self.amend
+                                    && self.message_is_unwritten()
+                                {
+                                    let (subject, body) =
+                                        message.split_once('\n').unwrap_or((message, ""));
+                                    subject.trim().clone_into(&mut self.commit_summary);
+                                    body.trim().clone_into(&mut self.commit_body);
+                                }
+                            }
                             if kind == OpKind::Worktree {
                                 self.worktree_result = Some(Ok(()));
                             }
@@ -4130,7 +4189,9 @@ impl RepoTab {
                                 });
                                 notices.push(Notice {
                                     ok: true,
-                                    delivery: Delivery::Card,
+                                    delivery: undoable
+                                        .take()
+                                        .map_or(Delivery::Card, Delivery::Undoable),
                                     title: outcome_title(&label, true),
                                     body: success_body(&kind, &out, &subject, branch.as_deref()),
                                 });
@@ -5130,6 +5191,151 @@ mod tests {
         assert!(!tab.amend);
         assert_eq!(tab.commit_summary, "Merge topic (squashed)");
         assert_eq!(tab.commit_body, "Body");
+    }
+
+    fn oid(digit: u8) -> Oid {
+        Oid::from_str(&char::from(b'0' + digit).to_string().repeat(40)).expect("an oid")
+    }
+
+    /// `main` at `tip`.
+    fn main_at(tip: Oid) -> RepoSnapshot {
+        RepoSnapshot {
+            head: canopy_core::HeadInfo {
+                branch: Some("main".into()),
+                oid: Some(tip),
+                detached: false,
+            },
+            ..RepoSnapshot::default()
+        }
+    }
+
+    /// The commit from 1 to 2 on `main`, with its message.
+    fn undoable_commit() -> crate::undo::LastOperation {
+        let op = Op::Commit {
+            message: "Fix typo\n\nIn the README.".into(),
+            amend: false,
+            signoff: false,
+        };
+        crate::undo::Named::new(&op).finished(canopy_core::undo::UndoStep::Move {
+            branch: Some("main".into()),
+            from: oid(2),
+            to: oid(1),
+            kind: canopy_core::undo::MoveKind::Soft,
+        })
+    }
+
+    /// The end of an operation that can be undone offers that, for as long as nothing else moves
+    /// the branch; staging and refreshes leave the offer alone.
+    #[test]
+    fn an_undo_is_kept_until_something_else_moves_the_branch() {
+        let (worker, events, _jobs) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        tab.snap = Some(Arc::new(main_at(oid(1))));
+        let last = undoable_commit();
+        let finished = |kind| Event::OpFinished {
+            label: "Committing".into(),
+            kind,
+            announce: true,
+            result: Ok("2222222".into()),
+        };
+        events
+            .send(Event::Undoable(Box::new(last.clone())))
+            .expect("event");
+        events.send(finished(OpKind::Commit)).expect("event");
+        events
+            .send(Event::Snapshot(Arc::new(main_at(oid(2)))))
+            .expect("event");
+        let notices = tab.poll(&[]);
+        assert_eq!(notices[0].delivery, Delivery::Undoable(last.id));
+        assert_eq!(tab.undo.as_ref(), Some(&last));
+
+        events.send(finished(OpKind::Other)).expect("event");
+        events
+            .send(Event::Snapshot(Arc::new(main_at(oid(2)))))
+            .expect("event");
+        let notices = tab.poll(&[]);
+        assert_eq!(notices[0].delivery, Delivery::Card, "a later operation");
+        assert_eq!(tab.undo.as_ref(), Some(&last));
+
+        events
+            .send(Event::Snapshot(Arc::new(main_at(oid(3)))))
+            .expect("event");
+        tab.poll(&[]);
+        assert_eq!(tab.undo, None, "main moved");
+    }
+
+    /// An undone commit gives its message back to an empty composer, never over a draft.
+    #[test]
+    fn an_undone_commit_gives_its_message_back() {
+        for (draft, summary, body) in [
+            ("", "Fix typo", "In the README."),
+            ("The next one", "The next one", ""),
+        ] {
+            let (worker, events, _jobs) = Worker::detached();
+            let mut tab =
+                RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+            tab.snap = Some(Arc::new(main_at(oid(2))));
+            tab.committed = Some(("2222222".into(), Instant::now()));
+            let last = undoable_commit();
+            tab.undo = Some(last.clone());
+            tab.commit_summary = draft.into();
+            events
+                .send(Event::OpFinished {
+                    label: "Undoing commit “Fix typo”".into(),
+                    kind: OpKind::Undo(last.message),
+                    announce: true,
+                    result: Ok("main is at 1111111 again.".into()),
+                })
+                .expect("event");
+            let notices = tab.poll(&[]);
+            assert_eq!(notices[0].title, "Undid commit “Fix typo”");
+            assert_eq!(notices[0].body, "main is at 1111111 again.");
+            assert_eq!((tab.undo.as_ref(), tab.committed.as_ref()), (None, None));
+            assert_eq!(tab.commit_summary, summary);
+            assert_eq!(tab.commit_body, body);
+        }
+    }
+
+    /// Only the newest reflog asked for is shown, and a commit it opened stays selected through a
+    /// refresh although no loaded commit is it.
+    #[test]
+    fn a_reflog_commit_stays_selected_and_old_answers_are_dropped() {
+        let (worker, events, jobs) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        tab.snap = Some(Arc::new(main_at(oid(1))));
+        tab.read_reflog(None);
+        tab.read_reflog(Some("topic".into()));
+        let serials: Vec<u64> = jobs
+            .try_iter()
+            .filter_map(|job| match job {
+                Job::Reflog { serial, .. } => Some(serial),
+                _ => None,
+            })
+            .collect();
+        let answer = |serial, result| Event::Reflog { serial, result };
+        events
+            .send(answer(serials[0], Err("late".into())))
+            .expect("event");
+        tab.poll(&[]);
+        assert!(tab.reflog.is_none(), "the first answer is out of date");
+        events
+            .send(answer(serials[1], Ok(Arc::default())))
+            .expect("event");
+        tab.poll(&[]);
+        assert!(matches!(tab.reflog, Some(Ok(_))));
+
+        tab.show_reflog_commit(oid(9));
+        assert_eq!(tab.view, View::History);
+        let refresh = || Event::Snapshot(Arc::new(main_at(oid(1))));
+        events.send(refresh()).expect("event");
+        tab.poll(&[]);
+        assert_eq!(tab.selected_commit, Some(oid(9)));
+        tab.reveal_commit(oid(8));
+        events.send(refresh()).expect("event");
+        tab.poll(&[]);
+        assert_eq!(tab.selected_commit, None, "as for any other commit");
     }
 
     /// The stage key goes through a list file by file instead of undoing itself.

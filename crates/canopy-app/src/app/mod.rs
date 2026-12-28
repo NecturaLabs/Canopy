@@ -58,6 +58,7 @@ pub const OVERLAYS: &[&str] = &[
     "credential",
     "host-key",
     "merge",
+    "rebase",
     "identity",
     "settings-git",
     "settings-git-pull",
@@ -118,6 +119,10 @@ pub const OVERLAYS: &[&str] = &[
     "repository-about-rate-limited",
     "file-history",
     "file-history-commit",
+    "reflog",
+    "undo-offer",
+    "undo-commit",
+    "undo-hard-reset",
     "lfs",
     "lfs-patterns",
     "lfs-locks",
@@ -1800,7 +1805,10 @@ impl eframe::App for CanopyApp {
                 | Dialog::AddRemote { repo, .. }
                 | Dialog::BranchDrop { repo, .. }
                 | Dialog::FileHistory { repo, .. }
-                | Dialog::SearchChanges { repo, .. } => self.tabs.iter().find(|t| t.path == *repo),
+                | Dialog::SearchChanges { repo, .. }
+                | Dialog::Reflog(dialogs::ReflogForm { repo, .. }) => {
+                    self.tabs.iter().find(|t| t.path == *repo)
+                }
                 Dialog::Ignore(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 Dialog::Lfs(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 Dialog::CleanStale(form) => self.tabs.iter().find(|t| t.path == form.repo),
@@ -1869,6 +1877,9 @@ impl eframe::App for CanopyApp {
             match offer {
                 Offer::Pull(path) => self.pull_offered(&path, &mut actions),
                 Offer::Fetch(path) => self.fetch_offered(&path, &mut actions),
+                Offer::Undo { repo, id } => {
+                    actions.push(Action::UndoLast { repo, id: Some(id) });
+                }
                 Offer::Accounts => {
                     self.open_settings(SettingsScreen::at(settings_screen::Section::Accounts));
                 }

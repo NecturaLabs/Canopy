@@ -40,6 +40,7 @@ mod insights;
 mod lfs;
 mod merged;
 mod reader;
+mod reflog;
 mod search_changes;
 mod stack;
 mod stale;
@@ -60,6 +61,7 @@ pub use flow::{FlowFinishForm, FlowInitForm, FlowStartForm};
 pub use ignore::IgnoreForm;
 pub use lfs::{LfsForm, LfsPage};
 pub use merged::MergedForm;
+pub use reflog::ReflogForm;
 pub use stack::DialogStack;
 pub use stale::StaleForm;
 pub use start::Start;
@@ -171,6 +173,8 @@ pub enum Dialog {
         /// The commit the history was asked from (`HEAD` when `None`): newer commits are not listed.
         from: Option<Oid>,
     },
+    /// Where `HEAD` or a branch has pointed; what is shown is the tab's `reflog`.
+    Reflog(ReflogForm),
     /// Commits that added or removed some text; what is shown is the tab's `change_search`.
     SearchChanges {
         repo: std::path::PathBuf,
@@ -619,6 +623,7 @@ pub fn show(
         Dialog::FlowFinish(form) => return flow::show_finish(ctx, salt, form, tab),
         Dialog::Insights { .. } => return insights::show(ctx, dialog, tab),
         Dialog::FileHistory { .. } => return file_history::show(ctx, dialog, tab),
+        Dialog::Reflog(_) => return reflog::show(ctx, dialog, tab),
         Dialog::SearchChanges { .. } => return search_changes::show(ctx, dialog, tab),
         Dialog::Ignore(form) => return ignore::show(ctx, salt, form, tab),
         Dialog::Lfs(form) => return lfs::show(ctx, salt, form, tab),
@@ -1499,6 +1504,12 @@ pub fn show(
                 .body(|ui| {
                     if tab.is_some() {
                         merge_body(ui, tab, &current, target, rebase, mode);
+                        if *rebase
+                            && let Some(tab) = tab
+                            && let Some(action) = edit_first(ui, tab, target)
+                        {
+                            extra = Some(Outcome::Run(vec![action]));
+                        }
                     } else {
                         note(
                             ui,
@@ -2420,6 +2431,37 @@ fn merge_body(
         };
         note(ui, text, p.text_faint);
     }
+}
+
+/// The way from a rebase onto `target` to the commit editor, for the commits it would replay.
+fn edit_first(ui: &mut Ui, tab: &RepoTab, target: &str) -> Option<Action> {
+    let snap = tab.snap.as_ref()?;
+    let local = snap.branches.iter().find(|b| b.name == target);
+    let tip = local.map_or_else(
+        || {
+            let mut remote = snap.remote_branches.iter();
+            remote.find(|b| b.full_name() == target)?.target
+        },
+        |branch| branch.target,
+    )?;
+    let refused = ReviewRangeForm::unavailable(tab);
+    let clicked = Button::new("Edit commits first…")
+        .secondary()
+        .size(Size::Sm)
+        .icon(icon::LIST_CHECKS)
+        .tooltip("Reorder, reword, squash or drop the commits on the way")
+        .enabled(refused.is_none())
+        .disabled_reason(refused.unwrap_or_default())
+        .id_salt("edit-commits-first")
+        .show(ui)
+        .clicked();
+    clicked.then(|| Action::ReviewCommitRange {
+        repo: tab.path.clone(),
+        worker: tab.worker.identity(),
+        head: snap.head.clone(),
+        base: canopy_core::RangeStart::Onto(tip),
+        onto: Some(target.to_owned()),
+    })
 }
 
 /// The welcome dialog's line on crash reports. True on every path into the dialog: a build without

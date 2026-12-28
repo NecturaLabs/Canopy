@@ -20,7 +20,6 @@ use crate::ui::kit::field::{TextArea, TextField};
 use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::{PAD, RowKind, Selection};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
-use crate::ui::kit::surface::EmptyAction;
 use crate::ui::kit::toggle::Checkbox;
 use crate::ui::kit::{Button, IconButton, Size, Tone, menu, paint};
 use crate::ui::motion;
@@ -712,12 +711,36 @@ fn clean_title(snap: &canopy_core::RepoSnapshot) -> &'static str {
     }
 }
 
+/// How long the receipt of a commit stays when it offers to undo it: long enough to read the ID,
+/// notice a mistake and reach the button.
+const UNDO_HOLD: f32 = 10.0;
+
 /// The commit just made, while its receipt shows: on the commit button, or as the title of the
 /// clean page when it left nothing to commit.
-fn just_committed(tab: &RepoTab) -> Option<(String, std::time::Instant)> {
-    tab.committed
-        .clone()
-        .filter(|(_, at)| at.elapsed().as_secs_f32() < motion::OUTCOME_HOLD)
+struct Receipt {
+    id: String,
+    /// Seconds since the commit, of the `hold` it shows for.
+    since: f32,
+    hold: f32,
+    /// The operation to undo, while it still is the last one.
+    undo: Option<u64>,
+}
+
+fn just_committed(tab: &RepoTab) -> Option<Receipt> {
+    let (id, at) = tab.committed.as_ref()?;
+    let undo = tab.undo.as_ref().filter(|last| last.made(id));
+    let hold = if undo.is_some() {
+        UNDO_HOLD
+    } else {
+        motion::OUTCOME_HOLD
+    };
+    let since = at.elapsed().as_secs_f32();
+    (since < hold).then(|| Receipt {
+        id: id.clone(),
+        since,
+        hold,
+        undo: undo.map(|last| last.id),
+    })
 }
 
 /// A clean tree's page. [`EmptyState`]'s action is always a primary button, which would call for
@@ -726,7 +749,17 @@ struct CleanPage<'a> {
     title: &'a str,
     body: String,
     button: Button,
-    link: Option<&'a str>,
+    /// The commit the checked-out branch ends with was just made: it can be undone.
+    undo: bool,
+    amend: bool,
+}
+
+/// What was clicked on the clean page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CleanAction {
+    Sync,
+    Undo,
+    Amend,
 }
 
 impl CleanPage<'_> {
@@ -739,7 +772,7 @@ impl CleanPage<'_> {
     const LIFT: f32 = 0.06;
 
     /// Fills the page; what was clicked, if anything.
-    fn show(self, ui: &mut Ui) -> Option<EmptyAction> {
+    fn show(self, ui: &mut Ui) -> Option<CleanAction> {
         let p = palette(ui.ctx());
         let m = theme::metrics();
         let outer = ui.available_rect_before_wrap();
@@ -789,13 +822,24 @@ impl CleanPage<'_> {
         let mut clicked = None;
         let button = self.button.min_width(CTA_MIN_WIDTH.min(width));
         if button.show(&mut child).clicked() {
-            clicked = Some(EmptyAction::Primary);
+            clicked = Some(CleanAction::Sync);
         }
-        // It does something here, so it is a button like the one above it, a quiet one.
-        if let Some(link) = self.link
-            && Button::new(link).ghost().show(&mut child).clicked()
+        // They do something here, so they are buttons like the one above them, quiet ones.
+        if self.undo
+            && Button::new("Undo commit…")
+                .ghost()
+                .show(&mut child)
+                .clicked()
         {
-            clicked = Some(EmptyAction::Link);
+            clicked = Some(CleanAction::Undo);
+        }
+        if self.amend
+            && Button::new("Amend last commit")
+                .ghost()
+                .show(&mut child)
+                .clicked()
+        {
+            clicked = Some(CleanAction::Amend);
         }
         let used = child.min_rect().height();
         if (used - measured).abs() > 0.5 {
@@ -906,18 +950,30 @@ fn clean_home(
     // A commit that took every change has its receipt here, for as long as the button would.
     let title = just_committed(tab).map_or_else(
         || clean_title(snap).to_owned(),
-        |(id, at)| {
-            let left = (motion::OUTCOME_HOLD - at.elapsed().as_secs_f32()).max(0.0);
+        |receipt| {
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs_f32(left));
-            format!("Committed {id}")
+                .request_repaint_after(std::time::Duration::from_secs_f32(
+                    receipt.hold - receipt.since,
+                ));
+            format!("Committed {}", receipt.id)
         },
     );
+    // The link stays while the commit can be undone, so the page does not move under the pointer.
+    let undo = tab
+        .undo
+        .as_ref()
+        .filter(|last| {
+            snap.head
+                .oid
+                .is_some_and(|oid| last.made(&canopy_core::short_id(oid)))
+        })
+        .map(|last| last.id);
     let page = CleanPage {
         title: &title,
         body: status,
         button: button.id_salt("clean-page-action"),
-        link: amendable.then_some("Amend last commit"),
+        undo: undo.is_some(),
+        amend: amendable,
     };
     let clicked = ui
         .add_enabled_ui(tab.running.is_none(), |ui| {
@@ -932,8 +988,12 @@ fn clean_home(
         })
         .inner;
     match clicked {
-        Some(EmptyAction::Primary) => actions.push(action),
-        Some(EmptyAction::Link) => {
+        Some(CleanAction::Sync) => actions.push(action),
+        Some(CleanAction::Undo) => actions.push(Action::UndoLast {
+            repo: tab.path.clone(),
+            id: undo,
+        }),
+        Some(CleanAction::Amend) => {
             tab.amend = true;
             if tab.message_is_unwritten() {
                 actions.push(Action::PrefillAmend);
@@ -1643,6 +1703,7 @@ fn composer(
     let receipt = just_committed(tab)
         .filter(|_| staged == 0 && !tab.amend)
         .filter(|_| tab.commit_summary.is_empty() && tab.commit_body.is_empty());
+    let tab_path = tab.path.clone();
     let warning = identity_notice(tab.identity.as_ref(), tab.identity_error.is_some());
     let tip = warning.map(|w| format!("{w} Correct it in Settings → Git. Without a usable name and email, Git refuses the commit."));
     let footer = |ui: &mut Ui, actions: &mut Vec<Action>| {
@@ -1668,8 +1729,13 @@ fn composer(
             });
             ui.add_space(theme::XS);
         }
-        if let Some((id, at)) = &receipt {
-            commit_receipt(ui, id, at.elapsed().as_secs_f32());
+        if let Some(receipt) = &receipt {
+            if commit_receipt(ui, receipt) {
+                actions.push(Action::UndoLast {
+                    repo: tab_path.clone(),
+                    id: receipt.undo,
+                });
+            }
             return;
         }
         let label = fitting_label(ui, &labels, ui.available_width());
@@ -1823,26 +1889,51 @@ fn commit_labels(
 }
 
 /// The commit button for the moment after a commit: a tick drawn on green with the new commit's ID,
-/// `since` seconds after it was made. It fades in and out; with reduced motion it only shows.
-fn commit_receipt(ui: &mut Ui, id: &str, since: f32) {
+/// and Undo beside it while the commit can be undone; whether that was clicked. The green fades in
+/// and out; with reduced motion it only shows.
+fn commit_receipt(ui: &mut Ui, receipt: &Receipt) -> bool {
     const FADE_IN: f32 = 0.12;
     const FADE_OUT: f32 = 0.18;
+    let Receipt {
+        id, since, hold, ..
+    } = receipt;
+    let (since, hold) = (*since, *hold);
     let now = ui.input(|i| i.time);
-    let shown = Button::new(format!("Committed {id}"))
-        .secondary()
-        .icon(icon::CHECK)
-        .icon_tone(Tone::Success)
-        .operation(Operation::Succeeded {
-            at: now - f64::from(since),
+    let done = |ui: &mut Ui| {
+        Button::new(format!("Committed {id}"))
+            .secondary()
+            .icon(icon::CHECK)
+            .icon_tone(Tone::Success)
+            .operation(Operation::Succeeded {
+                at: now - f64::from(since),
+            })
+            .full_width()
+            .id_salt("commit-receipt")
+            .show(ui)
+    };
+    let mut undo = false;
+    let shown = if receipt.undo.is_some() {
+        let size = vec2(ui.available_width(), theme::metrics().control);
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = theme::SM;
+            undo = Button::new("Undo…")
+                .secondary()
+                .icon(icon::ARROW_COUNTER_CLOCKWISE)
+                .tooltip("Undo this commit; its changes stay staged")
+                .id_salt("commit-receipt-undo")
+                .show(ui)
+                .clicked();
+            done(ui)
         })
-        .full_width()
-        .id_salt("commit-receipt")
-        .show(ui);
+        .inner
+    } else {
+        done(ui)
+    };
     let light = if motion::reduced() {
         1.0
     } else {
         (since / FADE_IN)
-            .min((motion::OUTCOME_HOLD - since) / FADE_OUT)
+            .min((hold - since) / FADE_OUT)
             .clamp(0.0, 1.0)
     };
     let radius = CornerRadius::same(theme::metrics().radius);
@@ -1851,7 +1942,15 @@ fn commit_receipt(ui: &mut Ui, id: &str, since: f32) {
         radius,
         palette(ui.ctx()).success_tint().gamma_multiply(light),
     );
-    ui.ctx().request_repaint();
+    // Drawn again while something moves, then only for the fade at the end.
+    let still = if since < motion::OUTCOME_HOLD {
+        0.0
+    } else {
+        (hold - since - FADE_OUT).max(0.0)
+    };
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_secs_f32(still));
+    undo
 }
 
 /// The commit button's label for a column `room` points wide: the first of `labels` that fits,
@@ -4539,6 +4638,60 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The receipt of a commit that can be undone stays long enough to reach its Undo, on the
+    /// button and on the clean page; without one it is as short as any other outcome.
+    #[test]
+    fn a_commit_that_can_be_undone_offers_it_beside_its_receipt() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "receipt-fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let op = Op::Commit {
+            message: "Fix typo".into(),
+            amend: false,
+            signoff: false,
+        };
+        let last = crate::undo::Named::new(&op).finished(canopy_core::undo::UndoStep::Move {
+            branch: Some("main".into()),
+            from: oid(1),
+            to: oid(2),
+            kind: canopy_core::undo::MoveKind::Soft,
+        });
+        let id = canopy_core::short_id(oid(1));
+        let past = std::time::Duration::from_secs_f32(motion::OUTCOME_HOLD + 0.5);
+        let at = std::time::Instant::now().checked_sub(past).expect("later");
+        let labels = |tab: &mut RepoTab| -> Vec<String> {
+            crate::ui::kit::testkit::spoken(&ctx, |ui| {
+                show(ui, tab, &mut Vec::new());
+            })
+            .into_iter()
+            .flat_map(|node| [node.label, node.value])
+            .flatten()
+            .collect()
+        };
+        let has = |labels: &[String], text: &str| labels.iter().any(|label| label.contains(text));
+        let receipt = format!("Committed {id}");
+        for (snapshot, undo) in [
+            (unstaged_snapshot(), "Undo…"),
+            (canopy_core::RepoSnapshot::default(), "Undo commit…"),
+        ] {
+            let mut snapshot = snapshot;
+            snapshot.head.oid = Some(oid(1));
+            tab.snap = Some(std::sync::Arc::new(snapshot));
+            tab.committed = Some((id.clone(), at));
+            tab.undo = None;
+            let shown = labels(&mut tab);
+            assert!(!has(&shown, &receipt) && !has(&shown, undo), "{shown:?}");
+            tab.undo = Some(last.clone());
+            let shown = labels(&mut tab);
+            assert!(has(&shown, &receipt) && has(&shown, undo), "{shown:?}");
         }
     }
 

@@ -22,8 +22,13 @@ only the current build keeps a release, and the notes of every build stay in
   interface zoom, reduced motion, and settings that show your git configuration beside Canopy's
   recommendations.
 - In-app updates, opt-in crash reports, and no telemetry.
+- Undo the last operation: a commit, amend, merge, pull, rebase, cherry-pick, revert, reset,
+  checkout, or a branch, tag or stash created or deleted. Canopy says what moves where before it
+  does it, and never throws uncommitted work away.
+- A reflog view, with the way back to commits no branch holds any more.
 - Edit commits from History: reorder, reword, edit, squash, fix up or drop the commits after one you
-  choose. Canopy checks the plan first, warns about commits already on the upstream, and keeps
+  choose, from the first one on, or on their way onto another branch, with the mouse or with single
+  keys. Canopy checks the plan first, warns about commits already on the upstream, and keeps
   the branch's old tip.
 
 [Unreleased]: https://github.com/NecturaLabs/Canopy/commits/main

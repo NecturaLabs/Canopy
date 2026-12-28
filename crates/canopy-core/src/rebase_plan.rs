@@ -66,7 +66,7 @@ pub struct PlanSummary {
 }
 
 impl PlanSummary {
-    /// Whether any row moved or uses an action other than Pick.
+    /// Whether any row moved or uses an action other than Pick, or all go on another base.
     pub fn changed(&self) -> bool {
         self.changed
     }
@@ -78,13 +78,13 @@ pub fn validate_rebase_plan(
     range: &CommitRange,
     planned: &[PlanRow],
 ) -> Result<PlanSummary, PlanError> {
-    let CommitRange::Ready(original, upstream) = range else {
+    let Some((original, upstream, moving)) = range.loaded() else {
         return Err(PlanError::InvalidRange);
     };
     if original.is_empty() || original.len() > COMMIT_REVIEW_LIMIT {
         return Err(PlanError::InvalidRange);
     }
-    let upstream_count = match *upstream {
+    let upstream_count = match upstream {
         ReviewUpstream::Checked { count, .. } if count > original.len() => {
             return Err(PlanError::InvalidRange);
         }
@@ -102,7 +102,8 @@ pub fn validate_rebase_plan(
         return Err(PlanError::WrongLength);
     }
     let mut seen = HashSet::with_capacity(planned.len());
-    let mut review_from = original.len();
+    // On another base every commit is rewritten, whatever the plan does with it.
+    let mut review_from = if moving { 0 } else { original.len() };
     let mut surviving = None;
     let mut drops = 0;
     for (i, row) in planned.iter().enumerate() {

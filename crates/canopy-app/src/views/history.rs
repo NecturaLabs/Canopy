@@ -26,7 +26,7 @@ use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::{ListRow, Roving, RowKind, label_galley};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{EmptyState, HeaderKind, PaneHeader};
-use crate::ui::kit::{Button, Tone, paint};
+use crate::ui::kit::{Button, IconButton, Size, Tone, paint};
 use crate::ui::motion;
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets::{forge_icon, head_name, menu_name};
@@ -205,7 +205,7 @@ pub fn show(
                     ],
                 )
                 // With its track it leaves the strip some air above and below.
-                .size(crate::ui::kit::Size::Xs)
+                .size(Size::Xs)
                 .label("History pane")
                 .id_salt("history-compact-pane")
                 .enabled(selected)
@@ -1195,16 +1195,8 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                         }
                         m.separator();
                     }
-                    // Nothing comes after the checked-out commit.
-                    let edit = (snap.head.oid != Some(oid)
-                        && crate::views::dialogs::ReviewRangeForm::unavailable(tab).is_none())
-                    .then(|| Action::ReviewCommitRange {
-                        repo: tab.path.clone(),
-                        worker: tab.worker.identity(),
-                        head: snap.head.clone(),
-                        base: oid,
-                    });
-                    commit_menu(m, &snap.head, c, forge.as_ref(), (edit, bisect), actions);
+                    let edits = edit_items(tab, &snap, c);
+                    commit_menu(m, &snap.head, c, forge.as_ref(), (edits, bisect), actions);
                 });
             };
             if let Some(flip) = &mut flip {
@@ -1258,6 +1250,26 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
             },
             p,
         );
+    }
+
+    // After the rows: Tab meets the commits first.
+    let side = crate::ui::kit::button::icon_button_side(Size::Sm);
+    let reflog = Rect::from_center_size(
+        pos2(hdr.right() - theme::XS - side / 2.0, hdr.center().y),
+        egui::Vec2::splat(side),
+    );
+    let mut corner = ui.new_child(
+        UiBuilder::new()
+            .id_salt("history-reflog")
+            .max_rect(reflog)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    if IconButton::new(icon::CLOCK_COUNTER_CLOCKWISE, "Reflog…")
+        .size(Size::Sm)
+        .show(&mut corner)
+        .clicked()
+    {
+        actions.push(Action::Reflog(None));
     }
 
     for (oid, email) in wanted_pictures {
@@ -1324,7 +1336,7 @@ fn hard_reset(head: &canopy_core::HeadInfo, oid: Oid) -> Action {
         title: format!("Hard reset {head} to {}?", short_id(oid)),
         body: format!(
             "Commits after it are no longer on {head}, and every uncommitted change is thrown \
-             away. This cannot be undone."
+             away. Uncommitted changes cannot be restored."
         ),
         confirm: "Hard reset".into(),
         danger: true,
@@ -1369,35 +1381,17 @@ pub(crate) fn start_bisect(
     }))
 }
 
-/// The context menu of a commit row.
-pub fn commit_menu(
-    m: &mut Menu<'_>,
-    head: &canopy_core::HeadInfo,
-    commit: &canopy_core::CommitSummary,
-    forge: Option<&Forge>,
-    (edit, bisect): (Option<Action>, Option<Action>),
-    actions: &mut Vec<Action>,
-) {
-    let oid = commit.oid;
-    if m.item(icon::GIT_BRANCH, "New branch here…")
-        .shortcut(Command::NewBranch)
-        .show(m.ui)
-        .clicked()
-    {
+/// The menu items that go to a commit: start a branch there, or check it out. `keys` names the
+/// shortcut, which a dialog's own menu leaves out: no key reaches the view under it.
+pub(crate) fn checkout_items(m: &mut Menu<'_>, oid: Oid, keys: bool, actions: &mut Vec<Action>) {
+    let mut branch = m.item(icon::GIT_BRANCH, "New branch here…");
+    if keys {
+        branch = branch.shortcut(Command::NewBranch);
+    }
+    if branch.show(m.ui).clicked() {
         actions.push(Action::OpenDialog(Dialog::new_branch_at(
             crate::views::dialogs::Start::Commit(oid),
         )));
-    }
-    if m.item(icon::TAG, "New tag here…")
-        .shortcut(Command::Tag)
-        .show(m.ui)
-        .clicked()
-    {
-        actions.push(Action::OpenDialog(Dialog::NewTag {
-            name: String::new(),
-            target: oid,
-            message: String::new(),
-        }));
     }
     if m.item(icon::SIGN_IN, "Check out this commit (detached HEAD)")
         .show(m.ui)
@@ -1405,16 +1399,15 @@ pub fn commit_menu(
     {
         actions.push(Action::Op(Op::CheckoutDetached(oid)));
     }
-    m.separator();
-    if m.item(icon::CHERRIES, "Cherry-pick").show(m.ui).clicked() {
-        actions.push(Action::Op(Op::CherryPick(oid)));
-    }
-    if m.item(icon::ARROW_COUNTER_CLOCKWISE, "Revert")
-        .show(m.ui)
-        .clicked()
-    {
-        actions.push(Action::Op(Op::Revert(oid)));
-    }
+}
+
+/// The submenu that moves the checked-out branch to a commit.
+pub(crate) fn reset_menu(
+    m: &mut Menu<'_>,
+    head: &canopy_core::HeadInfo,
+    oid: Oid,
+    actions: &mut Vec<Action>,
+) {
     let reset = menu_name(m.ui, "Reset", head_name(head), "to here");
     m.submenu(icon::CLOCK_COUNTER_CLOCKWISE, &reset, |m| {
         if m.item("", "Soft")
@@ -1447,12 +1440,100 @@ pub fn commit_menu(
             actions.push(hard_reset(head, oid));
         }
     });
-    if let Some(edit) = edit
-        && m.item(icon::LIST_CHECKS, "Edit commits after this…")
-            .show(m.ui)
-            .clicked()
+}
+
+/// A way into the commit editor from a commit's menu.
+pub struct EditItem {
+    label: &'static str,
+    action: Action,
+    /// Why it cannot open now.
+    refused: Option<String>,
+}
+
+/// The commit editor for what comes after `commit`, and, on the repository's first commit, for
+/// everything from it on.
+fn edit_items(
+    tab: &RepoTab,
+    snap: &canopy_core::RepoSnapshot,
+    commit: &canopy_core::CommitSummary,
+) -> Vec<EditItem> {
+    let refused = crate::views::dialogs::ReviewRangeForm::unavailable(tab);
+    let open = |base| Action::ReviewCommitRange {
+        repo: tab.path.clone(),
+        worker: tab.worker.identity(),
+        head: snap.head.clone(),
+        base,
+        onto: None,
+    };
+    let mut items = Vec::new();
+    // Nothing comes after the checked-out commit.
+    if snap.head.oid != Some(commit.oid) {
+        items.push(EditItem {
+            label: "Edit commits after this…",
+            action: open(canopy_core::RangeStart::After(commit.oid)),
+            refused: refused.map(str::to_owned),
+        });
+    }
+    if commit.parents.is_empty() {
+        let head = snap.branches.iter().find(|branch| branch.is_head);
+        let upstream = head.and_then(|branch| branch.upstream.as_deref());
+        items.push(EditItem {
+            label: "Edit commits from this one…",
+            action: open(canopy_core::RangeStart::Root),
+            refused: refused
+                .map(str::to_owned)
+                .or_else(|| upstream.map(|name| format!("{name} already has the first commit."))),
+        });
+    }
+    items
+}
+
+/// The context menu of a commit row.
+pub fn commit_menu(
+    m: &mut Menu<'_>,
+    head: &canopy_core::HeadInfo,
+    commit: &canopy_core::CommitSummary,
+    forge: Option<&Forge>,
+    (edits, bisect): (Vec<EditItem>, Option<Action>),
+    actions: &mut Vec<Action>,
+) {
+    let oid = commit.oid;
+    checkout_items(m, oid, true, actions);
+    if m.item(icon::TAG, "New tag here…")
+        .shortcut(Command::Tag)
+        .show(m.ui)
+        .clicked()
     {
-        actions.push(edit);
+        actions.push(Action::OpenDialog(Dialog::NewTag {
+            name: String::new(),
+            target: oid,
+            message: String::new(),
+        }));
+    }
+    m.separator();
+    if m.item(icon::CHERRIES, "Cherry-pick").show(m.ui).clicked() {
+        actions.push(Action::Op(Op::CherryPick(oid)));
+    }
+    if m.item(icon::ARROW_COUNTER_CLOCKWISE, "Revert")
+        .show(m.ui)
+        .clicked()
+    {
+        actions.push(Action::Op(Op::Revert(oid)));
+    }
+    reset_menu(m, head, oid, actions);
+    for EditItem {
+        label,
+        action,
+        refused,
+    } in edits
+    {
+        let mut item = m.item(icon::LIST_CHECKS, label).enabled(refused.is_none());
+        if let Some(why) = &refused {
+            item = item.disabled_reason(why.as_str());
+        }
+        if item.show(m.ui).clicked() && refused.is_none() {
+            actions.push(action);
+        }
     }
     m.separator();
     if m.item(icon::COPY, "Copy commit ID")
@@ -1727,6 +1808,7 @@ mod tests {
                     Role::ListItem,
                     "Commit 0101010, Commit 0, by Author, Jan 2, 2024".into()
                 ),
+                (Role::Button, "Reflog…".into()),
                 (Role::Button, "Author (commit identity card)".into()),
                 (
                     Role::Button,
@@ -2086,13 +2168,15 @@ mod tests {
         let _ = frame(&mut tab, vec![]);
         let (_, name) = frame(&mut tab, vec![]);
         assert!(name.is_some_and(|name| name.contains("Commit subject 3")));
-        let _ = frame(&mut tab, press(egui::Key::Tab));
-        let (_, name) = frame(&mut tab, vec![]);
-        assert_eq!(
-            name.as_deref(),
-            Some("After history"),
-            "no extra Tab stop in virtual rows"
-        );
+        // The button at the end of the header comes after the rows.
+        for (stop, why) in [
+            ("Reflog…", "no extra Tab stop in virtual rows"),
+            ("After history", "one button after the rows"),
+        ] {
+            let _ = frame(&mut tab, press(egui::Key::Tab));
+            let (_, name) = frame(&mut tab, vec![]);
+            assert_eq!(name.as_deref(), Some(stop), "{why}");
+        }
         let _ = frame(&mut tab, vec![]);
         assert_eq!(
             tab.selected_commit,
@@ -2271,6 +2355,67 @@ mod tests {
         };
         assert_eq!(title, "Hard reset main to 38b14e7?");
         assert_eq!(confirm, "Hard reset");
+    }
+
+    /// Every commit offers the editor for what comes after it, the first one also from itself on
+    /// while the branch has no upstream; a reason stands where it cannot open.
+    #[test]
+    fn a_commit_offers_the_editor_for_what_follows_it() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().expect("temporary tab");
+        let mut tab = RepoTab::new(
+            dir.path().into(),
+            &ctx,
+            100,
+            crate::settings::DiffPrefs::default(),
+        );
+        let mut snap = history_of(&["tip", "middle", "first"]);
+        for (at, parent) in [(0, 1), (1, 2)] {
+            snap.commits[at].parents = vec![snap.commits[parent].oid];
+        }
+        snap.commits[2].parents.clear();
+        snap.head = canopy_core::HeadInfo {
+            branch: Some("main".into()),
+            oid: Some(snap.commits[0].oid),
+            detached: false,
+        };
+        let mut branch = canopy_core::BranchInfo {
+            name: "main".into(),
+            target: snap.head.oid,
+            is_head: true,
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            worktree: None,
+        };
+        let offered = |tab: &mut RepoTab, snap: &canopy_core::RepoSnapshot, at: usize| {
+            tab.snap = Some(std::sync::Arc::new(snap.clone()));
+            edit_items(tab, snap, &snap.commits[at])
+                .into_iter()
+                .map(|item| (item.label, item.refused))
+                .collect::<Vec<_>>()
+        };
+        snap.branches = vec![branch.clone()];
+        let after = "Edit commits after this…";
+        let from = "Edit commits from this one…";
+        assert_eq!(offered(&mut tab, &snap, 0), []);
+        assert_eq!(offered(&mut tab, &snap, 1), [(after, None)]);
+        assert_eq!(offered(&mut tab, &snap, 2), [(after, None), (from, None)]);
+        branch.upstream = Some("origin/main".into());
+        snap.branches = vec![branch];
+        assert_eq!(
+            offered(&mut tab, &snap, 2),
+            [
+                (after, None),
+                (
+                    from,
+                    Some("origin/main already has the first commit.".into())
+                )
+            ]
+        );
+        snap.state = canopy_core::RepoState::Rebase;
+        let refused = &offered(&mut tab, &snap, 1)[0].1;
+        assert!(refused.is_some(), "a rebase is in progress");
     }
 
     #[test]

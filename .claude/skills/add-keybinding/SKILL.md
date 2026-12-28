@@ -25,8 +25,10 @@ These come from the owner (AGENTS.md) and are enforced by tests and by `keyboard
    arrows (`keymap::widget_key`), and an open dialog, settings screen or palette disables
    everything except Dismiss.
 3. **One owner per chord.** `no_chord_is_bound_twice_in_overlapping_scopes` rejects any chord that
-   appears twice anywhere in the table, even in sections that are never active together. Reusing
-   a bare key in another section therefore means choosing another key.
+   appears twice in the table, even in view sections that are never active together. Reusing
+   a bare key in another section therefore means choosing another key. The one exception is a
+   dialog's own section (`Section::is_modal`: the commit editor), since nothing under a dialog
+   takes a key; it still shares no chord with `Anywhere`.
 4. **No Alt chords.** Alt is not matched; `symbol` chords tolerate AltGr only so that characters
    such as `[` and `?` work on every layout. Omarchy gives Alt and Ctrl+Alt to window and monitor
    cycling and to tmux, and Print, F9 and the media keys to the system:
@@ -70,8 +72,8 @@ In `keymap.rs`:
   needs Shift or AltGr on some layouts), `ctrl`, `ctrl_shift`, `ctrl_symbol`.
 - The `description` is the cheatsheet text: sentence case, no trailing full stop, naming what
   happens ("Discard the selected file (asks first)").
-- Sections are `Anywhere`, `Navigate` ("Lists and views"), `History`, `Changes`, `Resolve` and
-  `Repository`. A new section is rarely right: it must be added to `Section::ALL`, `title` and
+- Sections are `Anywhere`, `Navigate` ("Lists and views"), `History`, `Changes`, `Resolve`,
+  `Repository` and `Plan` (the commit editor's dialog). A new section is rarely right: it must be added to `Section::ALL`, `title` and
   `is_bare`, and the cheatsheet and Settings iterate `Section::ALL`.
 
 ## 3. Handle the command (`crates/canopy-app/src/app/input.rs`)

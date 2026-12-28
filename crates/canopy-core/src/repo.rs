@@ -215,7 +215,7 @@ impl Repo {
     }
 
     /// The branch a rebase in progress is moving, or `None` for a detached `HEAD`.
-    fn rebased_branch(&self) -> Option<String> {
+    pub(crate) fn rebased_branch(&self) -> Option<String> {
         let read = |folder: &str| {
             std::fs::read_to_string(self.git.path().join(folder).join("head-name")).ok()
         };
@@ -591,7 +591,7 @@ impl Repo {
         Ok(out.into_iter().map(|(_, t)| t).collect())
     }
 
-    fn stashes(&self) -> Vec<StashInfo> {
+    pub(crate) fn stashes(&self) -> Vec<StashInfo> {
         let Ok(reflog) = self.git.reflog("refs/stash") else {
             return Vec::new();
         };

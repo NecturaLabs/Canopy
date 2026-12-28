@@ -232,6 +232,44 @@ impl CanopyApp {
                 e(icon::CHART_BAR, "Repository insights", "Repository", None),
                 Action::RepositoryInsights(tab.path.clone()),
             ));
+            if let Some(last) = &tab.undo {
+                v.push((
+                    e(
+                        icon::ARROW_COUNTER_CLOCKWISE,
+                        &format!("Undo last operation: {}…", last.what),
+                        "Repository",
+                        None,
+                    ),
+                    Action::UndoLast {
+                        repo: tab.path.clone(),
+                        id: Some(last.id),
+                    },
+                ));
+            }
+            if let Some((oid, head)) = tab.selected_commit.zip(tab.snap.as_ref().map(|s| &s.head))
+                && head.oid != Some(oid)
+                && dialogs::ReviewRangeForm::unavailable(tab).is_none()
+            {
+                v.push((
+                    e(
+                        icon::LIST_CHECKS,
+                        &format!("Edit commits after {}…", canopy_core::short_id(oid)),
+                        "Repository",
+                        None,
+                    ),
+                    Action::ReviewCommitRange {
+                        repo: tab.path.clone(),
+                        worker: tab.worker.identity(),
+                        head: head.clone(),
+                        base: canopy_core::RangeStart::After(oid),
+                        onto: None,
+                    },
+                ));
+            }
+            v.push((
+                e(icon::CLOCK_COUNTER_CLOCKWISE, "Reflog…", "Repository", None),
+                Action::Reflog(None),
+            ));
             if let Some(action) = tab.file.as_ref().and_then(file_history_action)
                 && let Action::FileHistory { path, .. } = &action
             {
