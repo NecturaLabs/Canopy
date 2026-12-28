@@ -84,11 +84,6 @@ impl Cheatsheet {
                         })
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                crate::views::commit_detail::without_icons(ui.label(
-                                    RichText::new(icon::KEYBOARD)
-                                        .size(m.icon_lg)
-                                        .color(p.accent),
-                                ));
                                 ui.label(
                                     RichText::new("Keyboard shortcuts")
                                         .font(theme::heading(m.title_size))

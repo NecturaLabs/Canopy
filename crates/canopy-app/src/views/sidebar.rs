@@ -18,6 +18,7 @@ use crate::ui::kit::row::{
     section_tree_indent,
 };
 use crate::ui::kit::{Button, KitResponse, Size, Tone, a11y, menu};
+use crate::ui::meaning::Meaning;
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets::{forge_icon, head_name, two_names};
 use crate::views::commit_detail::virtual_rows;
@@ -169,11 +170,14 @@ struct Row<'a> {
 /// Tab stop.
 fn row(ui: &mut Ui, r: &Row<'_>, list: Option<(Roving, usize)>) -> egui::Response {
     let m = theme::metrics();
-    let badges: Vec<Badge> = [(r.ahead, "↑", Tone::Accent), (r.behind, "↓", Tone::Neutral)]
-        .into_iter()
-        .filter(|(n, _, _)| *n > 0)
-        .map(|(n, arrow, tone)| Badge::new(format!("{arrow}{n}")).tone(tone).mono())
-        .collect();
+    let badges: Vec<Badge> = [
+        (r.ahead, "↑", Meaning::Ahead),
+        (r.behind, "↓", Meaning::Behind),
+    ]
+    .into_iter()
+    .filter(|(n, _, _)| *n > 0)
+    .map(|(n, arrow, meaning)| meaning.badge(format!("{arrow}{n}")).mono())
+    .collect();
     let badges_w = badges
         .iter()
         .map(|b| b.measure(ui).x + BADGE_GAP)
@@ -194,9 +198,15 @@ fn row(ui: &mut Ui, r: &Row<'_>, list: Option<(Roving, usize)>) -> egui::Respons
         .hint
         .map(str::to_owned)
         .or_else(|| (label_w > room - badges_w).then(|| r.label.to_owned()));
+    // Every section's names start in one column: a row without an icon keeps its room.
+    let icon_room = if r.glyph.is_empty() {
+        m.icon_md + theme::SM
+    } else {
+        0.0
+    };
     let mut row = ListRow::new(r.id)
         .kind(RowKind::Sidebar)
-        .indent(section_item_indent())
+        .indent(section_item_indent() + icon_room)
         .selected(r.selected)
         .current(r.current)
         .icon(r.glyph)
@@ -674,10 +684,15 @@ pub fn show_on(
                         Some(canopy_core::MergedReason::Reachable) => (icon::GIT_MERGE, Tone::Neutral),
                         Some(canopy_core::MergedReason::SquashMerged) => (icon::ARROWS_MERGE, Tone::Neutral),
                         Some(canopy_core::MergedReason::UpstreamGone) => (icon::CLOUD_SLASH, Tone::Neutral),
-                        None => (icon::GIT_BRANCH, Tone::Neutral),
+                        // An icon only for what sets a branch apart.
+                        None => ("", Tone::Neutral),
                     }
                 };
+                // The names stay in one column: only the checked-out branch has its mark before its
+                // name, what else sets one apart stands after it.
+                let (glyph, after) = if b.is_head { (glyph, "") } else { ("", glyph) };
                 let mut notes: Vec<String> = Vec::new();
+                if !after.is_empty() { notes.push(after.to_owned()); }
                 if b.ahead > 0 { notes.push(format!("↑{}", b.ahead)); }
                 if b.behind > 0 { notes.push(format!("↓{}", b.behind)); }
                 // The merged, gone and squash marks are the glyph's (shape and tone) and the
@@ -984,7 +999,6 @@ pub fn show_on(
                     let selected = tab.sidebar_shows(|p| matches!(p, SidebarItem::RemoteBranch { remote, branch } if *remote == b.remote && *branch == b.branch), b.target);
                     let shown = TreeRow::new(("remote-branch", &b.remote, &b.branch), 1)
                         .indent(section_tree_indent())
-                        .icon(icon::GIT_BRANCH)
                         .label(b.branch.clone())
                             .selected(selected)
                         .roving(list, base + i)
@@ -1046,7 +1060,7 @@ pub fn show_on(
             animated_rows(ui, snap.tags.len(), row_h, flip, |i| Some(MotionRow::Tag(&snap.tags[i].name).key()), |ui, i| {
                 let t = &snap.tags[i];
                 let selected = tab.sidebar_shows(|p| matches!(p, SidebarItem::Tag(n) if *n == t.name), t.target);
-                let resp = row(ui, &Row { id: ui.id().with(("tag", &t.name)), glyph: icon::TAG, label: &t.name, selected, current: false, ahead: 0, behind: 0, hint: t.message.as_deref(), detail: None, spoken: None }, Some((list, i)));
+                let resp = row(ui, &Row { id: ui.id().with(("tag", &t.name)), glyph: "", label: &t.name, selected, current: false, ahead: 0, behind: 0, hint: t.message.as_deref(), detail: None, spoken: None }, Some((list, i)));
                 if resp.clicked()
                     && let Some(target) = t.target {
                         pick = Some(SidebarItem::Tag(t.name.clone()));
@@ -1094,7 +1108,7 @@ pub fn show_on(
                 let s = &snap.stashes[i];
                 let label = s.message.trim_start_matches("On ").to_owned();
                 let selected = tab.sidebar_shows(|p| *p == SidebarItem::Stash(s.oid), Some(s.oid));
-                let resp = row(ui, &Row { id: ui.id().with(("stash", s.oid)), glyph: icon::ARCHIVE, label: &label, selected, current: false, ahead: 0, behind: 0, hint: Some(&s.message), detail: None, spoken: None }, Some((list, i)));
+                let resp = row(ui, &Row { id: ui.id().with(("stash", s.oid)), glyph: "", label: &label, selected, current: false, ahead: 0, behind: 0, hint: Some(&s.message), detail: None, spoken: None }, Some((list, i)));
                 let oid = s.oid;
                 if resp.clicked() {
                     pick = Some(SidebarItem::Stash(oid));
@@ -2273,19 +2287,18 @@ mod tests {
             starts("fix"),
             starts("feature")
         );
-        let branch_glyph = texts
-            .iter()
-            .find(|(t, r)| t == icon::GIT_BRANCH && r.y_range().intersects(branch.y_range()))
-            .map(|(_, r)| r.center().x)
-            .expect("the branch's glyph");
-        let chevron = texts
-            .iter()
-            .find(|(t, r)| t == icon::CARET_RIGHT && r.y_range().intersects(folder.y_range()))
-            .map(|(_, r)| r.center().x)
-            .expect("the folder's chevron");
+        // The name says it is a branch; only a state has a mark.
         assert!(
-            (chevron - branch_glyph).abs() < 1.0,
-            "one glyph column: chevron {chevron} branch glyph {branch_glyph}"
+            !texts
+                .iter()
+                .any(|(t, r)| t == icon::GIT_BRANCH && r.y_range().intersects(branch.y_range())),
+            "{texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|(t, r)| t == icon::CARET_RIGHT && r.y_range().intersects(folder.y_range())),
+            "the folder's chevron"
         );
         let step = theme::metrics().tree_indent;
         assert!(
@@ -2360,20 +2373,19 @@ mod tests {
                 .y_range()
         };
         let step = theme::metrics().tree_indent / 2.0;
-        // Branches: a branch's glyph, then a remote branch's.
-        let rows = lefts(icon::GIT_BRANCH);
-        assert!(rows.len() >= 2, "{rows:?}");
-        let header = left_of("Branches");
-        assert!(rows[0] > header + step, "branches {header} {rows:?}");
+        for (section, name) in [("Branches", "main"), ("Tags", "v1"), ("Stashes", "wip")] {
+            let row = texts
+                .iter()
+                .filter(|(t, _)| t.ends_with(name))
+                .map(|(_, r)| r.left())
+                .fold(f32::INFINITY, f32::min);
+            let header = left_of(section);
+            assert!(row > header + step, "{section}: {header} {row}");
+        }
         let worktrees = left_of("Worktrees");
         assert!(
             lefts(icon::FOLDER_SIMPLE)[0] > worktrees + step,
             "worktrees"
-        );
-        assert!(lefts(icon::TAG)[0] > left_of("Tags") + step, "tags");
-        assert!(
-            lefts(icon::ARCHIVE)[0] > left_of("Stashes") + step,
-            "stashes"
         );
         // Remotes: the remote sits right of the header, its branch one level further in than the
         // remote's chevron (F10: a folder's chevron is in the glyph column of its level).
@@ -2385,7 +2397,12 @@ mod tests {
             .find(|(t, r)| t == icon::CARET_RIGHT && r.y_range().intersects(rows_of("origin")))
             .map(|(_, r)| r.left())
             .expect("the remote's chevron");
-        let remote_branch = rows.last().copied().expect("remote branch glyph");
+        let remote_branch = texts
+            .iter()
+            .filter(|(t, r)| t == "main" && r.top() > rows_of("origin").max)
+            .map(|(_, r)| r.left())
+            .next()
+            .expect("the remote's branch");
         assert!(
             remote_branch > chevron + step,
             "remote branch {chevron} {remote_branch}"

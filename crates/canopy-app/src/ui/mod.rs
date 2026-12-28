@@ -5,6 +5,7 @@ pub mod cheatsheet;
 pub mod folder_picker;
 pub mod kit;
 pub mod legal;
+pub mod meaning;
 pub mod notes;
 pub mod palette;
 pub mod toast;

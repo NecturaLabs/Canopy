@@ -32,7 +32,6 @@ use crate::system_apps::Kind;
 use crate::ui::custom_theme::{self, CustomTheme};
 use crate::ui::kit::a11y;
 use crate::ui::kit::button::LinkButton;
-use crate::ui::kit::chip::Badge;
 use crate::ui::kit::chip::Keycap;
 use crate::ui::kit::choice::{Segmented, Swatches};
 use crate::ui::kit::field::{NumberField as KitNumber, SearchField, TextField};
@@ -46,6 +45,7 @@ use crate::ui::kit::select::{self, Select};
 use crate::ui::kit::surface::{Callout, Card, EmptyAction, EmptyState, column_label};
 use crate::ui::kit::toggle::Switch;
 use crate::ui::kit::{Button, HelpMark, IconButton, Size, Tone};
+use crate::ui::meaning::Meaning;
 use crate::ui::motion::{self, MotionPref};
 use crate::ui::theme::{
     self, Curve, Density, Elevation, Fill, GlassBlocked, NodeShape, Palette, Style, Surfaces,
@@ -1379,20 +1379,8 @@ fn navigation(ui: &mut Ui, rect: Rect, radius: u8, screen: &mut SettingsScreen, 
         vec2(inner.width(), m.pane_header_height - 2.0 * m.sidebar_pad),
         Sense::hover(),
     );
-    let glyph = ui.painter().layout_no_wrap(
-        icon::GEAR_SIX.to_owned(),
-        FontId::proportional(m.icon_md),
-        p.text_faint,
-    );
-    let x = title.left() + theme::SM;
-    let cy = title.center().y;
-    ui.painter().galley(
-        pos2(x, cy - glyph.size().y / 2.0),
-        Arc::clone(&glyph),
-        p.text_faint,
-    );
     ui.painter().text(
-        pos2(x + glyph.size().x + theme::SM, cy),
+        pos2(title.left() + theme::SM, title.center().y),
         Align2::LEFT_CENTER,
         "Settings",
         theme::heading(m.body_size),
@@ -1412,14 +1400,14 @@ fn navigation(ui: &mut Ui, rect: Rect, radius: u8, screen: &mut SettingsScreen, 
                 sections.iter().position(|s| *s == screen.section),
             );
             for (index, section) in sections.into_iter().enumerate() {
-                let (glyph, label) = section.label();
+                let (_, label) = section.label();
                 if section == Section::Repository(RepositorySection::Overview) {
                     ui.add_space(theme::XL);
                     ui.horizontal(|ui| {
                         // As tall as its text.
                         ui.spacing_mut().interact_size.y = 0.0;
-                        // In line with the rows' icons.
-                        ui.add_space(theme::SM + 2.0);
+                        // In line with the rows' names.
+                        ui.add_space(theme::SM);
                         column_label(ui, REPO_SCOPE);
                     });
                     ui.add_space(theme::SM);
@@ -1428,7 +1416,6 @@ fn navigation(ui: &mut Ui, rect: Rect, radius: u8, screen: &mut SettingsScreen, 
                 let found = screen.search.count(section);
                 let mut row = ListRow::new(("settings-section", section))
                     .kind(RowKind::Sidebar)
-                    .icon(glyph)
                     .label(label)
                     .accessible_name(name)
                     .roving(list, index)
@@ -1436,7 +1423,7 @@ fn navigation(ui: &mut Ui, rect: Rect, radius: u8, screen: &mut SettingsScreen, 
                 if searching {
                     row = row.enabled(found > 0);
                     if found > 0 {
-                        row = row.trailing_badge(Badge::new(found.to_string()));
+                        row = row.trailing_badge(Meaning::Count.badge(found.to_string()));
                     }
                 }
                 if row.show(ui).clicked() {
@@ -2257,7 +2244,8 @@ fn confirm_button(
 /// between rows all end before it.
 const PAGE_GUTTER: f32 = theme::LG;
 
-/// The seam between two rows (nothing when the search left the row out).
+/// The end of a row: the space before the next, with a line in it at high contrast (nothing when the
+/// search left the row out).
 fn row_end(ui: &mut Ui) {
     if !last_row_shown(ui) {
         return;
@@ -2270,7 +2258,13 @@ fn row_end(ui: &mut Ui) {
     let line = rect.left()..=rect.right() - PAGE_GUTTER;
     let ppp = ui.ctx().pixels_per_point();
     let mut y = rect.center().y;
-    let stroke = Stroke::new(paint::edge(), s.border);
+    // Space parts the rows; high contrast draws the line as well.
+    let color = if palette(ui.ctx()).strict {
+        s.border
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = Stroke::new(paint::edge(), color);
     stroke.round_center_to_pixel(ppp, &mut y);
     let shape = ui.painter().add(egui::Shape::hline(line, y, stroke));
     ui.add_space(theme::SM);
@@ -2402,7 +2396,7 @@ fn laid_out_row(
         let shown = marked(
             title,
             &words,
-            &FontId::new(m.body_size, theme::semibold()),
+            &FontId::new(m.body_size, theme::medium()),
             p.text,
             p.accent,
             p.accent_tint(),
@@ -2424,8 +2418,8 @@ fn laid_out_row(
                 }
                 if let Some(tag) = tag {
                     ui.add_space(theme::XS);
-                    Badge::new(tag)
-                        .tone(Tone::Accent)
+                    Meaning::Overridden
+                        .badge(tag)
                         .tooltip(OVERRIDDEN_TIP)
                         .show(ui);
                 }
@@ -5028,8 +5022,8 @@ fn override_select<T: PartialEq + Copy>(
         {
             *value = None;
         }
-        Badge::new("Overridden")
-            .tone(Tone::Accent)
+        Meaning::Overridden
+            .badge("Overridden")
             .tooltip(OVERRIDDEN_TIP)
             .show(ui);
     }
@@ -5040,7 +5034,7 @@ fn override_select<T: PartialEq + Copy>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SigningLook {
     badge: &'static str,
-    tone: Tone,
+    meaning: Meaning,
     help: String,
     /// A warning with the fix, when signing is on and would fail.
     note: Option<Note>,
@@ -5062,7 +5056,7 @@ fn signing_look(facts: &GitFacts) -> SigningLook {
     if !facts.signs_commits() {
         return SigningLook {
             badge: "Not signing",
-            tone: Tone::Neutral,
+            meaning: Meaning::SigningOff,
             help: "Commits are not signed here. To sign, turn on Sign commits under Git configuration."
                 .to_owned(),
             note: setting,
@@ -5071,7 +5065,7 @@ fn signing_look(facts: &GitFacts) -> SigningLook {
     let Some(signing) = &facts.signing else {
         return SigningLook {
             badge: "Signing",
-            tone: Tone::Success,
+            meaning: Meaning::SigningOn,
             help: "Git signs commits here.".to_owned(),
             note: None,
         };
@@ -5119,7 +5113,11 @@ fn signing_look(facts: &GitFacts) -> SigningLook {
     let note = problem.or(setting);
     SigningLook {
         badge: if failing { "Will fail" } else { "Signing" },
-        tone: if failing { Tone::Danger } else { Tone::Success },
+        meaning: if failing {
+            Meaning::SigningBroken
+        } else {
+            Meaning::SigningOn
+        },
         help,
         note,
     }
@@ -5137,7 +5135,7 @@ fn signing_row(ui: &mut Ui, facts: &GitFacts, actions: &mut Vec<Action>) {
         .and_then(|v| v.file.clone());
     row_with_note(ui, "Commit signing", &look.help, look.note.as_ref(), |ui| {
         // Right to left.
-        Badge::new(look.badge).tone(look.tone).show(ui);
+        look.meaning.badge(look.badge).show(ui);
         if let Some(file) = file
             && Button::new("Open Git configuration")
                 .ghost()
@@ -5212,8 +5210,8 @@ fn repo_diff_rows(ui: &mut Ui, s: &Settings, path: &Path, actions: &mut Vec<Acti
                 {
                     desired = None;
                 }
-                Badge::new("Overridden")
-                    .tone(Tone::Accent)
+                Meaning::Overridden
+                    .badge("Overridden")
                     .tooltip(OVERRIDDEN_TIP)
                     .show(ui);
             },
@@ -6899,7 +6897,7 @@ fn update_status(
             ui.label(
                 RichText::new(format!("Build {build} installed. {instruction}"))
                     .size(m.meta_size)
-                    .color(p.accent),
+                    .color(Meaning::Update.color(p)),
             );
             return;
         }
@@ -6913,7 +6911,7 @@ fn update_status(
                     icon::ARROW_CIRCLE_UP,
                     a.label()
                 ),
-                p.accent,
+                Meaning::Update.color(p),
             ),
             UpdateState::Failed(e) => (format!("{}  {e}", icon::WARNING), p.danger),
         };
@@ -10291,7 +10289,10 @@ mod tests {
     #[test]
     fn the_signing_row_tells_off_on_and_broken_apart() {
         let off = signing_look(&GitFacts::default());
-        assert_eq!((off.badge, off.tone), ("Not signing", Tone::Neutral));
+        assert_eq!(
+            (off.badge, off.meaning),
+            ("Not signing", Meaning::SigningOff)
+        );
         assert!(
             off.help.starts_with("Commits are not signed here. "),
             "{}",
@@ -10313,7 +10314,7 @@ mod tests {
         );
 
         let on = signing_look(&signing("openpgp", Some("3AA5C34371567BD2"), None));
-        assert_eq!((on.badge, on.tone), ("Signing", Tone::Success));
+        assert_eq!((on.badge, on.meaning), ("Signing", Meaning::SigningOn));
         for part in ["OpenPGP", "key 3AA5C34371567BD2", "by gpg"] {
             assert!(on.help.contains(part), "{part}: {}", on.help);
         }
@@ -10342,7 +10343,10 @@ mod tests {
             Some("id.pub"),
             Some(SigningProblem::ProgramMissing),
         ));
-        assert_eq!((missing.badge, missing.tone), ("Will fail", Tone::Danger));
+        assert_eq!(
+            (missing.badge, missing.meaning),
+            ("Will fail", Meaning::SigningBroken)
+        );
         let note = missing.note.expect("a warning");
         assert!(note.warn);
         assert!(
@@ -13170,10 +13174,9 @@ mod tests {
                 last = output.platform_output.accesskit_update;
             }
             // Two lines of help text; a one-line label in a row of controls is a little less.
-            let two_lines = f64::from(
-                1.9 * ctx
-                    .fonts_mut(|f| f.row_height(&FontId::proportional(theme::metrics().meta_size))),
-            );
+            let line =
+                ctx.fonts_mut(|f| f.row_height(&FontId::proportional(theme::metrics().meta_size)));
+            let two_lines = f64::from((1.9 * line).max(theme::metrics().control + 0.5));
             for node in last.expect("accesskit").nodes.iter().map(|(_, n)| n) {
                 let (Some(text), Some(rect)) = (node.value(), node.bounds()) else {
                     continue;

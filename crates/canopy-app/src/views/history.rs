@@ -26,7 +26,8 @@ use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::{ListRow, Roving, RowKind, label_galley};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{EmptyState, HeaderKind, PaneHeader};
-use crate::ui::kit::{Button, IconButton, Size, Tone, paint};
+use crate::ui::kit::{Button, IconButton, Size, paint};
+use crate::ui::meaning::Meaning;
 use crate::ui::motion;
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets::{forge_icon, head_name, menu_name};
@@ -452,7 +453,7 @@ fn place_pills(
     let column = (right - left).max(0.0);
     let budget = (column * PILLS_SHARE).min((column - SUMMARY_MIN).max(0.0));
     let end = left + budget;
-    let badge = |n: usize| Badge::new(format!("+{n}"));
+    let badge = |n: usize| Meaning::Count.badge(format!("+{n}"));
     let mut shown = Vec::new();
     let mut overflow = None;
     let mut x = left;
@@ -1000,8 +1001,8 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
             let desc_left = desc_x + CELL_PAD;
             let bisect_mark = snap.bisect_marks.get(&c.oid).copied();
             let bisect_badge = bisect_mark.and_then(|mark| {
-                let (label, tone) = bisect_mark_style(mark);
-                let badge = Badge::new(label).tone(tone);
+                let (label, meaning) = bisect_mark_style(mark);
+                let badge = meaning.badge(label);
                 let size = badge.measure(ui);
                 (desc_left + size.x + PILL_GAP + SUMMARY_MIN <= desc_right).then_some((badge, size))
             });
@@ -1297,11 +1298,11 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     false
 }
 
-fn bisect_mark_style(mark: canopy_core::BisectMark) -> (&'static str, Tone) {
+fn bisect_mark_style(mark: canopy_core::BisectMark) -> (&'static str, Meaning) {
     match mark {
-        canopy_core::BisectMark::Good => ("Good", Tone::Success),
-        canopy_core::BisectMark::Bad => ("Bad", Tone::Danger),
-        canopy_core::BisectMark::Skip => ("Skipped", Tone::Neutral),
+        canopy_core::BisectMark::Good => ("Good", Meaning::BisectGood),
+        canopy_core::BisectMark::Bad => ("Bad", Meaning::BisectBad),
+        canopy_core::BisectMark::Skip => ("Skipped", Meaning::BisectSkipped),
     }
 }
 
@@ -4554,14 +4555,12 @@ mod tests {
                     let white_reads = p.component_surfaces(p.s()).iter().all(|s| {
                         theme::contrast(egui::Color32::WHITE, theme::over(fill, *s)) >= 4.5
                     });
-                    let expected = if white_reads {
-                        egui::Color32::WHITE
-                    } else {
-                        p.ink(p.lane(lane), fill)
-                    };
+                    // Only where you are is solid, with a white label where white reads.
+                    let solid = kind == RefKind::CurrentBranch && white_reads;
                     assert_eq!(
-                        actual, expected,
-                        "{} {kind:?} lane {lane}: white where it reads, else the lane's colour",
+                        actual == egui::Color32::WHITE,
+                        solid,
+                        "{} {kind:?} lane {lane}: {actual:?}",
                         p.name
                     );
                 }

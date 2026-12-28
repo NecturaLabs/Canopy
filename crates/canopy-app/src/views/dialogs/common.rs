@@ -302,7 +302,6 @@ pub(super) fn recent_rows(
                 |n| n.to_string_lossy().into_owned(),
             );
             let r = ListRow::new(("open-recent", path))
-                .icon(icon::GIT_BRANCH)
                 .label(name)
                 .detail(tilde(path))
                 .tooltip(path.display().to_string())

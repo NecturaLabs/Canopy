@@ -6,8 +6,11 @@ pub mod git;
 pub mod graph;
 
 /// The gallery's sections the library does not have.
-pub const GALLERY_SECTIONS: &[gallery::Section] =
-    &[("Git", git::gallery), ("Graph", graph::gallery)];
+pub const GALLERY_SECTIONS: &[gallery::Section] = &[
+    ("Meanings", super::meaning::gallery),
+    ("Git", git::gallery),
+    ("Graph", graph::gallery),
+];
 
 #[cfg(test)]
 mod tests {

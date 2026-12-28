@@ -339,7 +339,7 @@ fn header(
                     .layout(Layout::right_to_left(Align::Center)),
             );
             let toggle = Button::new(label)
-                .secondary()
+                .ghost()
                 .size(Size::Sm)
                 .icon(glyph)
                 .id_salt("commit-pane-expand")
@@ -568,18 +568,15 @@ fn fact_label(ui: &mut Ui, text: &str) -> Rect {
 /// letters under it, its button with the rows' ends.
 const PANE_HEADER_PAD: (f32, f32) = (theme::SM + PAD, theme::SM);
 
-/// The detail header's ground: the chrome step over a seam in Standard; in Deeper the card's own
-/// ground (the header sits inside the floating pane) over the same seam.
+/// The detail header's ground: the pane it heads. Its title sets it apart; high contrast and Deeper
+/// keep a seam under it.
 pub(super) fn paint_header_strip(ui: &Ui, rect: Rect) {
     let p = palette(ui.ctx());
     let s = p.s();
-    let fill = if theme::style() == Style::Deeper {
-        s.pane
-    } else {
-        s.panel
-    };
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
-    // The header's own fill parts it from the pane in Standard; the seam follows the theme's edges.
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, s.pane);
+    if theme::style() == Style::Standard && !p.strict {
+        return;
+    }
     let seam = paint::edge_seam(p, s.border);
     paint::seam_line_h(
         ui.painter(),

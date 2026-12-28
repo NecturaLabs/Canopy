@@ -32,6 +32,7 @@ use super::kit::toast::{
     ACTIONS_GAP, BODY_LEADING, COLUMN_GAP, Choice, TITLE_GAP, ToastCard, body_text,
 };
 use super::kit::{Button, KitResponse, Size, paint};
+use super::meaning::Meaning;
 use super::motion;
 use super::theme;
 use crate::number_format;
@@ -51,7 +52,7 @@ pub enum ToastKind {
 /// The tone a card of `kind` takes: its glyph, its colour and how a screen reader announces it.
 fn card_tone(kind: ToastKind) -> Tone {
     match kind {
-        ToastKind::Info => Tone::Accent,
+        ToastKind::Info => Tone::Information,
         ToastKind::Success => Tone::Success,
         ToastKind::Attention => Tone::Warning,
         ToastKind::Error => Tone::Danger,
@@ -64,7 +65,7 @@ fn center_glyph(kind: ToastKind, p: &theme::Palette) -> (&'static str, egui::Col
         ToastKind::Error => (icon::WARNING_CIRCLE, p.danger),
         ToastKind::Attention => (icon::WARNING, p.warning),
         ToastKind::Success => (icon::CHECK_CIRCLE, p.success),
-        ToastKind::Info => (icon::INFO, p.accent),
+        ToastKind::Info => (icon::INFO, p.information),
     }
 }
 
@@ -1857,14 +1858,15 @@ impl Toasts {
         if self.unread == 0 {
             return None;
         }
-        let tone = if self.unread_errors > 0 {
-            Tone::Danger
+        let meaning = if self.unread_errors > 0 {
+            Meaning::UnreadErrors
         } else {
-            Tone::Accent
+            Meaning::Unread
         };
         Some(
-            Badge::new(super::kit::chip::count_text(self.unread))
-                .tone(tone)
+            meaning
+                .badge(super::kit::chip::count_text(self.unread))
+                .mono()
                 .strong(),
         )
     }
