@@ -174,8 +174,8 @@ pub enum Segment {
 /// A working file split into common text and conflicted regions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictFile {
-    /// The file in order.
-    pub segments: Vec<Segment>,
+    /// The file in order. Read through [`ConflictFile::segments`]: `written` belongs to it.
+    segments: Vec<Segment>,
     /// The line terminator to write: `"\r\n"` when most lines end that way, otherwise `"\n"`.
     pub eol: String,
     /// Whether the file ends with a line terminator.
@@ -366,6 +366,11 @@ impl ConflictRegion {
 }
 
 impl ConflictFile {
+    /// The file in order.
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+
     /// Parses a working file containing conflict markers. Markers are 7 characters long by
     /// default; a longer `<<<<<<<` (from `conflict-marker-size`) sets the length the rest of that
     /// region must use. Unbalanced or malformed markers are kept as ordinary text.
