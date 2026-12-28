@@ -548,8 +548,23 @@ pub fn run(workdir: &Path, args: &[&str]) -> Result<String> {
 /// [`run`] with the exit code beside the result, for a command whose code tells its failures
 /// apart. The outer error is git not starting.
 pub(crate) fn run_coded(workdir: &Path, args: &[&str]) -> Result<(Option<i32>, Result<String>)> {
+    run_coded_env(workdir, args, &[])
+}
+
+/// [`run`] with `env` set over the environment every git command gets.
+pub(crate) fn run_env(workdir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Result<String> {
+    run_coded_env(workdir, args, env)?.1
+}
+
+fn run_coded_env(
+    workdir: &Path,
+    args: &[&str],
+    env: &[(&str, &OsStr)],
+) -> Result<(Option<i32>, Result<String>)> {
     let started = Instant::now();
-    let out = with_args(&mut command(Some(workdir)), args)
+    let mut cmd = command(Some(workdir));
+    cmd.envs(env.iter().copied());
+    let out = with_args(&mut cmd, args)
         .output()
         .map_err(Error::GitMissing)?;
     let code = out.status.code();

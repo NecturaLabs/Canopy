@@ -1205,7 +1205,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                         && crate::views::dialogs::ReviewRangeForm::unavailable(tab).is_none()
                     {
                         m.separator();
-                        if m.item(icon::GIT_BRANCH, "Review commits after this…")
+                        if m.item(icon::GIT_BRANCH, "Edit commits after this…")
                             .show(m.ui)
                             .clicked()
                         {

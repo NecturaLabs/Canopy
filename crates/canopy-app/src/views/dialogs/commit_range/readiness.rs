@@ -1,4 +1,5 @@
-//! The local rebase bill of health. A receipt never carries authority to run Git.
+//! Checks a plan against the local checkout before its button can start it. The operation checks
+//! everything again when it runs.
 
 use std::sync::{Arc, Weak};
 
@@ -82,9 +83,6 @@ fn input<'a>(
     if summary.upstream_uncertain {
         return Err(RebasePreparationError::UpstreamNotVerified);
     }
-    if plan.iter().any(|row| row.action == PlanAction::Edit) {
-        return Err(RebasePreparationError::EditStop);
-    }
     let CommitRange::Ready(original, upstream) = range else {
         return Err(RebasePreparationError::DraftsDoNotMatch);
     };
@@ -93,7 +91,7 @@ fn input<'a>(
     let mut first_squash = true;
     for row in plan {
         match row.action {
-            PlanAction::Pick => first_squash = true,
+            PlanAction::Pick | PlanAction::Edit => first_squash = true,
             PlanAction::Reword => {
                 let draft = editor
                     .drafts
@@ -135,7 +133,7 @@ fn input<'a>(
                 messages.push((stored.draft.text.as_str(), source));
                 first_squash = false;
             }
-            PlanAction::Fixup | PlanAction::Drop | PlanAction::Squash | PlanAction::Edit => {}
+            PlanAction::Fixup | PlanAction::Drop | PlanAction::Squash => {}
         }
     }
     Ok(Input {
@@ -163,6 +161,7 @@ pub(super) struct Readiness {
     reply: Option<Receiver<RebaseReadinessOutcome>>,
     wanted: Option<Arc<()>>,
     receipt: Option<Receipt>,
+    input: Option<Box<RebaseReadinessInput>>,
 }
 
 pub(super) struct Request {
@@ -194,7 +193,7 @@ impl Readiness {
         };
         self.sync(candidate.as_ref().ok().map(|input| &input.stamp));
         let blocked = candidate.as_ref().err().copied();
-        let clicked = Button::new("Check plan readiness")
+        let clicked = Button::new("Check plan")
             .secondary()
             .size(Size::Sm)
             .id_salt("review-rebase-readiness")
@@ -214,11 +213,7 @@ impl Readiness {
             working(ui, "Checking the plan against this local checkout…");
         } else if let Some(receipt) = &self.receipt {
             match receipt {
-                Receipt::Ready => note(
-                    ui,
-                    "The plan passed this local check. Nothing was applied. If the checkout changes, check again.",
-                    p.text,
-                ),
+                Receipt::Ready => note(ui, "The plan is ready to run.", p.text),
                 Receipt::Blocked(problem) => {
                     Callout::new(Tone::Warning, *problem).show(ui);
                 }
@@ -243,11 +238,19 @@ impl Readiness {
         self.reply = Some(receive);
         self.wanted = Some(gate);
         self.receipt = None;
+        self.input = Some(input.clone());
         Request {
             input,
             reply,
             wanted,
         }
+    }
+
+    /// The exact plan and messages that passed the check, while nothing about them changed.
+    pub fn passed(&self) -> Option<&RebaseReadinessInput> {
+        matches!(self.receipt, Some(Receipt::Ready))
+            .then_some(self.input.as_deref())
+            .flatten()
     }
 
     fn sync(&mut self, current: Option<&Stamp>) {
@@ -266,7 +269,7 @@ impl Readiness {
         self.receipt = Some(match outcome {
             Some(RebaseReadinessOutcome::Checked(Ok(()))) => Receipt::Ready,
             Some(RebaseReadinessOutcome::Untrusted) => {
-                Receipt::Blocked("Canopy can’t check readiness in an untrusted repository.")
+                Receipt::Blocked("Trust this repository to edit its commits.")
             }
             Some(
                 RebaseReadinessOutcome::Stale
@@ -276,13 +279,11 @@ impl Readiness {
             ),
             Some(RebaseReadinessOutcome::Checked(Err(RebaseReadinessError::Dirty))) => {
                 Receipt::Blocked(
-                    "There are staged, unstaged, untracked, or conflicted changes. Leave the worktree and index clean, then check again.",
+                    "Commit or stash your changes, then check again. Autostash is off, so Git won’t set them aside.",
                 )
             }
             Some(RebaseReadinessOutcome::Checked(Err(RebaseReadinessError::PartialClone))) => {
-                Receipt::Blocked(
-                    "This local check does not support partial clones. No objects were fetched.",
-                )
+                Receipt::Blocked("Canopy can’t edit commits in a partial clone yet.")
             }
             Some(RebaseReadinessOutcome::Checked(Err(RebaseReadinessError::Preparation(
                 error,
@@ -297,18 +298,13 @@ impl Readiness {
 
 fn preparation_problem(error: RebasePreparationError) -> &'static str {
     match error {
-        RebasePreparationError::Plan(_) => "Fix the plan before checking readiness.",
-        RebasePreparationError::Unchanged => {
-            "Change an action or move a commit before checking readiness."
-        }
-        RebasePreparationError::EditStop => {
-            "This check can’t verify an Edit step. Choose a different action to check the plan."
-        }
+        RebasePreparationError::Plan(_) => "Fix the plan before checking it.",
+        RebasePreparationError::Unchanged => "Change an action or move a commit first.",
         RebasePreparationError::UpstreamNotVerified => {
             "The local upstream could not be fully verified. No fetch was run."
         }
         RebasePreparationError::DraftsDoNotMatch => {
-            "Open the message editor for every Reword and Squash group before checking readiness."
+            "Open the message of every Reword and Squash group before checking the plan."
         }
         RebasePreparationError::RewordChanged => {
             "Open the combined message again after changing the receiving Reword draft."
@@ -434,6 +430,56 @@ mod tests {
         plan[1].action = PlanAction::Fixup;
         let candidate = input(base, &head, &range, &plan, &editor).expect("Reword only");
         assert_eq!(candidate.drafts(), [drafts[0].clone()]);
+    }
+
+    #[test]
+    fn only_a_passed_check_of_this_exact_plan_can_start_it() {
+        let (base, head, range, mut plan) = fixture();
+        plan[0].action = PlanAction::Edit;
+        plan[1].action = PlanAction::Drop;
+        let editor = MessageEditor::default();
+        let stamp = |plan: &[PlanRow]| {
+            input(base, &head, &range, plan, &editor)
+                .expect("a plan")
+                .stamp
+        };
+        let mut readiness = Readiness::default();
+        let request = readiness.begin(stamp(&plan), Vec::new());
+        assert!(readiness.passed().is_none(), "still checking");
+        request
+            .reply
+            .try_send(RebaseReadinessOutcome::Checked(Ok(())))
+            .expect("the answer");
+        readiness.sync(Some(&stamp(&plan)));
+        assert_eq!(readiness.passed().expect("passed").plan, plan);
+        plan[1].action = PlanAction::Fixup;
+        readiness.sync(Some(&stamp(&plan)));
+        assert!(readiness.passed().is_none(), "the plan changed");
+
+        let request = readiness.begin(stamp(&plan), Vec::new());
+        request
+            .reply
+            .try_send(RebaseReadinessOutcome::Checked(Err(
+                RebaseReadinessError::Dirty,
+            )))
+            .expect("the answer");
+        readiness.sync(Some(&stamp(&plan)));
+        assert!(readiness.passed().is_none(), "the check failed");
+    }
+
+    #[test]
+    fn the_starting_button_counts_what_it_rewrites_and_drops() {
+        use crate::views::dialogs::commit_range::start_label;
+        let (_, _, range, mut plan) = fixture();
+        plan[0].action = PlanAction::Pick;
+        plan[1].action = PlanAction::Pick;
+        assert_eq!(start_label(&range, &plan), "Rewrite commits");
+        plan[1].action = PlanAction::Drop;
+        assert_eq!(start_label(&range, &plan), "Drop 1 commit");
+        plan[0].action = PlanAction::Reword;
+        assert_eq!(start_label(&range, &plan), "Rewrite 1 commit, drop 1");
+        plan[1].action = PlanAction::Pick;
+        assert_eq!(start_label(&range, &plan), "Rewrite 2 commits");
     }
 
     #[test]

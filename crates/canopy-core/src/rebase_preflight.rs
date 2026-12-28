@@ -1,4 +1,4 @@
-//! Pure preparation of an exact rebase plan for review. Nothing executes a prepared plan.
+//! Pure preparation of an exact rebase plan. `rebase_run` runs it after checking it again.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -55,8 +55,6 @@ pub enum RebasePreparationError {
     Plan(PlanError),
     /// All rows have their original order and Pick action.
     Unchanged,
-    /// Edit stops are outside the first execution boundary.
-    EditStop,
     /// The configured upstream could not be fully checked. This does not mean unpublished.
     UpstreamNotVerified,
     /// A required Reword or Squash draft is missing, duplicated or not in the exact plan.
@@ -71,7 +69,7 @@ pub enum RebasePreparationError {
 
 /// An immutable reviewed order, message set and upstream snapshot.
 ///
-/// This value is not authorization to run Git. A future executor must separately verify the
+/// This value is not authorization to run Git. `Repo::run_rebase_plan` separately verifies the
 /// worktree, trust, ref, base and tip, check the tree state, and ask for confirmation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedRebasePlan {
@@ -130,12 +128,11 @@ pub fn prepare_rebase_plan(
     let mut first_fold = true;
     for row in plan {
         match row.action {
-            PlanAction::Pick => first_fold = true,
+            PlanAction::Pick | PlanAction::Edit => first_fold = true,
             PlanAction::Reword => {
                 targets.push(RebaseMessageTarget::Reword(row.oid));
                 first_fold = true;
             }
-            PlanAction::Edit => return Err(RebasePreparationError::EditStop),
             PlanAction::Squash if first_fold => {
                 let group = squash_message_group(range, plan, row.oid)
                     .map_err(RebasePreparationError::Plan)?
@@ -321,19 +318,13 @@ mod tests {
     }
 
     #[test]
-    fn preparation_refuses_uncertain_upstream_edit_pauses_and_invalid_messages() {
+    fn preparation_refuses_an_uncertain_upstream_and_invalid_messages() {
         let plan = plan();
         let range = fixture(ReviewUpstream::NotConfigured);
         let mut edits = drafts(&range, &plan);
         assert_eq!(
             prepare_rebase_plan(&fixture(ReviewUpstream::Unavailable), &plan, &edits),
             Err(RebasePreparationError::UpstreamNotVerified)
-        );
-        let mut needs_edit = plan;
-        needs_edit[0].action = PlanAction::Edit;
-        assert_eq!(
-            prepare_rebase_plan(&range, &needs_edit, &edits),
-            Err(RebasePreparationError::EditStop)
         );
         edits[0].text = "   \n".into();
         assert_eq!(

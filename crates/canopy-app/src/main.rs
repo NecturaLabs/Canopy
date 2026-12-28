@@ -24,6 +24,7 @@ mod logging;
 mod number_format;
 mod platform;
 mod read_limit;
+mod rebase_editor;
 mod repo_config;
 mod request_view;
 mod selfupdate;
@@ -370,6 +371,11 @@ fn validate_screenshot_launch(launch: &Launch, isolated: bool) -> Result<(), &'s
 
 fn main() -> anyhow::Result<()> {
     frame_stats::mark_process_start();
+    // Started by git to fetch a prepared commit plan. Checked before the credential prompt, whose
+    // environment every git command carries.
+    if let Some((plan, file)) = rebase_editor::request() {
+        std::process::exit(rebase_editor::run(&plan, &file));
+    }
     // Started by git or ssh to ask for a credential: answer through the running app and exit,
     // before touching logs or windows.
     if askpass::is_client() {

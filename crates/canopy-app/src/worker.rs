@@ -221,6 +221,8 @@ pub enum Op {
     },
     Merge(String, canopy_core::MergeMode),
     Rebase(String),
+    /// Rewrite the commits of the branch as the reviewed plan says.
+    EditCommits(Box<RebaseReadinessInput>),
     ContinueOrAbort {
         state: RepoState,
         abort: bool,
@@ -370,7 +372,10 @@ impl Op {
             }),
             Self::Push | Self::PublishBranch { .. } => OpKind::Push,
             Self::DeleteBranch { name, force: false } => OpKind::SafeDelete(name.clone()),
-            Self::Merge(..) | Self::Rebase(_) | Self::UpdateFromBase { .. } => OpKind::Merge,
+            Self::Merge(..)
+            | Self::Rebase(_)
+            | Self::EditCommits(_)
+            | Self::UpdateFromBase { .. } => OpKind::Merge,
             Self::StashSave { .. } => OpKind::Stash,
             Self::StashApply { pop: true, .. } | Self::StashApplyCommit { pop: true, .. } => {
                 OpKind::Pop
@@ -489,6 +494,7 @@ impl Op {
             Self::Merge(t, canopy_core::MergeMode::Squash) => format!("Squashing {t}"),
             Self::Merge(t, _) => format!("Merging {t}"),
             Self::Rebase(t) => format!("Rebasing onto {t}"),
+            Self::EditCommits(_) => "Editing commits".into(),
             Self::ContinueOrAbort { state, abort } => format!(
                 "{} {}",
                 if *abort { "Aborting" } else { "Continuing" },
@@ -561,7 +567,20 @@ pub struct RebaseReadinessInput {
     pub drafts: Vec<canopy_core::RebaseMessageDraft>,
 }
 
-/// What the worker found at the time of the check. This never authorizes a mutation.
+impl RebaseReadinessInput {
+    fn request(&self) -> canopy_core::RebaseReadinessRequest<'_> {
+        canopy_core::RebaseReadinessRequest {
+            base: self.base,
+            expected: &self.expected,
+            pinned_order: &self.pinned_order,
+            pinned_upstream: self.pinned_upstream,
+            plan: &self.plan,
+            drafts: &self.drafts,
+        }
+    }
+}
+
+/// What the worker found at the time of the check. [`Op::EditCommits`] checks again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RebaseReadinessOutcome {
     Untrusted,
@@ -2167,7 +2186,11 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                     // not a failure.
                     let integrates = matches!(
                         op,
-                        Op::Pull { .. } | Op::Rebase(_) | Op::Merge(..) | Op::UpdateFromBase { .. }
+                        Op::Pull { .. }
+                            | Op::Rebase(_)
+                            | Op::EditCommits(_)
+                            | Op::Merge(..)
+                            | Op::UpdateFromBase { .. }
                     );
                     // A leftover autostash (an external `git merge --squash --autostash`) is
                     // not this operation's: only one that appears during it is reported.
@@ -2552,14 +2575,7 @@ fn rebase_readiness(
         return RebaseReadinessOutcome::Untrusted;
     }
     let trust_version = TRUST_VERSION.get();
-    let result = repo.review_rebase_readiness(canopy_core::RebaseReadinessRequest {
-        base: input.base,
-        expected: &input.expected,
-        pinned_order: &input.pinned_order,
-        pinned_upstream: input.pinned_upstream,
-        plan: &input.plan,
-        drafts: &input.drafts,
-    });
+    let result = repo.review_rebase_readiness(input.request());
     if !trusted_now(repo) {
         return RebaseReadinessOutcome::Untrusted;
     }
@@ -2827,7 +2843,11 @@ fn perform_authorized(
             | Op::CheckoutDetached(_)
             | Op::CreateBranch { checkout: true, .. }
     );
-    let continuing = matches!(op, Op::ContinueOrAbort { abort: false, .. });
+    // These can end with the rebase still stopped: the submodules follow once it is over.
+    let continuing = matches!(
+        op,
+        Op::EditCommits(_) | Op::ContinueOrAbort { abort: false, .. }
+    );
     let bisect_before = match &op {
         Op::StartBisect { expected, .. } => expected.oid,
         Op::MarkBisect { candidate, .. } => Some(candidate.oid),
@@ -3041,6 +3061,7 @@ fn perform_op(
         )),
         Op::Merge(t, mode) => repo.merge(&t, mode),
         Op::Rebase(t) => repo.rebase(&t),
+        Op::EditCommits(input) => repo.run_rebase_plan(input.request()),
         Op::ContinueOrAbort { state, abort } => repo.continue_or_abort(state, abort),
         Op::CherryPick(o) => repo.cherry_pick(o),
         Op::Revert(o) => repo.revert(o),
@@ -3518,12 +3539,35 @@ mod tests {
             "{result:?}"
         );
         assert_eq!(repo.head().expect("same head"), head);
-        std::fs::write(path.join("untracked"), "untracked fixture file").expect("fixture edit");
+        // A change is refused only when nothing would stash it around the rebase.
+        std::fs::write(path.join("added"), "fixture file").expect("fixture edit");
+        git(&path, &["add", "added"]);
+        git(&path, &["config", "rebase.autoStash", "false"]);
         assert_eq!(
-            read(input),
+            read(input.clone()),
             super::RebaseReadinessOutcome::Checked(Err(canopy_core::RebaseReadinessError::Dirty))
         );
         assert_eq!(repo.head().expect("still unchanged"), head);
+
+        // Started, the same plan rewrites the branch and keeps the staged file.
+        git(&path, &["config", "rebase.autoStash", "true"]);
+        canopy_core::set_rebase_editor(Some(canopy_core::RebaseEditor {
+            program: std::env::current_exe().expect("test binary"),
+            args: "rebase_editor::tests::the_editor --exact --nocapture",
+        }));
+        worker.send(Job::Op(Op::EditCommits(Box::new(input))));
+        let result = loop {
+            match worker.events.recv_timeout(Duration::from_secs(10)) {
+                Ok(super::Event::OpFinished { result, .. }) => break result,
+                Ok(_) => {}
+                Err(e) => panic!("no result: {e}"),
+            }
+        };
+        let said = result.expect("the plan runs");
+        assert!(said.starts_with("Edited the commits on main."), "{said}");
+        let log = canopy_core::cli::run(&path, &["log", "--format=%s"]).expect("log");
+        assert_eq!(log, "second\nthird\nfirst\n");
+        assert!(path.join("added").exists());
     }
 
     #[test]

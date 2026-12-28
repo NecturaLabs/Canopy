@@ -1,6 +1,7 @@
 //! The local, read-only commit range after a chosen commit on the checked-out branch.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use git2::{ErrorCode, ObjectType, Oid, RepositoryState};
@@ -143,7 +144,7 @@ pub enum RebaseReadinessError {
     Unavailable,
     /// A partial clone is outside this local-only boundary.
     PartialClone,
-    /// The index or worktree had staged, unstaged, untracked or conflicted entries.
+    /// There are conflicts, or uncommitted changes a rebase would not stash around itself.
     Dirty,
     /// The pure checks on plan actions, messages or upstream evidence failed.
     Preparation(RebasePreparationError),
@@ -158,7 +159,8 @@ struct ReviewDirectories {
 }
 
 impl Repo {
-    /// Rechecks the pinned preview and a clean checkout using local reads only.
+    /// Rechecks the pinned preview, and that a rebase can start over the uncommitted changes,
+    /// using local reads only.
     /// The caller owns trust checks; the result reserves neither paths nor refs.
     pub fn review_rebase_readiness(
         &self,
@@ -176,10 +178,14 @@ impl Repo {
         {
             return Err(RebaseReadinessError::Stale);
         }
-        if !status
-            .map_err(|_error| RebaseReadinessError::Unavailable)?
-            .is_clean()
-        {
+        // Untracked files stay where they are: git itself refuses to overwrite one.
+        let status = status.map_err(|_error| RebaseReadinessError::Unavailable)?;
+        let changed = !status.staged.is_empty()
+            || status
+                .unstaged
+                .iter()
+                .any(|f| f.kind != crate::ChangeKind::Untracked);
+        if !status.conflicted.is_empty() || (changed && !self.rebase_autostashes()) {
             return Err(RebaseReadinessError::Dirty);
         }
         Ok(RebaseReadiness {
@@ -448,13 +454,24 @@ fn exact_commit_message(object: &[u8]) -> ReviewMessage {
     ReviewMessage::Ready(text.to_owned())
 }
 
+/// The invisible characters that set or override the direction of text, as code points: Arabic
+/// letter mark, the two direction marks, the embeddings and overrides, and the isolates.
+const BIDI_CONTROLS: [RangeInclusive<u32>; 4] = [
+    0x061c..=0x061c,
+    0x200e..=0x200f,
+    0x202a..=0x202e,
+    0x2066..=0x2069,
+];
+
 /// Whether the offline message editor can represent the text without changing its characters.
 /// Newlines and tabs are allowed. Other control characters and explicit bidi controls are not.
 #[must_use]
 pub fn supports_review_message_text(text: &str) -> bool {
     !text.chars().any(|ch| {
         (ch.is_control() && !matches!(ch, '\n' | '\t'))
-            || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            || BIDI_CONTROLS
+                .iter()
+                .any(|range| range.contains(&u32::from(ch)))
     })
 }
 
@@ -573,8 +590,8 @@ mod tests {
     }
 
     #[test]
-    fn rebase_readiness_pins_the_clean_checkout_and_refuses_local_changes() {
-        isolate_git!(rebase_readiness_pins_the_clean_checkout_and_refuses_local_changes);
+    fn rebase_readiness_pins_the_checkout_and_refuses_changes_it_cannot_stash() {
+        isolate_git!(rebase_readiness_pins_the_checkout_and_refuses_changes_it_cannot_stash);
         let (_dir, repo) = fixture();
         let base = commit(&repo, &[], "base", 100);
         let first = commit(&repo, &[base], "first", 200);
@@ -607,7 +624,13 @@ mod tests {
         assert_eq!(ready.base, base);
         assert_eq!(ready.prepared.summary().drops, 1);
         assert_eq!(repo.head().unwrap(), head);
+        // An untracked file is left alone by a rebase, and a tracked change is stashed around it
+        // unless autostash is off.
         std::fs::write(repo.workdir().join("untracked.txt"), "local fixture").unwrap();
+        let _ = check().expect("an untracked file does not stop a rebase");
+        cli::run(repo.workdir(), &["add", "untracked.txt"]).expect("stage");
+        let _ = check().expect("autostash is on");
+        cli::run(repo.workdir(), &["config", "rebase.autoStash", "false"]).expect("config");
         assert_eq!(check(), Err(RebaseReadinessError::Dirty));
     }
 

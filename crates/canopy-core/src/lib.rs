@@ -44,6 +44,7 @@ mod pull;
 mod pull_preview;
 mod rebase_plan;
 mod rebase_preflight;
+mod rebase_run;
 pub mod repo;
 mod search_changes;
 pub mod signature;
@@ -129,6 +130,9 @@ pub use rebase_plan::{
 pub use rebase_preflight::{
     PreparedRebasePlan, RebaseMessageDraft, RebaseMessageTarget, RebasePreparationError,
     prepare_rebase_plan,
+};
+pub use rebase_run::{
+    PLAN_ENV as REBASE_PLAN_ENV, RebaseEditor, before_edit_ref, edit_rebase_file, set_rebase_editor,
 };
 pub use repo::Repo;
 pub use signature::{SignatureStatus, Signer};

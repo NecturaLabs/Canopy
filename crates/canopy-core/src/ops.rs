@@ -1181,7 +1181,7 @@ impl Repo {
             "--continue"
         };
         if cmd == "rebase" {
-            self.rebase_cmd(&[flag])
+            self.resume_rebase(flag)
         } else {
             self.conflicting_cmd(&[cmd, flag])
         }

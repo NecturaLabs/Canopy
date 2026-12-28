@@ -1,4 +1,4 @@
-//! Review and plan changes to a local linear range without running Git.
+//! Review a local linear range, plan changes to it, and start them once the plan is checked.
 
 mod readiness;
 
@@ -18,6 +18,7 @@ use egui::text::CharIndex;
 use egui::{TextBuffer, Ui};
 
 use super::{DialogWidth, InitialFocus, KitDialog, Outcome, answer, note, working};
+use crate::action::Action;
 use crate::tab::RepoTab;
 use crate::ui::kit::overlay::DialogResult;
 use crate::ui::kit::row::{Disclosure, ListRow, RowKind};
@@ -26,7 +27,7 @@ use crate::ui::kit::surface::Callout;
 use crate::ui::kit::{Button, IconButton, Size, Tone};
 use crate::ui::theme::palette;
 use crate::ui::widgets::absolute_date;
-use crate::worker::Job;
+use crate::worker::{Job, Op};
 use egui_phosphor::regular as icon;
 
 /// Pins a single preview to its original worktree, worker and checkout.
@@ -165,8 +166,18 @@ pub(super) fn show(
     let branch = form.head.branch.as_deref().unwrap_or_default();
     let mut requested = None;
     let mut readiness = None;
-    let result = KitDialog::new(salt)
-        .title("Review commits after this")
+    let start = form
+        .result
+        .as_ref()
+        .zip(form.plan.as_deref())
+        .map(|(range, plan)| start_label(range, plan));
+    let passed = form.readiness.passed().is_some();
+    let mut dialog = KitDialog::new(salt);
+    if start.is_some() {
+        dialog = dialog.destructive();
+    }
+    let result = dialog
+        .title("Edit commits after this")
         .description(format!("On {branch}, after {}", short_id(form.base)))
         .width(DialogWidth::Wide)
         .initial_focus(InitialFocus::Cancel)
@@ -183,6 +194,12 @@ pub(super) fn show(
         })
         .footer(|f| {
             f.cancel().cancel_label("Close");
+            if let Some(label) = start {
+                f.confirm(label);
+                if !passed {
+                    f.confirm_disabled("Check the plan first.");
+                }
+            }
         })
         .show(ctx);
     if result == DialogResult::Open
@@ -204,10 +221,44 @@ pub(super) fn show(
             });
             ctx.request_repaint();
         }
-    } else if result != DialogResult::Open {
+    }
+    // Checked again here: an edit made in this very frame withdraws the pass.
+    let input = form.readiness.passed().cloned();
+    if result != DialogResult::Open {
         form.readiness = readiness::Readiness::default();
     }
-    answer(result, || Outcome::Close)
+    answer(result, || match input {
+        Some(input) => Outcome::Run(vec![Action::OpIn {
+            repo: form.repo.clone(),
+            op: Op::EditCommits(Box::new(input)),
+        }]),
+        None => Outcome::Keep,
+    })
+}
+
+/// The starting button's words: how many commits the plan rewrites and drops.
+fn start_label(range: &CommitRange, plan: &[PlanRow]) -> String {
+    let commits = |n: usize| {
+        if n == 1 {
+            "1 commit".to_owned()
+        } else {
+            format!("{n} commits")
+        }
+    };
+    let Some(summary) = validate_rebase_plan(range, plan)
+        .ok()
+        .filter(canopy_core::PlanSummary::changed)
+    else {
+        return "Rewrite commits".to_owned();
+    };
+    match (
+        plan.len() - summary.review_from - summary.drops,
+        summary.drops,
+    ) {
+        (0, drops) => format!("Drop {}", commits(drops)),
+        (kept, 0) => format!("Rewrite {}", commits(kept)),
+        (kept, drops) => format!("Rewrite {}, drop {drops}", commits(kept)),
+    }
 }
 
 enum MessageRequest {
@@ -393,7 +444,7 @@ fn plan_body(
     let p = palette(ui.ctx());
     note(
         ui,
-        "Nothing is saved or applied. After choosing Reword, select Edit message. For a Squash group, select Edit combined message.",
+        "Nothing changes until you start the plan. After choosing Reword, select Edit message. For a Squash group, select Edit combined message.",
         p.text_dim,
     );
     let original_by_id: HashMap<_, _> = original
@@ -558,13 +609,13 @@ fn plan_body(
             } else {
                 String::new()
             };
-            note(
-                ui,
+            Callout::new(
+                Tone::Warning,
                 format!(
-                    "{count} on the last recorded upstream: {shown}{other}. Running this plan later could diverge from upstream."
+                    "{count} already on the last recorded upstream: {shown}{other}. The branch will diverge from it, and the next push has to be a force push with lease."
                 ),
-                p.text,
-            );
+            )
+            .show(ui);
         }
         if summary.upstream_uncertain {
             note(
@@ -1806,7 +1857,7 @@ mod tests {
         );
         assert!(tree.nodes.iter().any(|(_, node)| {
             node.value()
-                .is_some_and(|value| value.contains("Nothing is saved or applied."))
+                .is_some_and(|value| value.contains("Nothing changes until you start the plan."))
         }));
     }
 
