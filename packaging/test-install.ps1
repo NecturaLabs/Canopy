@@ -234,6 +234,15 @@ try {
     Check 'the folder is gone' (-not (Test-Path -LiteralPath $root))
     Publish-Build 103
 
+    Write-Host '== a first install killed before it claimed the folder'
+    [void](New-Item -ItemType Directory -Path (Join-Path $root '.staging.dead\x'), (Join-Path $root '.lock') -Force)
+    Set-Content -LiteralPath (Join-Path $root '.lock\pid') -Value '2147483646'
+    Invoke-Installer
+    Check 'the next run installs' ($status -eq 0 -and (Get-Text (Join-Path $root 'canopy.exe')) -like '*canopy 103')
+    Check 'nothing of the killed run is left' (Test-NoLeftovers)
+    Invoke-Script (Join-Path $root 'uninstall.ps1')
+    Check 'uninstall leaves nothing' (-not (Test-Path -LiteralPath $root))
+
     Write-Host '== another folder, without PATH, then uninstall and purge'
     $env:CANOPY_INSTALL_DIR = Join-Path $tmp 'My Canopy'
     Invoke-Installer @('-NoPath')

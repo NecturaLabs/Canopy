@@ -15,7 +15,7 @@ const MARKER_BYTES: u64 = 64;
 pub enum Package {
     /// By the system's package manager.
     Manager,
-    /// By hand: nothing updates an AppImage.
+    /// By hand: nothing updates an `AppImage`.
     AppImage,
 }
 

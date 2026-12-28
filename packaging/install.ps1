@@ -741,29 +741,30 @@ installed build with an older one unless -Version asks for it.
     # Moves the staged content of $New into $Root, the old entries aside into $Previous, in two
     # phases: 'aside', then 'in'. $Swap.Phase says which one is being done ('' when neither), so
     # that a failure or an interrupt undoes exactly that (Undo-InstallSwap). The receipt is part of
-    # it: on a first install it claims the folder before the swap counts as done, else a run cut
-    # short after it would leave Canopy's files in a folder the next run takes for somebody else's.
+    # it: on a first install it claims the folder before the first new file goes in, so a run cut
+    # short from there on leaves a folder the next run knows is Canopy's.
     function Invoke-Swap([string]$Root, [string]$New, [string]$Previous, [string]$Build, [hashtable]$Swap) {
         $staged = @(Get-ChildItem -LiteralPath $New -Force | ForEach-Object { $_.Name })
         $Swap.Phase = 'aside'
         Move-Entries $Root $Previous @($InstalledEntries | Where-Object { $_ -ne '.canopy-install' })
         $Swap.Phase = 'in'
-        Move-Entries $New $Root $staged $Swap.Moved
         if (-not (Test-Path -LiteralPath (Join-Path $Root '.canopy-install'))) {
             $Swap.Claimed = $true
             Write-Receipt $Root @{ root = $Root; version = $Build }
         }
+        Move-Entries $New $Root $staged $Swap.Moved
         $Swap.Phase = ''
     }
 
     # Undoes the phase Invoke-Swap was in; whether everything could be put back.
     function Undo-InstallSwap([string]$Root, [string]$Previous, [hashtable]$Swap) {
-        $phase = $Swap.Phase
-        $Swap.Phase = ''
+        # The phase is cleared only once everything is back: Ctrl+C in the middle of this runs it again.
+        $restored = Undo-Swap $Root $Previous $Swap.Phase ($Swap.Moved.ToArray())
         if ($Swap.Claimed) {
             Remove-Item -LiteralPath (Join-Path $Root '.canopy-install') -Force -ErrorAction SilentlyContinue
         }
-        return Undo-Swap $Root $Previous $phase ($Swap.Moved.ToArray())
+        $Swap.Phase = ''
+        return $restored
     }
 
     function Invoke-Install([string]$Root) {
@@ -779,7 +780,9 @@ installed build with an older one unless -Version asks for it.
             Fail "$Root exists and is not a folder"
         }
         $receiptFile = Join-Path $Root '.canopy-install'
-        if ((Test-Path -LiteralPath $Root) -and -not (Test-Path -LiteralPath $receiptFile) -and (Get-ChildItem -LiteralPath $Root -Force)) {
+        # What a killed first install leaves (its lock, staging and backup folders) is the installer's.
+        if ((Test-Path -LiteralPath $Root) -and -not (Test-Path -LiteralPath $receiptFile) -and
+            @(Get-ChildItem -LiteralPath $Root -Force | Where-Object { $_.Name -notmatch '^\.(lock\z|lock\.stale\.|staging\.|previous\.)' })) {
             Fail "$Root is not empty and was not created by this installer; choose another CANOPY_INSTALL_DIR"
         }
         # The folders this creates, deepest first: a failed first install removes exactly those,
@@ -797,6 +800,9 @@ installed build with an older one unless -Version asks for it.
         $succeeded = $false
         try {
             $lock = Lock-Install $Root
+            # The lock is held, so any staging folder is a killed run's.
+            Get-ChildItem -LiteralPath $Root -Directory -Filter '.staging.*' -Force |
+                ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
             New-Item -ItemType Directory -Path $work | Out-Null
             $oldVersion = ''
             $versionFile = Join-Path $Root 'VERSION'
@@ -965,8 +971,11 @@ installed build with an older one unless -Version asks for it.
                 $userPath = Get-UserPath
                 if (-not (Test-PathHas $userPath $Root)) {
                     $sep = if ($userPath -eq '' -or $userPath.EndsWith(';')) { '' } else { ';' }
-                    Set-UserPath "$userPath$sep$Root"
+                    # Listed before it is there: a run cut short in between must not leave an entry
+                    # that the next run takes for the user's own.
                     $receipt['path'] = '1'
+                    Write-Receipt $Root $receipt
+                    Set-UserPath "$userPath$sep$Root"
                     $pathNote = 'Open a new terminal to use the canopy command.'
                 } elseif (-not $receipt.ContainsKey('path')) {
                     $receipt['path'] = '0' # it was already there; not ours to remove

@@ -108,7 +108,7 @@ try {
         Put $new VERSION '7'
         $swap = @{ Phase = ''; Claimed = $false; Moved = (New-Object 'Collections.Generic.List[string]') }
         function Write-Receipt([string]$Root, [hashtable]$Values) {
-            if ($swap.Phase -ne 'in') { throw 'The receipt must be written before the swap counts as done.' }
+            if ($swap.Phase -ne 'in' -or $swap.Moved.Count) { throw 'The receipt must be written before the first file goes in.' }
             Put $Root '.canopy-install' "root=$($Values.root) version=$($Values.version)"
             if ($cut) { throw 'cut short' }
         }
