@@ -179,6 +179,15 @@ jobs:
         if: runner.os == 'Windows' && matrix.shard == 1
         shell: powershell
         run: .\packaging\test-purge-confirmation.ps1
+      # The real installer on this throwaway machine, under both PowerShells people have.
+      - name: Windows installer, Windows PowerShell 5.1
+        if: runner.os == 'Windows' && matrix.shard == 1
+        shell: powershell
+        run: .\packaging\test-install.ps1
+      - name: Windows installer, PowerShell 7
+        if: runner.os == 'Windows' && matrix.shard == 1
+        shell: pwsh
+        run: .\packaging\test-install.ps1
       # The runner's D: is faster than its C:, where the temporary folder is. That folder has a short
       # 8.3 name (`RUNNER~1`), which some tests are there to cover, so this one gets one as well.
       - name: Keep the tests' temporary files on the faster disk
