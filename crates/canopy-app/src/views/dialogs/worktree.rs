@@ -314,7 +314,7 @@ pub(super) fn show_forget(
                 return;
             }
             match reading {
-                None => working(ui, "Asking git which worktrees it would forget…"),
+                None => working(ui, "Asking Git which worktrees it would forget…"),
                 Some(Err(error)) => note(ui, format!("The check failed: {error}"), p.danger),
                 Some(Ok(forget)) => {
                     if let Some(reason) = &blocked {
@@ -322,7 +322,7 @@ pub(super) fn show_forget(
                     }
                     note(
                         ui,
-                        "Removes git's record of worktrees whose folders are gone. No folder is deleted and their branches stay. Commits that only such a worktree's HEAD log or its own refs hold are lost.",
+                        "Removes Git's record of worktrees whose folders are gone. No folder is deleted and their branches stay. Commits that only such a worktree's HEAD log or its own refs hold are lost.",
                         p.text,
                     );
                     for entry in &forget.entries {
@@ -522,7 +522,7 @@ mod tests {
         };
         // F23: in plain words, without git's file names.
         assert!(
-            said("Removes git's record of worktrees whose folders are gone"),
+            said("Removes Git's record of worktrees whose folders are gone"),
             "{nodes:?}"
         );
         assert!(said("No folder is deleted and their branches stay"));

@@ -324,7 +324,7 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
             ui.spacing_mut().item_spacing.x = m.toolbar_gap;
             let bar_start = ui.cursor().min.x;
             ui.add_space(left_pad);
-            let changes = snap.map_or(0, |s| s.status.len());
+            let changes = snap.map_or(0, |s| s.status.changed());
             let open_requests = open_requests(ui.ctx(), tab);
             view_tabs(
                 ui,
@@ -575,8 +575,19 @@ fn remote_tools(ui: &Ui, tab: &RepoTab, busy: bool, busy_reason: &str) -> Vec<Sp
             .tool(Tool::Publish)
             .action(Action::Publish)
     } else {
-        Spare::new(remote, icon::ARROW_FAT_LINE_UP, "Push")
-            .tooltip("Push the current branch")
+        let publishes = snap
+            .zip(branch)
+            .is_some_and(|(s, b)| super::statusbar::push_publishes(s, b));
+        let (label, tip) = if publishes {
+            (
+                "Publish",
+                "Push this branch to a remote that does not have it",
+            )
+        } else {
+            ("Push", "Push the current branch")
+        };
+        Spare::new(remote, icon::ARROW_FAT_LINE_UP, label)
+            .tooltip(tip)
             .enabled(
                 has_remote && !busy && branch.is_some(),
                 if has_remote && branch.is_none() {

@@ -477,6 +477,24 @@ impl WorkingStatus {
             && self.untracked_dirs.is_empty()
     }
 
+    /// How many files and folders have changes. One staged in part is in two lists and is one file.
+    pub fn changed(&self) -> usize {
+        let (few, many) = if self.staged.len() < self.unstaged.len() {
+            (&self.staged, &self.unstaged)
+        } else {
+            (&self.unstaged, &self.staged)
+        };
+        if few.is_empty() {
+            return self.len();
+        }
+        let twice: std::collections::HashSet<&str> = few.iter().map(|f| f.path.as_str()).collect();
+        self.len()
+            - many
+                .iter()
+                .filter(|f| twice.contains(f.path.as_str()))
+                .count()
+    }
+
     /// Total number of entries across the four lists.
     pub fn len(&self) -> usize {
         self.staged.len() + self.unstaged.len() + self.conflicted.len() + self.untracked_dirs.len()
@@ -577,6 +595,12 @@ pub struct RepoSnapshot {
     pub state: RepoState,
     /// The branch being rebased: `HEAD` is detached meanwhile.
     pub rebasing: Option<String>,
+    /// What a merge in progress brings in: a branch or tag at its commit, else the short commit
+    /// ID. `None` without a merge, and for one of several branches at once.
+    pub merging: Option<String>,
+    /// The operation in progress stopped on conflicts, resolved since or not. One that stopped
+    /// for another reason (a commit to edit, `--no-commit`) never had any.
+    pub stopped_by_conflicts: bool,
     /// The candidate or result read by the trusted worker for an ordinary checkout bisect.
     pub bisect: Option<crate::BisectView>,
     /// The ordinary bisect session the trusted worker observed.
@@ -671,4 +695,31 @@ pub fn short_id(oid: Oid) -> String {
     let mut s = oid.to_string();
     s.truncate(SHORT_ID_LEN);
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_staged_in_part_counts_once() {
+        let file = |path: &str| FileEntry {
+            path: path.into(),
+            old_path: None,
+            kind: ChangeKind::Modified,
+            additions: 0,
+            deletions: 0,
+            lfs: false,
+            old_mode: None,
+            new_mode: None,
+        };
+        let status = WorkingStatus {
+            staged: vec![file("a"), file("b")],
+            unstaged: vec![file("b"), file("c"), file("d")],
+            conflicted: vec![file("e")],
+            untracked_dirs: Vec::new(),
+        };
+        assert_eq!((status.len(), status.changed()), (6, 5));
+        assert_eq!(WorkingStatus::default().changed(), 0);
+    }
 }

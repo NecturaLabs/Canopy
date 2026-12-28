@@ -14,7 +14,7 @@ use crate::model::{
 };
 use crate::options::GitOptions;
 use crate::partial::{self, MissingObjects};
-use crate::{Error, Result, status};
+use crate::{Error, Result, short_id, status};
 
 /// A commit that changes more files than this is not worth downloading every blob for in a
 /// partial clone: [`Repo::commit_details`] returns its file list without line counts.
@@ -50,6 +50,14 @@ fn signature(s: &git2::Signature<'_>) -> Signature {
         time: s.when().seconds(),
         offset_minutes: s.when().offset_minutes(),
     }
+}
+
+/// The comment character `line` stands behind when it heads the list of conflicts git adds to a
+/// message it prepares ("# Conflicts:").
+fn conflicts_comment(line: &str) -> Option<&str> {
+    line.strip_suffix(" Conflicts:").filter(|comment| {
+        !comment.is_empty() && !comment.contains(|c: char| c.is_alphanumeric() || c == ' ')
+    })
 }
 
 impl Repo {
@@ -213,6 +221,79 @@ impl Repo {
         };
         let name = read("rebase-merge").or_else(|| read("rebase-apply"))?;
         name.trim().strip_prefix("refs/heads/").map(str::to_owned)
+    }
+
+    /// The message git prepared for the commit that finishes the operation in progress.
+    fn prepared_message(&self) -> Option<String> {
+        let message = std::fs::read(self.git.path().join("MERGE_MSG")).ok()?;
+        Some(String::from_utf8_lossy(&message).into_owned())
+    }
+
+    /// The message of the merge in progress as git would commit it: without its comment lines, the
+    /// list of conflicts among them. `None` when git prepared none.
+    pub fn pending_merge_message(&self) -> Result<Option<String>> {
+        let message = match std::fs::read(self.git.path().join("MERGE_MSG")) {
+            Ok(message) => String::from_utf8_lossy(&message).into_owned(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        // The character the list of conflicts stands behind is the one git used here; a message
+        // without the list has the configured one (`auto` picks one only when it adds comments).
+        let used = message.lines().find_map(conflicts_comment);
+        let configured = || {
+            let config = self.git.config().ok()?;
+            ["core.commentString", "core.commentChar"]
+                .iter()
+                .find_map(|key| config.get_string(key).ok())
+                .filter(|c| !c.is_empty() && c != "auto")
+        };
+        let comment = used
+            .map(str::to_owned)
+            .or_else(configured)
+            .unwrap_or_else(|| "#".to_owned());
+        let kept: Vec<&str> = message
+            .lines()
+            .filter(|line| !line.starts_with(&comment))
+            .collect();
+        Ok(Some(kept.join("\n").trim_end().to_owned()))
+    }
+
+    /// What the merge in progress brings in, by the `refs` at its commit: the one git's message
+    /// names, else the first.
+    fn merged_name(&self, refs: &HashMap<Oid, Vec<RefLabel>>) -> Option<String> {
+        if self.state() != RepoState::Merge {
+            return None;
+        }
+        let heads = std::fs::read_to_string(self.git.path().join("MERGE_HEAD")).ok()?;
+        let mut heads = heads.lines();
+        let oid = Oid::from_str(heads.next()?.trim()).ok()?;
+        if heads.next().is_some() {
+            return None;
+        }
+        let labels = refs.get(&oid).map_or(&[][..], Vec::as_slice);
+        let message = self.prepared_message().unwrap_or_default();
+        let subject = message.lines().next().unwrap_or_default();
+        let quoted = subject.split('\'').nth(1).unwrap_or_default();
+        let on_remote = format!("/{quoted}");
+        labels
+            .iter()
+            .find(|label| label.name == quoted)
+            // "branch 'main' of <remote>" names the remote's branch.
+            .or_else(|| labels.iter().find(|label| label.name.ends_with(&on_remote)))
+            .or_else(|| labels.first())
+            .map(|label| label.name.clone())
+            .or_else(|| Some(short_id(oid)))
+    }
+
+    /// Whether the operation in progress stopped on conflicts: git lists them at the end of the
+    /// message it prepares, behind the comment character the user's configuration sets.
+    fn stopped_by_conflicts(&self) -> bool {
+        self.state() != RepoState::Clean
+            && self.prepared_message().is_some_and(|message| {
+                message
+                    .lines()
+                    .any(|line| conflicts_comment(line).is_some())
+            })
     }
 
     /// Whether git holds uncommitted changes aside for the merge or rebase in progress
@@ -686,6 +767,8 @@ impl Repo {
             name: self.name(),
             state: self.state(),
             rebasing: self.rebased_branch(),
+            merging: self.merged_name(&refs),
+            stopped_by_conflicts: self.stopped_by_conflicts(),
             bisect: None,
             bisect_reset: None,
             bisect_waiting_for_good: None,

@@ -67,7 +67,7 @@ pub(super) fn credential(
                     }
                     note(
                         ui,
-                        "Canopy hands this to git and does not keep it. Your git credential helper may save it.",
+                        "Canopy hands this to Git and does not keep it. Your Git credential helper may save it.",
                         p.text_faint,
                     );
                 })

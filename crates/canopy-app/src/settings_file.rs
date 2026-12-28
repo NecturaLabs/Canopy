@@ -124,13 +124,13 @@ pub const GIT_GUARDS: &[(&str, Safe, &str)] = &[
     (
         "follow_git_config",
         Safe::Bool(true),
-        "following the git configuration",
+        "following the Git configuration",
     ),
     ("push_default", Safe::Text("Simple"), "where a push goes"),
     (
         "edit_git_config",
         Safe::Bool(false),
-        "editing your git config",
+        "editing your Git config",
     ),
     (
         "discard_untracked_in_submodules",
@@ -716,7 +716,7 @@ mod tests {
         assert!(follows.follow_git_config);
         let imported = import(&follows, &file_with(r#"{"follow_git_config": false}"#)).unwrap();
         assert!(imported.settings.follow_git_config);
-        assert!(imported.kept.contains(&"following the git configuration"));
+        assert!(imported.kept.contains(&"following the Git configuration"));
         let apart = Settings {
             follow_git_config: false,
             ..Settings::default()
@@ -755,7 +755,7 @@ mod tests {
         let off = Settings::default();
         let imported = import(&off, &file_with(r#"{"edit_git_config": true}"#)).unwrap();
         assert!(!imported.settings.edit_git_config);
-        assert!(imported.kept.contains(&"editing your git config"));
+        assert!(imported.kept.contains(&"editing your Git config"));
         let on = Settings {
             edit_git_config: true,
             ..Settings::default()

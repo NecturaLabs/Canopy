@@ -49,9 +49,9 @@ use crate::views::state_banner;
 /// Why an action waits.
 const WAIT: &str = "Wait for the current operation";
 /// Why an action waits for the details of the selected request.
-const LOADING: &str = "Loading the request…";
+const LOADING: &str = "Loading the details…";
 /// Why an action is off when the details could not be loaded.
-const DETAILS_FAILED: &str = "The request's details could not be loaded";
+const DETAILS_FAILED: &str = "The details could not be loaded";
 /// Why an action is off while the CLI gives no credential.
 const NEEDS_SIGN_IN: &str = "Sign in first: Settings \u{2192} Accounts";
 /// The widest a branch pill in the request header grows before it is cut.
@@ -175,6 +175,7 @@ pub fn show(
         .clamp(lo, hi);
     let list_panel = egui::Panel::left(panel_id)
         .resizable(false)
+        .show_separator_line(false)
         .exact_size(width)
         .frame(egui::Frame::new().fill(list_ground).inner_margin(Margin {
             right: half_gutter,
@@ -700,11 +701,12 @@ fn list(
             .show(ui);
         }
         Some(Ok(items)) if items.is_empty() && !tab.requests.query.is_empty() => {
-            let clicked = EmptyState::filtered("No requests match these filters")
-                .compact(true)
-                .id_salt("request-list-searched")
-                .show(ui)
-                .value;
+            let clicked =
+                EmptyState::filtered(format!("No {}s match these filters", kind.request_noun()))
+                    .compact(true)
+                    .id_salt("request-list-searched")
+                    .show(ui)
+                    .value;
             if clicked == Some(EmptyAction::Primary) {
                 tab.request_view.clear_filters();
                 tab.request_view_changed();
@@ -782,7 +784,7 @@ fn filter_bar(ui: &mut Ui, tab: &mut RepoTab, items: &[RequestSummary], actions:
         ui.data_mut(|d| d.insert_temp(open_id, open));
         let sort = IconButton::new(
             icon::ARROWS_DOWN_UP,
-            format!("Sort requests: {}", view.sort.label()),
+            format!("Sort {}s: {}", tab_noun(tab), view.sort.label()),
         )
         .size(Size::Sm)
         .active(view.sort != RequestSort::default())
@@ -959,11 +961,12 @@ fn rows(
         tab.requests.shown = Some(numbers);
     }
     if order.is_empty() {
-        let clicked = EmptyState::filtered("No requests match these filters")
-            .compact(true)
-            .id_salt("request-list-filtered")
-            .show(ui)
-            .value;
+        let clicked =
+            EmptyState::filtered(format!("No {}s match these filters", kind.request_noun()))
+                .compact(true)
+                .id_salt("request-list-filtered")
+                .show(ui)
+                .value;
         if clicked == Some(EmptyAction::Primary) {
             tab.request_view.clear_filters();
             tab.request_view_changed();
@@ -1373,8 +1376,10 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
         branch_line(r)
     );
     let mut info = format!(
-        "{state} request {number} {} by {}, {when}",
-        r.title, r.author
+        "{state} {} {number} {} by {}, {when}",
+        kind.request_noun(),
+        r.title,
+        r.author
     );
     for (_, _, said) in &glyphs {
         tooltip = format!("{tooltip}\n{said}");
@@ -1708,7 +1713,7 @@ fn unselected(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec
             }
         }
         _ => {
-            EmptyState::new(format!("Select a {noun} to see it"))
+            EmptyState::new(format!("Select a {noun}"))
                 .icon(icon::GIT_PULL_REQUEST)
                 .compact(true)
                 .show(ui);
@@ -1964,7 +1969,7 @@ fn merge_blocker(tab: &RepoTab, r: &RequestSummary, d: Option<&RequestDetails>) 
         return Some(Blocker::quiet(WAIT));
     }
     if r.state != RequestState::Open {
-        return Some(Blocker::quiet("Only an open request can be merged"));
+        return Some(Blocker::quiet("It is no longer open"));
     }
     if tab.requests.has_credential() == Some(false) {
         return Some(Blocker::quiet(NEEDS_SIGN_IN));
@@ -1987,7 +1992,7 @@ fn merge_blocker(tab: &RepoTab, r: &RequestSummary, d: Option<&RequestDetails>) 
     };
     if details.mergeable == Some(false) {
         return Some(Blocker {
-            reason: "This request has conflicts",
+            reason: "It has conflicts",
             note: Some(Note {
                 tone: Tone::Danger,
                 glyph: icon::WARNING_CIRCLE,
@@ -1996,7 +2001,7 @@ fn merge_blocker(tab: &RepoTab, r: &RequestSummary, d: Option<&RequestDetails>) 
         });
     }
     if details.head_sha.as_ref().is_none_or(String::is_empty) {
-        return Some(Blocker::quiet("The request's head commit is not known yet"));
+        return Some(Blocker::quiet("Its latest commit is not known yet"));
     }
     None
 }
@@ -2097,7 +2102,7 @@ fn action_bar(
             let button = Button::new("Check out")
                 .icon(icon::DOWNLOAD_SIMPLE)
                 .enabled(!checkout_off)
-                .tooltip("Fetch the request's branch and check it out locally")
+                .tooltip("Fetch its branch and check it out here")
                 .disabled_reason(checkout_reason)
                 .secondary();
             if button.show(ui).clicked() {
@@ -2141,7 +2146,7 @@ fn action_bar(
         kit::menu::menu(&more, |menu| match r.state {
             RequestState::Open => {
                 if menu
-                    .item(icon::X_CIRCLE, "Close request…")
+                    .item(icon::X_CIRCLE, format!("Close {}…", kind.request_noun()))
                     .danger()
                     .enabled(!busy)
                     .disabled_reason(WAIT)
@@ -2167,7 +2172,10 @@ fn action_bar(
             }
             RequestState::Closed => {
                 if menu
-                    .item(icon::ARROW_COUNTER_CLOCKWISE, "Reopen request")
+                    .item(
+                        icon::ARROW_COUNTER_CLOCKWISE,
+                        format!("Reopen {}", kind.request_noun()),
+                    )
                     .enabled(!busy)
                     .disabled_reason(WAIT)
                     .show(menu.ui)
@@ -2179,7 +2187,10 @@ fn action_bar(
             RequestState::Merged => {
                 menu.item(icon::GIT_MERGE, "Already merged")
                     .enabled(false)
-                    .disabled_reason("A merged request cannot be closed or reopened")
+                    .disabled_reason(format!(
+                        "A merged {} cannot be closed or reopened",
+                        kind.request_noun()
+                    ))
                     .show(menu.ui);
             }
         });
@@ -2322,8 +2333,7 @@ fn credential_problem(tab: &RepoTab) -> Option<CredentialProblem> {
     if let Some(Err(error)) = &tab.requests.cli {
         // Titled as Settings → Accounts words the state: not installed and failing are not
         // "not signed in".
-        let limit =
-            "Without a sign-in this request can be read, not approved, merged or commented on.";
+        let limit = "Without a sign-in you can read it, but not approve, merge or comment.";
         Some(CredentialProblem {
             title: crate::views::settings_screen::account_status(error.kind(), &Err(error.clone()))
                 .0,
@@ -2538,7 +2548,7 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
     if !incomplete.is_empty() {
         ui.label(
             RichText::new(format!(
-                "Incomplete lists: {}. Open this request on its host to see the full lists.",
+                "Incomplete lists: {}. Open it on its host to see them in full.",
                 incomplete.join(", ")
             ))
             .size(m.meta_size)
@@ -3502,7 +3512,7 @@ mod tests {
             tab.requests.cli = Some(Err(error.clone()));
             let problem = credential_problem(&tab).unwrap();
             assert_eq!(problem.title, title);
-            assert!(problem.text.contains("can be read"), "{}", problem.text);
+            assert!(problem.text.contains("you can read it"), "{}", problem.text);
             assert!(!problem.text.contains('`'), "{}", problem.text);
             assert!(!problem.text.contains(title), "{}", problem.text);
             assert_eq!(
@@ -4339,13 +4349,13 @@ mod tests {
         let described = frame
             .nodes
             .iter()
-            .find(|(name, _)| name.starts_with("Open request #7 Add keyboard help by ann"))
+            .find(|(name, _)| name.starts_with("Open pull request #7 Add keyboard help by ann"))
             .unwrap_or_else(|| panic!("no row named for #7: {:?}", frame.nodes));
         assert!(described.0.contains("Explains the single-key shortcuts."));
         let plain = frame
             .nodes
             .iter()
-            .find(|(name, _)| name.starts_with("Open request #8"))
+            .find(|(name, _)| name.starts_with("Open pull request #8"))
             .expect("a row for #8");
         assert!(
             !plain.0.contains(". "),
@@ -4800,7 +4810,7 @@ mod tests {
             "the filters"
         );
         assert!(
-            named("Sort requests: Recently updated"),
+            named("Sort pull requests: Recently updated"),
             "the sort, with its choice"
         );
         assert!(
@@ -4830,7 +4840,7 @@ mod tests {
         assert!(
             nodes
                 .iter()
-                .any(|n| n.label.as_deref() == Some("Sort requests: Author")),
+                .any(|n| n.label.as_deref() == Some("Sort pull requests: Author")),
         );
     }
 
@@ -5454,7 +5464,7 @@ mod tests {
         let described = frame
             .nodes
             .iter()
-            .find(|(name, _)| name.starts_with("Open request #7 Add keyboard help by ann"))
+            .find(|(name, _)| name.starts_with("Open pull request #7 Add keyboard help by ann"))
             .unwrap_or_else(|| panic!("no row named for #7: {:?}", frame.nodes));
         assert!(described.0.contains("Explains the single-key shortcuts."));
 

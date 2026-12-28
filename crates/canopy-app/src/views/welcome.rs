@@ -66,7 +66,7 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
                         .color(p.text),
                 );
                 ui.label(
-                    RichText::new("A fast, beautiful, Linux-first Git client")
+                    RichText::new("A Git client for Linux, macOS and Windows")
                         .size(m.title_size)
                         .color(p.text_dim),
                 );
@@ -245,7 +245,7 @@ fn intro(ui: &mut Ui, width: f32, actions: &mut Vec<Action>) {
     let keys: [(String, &str); 5] = [
         (
             hint(Command::Palette),
-            "Command palette: every action, branch and repository",
+            "Find any action, branch or repository",
         ),
         (key(Command::Cheatsheet), "Every keyboard shortcut"),
         (
@@ -255,7 +255,7 @@ fn intro(ui: &mut Ui, width: f32, actions: &mut Vec<Action>) {
                 key(Command::Changes),
                 key(Command::Requests)
             ),
-            "History, Changes and Pull requests",
+            "History, Changes and pull or merge requests",
         ),
         (
             format!(
@@ -268,7 +268,7 @@ fn intro(ui: &mut Ui, width: f32, actions: &mut Vec<Action>) {
         ),
         (
             hint(Command::Settings),
-            "Themes, Git defaults and your GitHub and GitLab accounts",
+            "Settings: themes, Git and your GitHub and GitLab accounts",
         ),
     ];
     ui.allocate_ui_with_layout(
@@ -277,7 +277,7 @@ fn intro(ui: &mut Ui, width: f32, actions: &mut Vec<Action>) {
         |ui| {
             ui.set_width(width);
             let shown = Callout::new(Tone::Accent, "")
-                .title("Canopy is keyboard-first")
+                .title("Start with these keys")
                 .icon(icon::LIGHTBULB)
                 .id_salt("welcome-intro")
                 .action(NoticeAction::new("Got it"))

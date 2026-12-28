@@ -14,7 +14,7 @@ use crate::keymap::Command;
 use crate::settings::Settings;
 use crate::tab::{RepoTab, RepoTrust};
 use crate::ui::kit::a11y;
-use crate::ui::kit::anim::Flip;
+use crate::ui::kit::anim::{self, Flip};
 use crate::ui::kit::avatar::{self, Person};
 use crate::ui::kit::chip::Badge;
 use crate::ui::kit::choice::Segmented;
@@ -28,8 +28,9 @@ use crate::ui::kit::row::{ListRow, Roving, RowKind, caps_galley};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{EmptyState, HeaderKind, PaneHeader};
 use crate::ui::kit::{Button, IconButton, Tone, paint};
+use crate::ui::motion;
 use crate::ui::theme::{self, palette};
-use crate::ui::widgets::forge_icon;
+use crate::ui::widgets::{forge_icon, head_name, menu_name};
 use crate::ui::{art, widgets};
 use crate::views::{commit_detail, dialogs::Dialog, diff, state_banner};
 use crate::worker::Op;
@@ -238,7 +239,19 @@ pub fn show(
                 }
             });
     }
-    if compact || layout.expanded {
+    // Expand carries the pane's top edge up over the table, and back down.
+    let grown = if compact {
+        0.0
+    } else {
+        anim::ease_bool(
+            ui.ctx(),
+            egui::Id::new(("history-details-expand", &tab.path)),
+            layout.expanded,
+            motion::SLOW,
+            motion::BASE,
+        )
+    };
+    if compact || (layout.expanded && grown >= 1.0) {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(s.pane))
             .show(ui, |ui| {
@@ -309,7 +322,13 @@ pub fn show(
             .show(ui, |ui| table(ui, tab, settings, actions));
         // The details are drawn after the table, so Tab and screen readers meet the commit list
         // first.
-        let top = details.inner;
+        let mut top = details.inner;
+        if grown > 0.0 {
+            // On its way to or from Expand it slides over the table, which keeps its own size.
+            top.min.y -= (h - height) * grown;
+            ui.painter()
+                .rect_filled(top, egui::CornerRadius::ZERO, s.pane);
+        }
         let mut pane = ui.new_child(
             UiBuilder::new()
                 .id_salt(panel_id.with("content"))
@@ -383,8 +402,8 @@ fn filter_bar(ui: &mut Ui, tab: &mut RepoTab) {
                 let wants_focus = tab.focus_history_filter
                     || ui.memory(|m| m.has_focus(egui::Id::new(FILTER_ID)));
                 let field = SearchField::new(&mut tab.filter)
-                    .placeholder("Filter by message, author or SHA…")
-                    .name("Filter commits")
+                    .placeholder("Search by message, author or commit ID…")
+                    .name("Search history")
                     .shortcut(Command::Filter)
                     .width((ui.available_width() - 48.0).clamp(120.0, 340.0))
                     .id_salt(FILTER_ID)
@@ -541,8 +560,6 @@ fn graph_slide(
     commits: &[canopy_core::CommitSummary],
     view: Option<(egui::Vec2, f32, f32)>,
 ) -> f32 {
-    use crate::ui::motion;
-
     let now = ui.input(|i| i.time);
     let duration = f64::from(motion::time(motion::ROW_MOVE));
     let offset = ui.data_mut(|data| {
@@ -645,7 +662,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
         EmptyState::new("No commits yet")
             .art(art::empty_history())
             .icon(icon::GIT_COMMIT)
-            .body("Stage some files in Changes and make the first commit.")
+            .body("Stage files in Changes to make the first commit.")
             .show(ui);
         return false;
     }
@@ -924,8 +941,8 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
             menu::context(&response, |m| {
                 // The detail pane can show a different commit. Keep offscreen actions read-only
                 // and visibly name the exact OID rather than exposing the full row action menu.
-                m.heading(&format!("Offscreen commit {}", short_id(f.oid)));
-                if m.item(icon::COPY, "Copy SHA").show(m.ui).clicked() {
+                m.heading(&format!("Selected commit {}", short_id(f.oid)));
+                if m.item(icon::COPY, "Copy commit ID").show(m.ui).clicked() {
                     actions.push(Action::Copy(f.oid.to_string()));
                 }
                 if m.item(icon::TEXT_ALIGN_LEFT, "Copy message")
@@ -1156,8 +1173,6 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                     clicked = Some(c.oid);
                 }
                 let oid = c.oid;
-                let summary = c.summary.clone();
-                let merge = c.parents.len() > 1;
                 menu::context(&response, |m| {
                     if tab.trust == RepoTrust::Trusted
                         && tab.running.is_none()
@@ -1165,7 +1180,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                         && snap.head.oid != Some(oid)
                         && let Some(start) = start_bisect(&tab.path, &snap.head, Some(oid))
                     {
-                        if m.item(icon::GIT_BRANCH, "Start bisect with this as good…")
+                        if m.item(icon::GIT_BRANCH, "Bisect: this commit works…")
                             .shortcut(Command::BisectStartFromGood)
                             .show(m.ui)
                             .clicked()
@@ -1207,7 +1222,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                         head: snap.head.clone(),
                         base: oid,
                     });
-                    commit_menu(m, oid, &summary, merge, forge.as_ref(), edit, actions);
+                    commit_menu(m, &snap.head, c, forge.as_ref(), edit, actions);
                 });
             };
             if let Some(flip) = &mut flip {
@@ -1319,14 +1334,15 @@ fn row_key(oid: Oid) -> egui::Id {
     egui::Id::new(("history-row-motion", oid))
 }
 
-/// The confirmation before the current branch is hard reset to `oid`.
-fn hard_reset(oid: Oid) -> Action {
+/// The confirmation before what is checked out is hard reset to `oid`.
+fn hard_reset(head: &canopy_core::HeadInfo, oid: Oid) -> Action {
+    let head = head_name(head);
     Action::Confirm {
-        title: format!("Hard reset the current branch to {}?", short_id(oid)),
-        body:
-            "Commits after it leave this branch, and every uncommitted change is thrown away. This \
-               cannot be undone."
-                .into(),
+        title: format!("Hard reset {head} to {}?", short_id(oid)),
+        body: format!(
+            "Commits after it are no longer on {head}, and every uncommitted change is thrown \
+             away. This cannot be undone."
+        ),
         confirm: "Hard reset".into(),
         danger: true,
         op: Op::Reset {
@@ -1336,7 +1352,7 @@ fn hard_reset(oid: Oid) -> Action {
     }
 }
 
-const FIRST_GOOD_ACTION: &str = "Use as known good for bisect";
+const FIRST_GOOD_ACTION: &str = "Bisect: this commit works";
 
 /// A question tied to the worktree and commits the user chose, not the active tab at dispatch.
 pub(crate) fn start_bisect(
@@ -1347,13 +1363,13 @@ pub(crate) fn start_bisect(
     let bad = head.oid?;
     let body = if let Some(good) = good {
         format!(
-            "{} is good. {} is bad. Git may check out another commit to test.",
+            "{} works, {} does not. Git may check out another commit for you to test.",
             short_id(good),
             short_id(bad),
         )
     } else {
         format!(
-            "{} is bad. After starting, open a known good commit’s menu in History and choose {FIRST_GOOD_ACTION}.",
+            "{} does not work. After starting, open the menu of a commit that does in History and choose \"{FIRST_GOOD_ACTION}\".",
             short_id(bad),
         )
     };
@@ -1373,13 +1389,13 @@ pub(crate) fn start_bisect(
 /// The context menu of a commit row.
 pub fn commit_menu(
     m: &mut Menu<'_>,
-    oid: Oid,
-    summary: &str,
-    merge: bool,
+    head: &canopy_core::HeadInfo,
+    commit: &canopy_core::CommitSummary,
     forge: Option<&Forge>,
     edit: Option<Action>,
     actions: &mut Vec<Action>,
 ) {
+    let oid = commit.oid;
     if let Some(f) = forge {
         if m.item(
             forge_icon(f.kind),
@@ -1393,7 +1409,7 @@ pub fn commit_menu(
         }
         m.separator();
     }
-    if m.item(icon::SIGN_IN, "Check out (detached HEAD)")
+    if m.item(icon::SIGN_IN, "Check out this commit")
         .show(m.ui)
         .clicked()
     {
@@ -1429,41 +1445,38 @@ pub fn commit_menu(
     {
         actions.push(Action::Op(Op::Revert(oid)));
     }
-    m.submenu(
-        icon::CLOCK_COUNTER_CLOCKWISE,
-        "Reset current branch here",
-        |m| {
-            if m.item("", "Soft")
-                .description("Keep index and working tree")
-                .show(m.ui)
-                .clicked()
-            {
-                actions.push(Action::Op(Op::Reset {
-                    oid,
-                    mode: ResetMode::Soft,
-                }));
-            }
-            if m.item("", "Mixed")
-                .description("Keep working tree")
-                .show(m.ui)
-                .clicked()
-            {
-                actions.push(Action::Op(Op::Reset {
-                    oid,
-                    mode: ResetMode::Mixed,
-                }));
-            }
-            m.separator();
-            if m.item("", "Hard reset…")
-                .description("Discard all uncommitted changes")
-                .danger()
-                .show(m.ui)
-                .clicked()
-            {
-                actions.push(hard_reset(oid));
-            }
-        },
-    );
+    let reset = menu_name(m.ui, "Reset", head_name(head), "to here");
+    m.submenu(icon::CLOCK_COUNTER_CLOCKWISE, &reset, |m| {
+        if m.item("", "Soft")
+            .description("Keep changes staged")
+            .show(m.ui)
+            .clicked()
+        {
+            actions.push(Action::Op(Op::Reset {
+                oid,
+                mode: ResetMode::Soft,
+            }));
+        }
+        if m.item("", "Mixed")
+            .description("Keep changes unstaged")
+            .show(m.ui)
+            .clicked()
+        {
+            actions.push(Action::Op(Op::Reset {
+                oid,
+                mode: ResetMode::Mixed,
+            }));
+        }
+        m.separator();
+        if m.item("", "Hard reset…")
+            .description("Discard all uncommitted changes")
+            .danger()
+            .show(m.ui)
+            .clicked()
+        {
+            actions.push(hard_reset(head, oid));
+        }
+    });
     if let Some(edit) = edit
         && m.item(icon::LIST_CHECKS, "Edit commits after this…")
             .show(m.ui)
@@ -1472,10 +1485,9 @@ pub fn commit_menu(
         actions.push(edit);
     }
     m.separator();
-    // git writes no patch for a merge commit, so a context menu leaves the item out for one.
+    // Git writes no patch for a merge commit, so a context menu leaves the item out for one.
     if m.item(icon::FILE_ARROW_UP, "Export as patch…")
-        .description("This commit, or several")
-        .enabled(!merge)
+        .enabled(commit.parents.len() < 2)
         .disabled_reason("A merge commit cannot be exported as a patch")
         .show(m.ui)
         .clicked()
@@ -1486,7 +1498,7 @@ pub fn commit_menu(
             count: 1,
         }));
     }
-    if m.item(icon::COPY, "Copy SHA")
+    if m.item(icon::COPY, "Copy commit ID")
         .shortcut(Command::CopySha)
         .show(m.ui)
         .clicked()
@@ -1497,7 +1509,7 @@ pub fn commit_menu(
         .show(m.ui)
         .clicked()
     {
-        actions.push(Action::Copy(summary.to_owned()));
+        actions.push(Action::Copy(commit.summary.clone()));
     }
 }
 
@@ -2054,7 +2066,7 @@ mod tests {
         );
         assert_eq!(
             menu_focus.as_deref(),
-            Some("Copy SHA"),
+            Some("Copy commit ID"),
             "the offscreen proxy opens the copy-only menu"
         );
         let _ = frame(&mut tab, press(egui::Key::Escape));
@@ -2220,7 +2232,7 @@ mod tests {
         let copy = format!("Copy commit {oid}");
         for (role, label) in [
             (Role::List, "Commits"),
-            (Role::TextInput, "Filter commits"),
+            (Role::TextInput, "Search history"),
             (Role::Button, "Close search"),
             (Role::Button, copy.as_str()),
             (Role::Splitter, "Resize the commit info"),
@@ -2260,10 +2272,14 @@ mod tests {
     #[test]
     fn a_hard_reset_asks_about_the_commit_it_resets_to() {
         let oid = Oid::from_str("38b14e7aa0000000000000000000000000000000").expect("oid");
-        let Action::Confirm { title, confirm, .. } = hard_reset(oid) else {
+        let head = canopy_core::HeadInfo {
+            branch: Some("main".into()),
+            ..Default::default()
+        };
+        let Action::Confirm { title, confirm, .. } = hard_reset(&head, oid) else {
             panic!("not a confirmation");
         };
-        assert_eq!(title, "Hard reset the current branch to 38b14e7?");
+        assert_eq!(title, "Hard reset main to 38b14e7?");
         assert_eq!(confirm, "Hard reset");
     }
 
@@ -2297,12 +2313,12 @@ mod tests {
             assert_eq!(expected, head);
             assert_eq!(pinned_good, chosen);
             assert!(
-                body.contains(&format!("{} is bad.", short_id(bad))),
+                body.contains(&format!("{} does not", short_id(bad))),
                 "{body}"
             );
             if let Some(good) = chosen {
                 assert!(
-                    body.contains(&format!("{} is good.", short_id(good))),
+                    body.contains(&format!("{} works", short_id(good))),
                     "{body}"
                 );
             } else {
@@ -2906,7 +2922,7 @@ mod tests {
         assert!(
             visible
                 .iter()
-                .all(|text| !text.contains("Filter by message")),
+                .all(|text| !text.contains("Search by message")),
             "the search box must be hidden initially: {visible:?}"
         );
         assert!(
@@ -2924,7 +2940,7 @@ mod tests {
         tab.filter_history(&ctx);
         let open = visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
         assert!(
-            open.iter().any(|text| text.contains("Filter by message")),
+            open.iter().any(|text| text.contains("Search by message")),
             "the shortcut must reveal the search field: {open:?}"
         );
         assert_eq!(ctx.memory(egui::Memory::focused), filter_field(&ctx));
@@ -2934,7 +2950,7 @@ mod tests {
         assert!(
             closed
                 .iter()
-                .all(|text| !text.contains("Filter by message")),
+                .all(|text| !text.contains("Search by message")),
             "the second shortcut must hide the search field: {closed:?}"
         );
         assert!(
@@ -3421,6 +3437,39 @@ mod tests {
             );
         }
     }
+    /// Expand moves the pane's top edge up over a few frames, and coming back leaves the pane at
+    /// the height it had.
+    #[test]
+    fn expanding_moves_the_details_and_returns_to_the_same_height() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let (mut tab, _dir) = populated_tab(&ctx);
+        let stored = || {
+            egui::containers::panel::PanelState::load(&ctx, egui::Id::new("details"))
+                .map(|s| s.size().y)
+        };
+        let size = vec2(1440.0, 900.0);
+        for _ in 0..3 {
+            visible_details(&ctx, &mut tab, size);
+        }
+        let resting = stored().expect("the pane's height");
+        motion::set_reduced(false);
+        for expanded in [true, false] {
+            tab.history_layout.expanded = expanded;
+            for frame in 0..40 {
+                let visible = visible_details(&ctx, &mut tab, size);
+                assert!(!visible.is_empty(), "expanded {expanded}, frame {frame}");
+                let now = stored().expect("the pane's height");
+                assert!(
+                    (now - resting).abs() < 0.1,
+                    "expanded {expanded}, frame {frame}: {now} of {resting}"
+                );
+            }
+        }
+        motion::set_reduced(true);
+    }
+
     #[test]
     fn expanded_details_can_return_without_a_selected_file() {
         let ctx = egui::Context::default();

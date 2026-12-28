@@ -2003,6 +2003,30 @@ mod tests {
         assert_eq!(theme::active(), ThemeId::Daylight);
     }
 
+    /// In the running app a picked theme waits for the picture of the old one, and never for long.
+    #[test]
+    fn a_picked_theme_fades_in_and_is_not_held_back_for_long() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.settings.theme = ThemeId::Midnight;
+        app.apply_look(&ctx);
+        crate::ui::motion::set_reduced(false);
+        app.crossfade = Some(crate::ui::kit::crossfade::Crossfade::default());
+        app.settings.theme = ThemeId::Daylight;
+        let mut frame = |time| {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.apply_look(ui.ctx()));
+            out.textures_delta.clear();
+            theme::active()
+        };
+        assert_eq!(frame(1.0), ThemeId::Midnight, "pictured first");
+        assert_eq!(frame(1.2), ThemeId::Daylight, "no picture came");
+        assert_eq!(frame(1.3), ThemeId::Daylight);
+    }
+
     /// macOS and Windows say through the toolkit when the system's mode changes: the theme follows
     /// on that frame, with the window unfocused throughout.
     #[test]

@@ -140,11 +140,11 @@ fn stopped_body(autostashed: bool, stash: bool) -> String {
         );
     }
     let mut body = String::from(
-        "Resolve each conflicted file in Changes, then continue, or abort to go back to where you were.",
+        "Resolve each conflicted file in Changes, then finish there, or abort to go back to where you were.",
     );
     if autostashed {
         body.push_str(
-            " Your uncommitted changes are held by git meanwhile and come back when you finish or abort.",
+            " Your uncommitted changes are held by Git meanwhile and come back when you finish or abort.",
         );
     }
     body
@@ -345,6 +345,11 @@ impl Resolver {
         chosen
             .filter(|(k, c)| c.is_some() && Some(*k) != open)
             .count()
+    }
+
+    /// Every conflict in the file has a choice, and none is written to the file yet.
+    pub fn is_ready(&self) -> bool {
+        self.conflicts() > 0 && self.resolved() == self.conflicts()
     }
 
     /// Whether the file still has something to resolve: conflicts between its lines, or a version
@@ -1365,6 +1370,9 @@ pub struct RepoTab {
     pub blur_composer: bool,
     pub running: Option<String>,
     pub running_kind: Option<OpKind>,
+    /// The commit just made, by its short ID, and when: the commit button is its receipt for a
+    /// moment.
+    pub committed: Option<(String, Instant)>,
     pub finished: Option<Finished>,
     /// The sole Finish in flight, or its answer until the next Finish is sent.
     flow_finish: Option<FlowFinishRun>,
@@ -1612,6 +1620,7 @@ impl RepoTab {
             running: None,
             running_kind: None,
             finished: None,
+            committed: None,
             flow_finish: None,
             pull: PullChoice::default(),
             git_options: None,
@@ -2776,6 +2785,14 @@ impl RepoTab {
         }
     }
 
+    /// The resolver of `path`, shown or parked with its choices.
+    pub fn resolver_of(&self, path: &str) -> Option<&Resolver> {
+        self.resolver
+            .iter()
+            .chain(&self.parked_resolvers)
+            .find(|r| r.path == path)
+    }
+
     /// Forgets parked resolvers of files that are no longer conflicted. An unreadable status says
     /// nothing about the conflicts, so it keeps them.
     fn prune_parked(&mut self) {
@@ -3026,7 +3043,23 @@ impl RepoTab {
         if list.iter().any(|f| f.path == sel.entry.path) {
             self.reload_diff();
         } else {
-            // The file moved to the other list (staged/unstaged) or is gone: follow it if possible.
+            // The file moved to the other list (staged or unstaged) or is gone. The next one in the
+            // list it left takes its place, so the stage key goes through a list file by file; the
+            // last one of a list is followed to the other.
+            let next = list
+                .iter()
+                .find(|f| f.path > sel.entry.path)
+                .or_else(|| list.last())
+                .cloned();
+            if let Some(entry) = next {
+                self.diff = None;
+                self.select_file(FileSelection {
+                    source: sel.source,
+                    entry,
+                    conflicted: sel.conflicted,
+                });
+                return;
+            }
             let other = if sel.source == DiffSource::Staged {
                 (&st.unstaged, DiffSource::Unstaged)
             } else {
@@ -3699,6 +3732,7 @@ impl RepoTab {
                             let branch =
                                 self.snap.as_ref().and_then(|snap| snap.head.branch.clone());
                             if kind == OpKind::Commit {
+                                self.committed = Some((out.clone(), Instant::now()));
                                 self.commit_summary.clear();
                                 self.commit_body.clear();
                                 self.blur_composer = true;
@@ -4674,6 +4708,50 @@ mod tests {
         assert!(!tab.amend);
         assert_eq!(tab.commit_summary, "Merge topic (squashed)");
         assert_eq!(tab.commit_body, "Body");
+    }
+
+    /// The stage key goes through a list file by file instead of undoing itself.
+    #[test]
+    fn staging_the_open_file_opens_the_next_one_in_its_list() {
+        let (worker, _, _) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        let file = |path: &str| FileEntry {
+            path: path.into(),
+            ..open_unstaged_file().entry
+        };
+        let show = |tab: &mut RepoTab, unstaged: &[&str], staged: &[&str]| {
+            tab.snap = Some(Arc::new(RepoSnapshot {
+                status: canopy_core::WorkingStatus {
+                    unstaged: unstaged.iter().map(|p| file(p)).collect(),
+                    staged: staged.iter().map(|p| file(p)).collect(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }));
+            tab.reconcile_file_selection();
+            tab.file.as_ref().map(|f| (f.source, f.entry.path.clone()))
+        };
+        tab.file = Some(FileSelection {
+            source: DiffSource::Unstaged,
+            entry: file("b"),
+            conflicted: false,
+        });
+        let open = |source, path: &str| Some((source, path.to_owned()));
+        // The next one, then back to the last that is left, then the staged file itself.
+        assert_eq!(
+            show(&mut tab, &["a", "c"], &["b"]),
+            open(DiffSource::Unstaged, "c")
+        );
+        assert_eq!(
+            show(&mut tab, &["a"], &["b", "c"]),
+            open(DiffSource::Unstaged, "a")
+        );
+        assert_eq!(
+            show(&mut tab, &[], &["a", "b", "c"]),
+            open(DiffSource::Staged, "a")
+        );
+        assert_eq!(show(&mut tab, &[], &[]), None);
     }
 
     #[test]
@@ -6927,7 +7005,7 @@ mod tests {
         let held = stopped_body(true, false);
         assert!(held.starts_with(&plain), "{held}");
         assert!(
-            held.contains("uncommitted changes are held by git")
+            held.contains("uncommitted changes are held by Git")
                 && held.contains("come back when you finish or abort"),
             "{held}"
         );
