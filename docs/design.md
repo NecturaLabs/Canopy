@@ -51,9 +51,9 @@ colours themselves (amber a brighter one), in light themes a brighter, more chro
 a wash reads clean rather than beige, khaki or lilac. `Palette::wash` gives every badge, chip and ref pill
 such a base: a status colour its tone, any other colour a lifted one on a light theme
 (`light_washes_keep_their_colour`); text and the status colour stay readable on every wash
-(`status_washes_keep_text_readable`). `danger` is the text-grade red; `danger_base` is concept 1's
-`#e5484d` red for error rings, the danger button's focus ring and danger fills; `danger_solid`
-fills the danger button. Light themes ring the switch knob in `knob_edge`. Disabled controls use
+(`status_washes_keep_text_readable`). `danger` is the text-grade red. `danger_base` colours
+error rings and the Danger button's focus ring and tints its tonal fill. `danger_solid`
+fills strong error count badges. Light themes ring the switch knob in `knob_edge`. Disabled controls use
 `Palette::disabled_text` on `Surfaces::disabled_fill` with a `disabled_edge` ring (icon buttons too), flat in both
 styles and never dimmed again with `DISABLED_ALPHA` (`disabled_tokens_are_readable`: at least
 3:1, 4.5:1 at high contrast). A banner's or callout's action can be disabled too, so disabled text
@@ -656,11 +656,13 @@ setters (`size`, `icon`, `enabled`, `tooltip`, `disabled_reason`, `shortcut`, `i
 `full_width`, `min_width`), and `show(ui)`; each also implements `egui::Widget`. Components read
 colours, metrics and options themselves and report their AccessKit role and label. Buttons come in
 Primary, Secondary, Ghost and Danger at Sm, Md and Lg, plus icon, tool, link and split buttons.
-Primary and Danger are tonal, never solid (`Palette::tonal`): on a dark theme the raised control
-ground with 46% of the saturated fill of the accent (or `danger`) under a nearly white label, on a
-light one white with 24% of it (a tint of the grey ground was a dusty colour) under a label in that
-colour, both more when hovered and pressed; high contrast tints lightly for the strongest label.
-Every label is semibold and reads at 4.5:1. A button's
+Primary and Danger are tonal (`Palette::tonal`). On dark themes the fill keeps the hue of the
+accent or danger colour and up to 75% of its chroma under a nearly white label. Its OKLab
+lightness rises from 0.42 at rest to 0.47 on hover and 0.51 on press. Light themes tint white
+with 24% of the colour at rest and deepen the tint on hover and press. High contrast keeps a
+light tint and adds an outline. Daylight uses burnt orange for warning text and icons.
+Every label is semibold and reads at 4.5:1. On a split button the label and arrow each
+adjust to the fill of their own half during hover and press. A button's
 shortcut is a step quieter than its label and reads at 4.5:1 too. Disabled controls have the flat
 `disabled_fill` and stay hoverable for their reason; a disabled icon-only button is a faint bare
 icon (`Palette::disabled_icon`, 3:1). Keyboard focus
