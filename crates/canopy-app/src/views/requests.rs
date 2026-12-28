@@ -2359,45 +2359,47 @@ fn action_bar(
         };
         let methods_width =
             select::fit_width(ui, MergeMethod::ALL.into_iter().map(MergeMethod::label));
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(theme::SM, theme::SM);
-            // The picker is taller than the buttons: the row is its height, so all sit on one line.
+        ui.scope(|ui| {
+            // The picker is taller than the buttons: a row starts at its height, so all sit on one line.
             ui.spacing_mut().interact_size.y = m.control_lg;
-            if Button::new("Approve")
-                .icon(icon::CHECK)
-                .icon_tone(Tone::Success)
-                .enabled(approve.is_some())
-                .shortcut(Command::ApproveRequest)
-                .disabled_reason(approve_reason)
-                .show(ui)
-                .clicked()
-                && let Some(action) = approve
-            {
-                actions.push(action);
-            }
-            let methods = MergeMethod::ALL.map(|method| (method, method.label()));
-            Select::new(&mut tab.requests.merge_method, &methods)
-                .name("Merge method")
-                .width(methods_width.min(ui.available_width().max(80.0)))
-                .id_salt("merge-method")
-                .show(ui);
-            let dialog = merge_confirmation(tab, kind, r, d);
-            // Merge leads only when nothing speaks against it.
-            let mut merge = Button::new("Merge…")
-                .icon(icon::GIT_MERGE)
-                .enabled(dialog.is_some())
-                .tooltip("Confirm this merge before it runs")
-                .disabled_reason(blocker.as_ref().map_or(WAIT, |b| b.reason));
-            if risks.is_empty() {
-                merge = merge.primary();
-            } else {
-                merge = merge.icon_tone(Tone::Warning);
-            }
-            if merge.show(ui).clicked()
-                && let Some(dialog) = dialog
-            {
-                actions.push(Action::OpenDialog(dialog));
-            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(theme::SM, theme::SM);
+                if Button::new("Approve")
+                    .icon(icon::CHECK)
+                    .icon_tone(Tone::Success)
+                    .enabled(approve.is_some())
+                    .shortcut(Command::ApproveRequest)
+                    .disabled_reason(approve_reason)
+                    .show(ui)
+                    .clicked()
+                    && let Some(action) = approve
+                {
+                    actions.push(action);
+                }
+                let methods = MergeMethod::ALL.map(|method| (method, method.label()));
+                Select::new(&mut tab.requests.merge_method, &methods)
+                    .name("Merge method")
+                    .width(methods_width.min(ui.available_width().max(80.0)))
+                    .id_salt("merge-method")
+                    .show(ui);
+                let dialog = merge_confirmation(tab, kind, r, d);
+                // Merge leads only when nothing speaks against it.
+                let mut merge = Button::new("Merge…")
+                    .icon(icon::GIT_MERGE)
+                    .enabled(dialog.is_some())
+                    .tooltip("Confirm this merge before it runs")
+                    .disabled_reason(blocker.as_ref().map_or(WAIT, |b| b.reason));
+                if risks.is_empty() {
+                    merge = merge.primary();
+                } else {
+                    merge = merge.icon_tone(Tone::Warning);
+                }
+                if merge.show(ui).clicked()
+                    && let Some(dialog) = dialog
+                {
+                    actions.push(Action::OpenDialog(dialog));
+                }
+            });
         });
         let note = blocker.and_then(|b| b.note).or_else(|| risk_note(&risks));
         if let Some(note) = note {

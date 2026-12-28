@@ -144,7 +144,14 @@ fn left(ui: &mut Ui, tab: Option<&RepoTab>, bar_width: f32, actions: &mut Vec<Ac
                         let ahead = crate::number_format::count(ui, b.ahead);
                         let behind = crate::number_format::count(ui, b.behind);
                         let spoken = format!("{ahead} ahead, {behind} behind {u}");
-                        let before = format!("↑{ahead} ↓{behind}  ");
+                        // Only the side there is something on.
+                        let counts: Vec<String> =
+                            [(b.ahead, '↑', &ahead), (b.behind, '↓', &behind)]
+                                .into_iter()
+                                .filter(|(n, ..)| *n > 0)
+                                .map(|(_, arrow, shown)| format!("{arrow}{shown}"))
+                                .collect();
+                        let before = format!("{}  ", counts.join(" "));
                         let (shown, cut) = fit(ui, &font, upstream_max, &before, u, "");
                         // What waits to be pushed has the accent, as in the tab and on Push; the rest
                         // is no link and does not look like one.

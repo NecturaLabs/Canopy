@@ -2537,7 +2537,7 @@ fn heading_now(ui: &mut Ui, text: &str) {
 }
 
 /// Space before a group heading. The row above it loses its seam, whose room is most of the gap;
-/// none while searching, where the row above ends in a seam.
+/// after anything else the whole gap, except while searching.
 fn group_gap(ui: &mut Ui, space: f32) {
     if drop_last_seam(ui) {
         ui.add_space(theme::SM);

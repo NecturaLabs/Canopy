@@ -300,9 +300,6 @@ fn search_trigger(ui: &mut Ui) -> egui::Response {
 /// Why nothing can be stashed: git refuses while a file is conflicted.
 pub(crate) const STASH_CONFLICTS: &str = "Resolve the conflicts first";
 
-/// Below this width, remote tools can move into More so the view switcher stays visible.
-const REMOTE_OVERFLOW_WIDTH: f32 = 480.0;
-
 /// The action bar of the active repository: the view switcher, then the tool groups.
 pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     let m = theme::metrics();
@@ -323,13 +320,23 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     let left_pad = theme::SM + if at_left_edge { card_inset } else { 0.0 };
     let right_pad = theme::SM + card_inset;
     let busy_reason = "Wait for the running operation to finish";
-    // Too narrow for every tool at full size: only the active view keeps its name and the Local
+    // Too narrow for every tool at full size: the places (Terminal, Files, the host) go down to
+    // their icons, then only the active view keeps its name and the Local
     // only badge goes; past that the tools that still do not fit move, in order, into a More menu
     // at the right end. The bar never scrolls.
     let full_id = Id::new(("toolbar-full-width", &tab.path));
     let full_w: f32 = ui.data(|d| d.get_temp(full_id)).unwrap_or(0.0);
     let narrow_window = ui.ctx().content_rect().width() < theme::COMPACT_WIDTH;
-    let squeezed = full_w > width + 0.5;
+    // In the order they give way: the places first, the remote tools last.
+    let mut tools = remote_tools(ui, tab, busy, busy_reason);
+    tools.append(&mut spare_tools(tab, busy, busy_reason));
+    // The places give up their labels before anything else gives way.
+    let labels = place_labels(ui, &tools);
+    let bare = full_w > width + 0.5;
+    let squeezed = full_w - labels > width + 0.5;
+    for tool in &mut tools {
+        tool.bare = bare && tool.group == SpareGroup::Places;
+    }
     let bar = ui.max_rect();
     ui.scope(|ui| {
         // A tool measured for the first time may run past the edge for the one pass before the
@@ -356,27 +363,13 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
             );
             ui.add_space(theme::SM);
             tool_divider(ui);
-            let mut tools = spare_tools(tab, busy, busy_reason);
-            let mut remote = remote_tools(ui, tab, busy, busy_reason);
-            if width < REMOTE_OVERFLOW_WIDTH {
-                remote.append(&mut tools);
-                tools = remote;
-            } else {
-                for tool in remote {
-                    if tool.show(ui, &running)
-                        && let Some(action) = tool.action
-                    {
-                        actions.push(action);
-                    }
-                }
-            }
             let fixed = ui.cursor().min.x - bar_start;
             let badge = local_only && !narrow_window && !squeezed;
             let plan = Shelf::plan(ui.ctx(), &tools, badge, fixed, width - right_pad);
             if !squeezed && let Some(needed) = plan.full {
                 // What the bar needs at full size; measured only then, so it is known while
                 // squeezed too and the bar opens up again once the window has room.
-                let needed = needed + right_pad;
+                let needed = needed + right_pad + if bare { labels } else { 0.0 };
                 if (needed - full_w).abs() > 0.5 {
                     ui.data_mut(|d| d.insert_temp(full_id, needed));
                     ui.ctx().request_repaint();
@@ -441,6 +434,24 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     });
 }
 
+/// What the labels of the places (Terminal, Files, the host) take on the bar.
+fn place_labels(ui: &Ui, tools: &[Spare]) -> f32 {
+    let m = theme::metrics();
+    let font = egui::FontId::new(m.tool_caption, theme::medium());
+    tools
+        .iter()
+        .filter(|t| t.group == SpareGroup::Places)
+        .map(|t| {
+            let label = ui.painter().layout_no_wrap(
+                t.label.clone(),
+                font.clone(),
+                egui::Color32::PLACEHOLDER,
+            );
+            label.size().x + m.tool_gap
+        })
+        .sum()
+}
+
 /// Paints `add` and remembers how far it moved the cursor under `id`; returns whether that
 /// changed.
 fn measured(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui)) -> bool {
@@ -480,6 +491,8 @@ struct Spare {
     tool: Option<Tool>,
     action: Option<Action>,
     group: SpareGroup,
+    /// Only its icon shows; the tooltip names it.
+    bare: bool,
 }
 
 impl Spare {
@@ -495,6 +508,7 @@ impl Spare {
             tool: None,
             action: None,
             group,
+            bare: false,
         }
     }
     fn tooltip(mut self, text: impl Into<String>) -> Self {
@@ -529,7 +543,7 @@ impl Spare {
         let mut button = ToolButton::new(self.glyph, self.label.clone())
             .tooltip(self.tooltip.clone())
             .enabled(self.enabled)
-            .icon_only(self.group == SpareGroup::Places)
+            .icon_only(self.bare)
             .disabled_reason(self.reason.clone());
         if let Some(badge) = &self.badge {
             button = button.badge(badge.clone());
@@ -837,7 +851,7 @@ fn caption() -> u8 {
 
 impl Shelf {
     fn tool_id(t: &Spare) -> Id {
-        Id::new(("toolbar-tool-width", &t.label, caption()))
+        Id::new(("toolbar-tool-width", &t.label, t.bare, caption()))
     }
     fn divider_id() -> Id {
         Id::new(("toolbar-divider-width", caption()))
@@ -2127,8 +2141,8 @@ mod tests {
     }
 
     /// F15: in a narrow window every action is either shown whole on the bar or listed in the
-    /// More menu at its right end. The view switcher never leaves the bar; remote tools join
-    /// the shelf only at the narrowest widths.
+    /// More menu at its right end, whichever view is active. The view switcher never leaves the
+    /// bar, and the remote tools are the last to.
     #[test]
     fn every_action_is_on_the_bar_or_in_the_more_menu() {
         const MOVABLE: [&str; 7] = [
@@ -2137,7 +2151,12 @@ mod tests {
         const REMOTE: [&str; 3] = ["Fetch", "Pull", "Publish"];
         let screen = Rect::from_min_max(egui::Pos2::ZERO, pos2(1500.0, 700.0));
         for density in [theme::Density::Comfortable, theme::Density::Dense] {
-            for width in [1440.0, 900.0, 760.0, 640.0, 415.0] {
+            for (width, view) in [
+                1440.0, 900.0, 760.0, 640.0, 600.0, 560.0, 520.0, 480.0, 415.0,
+            ]
+            .into_iter()
+            .flat_map(|width| [View::History, View::Requests].map(|view| (width, view)))
+            {
                 let ctx = context();
                 theme::apply(
                     &ctx,
@@ -2149,6 +2168,7 @@ mod tests {
                 );
                 let mut tab = repo_tab("alpha");
                 tab.snap = Some(Arc::new(canopy_core::RepoSnapshot::default()));
+                tab.view = view;
                 let mut show = |ui: &mut Ui| {
                     let slot = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 60.0));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
@@ -2174,7 +2194,7 @@ mod tests {
                     })
                 };
                 assert!(on_bar("History"), "view switch left the bar at {width}");
-                if width >= REMOTE_OVERFLOW_WIDTH {
+                if width >= 760.0 {
                     for label in REMOTE {
                         assert!(
                             on_bar(label),
@@ -2197,10 +2217,7 @@ mod tests {
                         .filter(|n| n.role() == Role::MenuItem)
                         .collect()
                 });
-                for label in MOVABLE
-                    .into_iter()
-                    .chain(REMOTE.into_iter().filter(|_| width < REMOTE_OVERFLOW_WIDTH))
-                {
+                for label in MOVABLE.into_iter().chain(REMOTE) {
                     // The places are icons, named by their tooltip.
                     let icon_only = matches!(label, "Terminal" | "Files");
                     let shown = on_bar(label)

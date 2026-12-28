@@ -788,7 +788,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                         if line.kind == LineKind::Context {
                             paint::seam_v(
                                 ui.painter(),
-                                origin.x + gutter_w,
+                                origin.x + gutter_w + GUTTER_CLEAR,
                                 rect.y_range(),
                                 s.border,
                             );
@@ -1228,7 +1228,7 @@ fn line_cell(
         };
         painter.rect_filled(rect, CornerRadius::ZERO, body);
         painter.rect_filled(
-            Rect::from_min_size(rect.min, vec2(gutter_w, rect.height())),
+            Rect::from_min_size(rect.min, vec2(gutter_w + GUTTER_CLEAR, rect.height())),
             CornerRadius::ZERO,
             gutter,
         );
@@ -1374,6 +1374,9 @@ pub(super) fn fade_edge(painter: &egui::Painter, y: egui::Rangef, edge: f32, und
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// What the numbers' gutter keeps clear after them; its edge and its tint end there.
+const GUTTER_CLEAR: f32 = 3.0;
+
 /// A hunk header band with its actions (or the actions for the selected lines in it).
 #[expect(
     clippy::too_many_arguments,
@@ -1402,8 +1405,12 @@ fn hunk_header(
                 format!("Hunk {}: {}", h + 1, hunk.header),
             )
         });
-    ui.painter()
-        .rect_filled(band, CornerRadius::ZERO, p.hover_strong());
+    // Concept 1's `.hunk`: the accent at about 7%.
+    ui.painter().rect_filled(
+        band,
+        CornerRadius::ZERO,
+        p.accent_tint().gamma_multiply(0.45),
+    );
     let coordinates = FontId::monospace(m.small_size);
     let note_font = FontId::proportional(m.small_size);
     let visible_left = visible_x.min;

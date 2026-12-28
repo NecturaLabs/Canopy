@@ -322,6 +322,8 @@ fn paint_node(
     }
     if marks.wip {
         let stroke = Stroke::new(m.graph_merge_stroke, p.text_faint);
+        // Hollow: the dashed line ends at the node, whose dashes would let it through.
+        painter.circle_filled(c, r, marks.ground);
         if matches!(node, NodeShape::Square | NodeShape::Diamond) {
             let mut outline = polygon(node, c, r - 0.2, 0.0);
             outline.push(outline[0]);

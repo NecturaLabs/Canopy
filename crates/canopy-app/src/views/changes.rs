@@ -297,7 +297,9 @@ const FOCUS_ROOM: f32 = 3.0;
 /// Height of the composer as `composer` lays it out, its fields unscrolled.
 fn composer_height(ui: &Ui, tab: &RepoTab) -> f32 {
     let short = ui.ctx().content_rect().height() < 600.0;
-    let mut h = if short { 170.0 } else { 186.0 };
+    // Laid out for 28 point controls: the subject and the button grow with taller ones.
+    let taller = 2.0 * (theme::metrics().control - 28.0).max(0.0);
+    let mut h = if short { 171.0 } else { 187.0 } + FOCUS_ROOM + taller;
     if identity_notice(tab.identity.as_ref(), tab.identity_error.is_some()).is_some() {
         h += IDENTITY_NOTICE_HEIGHT;
     }
@@ -1574,7 +1576,7 @@ fn composer(
         .show_separator_line(false)
         .show(ui, |ui| ui.max_rect())
         .inner;
-    egui::ScrollArea::vertical()
+    let fields = egui::ScrollArea::vertical()
         .id_salt("commit-fields")
         .min_scrolled_height(0.0)
         .auto_shrink([false, false])
@@ -1590,6 +1592,13 @@ fn composer(
             ui.add_space(FOCUS_ROOM);
             composer_fields(ui, tab, actions);
         });
+    #[cfg(test)]
+    ui.data_mut(|d| {
+        let over = fields.content_size.y - fields.inner_rect.height();
+        d.insert_temp(egui::Id::new("commit-fields-over"), over);
+    });
+    #[cfg(not(test))]
+    let _ = fields;
     let mut footer_ui = ui.new_child(
         UiBuilder::new()
             .id_salt("commit-footer-content")
@@ -4227,6 +4236,35 @@ mod tests {
                 clip.left() <= left - RING,
                 "{clip:?} cuts the ring at {left}"
             );
+        }
+    }
+
+    /// The empty commit form shows whole: no scroll bar at rest in any style or density.
+    #[test]
+    fn the_commit_form_fits_its_place_in_every_style_and_density() {
+        for style in theme::Style::ALL {
+            for density in theme::Density::ALL {
+                for size in [vec2(1200.0, 800.0), vec2(900.0, 560.0)] {
+                    let ctx =
+                        crate::ui::kit::testkit::ctx_with(theme::ThemeId::Midnight, style, density);
+                    let mut tab = crate::app::test_tab(unstaged_snapshot());
+                    for _ in 0..4 {
+                        let input = egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                            ..Default::default()
+                        };
+                        let mut out = ctx.run_ui(input, |ui| {
+                            show(ui, &mut tab, &mut Vec::new());
+                        });
+                        out.textures_delta.clear();
+                    }
+                    let over = ctx.data(|d| d.get_temp::<f32>(egui::Id::new("commit-fields-over")));
+                    assert!(
+                        over.is_some_and(|over| over <= 0.5),
+                        "{style:?} {density:?} at {size:?}: {over:?} points too tall"
+                    );
+                }
+            }
         }
     }
 

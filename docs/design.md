@@ -357,7 +357,7 @@ in the density's metrics:
 | `icon_sm` | 13 | Sidebar row glyphs, tab and segmented-control icons |
 | `icon_md` | 15 | Buttons, palette rows, settings navigation, request status |
 | `icon_lg` | 16 / 15 | Beside a dialog's title |
-| `icon_tool` | 17 / 15 | Toolbar tools |
+| `icon_tool` | 16 / 15 | Toolbar tools |
 | `icon_toast` | 18 / 15 | A notification's leading glyph |
 | `icon_xl` | 24 / 22 | The logo in the tab strip |
 | `icon_hero` | 32 / 28 | The centre of an empty or finished state |
@@ -401,13 +401,13 @@ in the density's metrics:
   Back to history or Esc slides them down to the height they had. Both controls sit beside the commit summary and remain
   available while files load or no file is selected. When that readable split cannot fit, History and Commit details
   share the area through two explicit mode controls; a selected commit initially shows its details.
-- Commit details keep the author's picture and name, the copyable commit ID and the parent links
-  at the left of the pane header, before the summary. The summary takes the remaining width and
-  elides, with its full text in a tooltip; when the ids alone leave the summary too little room,
-  they take their own row and the summary goes below. Dates remain in the History row's tooltip. Compact
-  windows move the same facts into the card's top. The name opens the commit identity card with
-  the committer (when it differs), signature status, profile link and picture explanation.
-- The details card holds only the description and the centred "N files changed" title with its
+- The commit details' header starts with the subject, always at the same place, elided with its full
+  text in a tooltip. The author's picture and name, the copyable commit ID and the parent links stand at
+  its right, before Expand; when they leave the subject less than 280 points they take a second row. Dates
+  remain in the History row's tooltip. A compact window has the subject in the strip beside the History
+  and Commit details switch, and the same facts at the top of the card. The name opens the commit identity
+  card with the committer (when it differs), signature status, profile link and picture explanation.
+- The details card holds only the description and the "N files changed" title, in line with the rows under it, with its
   line counts above the file rows: the description scrolls independently behind a fade, leaving
   room for the title and two file rows. A commit
   without a body goes directly to its files. File names take precedence over folders and have
@@ -474,8 +474,8 @@ in the density's metrics:
   operation banner remains visible without search. With no result, one `EmptyState` takes the
   place of the table and the details, and the field keeps its place and the focus.
 - The action toolbar is one row of tools, each an icon beside its label, in groups parted by a gap
-  instead of a line; Terminal, Files and the host are icons at the right end. With every label it fits a
-  1280 point window. The tab strip and the toolbar are one surface: the only seam is the one over the
+  instead of a line. Where the labels do not all fit, Terminal, Files and the host at the right end go down to
+  their icons first; then everything fits a 1280 point window. The tab strip and the toolbar are one surface: the only seam is the one over the
   content. The toolbar never scrolls: when the tools are wider than the bar, only the active view keeps its name and the Local
   only badge goes; the tools that still do not fit move, in order, into a More menu (dots-three icon, "More actions")
   pinned at the right end, each row with the tool's icon, label, shortcut and disabled reason. The view switcher stays on the bar.
@@ -519,7 +519,7 @@ in the density's metrics:
 - An unborn branch counts as a branch in the sidebar and shows its name with "no commits yet" in
   both the sidebar and status bar.
 - Diff hunks: the action buttons are 26 px tall. Stage (success tint) is the one filled button;
-  Discard is a ghost that turns `danger` under the pointer and sits apart on the right, and on
+  Discard is a ghost like the others, asks first in a danger dialog, and sits apart on the right, and on
   very wide panes the actions stay within 960 px of the left edge. A new or deleted file is always
   one column without the empty line-number column (the layout switch shows disabled on Unified,
   its tooltip saying why), and
@@ -564,7 +564,7 @@ in the density's metrics:
   all lives in a ⋯ menu (danger-coloured item, then a confirmation) a gap away from Stage. A zero
   count is neutral, not warning amber, and an empty section is left out while another has content
   (a conflict hides Unstaged and Staged when they are empty).
-- The disabled primary button is flat with a hairline outline and faint text in every theme, never
+- The disabled primary button is flat with faint text in every theme (high contrast outlines it), never
   the primary fill. When the commit button is disabled for a reason its label does not give, its
   tooltip and accessible description say so ("Write a subject to commit", "Resolve the conflicts
   to commit").
@@ -827,9 +827,8 @@ theme's Accent and Tint.
 
 `kit::choice::Segmented` (text, icons with tooltips, or both) for a choice
 between a few exclusive options: settings choices, the merge dialog's merge or rebase, the clone
-source and protocol, the request state filter and the diff layout. A recessed `bg` track with a
-hairline `border`; the chosen segment is raised (`elevated`, restrained edge and micro-shadow),
-with an accent baseline and `text`,
+source and protocol, the request state filter and the diff layout. A `track` a step off its
+ground; the chosen segment is the `thumb` fill (white with a soft shadow on light themes) with `text`,
 the others `text-dim` brightening on hover. Each segment is a radio button inside the control's
 radio group for assistive technology and shows the focus ring. A segment with a count badge can
 keep room for a two-digit count (`Segmented::badge_room`), so the view switcher and the toolbar
@@ -897,7 +896,7 @@ disappear. The checkout can still be on a different commit.
 
 `kit::tabs::DocTabs` are the repository tabs in the title bar (spec 4.8): 30 / 24 points tall, at
 least 100 wide, padding 10 left and 6 right, 7 between icon, name, counts and close. The active
-tab is the `tab` fill with its 1 pt `tab_edge` ring (and `Elevation::Tab` in Deeper); the others
+tab is the `tab` fill (white with a soft shadow on light themes, and `Elevation::Tab` in Deeper); the others
 are transparent until hovered (`hover`, label to `text`). A folder icon (a spinner while the
 repository works), the name, ahead/behind `↑n ↓n` in mono `accent`, and a close button on hover
 and on the active tab; a middle click closes too.

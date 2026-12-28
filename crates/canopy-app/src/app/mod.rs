@@ -1549,8 +1549,10 @@ impl eframe::App for CanopyApp {
         }
         crate::ui::kit::surface::Deck::new(deck_height > m.tab_strip_height)
             .paint(&background, screen);
+        // The deck draws the one seam under the two bars.
         egui::Panel::top("tabs")
             .exact_size(m.tab_strip_height)
+            .show_separator_line(false)
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 toolbar::tabs(
@@ -1589,6 +1591,7 @@ impl eframe::App for CanopyApp {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             egui::Panel::top("actions")
                 .exact_size(m.action_bar_height)
+                .show_separator_line(false)
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
                     if compact {
