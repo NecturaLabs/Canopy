@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the local mock's default and mapped avatar responses (no live provider)."""
+"""Exercise the local mock's author pictures, and what it remembers of writes (no live provider)."""
 
 import json
 from pathlib import Path
@@ -9,7 +9,8 @@ import sys
 import tempfile
 from threading import Thread
 import unittest
-from urllib.request import ProxyHandler, build_opener
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
 
 
 SCRIPT = Path(__file__).with_name("mock-hosting.py")
@@ -21,9 +22,8 @@ THIRD = "c" * 40
 
 class AvatarFixtures(unittest.TestCase):
     def call(self, authors, visit):
-        with MOCK["ThreadingHTTPServer"](("127.0.0.1", 0), MOCK["Handler"]) as server:
+        with MOCK["MockServer"](("127.0.0.1", 0), MOCK["Handler"]) as server:
             server.avatar_authors = authors
-            server.avatar_delay = 0
             thread = Thread(target=server.serve_forever)
             thread.start()
             opener = build_opener(ProxyHandler({}))
@@ -83,6 +83,87 @@ class AvatarFixtures(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(problem, result.stderr)
+
+
+class Writes(unittest.TestCase):
+    """What Canopy's actions change is what later reads return, in the project they were sent to."""
+
+    def serve(self, handler, visit):
+        class Quiet(MOCK[handler]):
+            def log_message(self, *_):
+                pass
+
+        with MOCK["MockServer"](("127.0.0.1", 0), Quiet) as server:
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            opener = build_opener(ProxyHandler({}))
+
+            def call(method, path, body=None):
+                data = None if body is None else json.dumps(body).encode()
+                request = Request(f"http://127.0.0.1:{server.server_port}{path}", data=data, method=method)
+                try:
+                    with opener.open(request, timeout=3) as result:
+                        return result.status, json.loads(result.read())
+                except HTTPError as refused:
+                    with refused:
+                        return refused.code, json.loads(refused.read())
+
+            try:
+                visit(call)
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_github_remembers_every_action(self):
+        def visit(call):
+            repo = "/repos/acme/demo"
+            self.assertEqual(call("POST", f"{repo}/issues/41/comments", {"body": "Checked"})[0], 201)
+            self.assertEqual(call("GET", f"{repo}/issues/41/comments")[1][-1]["body"], "Checked")
+            call("POST", f"{repo}/pulls/41/reviews", {"event": "APPROVE"})
+            self.assertEqual(call("GET", f"{repo}/pulls/41/reviews")[1][-1]["state"], "APPROVED")
+            query = {"query": "p41: pullRequest(number: 41)", "variables": {"owner": "acme", "name": "demo"}}
+            rollup = call("POST", "/graphql", query)[1]["data"]["repository"]["p41"]
+            self.assertEqual((rollup["reviewDecision"], rollup["comments"]["totalCount"]), ("APPROVED", 3))
+            call("PATCH", f"{repo}/pulls/41", {"state": "closed"})
+            self.assertNotIn(41, [p["number"] for p in call("GET", f"{repo}/pulls?state=open")[1]])
+            self.assertEqual([p["number"] for p in call("GET", f"{repo}/pulls?state=closed")[1]], [41])
+            call("PATCH", f"{repo}/pulls/41", {"state": "open"})
+            head = call("GET", f"{repo}/pulls/41")[1]["head"]["sha"]
+            self.assertEqual(call("PUT", f"{repo}/pulls/41/merge", {"sha": "0" * 40})[0], 409)
+            self.assertEqual(call("PUT", f"{repo}/pulls/41/merge", {"sha": head})[0], 200)
+            merged = call("GET", f"{repo}/pulls/41")[1]
+            self.assertEqual((merged["state"], bool(merged["merged_at"])), ("closed", True))
+            made = {"title": "New", "head": "topic", "base": "main", "body": "Why", "draft": False}
+            status, created = call("POST", f"{repo}/pulls", made)
+            self.assertEqual((status, created["number"]), (201, 43))
+            self.assertEqual(call("GET", f"{repo}/pulls/43")[1]["body"], "Why")
+            # Another repository keeps its own requests.
+            other = call("GET", "/repos/acme/other/pulls/41")[1]
+            self.assertEqual((other["state"], other["merged_at"]), ("open", None))
+            self.assertEqual(call("GET", f"{repo}/pulls/999")[0], 404)
+
+        self.serve("Handler", visit)
+
+    def test_gitlab_remembers_every_action(self):
+        def visit(call):
+            path = "/projects/acme%2Fteam%2Fdemo/merge_requests"
+            self.assertEqual(call("POST", f"{path}/41/notes", {"body": "Checked"})[0], 201)
+            self.assertEqual(call("GET", f"{path}/41/notes?sort=asc")[1][-1]["body"], "Checked")
+            call("POST", f"{path}/41/approve")
+            approvers = [a["user"]["username"] for a in call("GET", f"{path}/41/approvals")[1]["approved_by"]]
+            self.assertEqual(approvers, ["maya-chen"])
+            call("PUT", f"{path}/41", {"state_event": "close"})
+            self.assertEqual([m["iid"] for m in call("GET", f"{path}?state=closed")[1]], [41])
+            call("PUT", f"{path}/41", {"state_event": "reopen"})
+            first = call("GET", f"{path}/41")[1]
+            self.assertIn("load 1", first["description"])
+            self.assertEqual(call("PUT", f"{path}/41/merge", {"sha": first["sha"]})[0], 200)
+            self.assertEqual(call("GET", f"{path}/41")[1]["state"], "merged")
+            self.assertEqual([m["iid"] for m in call("GET", f"{path}?state=merged")[1]], [41])
+            other = call("GET", "/projects/acme%2Fother/merge_requests/41")[1]
+            self.assertEqual(other["state"], "opened")
+
+        self.serve("GitLabHandler", visit)
 
 
 if __name__ == "__main__":
