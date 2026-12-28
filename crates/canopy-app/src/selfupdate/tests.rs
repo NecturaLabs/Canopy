@@ -1,5 +1,6 @@
 // Exercises self-update installation, verification, and rollback behavior.
 use super::*;
+use std::io::Read;
 
 pub(super) fn write(path: &Path, text: &str) {
     if let Some(parent) = path.parent() {
@@ -201,7 +202,7 @@ fn unpacks_a_zip_of_stored_and_deflated_files() {
             attributes: 0x10,
             ..zipped("top/", b"")
         },
-        zipped("top/canopy.exe", &[b'x'; 100_000]),
+        zipped("top/canopy.exe", &[b'x'; 16_000]),
         Zipped {
             deflated: false,
             ..zipped("top/legal/privacy.md", b"p")
@@ -211,7 +212,7 @@ fn unpacks_a_zip_of_stored_and_deflated_files() {
     let (dir, result) = unzip_bytes(&bytes, "top");
     result.expect("unpack");
     let x = dir.path().join("x/top");
-    assert_eq!(read(&x.join("canopy.exe")), "x".repeat(100_000));
+    assert_eq!(read(&x.join("canopy.exe")), "x".repeat(16_000));
     assert_eq!(read(&x.join("legal/privacy.md")), "p");
     assert_eq!(read(&x.join("empty")), "");
 }

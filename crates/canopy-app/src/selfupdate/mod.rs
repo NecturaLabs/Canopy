@@ -31,7 +31,7 @@ mod unpack;
 mod windows;
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -1020,7 +1020,7 @@ fn sweep_folder(root: &Path, layout: &Layout) -> Result<PutBack, String> {
     if layout.lingers {
         // The swap is finished, so the record goes first: what cannot be removed yet is then
         // known for a finished swap's.
-        for dir in previous.drain(..) {
+        for dir in std::mem::take(&mut previous) {
             let record = dir.join(STAGED_RECORD);
             if exists(&record) {
                 patiently(|| fs::remove_file(&record))

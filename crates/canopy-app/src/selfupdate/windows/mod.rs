@@ -288,7 +288,10 @@ fn register(entry: &str, root: &Path, version: &str) -> Result<(), String> {
         .map(|name| size_of(&root.join(name)))
         .sum();
     let size = (size / KILOBYTE).to_string();
-    let today = jiff::Zoned::now().strftime("%Y%m%d").to_string();
+    let today = jiff::Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .strftime("%Y%m%d")
+        .to_string();
     for (name, kind, value) in [
         ("DisplayVersion", "REG_SZ", version),
         ("InstallDate", "REG_SZ", &today),

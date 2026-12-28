@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn only_a_build_that_downloads_from_this_computer_has_the_drill() {
-        assert!(!ON, "these tests are built with the real address");
+        const { assert!(!ON, "these tests are built with the real address") };
         assert_eq!(dir(), None);
         let on = |url: &str| starts_with(url.as_bytes(), b"http://127.0.0.1:");
         assert!(on("http://127.0.0.1:8765/releases/download"));
