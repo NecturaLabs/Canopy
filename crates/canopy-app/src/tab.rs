@@ -1501,6 +1501,9 @@ pub struct RepoTab {
     pub collapsed: HashSet<String>,
     /// What the host says about the repository, for the sidebar's About section.
     pub about: About,
+    /// The repository Canopy just created on a host for this one ("owner/name on GitHub"), until
+    /// its first push ends: a push that fails says that it exists.
+    pub created_remote: Option<String>,
     /// The saved sidebar state has been applied after the first repository snapshot.
     pub sidebar_restored: bool,
     /// A section was toggled this frame, awaiting persistence by the app.
@@ -1731,6 +1734,7 @@ impl RepoTab {
             last_bisect_candidate: None,
             collapsed: SIDEBAR_CLOSED_AT_START.map(str::to_owned).into(),
             about: About::default(),
+            created_remote: None,
             sidebar_restored: false,
             sidebar_changed: false,
             request_view: RequestView::default(),
@@ -4015,6 +4019,9 @@ impl RepoTab {
                     // An operation that failed can carry the failure of the read asked for with
                     // it; one that comes after all says so with its snapshot.
                     self.read_failed |= result.is_err();
+                    let created = (kind == OpKind::Publish)
+                        .then(|| self.created_remote.take())
+                        .flatten();
                     match result {
                         Ok(out) => {
                             let subject = self.commit_summary.trim().to_owned();
@@ -4118,11 +4125,19 @@ impl RepoTab {
                                         },
                                     ),
                                 };
+                                let body = match created {
+                                    Some(created) => {
+                                        format!(
+                                            "{e}\n\nThe repository {created} was created. Push again when this is fixed."
+                                        )
+                                    }
+                                    None => e,
+                                };
                                 notices.push(Notice {
                                     ok: false,
                                     delivery,
                                     title,
-                                    body: e,
+                                    body,
                                 });
                             }
                         },

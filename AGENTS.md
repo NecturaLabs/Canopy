@@ -25,7 +25,8 @@ These come from the owner and override anything else in the repository.
   search for a typed request filter once the list is longer than a page (ADR 0023), and one
   signed-in GitHub query only when request details exceed the review history page limit; what the
   repository's own host says about it, only while the user has the sidebar's About section open,
-  behind its own off switch (ADR 0027); profile
+  behind its own off switch (ADR 0027); on the host the user picks in Create repository, who may own
+  one and the one request that creates it after a confirmation (ADR 0028); profile
   pictures on that host, GitHub's `avatars.githubusercontent.com`, and exact Gravatar/Libravatar
   image hosts returned by GitLab (`canopy-hosting::avatars`, ADR 0008); the GitHub CLI account's
   owned repositories at `api.github.com`, behind their own off switch and only when the user asks

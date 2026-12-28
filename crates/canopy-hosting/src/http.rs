@@ -513,6 +513,28 @@ impl Http {
         Ok((headers, self.parse(&bytes, path)?))
     }
 
+    /// Sends one account-level write, once: no redirect is followed, so it cannot arrive twice or
+    /// somewhere else, and nothing is sent without a token.
+    pub(crate) fn post_once<T: DeserializeOwned>(&self, path: &str, body: &Value) -> Result<T> {
+        let payload = serde_json::to_vec(body).map_err(|e| Error::Parse(e.to_string()))?;
+        let request = self
+            .headers(self.agent.post(format!("{}{}", self.base, path)))
+            .header("Content-Type", "application/json")
+            .config()
+            .max_redirects(0)
+            .build();
+        if self.stopped() {
+            return Err(Error::Stopped);
+        }
+        if !self.has_token() {
+            return Err(Error::Unauthorized("No account sign-in".into()));
+        }
+        let started = std::time::Instant::now();
+        let result = request.send(&*payload);
+        let (_, bytes) = self.receive(Method::Post, path, started, result)?;
+        self.parse(&bytes, path)
+    }
+
     /// Whether a response identifier is safe as-is: no credentials or invisible characters.
     pub(crate) fn safe_identifier(&self, value: &str) -> bool {
         self.hide_token(value) == value

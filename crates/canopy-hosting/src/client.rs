@@ -121,7 +121,7 @@ impl fmt::Debug for Client {
 /// other GitHub host), `https://<host>[:<port>]/api/v4` for GitLab. The port is the forge's web
 /// port ([`Forge::port`]), so a self-hosted GitLab at `https://gitlab.corp:8443` is called on
 /// 8443.
-fn default_api_base(forge: &Forge) -> String {
+pub(crate) fn default_api_base(forge: &Forge) -> String {
     match forge.kind {
         ForgeKind::GitHub if forge.host == "github.com" => GITHUB_API_ROOT.to_owned(),
         ForgeKind::GitHub => format!("https://{}/api/v3", forge.authority()),

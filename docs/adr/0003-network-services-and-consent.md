@@ -6,7 +6,9 @@ one GraphQL query per request-list refresh on the same host, GitHub's GraphQL se
 request filter, and one signed-in, same-host GitHub query for the current verdict only when the
 review history exceeds the page limit; and by
 [ADR 0027](0027-show-what-the-host-says-about-a-repository.md): what the repository's own host says
-about it, when the user opens the About section.
+about it, when the user opens the About section; and by
+[ADR 0028](0028-create-repositories-after-a-confirmation.md): creating a repository, and reading who
+may own it, on the host the user picks.
 **Date:** 2026-10-01
 
 ## Context and problem statement

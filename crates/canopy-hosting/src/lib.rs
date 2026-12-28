@@ -11,7 +11,8 @@
 //!   `https://<host>[:port]/api/graphql`). The host comes from a [`canopy_core::forge::Forge`]
 //!   recognised from a remote URL; author pictures also use validated image hosts
 //!   ([`avatars`]), without credentials. The separately enabled account repository list
-//!   ([`GitHubAccountRepositories`]) only asks api.github.com for the active account’s own rows.
+//!   ([`GitHubAccountRepositories`]) only asks api.github.com for the active account’s own rows,
+//!   and creating a repository ([`Account`]) asks and writes to the host the user chose.
 //!   Canopy's own update manifest ([`updates`]) is fetched anonymously from the public
 //!   `NecturaLabs/app-updates` repository.
 //! - It authenticates only with the sign-in of the `gh` or `glab` CLI ([`login_from_cli`]): the
@@ -26,6 +27,7 @@
 //!
 //! Errors carry the server's own message ([`Error`]).
 
+mod account;
 mod account_repositories;
 pub mod avatars;
 mod cli_token;
@@ -43,6 +45,10 @@ mod token;
 mod transport;
 pub mod updates;
 
+pub use account::{
+    Account, CreateError, MAX_DESCRIPTION, MAX_OWNERS, NewRepository, Owner, Owners,
+    repository_name_problem,
+};
 pub use account_repositories::{
     GitHubAccountRepositories, OwnedRepositoriesPage, OwnedRepository, RepositoryVisibility,
 };

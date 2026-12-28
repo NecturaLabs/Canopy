@@ -296,6 +296,7 @@ remote its upstream is on. A remote base is compared as last fetched, so fetch f
 | Pull request integration (GitHub) | Done | ? | Yes | ? |
 | Merge request integration (GitLab, including self-hosted) | Done | ? | ? | ? |
 | The sidebar's About section shows what GitHub or GitLab says about the repository: description, topics, visibility, fork origin, stars, forks, watchers (GitHub), open issues and requests, default branch, licence, main language and last push. It starts closed and asks the host only while it is open, keeps the answer in memory for twelve hours, hides what the host leaves out, and has its own switch (Settings → Integrations → Repository details) | Done | Yes | ? | ? |
+| Create a repository on GitHub, gitlab.com or a listed self-hosted GitLab (palette: Create repository on GitHub or GitLab…): under your account, an organization or a group, private unless you choose Internal (self-hosted GitLab) or Public, after a confirmation that names all of it. From Publish, Create it on GitHub or GitLab… also adds it as the remote and pushes the current branch; typing a repository that exists still works. A lost answer is never sent again | Done | Yes | ? | ? |
 | Open a commit, branch or remote on GitHub or GitLab | Done | ? | ? | ? |
 
 ## Commits, tags and stashes

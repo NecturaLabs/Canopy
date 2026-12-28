@@ -39,3 +39,4 @@ on, use the template's context, options, decision and consequences headings.
 | [0025](0025-browse-owned-github-repositories-on-demand.md) | List the signed-in GitHub account’s own repositories only when asked, behind a separate off switch | accepted |
 | [0026](0026-hand-git-the-commit-plan-as-its-editor.md) | For an interactive rebase only, git's editors are Canopy's own executable, which copies the checked plan and messages | accepted |
 | [0027](0027-show-what-the-host-says-about-a-repository.md) | What the host says about the open repository, in the sidebar's About section: asked when the section is open, behind its own switch, kept in memory | accepted |
+| [0028](0028-create-repositories-after-a-confirmation.md) | Create GitHub and GitLab repositories under the account, an organization or a group: private by default, after a confirmation, in one request that is never repeated | accepted |

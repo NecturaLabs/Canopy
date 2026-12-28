@@ -29,8 +29,10 @@ use crate::views::{changes, history, requests, sidebar, statusbar, toolbar, welc
 use crate::worker::{Job, Op};
 
 mod account_repositories;
+mod account_task;
 mod background;
 mod clone;
+mod create_repository;
 pub mod demo_requests;
 mod dispatch;
 mod input;
@@ -74,6 +76,13 @@ pub const OVERLAYS: &[&str] = &[
     "settings-accounts",
     "github-owned-repositories",
     "github-owned-signed-out",
+    "create-repository",
+    "create-repository-signed-out",
+    "create-repository-internal",
+    "create-repository-refused",
+    "create-repository-confirm",
+    "create-repository-publish",
+    "create-repository-created",
     "settings-updates",
     "settings-notifications",
     "settings-keyboard",
@@ -275,6 +284,8 @@ pub struct CanopyApp {
     initial_view: Option<View>,
     clone: Option<(String, Receiver<CloneMsg>, String)>,
     account_repositories: account_repositories::Browser,
+    /// The Create repository dialog's account, form and request.
+    creator: create_repository::Creator,
     /// The thread that opens and creates repositories (`None` when it could not start).
     opener: Option<(
         crossbeam_channel::Sender<open::OpenRequest>,
@@ -509,6 +520,7 @@ impl CanopyApp {
             initial_view: launch.view,
             clone: None,
             account_repositories: account_repositories::Browser::default(),
+            creator: create_repository::Creator::default(),
             opener: open::start(&cc.egui_ctx),
             pending_opens: 0,
             config_reads: Vec::new(),
@@ -916,6 +928,10 @@ impl CanopyApp {
                 app.account_repositories =
                     account_repositories::Browser::preview(name == "github-owned-signed-out");
                 app.dialogs.open(Dialog::AccountRepositories);
+            }
+            Some(name) if name.starts_with("create-repository") && shooting => {
+                app.creator = create_repository::Creator::preview(name);
+                app.dialogs.open(Dialog::CreateRepository);
             }
             // A menu (screenshot::MenuShot) opens by a right click once the window has settled.
             Some(other) if !other.starts_with("menu-") => app.open_dialog_overlay(other),
@@ -1754,6 +1770,7 @@ impl eframe::App for CanopyApp {
         }
         // Dialogs draw above the settings screen (the Privacy Policy opens from there).
         self.update_account_repository_browser();
+        self.update_create_repository(&ctx);
         if let Some(d) = self.dialogs.current_mut() {
             crate::ui::widgets::dismiss_underlying_tooltips(&ctx);
             let consent = is_consent(d);
@@ -1774,6 +1791,9 @@ impl eframe::App for CanopyApp {
             };
             let outcome = if matches!(d, Dialog::AccountRepositories) {
                 self.account_repositories.show(&ctx, dialogs::salt(d))
+            } else if matches!(d, Dialog::CreateRepository) {
+                let id = dialogs::salt(d);
+                self.show_create_repository(&ctx, id)
             } else {
                 dialogs::show(
                     &ctx,
@@ -2327,6 +2347,7 @@ pub(super) fn test_app() -> CanopyApp {
         initial_view: None,
         clone: None,
         account_repositories: account_repositories::Browser::default(),
+        creator: create_repository::Creator::default(),
         opener: None,
         pending_opens: 0,
         config_reads: Vec::new(),

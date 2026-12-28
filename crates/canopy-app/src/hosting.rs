@@ -476,6 +476,16 @@ impl Drop for HostWorker {
     }
 }
 
+/// `CANOPY_HOSTING_API_BASE` when it is a loopback address: a local stand-in for the host's API
+/// (`tools/mock-hosting.py`) in development. Anything else could send a token elsewhere and is
+/// ignored.
+pub fn local_api_base() -> Option<String> {
+    std::env::var("CANOPY_HOSTING_API_BASE")
+        .ok()
+        .map(|base| base.trim().to_owned())
+        .filter(|base| canopy_hosting::is_loopback_base(base))
+}
+
 /// The flags a [`HostWorker`] shares with its thread.
 struct Switches {
     /// Author pictures may be looked up ([`HostWorker::set_avatars_enabled`]).

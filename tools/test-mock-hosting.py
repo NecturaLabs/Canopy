@@ -147,6 +147,25 @@ class Writes(unittest.TestCase):
 
         self.serve("Handler", visit)
 
+    def test_a_repository_is_created_once_for_its_owner(self):
+        def github(call):
+            self.assertEqual([o["login"] for o in call("GET", "/user/orgs")[1]], ["demo-org", "tide-lab"])
+            status, made = call("POST", "/orgs/demo-org/repos", {"name": "new", "private": True})
+            self.assertEqual((status, made["full_name"], made["private"]), (201, "demo-org/new", True))
+            self.assertEqual(call("POST", "/orgs/demo-org/repos", {"name": "NEW"})[0], 422)
+            self.assertEqual(call("POST", "/user/repos", {"name": "new"})[1]["full_name"], "maya-chen/new")
+            self.assertEqual(call("POST", "/orgs/tide-lab/repos", {"name": "new"})[0], 403)
+
+        def gitlab(call):
+            group = call("GET", "/groups?min_access_level=30")[1][1]
+            body = {"name": "new", "path": "new", "visibility": "internal", "namespace_id": group["id"]}
+            status, made = call("POST", "/projects", body)
+            self.assertEqual((status, made["path_with_namespace"]), (201, "demo-group/tools/new"))
+            self.assertEqual(call("POST", "/projects", body)[0], 422)
+
+        self.serve("Handler", github)
+        self.serve("GitLabHandler", gitlab)
+
     def test_gitlab_remembers_every_action(self):
         def visit(call):
             path = "/projects/acme%2Fteam%2Fdemo/merge_requests"

@@ -4,7 +4,8 @@
 A stand-in for the GitHub REST API with a few canned pull requests, so the pull request view can
 be developed and screenshotted without a network or a token. Point Canopy at it with
 CANOPY_HOSTING_API_BASE=http://127.0.0.1:<port> (development builds and --screenshot honour it).
-Every repository starts with the same pull requests and keeps its own copy: creating, commenting,
+The account may create repositories for itself, and for an organization or group; creating one that
+exists is refused. Every repository starts with the same pull requests and keeps its own copy: creating, commenting,
 approving, closing, reopening and merging change what later reads return, until the mock stops.
 POST /graphql answers the request list's checks and reviews (the rollup query) in GitHub's GraphQL
 shape. Writes are logged with their body.
@@ -83,6 +84,8 @@ BODY = """Adds a theme toggle to the header and remembers the choice.
 
 
 VIEWER = "maya-chen"
+ORGANIZATIONS = ["demo-org", "tide-lab"]
+GROUPS = {11: "demo-group", 12: "demo-group/tools"}
 ABOUT = {"description": "A paste service with a small API and a dark theme", "topics": ["paste", "rust", "self-hosted"]}
 
 
@@ -175,6 +178,16 @@ class MockServer(ThreadingHTTPServer):
         self.avatar_delay = 0
         self.lock = RLock()
         self.projects = {}
+        self.created = {}
+
+    def create_repository(self, path, visibility):
+        """Records a new repository, or refuses the name as the providers do."""
+        name = path.rsplit("/", 1)[-1]
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            raise Refused(422, "Repository creation failed.: name is invalid")
+        if path.lower() in self.created:
+            raise Refused(422, "Repository creation failed.: name already exists on this account")
+        self.created[path.lower()] = {"path": path, "visibility": visibility}
 
     def project(self, path):
         return self.projects.setdefault(path.lower(), Project())
@@ -228,6 +241,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/user":
             return self.reply({"login": VIEWER})
+        if path == "/user/orgs":
+            return self.reply([{"login": name} for name in ORGANIZATIONS])
         if len(parts) == 3 and parts[0] == "repos":
             return self.answer(self.read_repository, "/".join(parts[1:3]))
         if len(parts) >= 4 and parts[0] == "repos" and parts[3] in {"pulls", "issues"}:
@@ -313,6 +328,13 @@ class Handler(BaseHTTPRequestHandler):
     def write(self, body):
         """The writes Canopy sends: create, merge, close, reopen, comment and approve."""
         parts = self.path.split("?")[0].strip("/").split("/")
+        if self.command == "POST" and (parts == ["user", "repos"] or (parts[0], parts[2:]) == ("orgs", ["repos"])):
+            owner = VIEWER if parts[0] == "user" else parts[1]
+            if owner == "tide-lab":
+                raise Refused(403, "You need admin access to the organization before adding a repository to it.")
+            path, private = f"{owner}/{body.get('name')}", body.get("private") is not False
+            self.server.create_repository(path, "private" if private else "public")
+            return {"id": 8, "full_name": path, "private": private}, 201
         if len(parts) < 4 or parts[0] != "repos":
             raise Refused(404, "Not Found")
         project, rest = self.server.project("/".join(parts[1:3])), parts[3:]
@@ -400,6 +422,8 @@ class GitLabHandler(Handler):
     def do_GET(self):
         if urlsplit(self.path).path == "/user":
             return self.reply({"id": 1, "username": "canopy-fixture"})
+        if urlsplit(self.path).path == "/groups":
+            return self.reply([{"id": number, "full_path": path} for number, path in GROUPS.items()])
         project = self.project_route.fullmatch(unquote(urlsplit(self.path).path))
         if project and "/merge_requests" not in project[1]:
             return self.answer(self.read_project, project[1], project[2])
@@ -439,6 +463,13 @@ class GitLabHandler(Handler):
         return {"data": {"project": {"mergeRequests": {"nodes": []}}}}
 
     def write(self, body):
+        if self.command == "POST" and urlsplit(self.path).path == "/projects":
+            owner = GROUPS.get(body.get("namespace_id")) if "namespace_id" in body else "canopy-fixture"
+            if owner is None:
+                raise Refused(400, "namespace: is not valid")
+            path = f"{owner}/{body.get('path')}"
+            self.server.create_repository(path, body.get("visibility"))
+            return {"id": 9, "path_with_namespace": path, "visibility": body.get("visibility")}, 201
         path, project, iid, part = self.requested()
         action = (self.command, part)
         if iid is None and self.command == "POST":

@@ -510,6 +510,10 @@ in the density's metrics:
   to pick: a glyph in `text_faint` and wrapped `text_dim` words at body size, the description in
   `text` first, topics as muted badges, and nothing for a field the host leaves out. It never widens
   the sidebar; a callout there has one action.
+- A dialog that writes to a host (Create repository) has a form, then a confirmation that repeats
+  every choice as a dim name beside its value. The confirmation's button names the act ("Create
+  public repository"). While the request is out, the dialog offers no way back; a refusal returns to
+  the form as it was, with the host's words over it.
 - Sidebar remote actions (Publish and Add remote) use outlined compact buttons; local-only
   status is a non-interactive dim label above them, without a card ground. The toolbar's
   local-only status uses the tools' icon/caption alignment and density, separated by a quiet
