@@ -1409,7 +1409,7 @@ fn hunk_header(
         });
     // The chrome's own step: a band in the accent was colour that said nothing.
     ui.painter()
-        .rect_filled(band, CornerRadius::ZERO, p.s().panel);
+        .rect_filled(band, CornerRadius::ZERO, p.s().pane_header_band());
     let coordinates = FontId::monospace(m.small_size);
     let note_font = FontId::proportional(m.small_size);
     let visible_left = visible_x.min;

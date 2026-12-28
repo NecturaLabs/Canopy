@@ -2318,7 +2318,8 @@ mod tests {
                 .iter()
                 .filter(|(t, _)| t.ends_with(name))
                 .map(|(_, r)| r.left())
-                .fold(f32::INFINITY, f32::min);
+                .reduce(f32::min)
+                .unwrap_or_else(|| panic!("{name}: {texts:?}"));
             let header = left_of(section);
             assert!(row > header + step, "{section}: {header} {row}");
         }

@@ -96,7 +96,7 @@ user's choices (`nectura-ui/src/custom_theme.rs`, saved as `custom_theme`). Sett
 "Custom theme" group when it is chosen: Based on (Midnight or Daylight), Accent (nine hue swatches),
 Accent hue (0 to 359), Accent intensity (20 to 140%), Tint (the same swatches), Tint hue and Tint
 strength (0 to 100%). The defaults are Midnight's own colours. The accent recolours the blue
-family (accent, focus, selection, the primary button and its tones) and the tint gives the grounds,
+family (accent, focus, the primary button and its tones; selection is neutral) and the tint gives the grounds,
 lines and text a hue. Every colour keeps its luminance; the grounds are then kept as far apart as
 the base keeps them (Standard's panel 2.5 L* from its panes, Deeper's cards 4 L* from the window),
 `contrast::lift` moves each foreground to at least the base theme's contrast ratios times 1.04, and
@@ -198,8 +198,9 @@ haven't earned" and "structure should be felt, not seen"):
   a warning, a tool without a label. Views, branches, tags, stashes, settings pages and the titles of
   dialogs are words. Fetch, Pull and Push keep their arrows; Branch to Pop are names; Terminal,
   Files and the host are icons with tooltips.
-- **Counts** are plain numbers, and each is shown once for the branch in front of you: Push and
-  Pull, and the sidebar. A tab shows its counts while it is in the background.
+- **Counts** are plain numbers. What the branch in front of you has to push and pull stands on the
+  tools that do it, on its row in the sidebar and in the status bar; its tab only keeps their room, and
+  a tab in the background shows its own. The number of changed files is on Changes alone.
 - **Lines**: one runs round the content, with 10-point corners where it meets the sidebar
   (`content_frame`); the bars and the sidebar are one quiet frame. A header is told apart by its
   title, a settings row by space. High contrast draws them all.
@@ -232,7 +233,7 @@ are not part of the scale.
 | `display_size` | Inter SemiBold | 24 | Canopy's name in Welcome and About |
 | `headline_size` | Inter SemiBold | 15 / 14 | The detail pane's commit subject, first-run dialog headings |
 | `title_size` | Inter SemiBold | 15 | View and dialog titles, the palette query |
-| `subtitle_size` | Inter SemiBold | 13 / 13.5 | Card and group titles, the repository name |
+| `subtitle_size` | Inter SemiBold | 13 / 12 | Card and group titles, the repository name |
 | `lead_size` | Inter Medium or SemiBold | 13 / 12 | The text that leads a row, field labels, primary buttons |
 | `body_size` | Inter Regular or Medium | 13 / 12 | Default text, table rows, buttons |
 | `meta_size` | Inter Regular | 12 | Metadata beside a row's main text, toast bodies, setting descriptions |
@@ -291,7 +292,7 @@ Deeper overrides the geometry only: controls 30 (26 Dense), panes as cards with 
 | `radius_sm` | 5 | 3 | 6 / 4 |
 | `radius` | 7 | 5 | 10 / 7 |
 | `radius_lg` | 12 | 6 | 14 / 8 |
-| `pill_radius` | full | 3 | 6 / 4 |
+| `pill_radius` | 5 | 3 | 6 / 4 |
 
 ## Elevation
 
@@ -364,14 +365,14 @@ to 0.97 while pressed. Settings → Appearance → Motion offers Match system (t
 and Full; the system answer comes from `platform::prefers_reduced_motion` on a background thread.
 Reduced makes every duration zero, lands every spring at once, turns the press scale off,
 stops egui's scroll glide (`motion::scroll_animation`: a wheel step or a scroll-to jumps) and
-stills the welcome screen. Only spinners and skeletons repaint continuously, and only while shown.
+stills the illustrations. Only spinners and skeletons repaint continuously, and only while shown.
 
 ## Iconography
 
 Phosphor icons (`egui-phosphor`), regular weight at 16px for toolbar and list icons, fill weight
 for state markers (HEAD, conflict, current branch). Icons inherit `text-dim` and take `text` on
-hover and `accent` when active. Toolbar buttons pair an icon with a short label; icon-only buttons
-always have a tooltip naming the action and its shortcut.
+hover and `accent` when active. Icon-only buttons always have a tooltip naming the
+action and its shortcut. Which controls have an icon at all: "Only what earns its place" above.
 
 Settings → Appearance → Tooltips sets which tooltips show (`overlay::TooltipLevel`). Helpful, the
 default, shows what the screen does not: an icon-only control's name, why a control is
@@ -393,7 +394,7 @@ in the density's metrics:
 | `icon_lg` | 16 / 15 | Beside a dialog's title |
 | `icon_tool` | 16 / 15 | Toolbar tools |
 | `icon_toast` | 18 / 15 | A notification's leading glyph |
-| `icon_xl` | 24 / 22 | The logo in the tab strip |
+| `icon_xl` | 24 / 22 | The logo in Welcome's and About's larger sizes |
 | `icon_hero` | 32 / 28 | The centre of an empty or finished state |
 
 ## Layout
@@ -409,7 +410,7 @@ in the density's metrics:
 │ REMOTES      │ Commit metadata   │ Selected file diff                    │
 │ TAGS/STASHES │ and changed files │                                       │
 ├──────────────┴───────────────────┴───────────────────────────────────────┤
-│ Status: branch  ↑2 ↓0  changed files                    path / Git       │
+│ Status: branch  ↑2 ↓0  what is under way                path / Git       │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -418,8 +419,9 @@ in the density's metrics:
   its content, or, past 70% of the window, ends under its last whole row. It stays open for
   section toggles, double-click checkout and context menus. A section's items sit one
   `tree_indent` right of its header's icon (the header reads as their parent; a remote's branches
-  one level further). At each level of a tree a folder and a branch share one glyph column (the
-  folder's chevron where a branch's icon is) and one label column. Selection and hover fills
+  one level further). At each level of a tree a folder and a branch share one label column. Only
+  the checked-out branch has a mark before its name; merged, squashed and gone upstreams have theirs
+  at the right end. Selection and hover fills
   span the full width; a new tab opens only Branches, and a section the user opened or closed
   keeps its state. The Remotes header carries no button and no menu.
 - History column widths follow the currently visible rows: graph lane spans, ref pills and
@@ -518,9 +520,10 @@ in the density's metrics:
   ("2 of 29 commits"). The commit count does not occupy the table header; an in-progress
   operation banner remains visible without search. With no result, one `EmptyState` takes the
   place of the table and the details, and the field keeps its place and the focus.
-- The action toolbar is one row of tools, each an icon beside its label, in groups parted by a gap
-  instead of a line. Where the labels do not all fit, Terminal, Files and the host at the right end go down to
-  their icons first; then everything fits a 1280 point window. The tab strip and the toolbar are one surface: the only seam is the one over the
+- The action toolbar is one row of tools in groups parted by a gap instead of a line: Fetch, Pull
+  and Push with their arrows, Branch to Pop as names (the spinner stands on the name, so nothing
+  moves while one runs), and Terminal, Files and the host as icons at the right end. Everything fits a
+  1280 point window. The tab strip and the toolbar are one surface: the only seam is the one over the
   content. The toolbar never scrolls. When the tools are wider than the bar, only the active view keeps its name and the Local
   only badge goes, then the work tools and last the remote ones go down to their icons; the tools that still do not fit move, in
   order, into a More menu (dots-three icon, "More actions") pinned at the right end, each row with the tool's icon, label,
@@ -879,13 +882,11 @@ whole in a tooltip at the Helpful level (up to 600 characters), never for a secr
 
 ### Ref pill
 
-Rounded rectangle (10-point radius, height 19px, horizontal padding 7px) with a Small Medium label and a
-leading icon. One tonal design for every ref in its commit's lane colour (`Palette::pill`): on a
-dark theme the lane's own hue at a set depth (`OKLab` lightness 0.44, 0.51 for the checked-out branch), on
-a light one 24% of it over white (36%), never mixed into a grey, which made gold brown and green
-khaki; and a white label and glyph wherever white reads at 4.5:1 on the pill over every component
-surface; where it does not (the light themes), label and glyph are the lane colour lifted only as
-far as 4.5:1 needs (`Palette::ink`). The kind shows only in the glyph (branch, dot for the checked-out branch, cloud
+A tag (5-point corners, height 19, horizontal padding 7) with a Small Medium label and a leading
+icon, in its commit's lane colour (`Palette::pill`): 17% of it over the pane on a dark theme, 13% on a
+light one, under a label and glyph in the lane colour, moved a quarter of the way to the text colour
+and then as far as 4.5:1 needs (`Palette::ink`). The checked-out branch has a full ground (`OKLab`
+lightness 0.5; 26% on a light theme) and a white label where white reads. The kind shows only in the glyph (branch, dot for the checked-out branch, cloud
 for a remote branch, tag, archive for a stash); the checked-out branch's label is semibold.
 When a local branch and its upstream point to the same commit they merge into one pill showing
 both icons. Pills that do not fit collapse to a `+N` badge with a tooltip.
@@ -906,7 +907,7 @@ theme's Accent and Tint.
 `kit::choice::Segmented` (text, icons with tooltips, or both) for a choice
 between a few exclusive options: settings choices, the merge dialog's merge or rebase, the clone
 source and protocol, the request state filter and the diff layout. A `track` a step off its
-ground; the chosen segment is the `thumb` fill (white with a soft shadow on light themes) with `text`,
+ground (none for places, `Segmented::bare`: the view switcher); the chosen segment is the `thumb` fill (white with a soft shadow on light themes) with `text`,
 the others `text-dim` brightening on hover. Each segment is a radio button inside the control's
 radio group for assistive technology and shows the focus ring. A segment with a count badge can
 keep room for a two-digit count (`Segmented::badge_room`), so the view switcher and the toolbar
@@ -1012,8 +1013,8 @@ and a middle click closes a tab too.
 
 ### Illustrations
 
-Drawn in code in the theme's colours (`nectura-ui/src/art.rs`, `docs/art-prompts.md`): the logo mark, the
-welcome canopy and four empty-state spots. Each grows in once when it appears and then stays
+Drawn in code in the theme's colours (`nectura-ui/src/art.rs`, `docs/art-prompts.md`): the logo mark and
+four empty-state spots (the kit also has a welcome canopy, which Canopy no longer shows). Each grows in once when it appears and then stays
 still; reduce motion shows it finished. Midnight and Daylight show them as drawn over a plain
 ground (`ArtMotif::Plain`); Observatory joins them into constellations (`Constellation`) and high
 contrast draws bold line art without glows (`Signal`).
@@ -1281,8 +1282,8 @@ for a problem, announced as "Note on …" or "Warning on …". Beside a help mar
 set apart (`HelpMark::apart`): drawn in `accent`, a further `XS` from the "?", so the two never look
 alike; it never adds a line under the help, and
 an action it suggests is a ghost button among the row's controls. Settings → Keyboard shows one key column of the cheatsheet's
-keycaps with the descriptions on a shared edge. A selected theme card has an accent ring, a tinted
-fill and a tick; hover is a neutral hairline. Cards fill the row in whole columns and reflow with the
+keycaps with the descriptions on a shared edge. A selected theme card has an accent ring and
+a tick; hover is a neutral hairline. Cards fill the row in whole columns and reflow with the
 width, using a 180-point minimum so the theme name and Recommended/Dark/Light caption stay apart. Text-field placeholders are italic and faint, and fields in a section share one width.
 Long paths in settings are cut in the middle with the whole path in a tooltip.
 
@@ -1306,7 +1307,7 @@ buttons also use a bounded row so successive frames cannot grow the card beyond 
 
 What AccessKit reports is part of each component, checked by tests that read a frame's nodes.
 A control is named by what it does, once: a card or row names itself and hides the text drawn
-inside it (the welcome screen's cards give their keys as the keyboard shortcut). Icon glyphs are never spoken (`commit_detail::without_icons` strips the
+inside it (the welcome screen's rows give their keys as the keyboard shortcut). Icon glyphs are never spoken (`commit_detail::without_icons` strips the
 private-use characters and hides a label that is only a glyph); counts read as words ("2 ahead,
 1 behind origin/main"). A disabled button adds ", unavailable" to its name and its reason as the
 description (`commit_detail::say_unavailable`), because the Linux AT-SPI adapter reports every
