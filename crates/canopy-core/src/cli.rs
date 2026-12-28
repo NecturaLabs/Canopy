@@ -93,8 +93,13 @@ const MIN_ATTACHED_MESSAGE_ARG: usize = 3;
 const SCHEME_SEPARATOR_LEN: usize = 3;
 /// The most characters of a failed command's output kept in its error.
 const ERROR_TAIL_CHARS: usize = 2000;
-/// How often a running git is polled for its end.
-const POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// The shortest and the longest time between two checks whether a running git has ended. Many
+/// answer within a few milliseconds.
+const MIN_POLL: Duration = Duration::from_micros(500);
+const MAX_POLL: Duration = Duration::from_millis(10);
+/// Between those limits, a check comes after this fraction of the time git has run, so its end is
+/// noticed at most a quarter late.
+const POLL_FRACTION: u32 = 4;
 /// The size of the buffer a git's stderr is read through.
 const STDERR_CHUNK: usize = 4096;
 
@@ -706,7 +711,9 @@ fn output_within_inner(
                     limit.as_secs()
                 )));
             }
-            Ok(None) => std::thread::sleep(POLL_INTERVAL),
+            Ok(None) => {
+                std::thread::sleep((started.elapsed() / POLL_FRACTION).clamp(MIN_POLL, MAX_POLL));
+            }
             Err(e) => {
                 reap(child);
                 return Err(e.into());
