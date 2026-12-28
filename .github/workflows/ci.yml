@@ -189,7 +189,7 @@ jobs:
         run: |
           fsutil 8dot3name set (Split-Path -Qualifier $env:RUNNER_TEMP) 0
           if ($LASTEXITCODE -ne 0) { throw "fsutil could not turn on short names" }
-          $dir = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "canopy tests")
+          $dir = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "canopy-tests")
           $short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($dir.FullName).ShortPath
           if ($short -notlike "*~1") { throw "no short name: $short" }
           "TEMP=$short", "TMP=$short" >> $env:GITHUB_ENV
