@@ -74,10 +74,7 @@ pub const THIS_COMPUTER: &[(&str, &str)] = &[
 /// message's words for them.
 pub const NETWORK_SWITCHES: &[(&str, &str)] = &[
     ("hosting_api", "pull and merge requests"),
-    (
-        "browse_github_repositories",
-        "browse my GitHub repositories",
-    ),
+    ("browse_github_repositories", "browse my repositories"),
     ("repository_details", "repository details"),
     ("download_avatars", "profile pictures"),
     ("check_updates", "update checks"),

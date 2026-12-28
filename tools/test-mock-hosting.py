@@ -147,6 +147,23 @@ class Writes(unittest.TestCase):
 
         self.serve("Handler", visit)
 
+    def test_the_accounts_lists_have_their_own_rows_and_pages(self):
+        def github(call):
+            own = "/user/repos?affiliation=owner&visibility=all&per_page=100&page="
+            self.assertEqual([len(call("GET", f"{own}{n}")[1]) for n in (1, 2)], [100, 20])
+            shared = call("GET", "/user/repos?affiliation=organization_member&visibility=all&per_page=100&page=1")[1]
+            self.assertEqual({row["full_name"].split("/")[0] for row in shared}, {"demo-org"})
+            self.assertEqual(len(call("GET", "/user/starred?per_page=100&page=1")[1]), 2)
+
+        def gitlab(call):
+            own = call("GET", "/users/canopy-fixture/projects?per_page=100&page=2")[1]
+            self.assertEqual(len(own), 20)
+            self.assertEqual(len(call("GET", "/projects?membership=true&per_page=100&page=2")[1]), 23)
+            self.assertEqual(len(call("GET", "/projects?starred=true&per_page=100&page=1")[1]), 2)
+
+        self.serve("Handler", github)
+        self.serve("GitLabHandler", gitlab)
+
     def test_a_repository_is_created_once_for_its_owner(self):
         def github(call):
             self.assertEqual([o["login"] for o in call("GET", "/user/orgs")[1]], ["demo-org", "tide-lab"])

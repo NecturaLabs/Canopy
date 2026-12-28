@@ -76,6 +76,11 @@ pub const OVERLAYS: &[&str] = &[
     "settings-accounts",
     "github-owned-repositories",
     "github-owned-signed-out",
+    "account-repositories-groups",
+    "account-repositories-starred",
+    "account-repositories-empty",
+    "account-repositories-loading",
+    "account-repositories-rate-limited",
     "create-repository",
     "create-repository-signed-out",
     "create-repository-internal",
@@ -922,11 +927,13 @@ impl CanopyApp {
                 repo: None,
                 scope: canopy_core::identity::Scope::Global,
             }),
-            Some(name @ ("github-owned-repositories" | "github-owned-signed-out"))
-                if shooting && app.tabs.is_empty() =>
+            Some(name)
+                if (name.starts_with("github-owned-")
+                    || name.starts_with("account-repositories-"))
+                    && shooting
+                    && app.tabs.is_empty() =>
             {
-                app.account_repositories =
-                    account_repositories::Browser::preview(name == "github-owned-signed-out");
+                app.account_repositories = account_repositories::Browser::preview(name);
                 app.dialogs.open(Dialog::AccountRepositories);
             }
             Some(name) if name.starts_with("create-repository") && shooting => {

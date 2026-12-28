@@ -654,7 +654,8 @@ pub struct Settings {
     pub file_manager: String,
     /// Load pull/merge requests from GitHub and GitLab.
     pub hosting_api: bool,
-    /// Offer on-demand browsing of GitHub repositories owned by the signed-in account.
+    /// Offer on-demand browsing of the signed-in accounts' repositories on GitHub and GitLab. Named
+    /// for the first host it covered.
     pub browse_github_repositories: bool,
     /// Show what the host says about a repository in the sidebar's About section, asked when the
     /// section is open. Also requires `hosting_api` and the current legal consent.

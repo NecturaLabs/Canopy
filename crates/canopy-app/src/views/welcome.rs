@@ -119,8 +119,8 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
                 );
 
                 ui.add_space(theme::SM);
-                if Button::new("Browse my GitHub repositories")
-                    .icon(icon::GITHUB_LOGO)
+                if Button::new("Browse my repositories")
+                    .icon(icon::BOOKS)
                     .ghost()
                     .show(ui)
                     .clicked()

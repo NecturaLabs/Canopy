@@ -7,7 +7,7 @@ use canopy_core::forge::ForgeKind;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use crate::account_repositories::RepositoryVisibility;
+use crate::account::RepositoryVisibility;
 use crate::client::unix;
 use crate::error::{Error, Result};
 use crate::http::{Http, ProjectAnswer, plain_text};
@@ -60,15 +60,6 @@ fn topics(names: Vec<String>) -> Vec<String> {
         .filter_map(|name| line(Some(name), MAX_NAME))
         .take(MAX_TOPICS)
         .collect()
-}
-
-fn visibility(word: Option<&str>) -> Option<RepositoryVisibility> {
-    match word? {
-        "public" => Some(RepositoryVisibility::Public),
-        "private" => Some(RepositoryVisibility::Private),
-        "internal" => Some(RepositoryVisibility::Internal),
-        _ => None,
-    }
 }
 
 /// Reads a field the way it is documented and takes anything else as missing, so one unexpected
@@ -245,7 +236,7 @@ fn github(http: &Http, path: &str) -> Result<RepositoryDetails> {
         .zip(open_requests)
         .filter(|_| repo.has_issues != Some(false))
         .map(|(all, requests)| all.saturating_sub(requests));
-    let shown = visibility(repo.visibility.as_deref()).or_else(|| {
+    let shown = RepositoryVisibility::named(repo.visibility.as_deref()).or_else(|| {
         repo.private.map(|private| {
             if private {
                 RepositoryVisibility::Private
@@ -287,7 +278,7 @@ fn gitlab(http: &Http, path: &str) -> Result<RepositoryDetails> {
     Ok(RepositoryDetails {
         description: line(project.description, MAX_DESCRIPTION),
         topics: topics(project.topics.or(project.tag_list).unwrap_or_default()),
-        visibility: visibility(project.visibility.as_deref()),
+        visibility: RepositoryVisibility::named(project.visibility.as_deref()),
         archived: project.archived == Some(true),
         fork_of: project
             .forked_from_project

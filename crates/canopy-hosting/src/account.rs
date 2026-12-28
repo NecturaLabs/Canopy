@@ -1,8 +1,10 @@
 //! The account a CLI is signed in to one host with, for what belongs to the account and not to a
-//! repository: who may own a new repository, and creating one (ADR 0028).
+//! repository: listing its repositories (ADR 0025, ADR 0029), who may own a new one, and creating
+//! one (ADR 0028).
 //!
-//! The account's token goes to the API of its own host only, no redirect is followed, and an
-//! answer supplies names, never an address to ask next.
+//! The account's token goes to the API of its own host only, there is no anonymous fallback, no
+//! redirect is followed, and an answer supplies names and at most the number of the next page,
+//! never an address to ask next.
 
 use std::fmt;
 use std::sync::Arc;
@@ -10,9 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use canopy_core::forge::{Forge, ForgeKind, normalise_host_with_port};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
+use ureq::http::{HeaderMap, Uri, header};
 
-use crate::account_repositories::RepositoryVisibility;
 use crate::cli_token::{CliError, github_account_from_cli, github_account_login, login_from_cli};
 use crate::client::{default_api_base, is_login};
 use crate::error::{Error, Result};
@@ -26,6 +28,81 @@ const MAX_NAME: usize = 100;
 pub const MAX_DESCRIPTION: usize = 350;
 /// GitLab's Developer role, the least that may create projects in a group by default.
 const GITLAB_DEVELOPER: u32 = 30;
+
+/// Repositories on one page of a list: the most both hosts serve.
+const PAGE_SIZE: usize = 100;
+/// The last page of a list that is read.
+const MAX_PAGE: u16 = 10;
+/// The most repositories of one list that are read.
+pub const MAX_LISTED: usize = PAGE_SIZE * MAX_PAGE as usize;
+
+/// Who can see a repository. `Internal` is everyone signed in to the server (GitLab) or everyone in
+/// the enterprise (GitHub).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepositoryVisibility {
+    Public,
+    Private,
+    Internal,
+}
+
+impl RepositoryVisibility {
+    /// The visibility either host names `word`.
+    pub(crate) fn named(word: Option<&str>) -> Option<Self> {
+        match word? {
+            "public" => Some(Self::Public),
+            "private" => Some(Self::Private),
+            "internal" => Some(Self::Internal),
+            _ => None,
+        }
+    }
+}
+
+/// Which of the account's repositories a list holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepositorySource {
+    /// The account's own.
+    Own,
+    /// Those of the organizations (GitHub) or groups (GitLab) it belongs to.
+    Shared,
+    /// The ones it starred, whoever owns them.
+    Starred,
+}
+
+/// The few fields a row needs and a clone address is built from. Addresses in the answer are never
+/// kept.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AccountRepository {
+    path: String,
+    visibility: Option<RepositoryVisibility>,
+    fork: Option<bool>,
+}
+
+impl fmt::Debug for AccountRepository {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountRepository").finish_non_exhaustive()
+    }
+}
+
+impl AccountRepository {
+    /// `owner/name`, or `group/subgroup/name` on GitLab.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+    pub fn visibility(&self) -> Option<RepositoryVisibility> {
+        self.visibility
+    }
+    pub fn is_fork(&self) -> Option<bool> {
+        self.fork
+    }
+}
+
+/// One page of a list. `truncated` means the host holds more than [`MAX_LISTED`].
+#[derive(Debug)]
+pub struct RepositoriesPage {
+    pub repositories: Vec<AccountRepository>,
+    pub next_page: Option<u16>,
+    pub truncated: bool,
+}
 
 /// Who owns a new repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,6 +275,102 @@ impl Account {
         &self.login
     }
 
+    /// Reads page `page` (from 1) of one list, in one request. The caller asks for the next one with
+    /// `next_page`, when the user wants it.
+    pub fn repositories(&self, source: RepositorySource, page: u16) -> Result<RepositoriesPage> {
+        if !(1..=MAX_PAGE).contains(&page) {
+            return Err(Error::Parse("Invalid repository page number".into()));
+        }
+        let (path, query) = self.list(source);
+        let target = format!("{path}?{query}&per_page={PAGE_SIZE}&page={page}");
+        let (headers, rows): (_, Vec<Row>) = self.http.get_single_origin_page(&target)?;
+        // Turned off while the answer was on its way: it is nobody's any more.
+        if !self.is_on() {
+            return Err(Error::Stopped);
+        }
+        if rows.len() > PAGE_SIZE {
+            return Err(Error::Parse("Too many repositories on one page".into()));
+        }
+        let mut repositories = Vec::with_capacity(rows.len());
+        for row in rows {
+            repositories.extend(self.row(source, row)?);
+        }
+        let next = match self.kind {
+            ForgeKind::GitHub => next_page(self.http.base(), &headers, &path, query, page)?,
+            ForgeKind::GitLab => next_numbered(&headers, page)?,
+        };
+        Ok(RepositoriesPage {
+            repositories,
+            next_page: next.filter(|&n| n <= MAX_PAGE),
+            truncated: next.is_some_and(|n| n > MAX_PAGE),
+        })
+    }
+
+    /// The path of a list and what is asked of it.
+    fn list(&self, source: RepositorySource) -> (String, &'static str) {
+        let (path, query) = match (self.kind, source) {
+            (ForgeKind::GitHub, RepositorySource::Own) => {
+                ("/user/repos", "affiliation=owner&visibility=all")
+            }
+            (ForgeKind::GitHub, RepositorySource::Shared) => (
+                "/user/repos",
+                "affiliation=organization_member&visibility=all",
+            ),
+            (ForgeKind::GitHub, RepositorySource::Starred) => ("/user/starred", "sort=created"),
+            // The projects in the account's own namespace; `owned` would add its groups'.
+            (ForgeKind::GitLab, RepositorySource::Own) => {
+                let path = format!("/users/{}/projects", encode(&self.login));
+                return (path, "order_by=last_activity_at");
+            }
+            (ForgeKind::GitLab, RepositorySource::Shared) => {
+                ("/projects", "membership=true&order_by=last_activity_at")
+            }
+            (ForgeKind::GitLab, RepositorySource::Starred) => {
+                ("/projects", "starred=true&order_by=last_activity_at")
+            }
+        };
+        (path.to_owned(), query)
+    }
+
+    /// One row, or `None` for one that does not belong in the list or whose name no clone address
+    /// can be built from: that one is left out and the others stay. Another account's row among the
+    /// account's own refuses the whole page.
+    fn row(&self, source: RepositorySource, row: Row) -> Result<Option<AccountRepository>> {
+        let path = row
+            .full_name
+            .or(row.path_with_namespace)
+            .ok_or_else(|| Error::Parse("a repository without a name".into()))?;
+        let (owner, name) = path
+            .rsplit_once('/')
+            .ok_or_else(|| Error::Parse("a repository without an owner".into()))?;
+        let own = owner.eq_ignore_ascii_case(&self.login);
+        if source == RepositorySource::Own && !own {
+            return Err(Error::Parse(
+                "Repository does not match the signed-in account".into(),
+            ));
+        }
+        // GitLab counts the account's own projects among its memberships.
+        if source == RepositorySource::Shared && own {
+            return Ok(None);
+        }
+        // The rules for a new name on GitHub are the ones a clone address needs on both.
+        if !is_project_path(owner)
+            || repository_name_problem(ForgeKind::GitHub, name).is_some()
+            || !self.http.safe_identifier(&path)
+        {
+            tracing::warn!("leaving out a repository with a name Canopy cannot clone");
+            return Ok(None);
+        }
+        Ok(Some(AccountRepository {
+            visibility: RepositoryVisibility::named(row.visibility.as_deref()),
+            fork: row.fork.or_else(|| {
+                // GitLab names a fork's origin and says nothing otherwise.
+                (self.kind == ForgeKind::GitLab).then(|| row.forked_from_project.is_some())
+            }),
+            path,
+        }))
+    }
+
     /// Who the account may create a repository for. One request: the account's organizations on
     /// GitHub, the groups it has at least the Developer role in on GitLab. Whether an organization
     /// or group lets it create repositories is for the host to say when one is created.
@@ -325,6 +498,92 @@ pub(crate) fn is_project_path(path: &str) -> bool {
         && visible_name(path) == path
 }
 
+/// A repository in either host's words.
+#[derive(Deserialize)]
+struct Row {
+    /// GitHub's.
+    full_name: Option<String>,
+    /// GitLab's.
+    path_with_namespace: Option<String>,
+    visibility: Option<String>,
+    /// GitHub's.
+    fork: Option<bool>,
+    /// GitLab's.
+    forked_from_project: Option<Value>,
+}
+
+fn invalid_pagination() -> Error {
+    Error::Parse("Invalid repository pagination".into())
+}
+
+/// GitHub names the next page by its whole address. It can only confirm the next page of the same
+/// request: the origin, path and query are compared, and the next request is built here.
+fn next_page(
+    base: &str,
+    headers: &HeaderMap,
+    path: &str,
+    query: &str,
+    page: u16,
+) -> Result<Option<u16>> {
+    let origin = base
+        .parse::<Uri>()
+        .map_err(|_malformed| invalid_pagination())?;
+    let expected = page + 1;
+    let own = format!("{query}&per_page={PAGE_SIZE}&page={expected}");
+    let mut wanted: Vec<&str> = own.split('&').collect();
+    wanted.sort_unstable();
+    let mut next = None;
+    for header in headers.get_all(header::LINK) {
+        let header = header.to_str().map_err(|_malformed| invalid_pagination())?;
+        for element in header.split(',') {
+            let Some((target, attrs)) = element.trim().split_once('>') else {
+                return Err(invalid_pagination());
+            };
+            if !attrs
+                .split(';')
+                .any(|attr| matches!(attr.trim(), "rel=\"next\"" | "rel=next"))
+            {
+                continue;
+            }
+            let raw = target.strip_prefix('<').ok_or_else(invalid_pagination)?;
+            if raw.contains('#') {
+                return Err(invalid_pagination());
+            }
+            let uri = raw
+                .parse::<Uri>()
+                .map_err(|_malformed| invalid_pagination())?;
+            let mut parts: Vec<&str> = uri
+                .query()
+                .ok_or_else(invalid_pagination)?
+                .split('&')
+                .collect();
+            parts.sort_unstable();
+            if next.is_some()
+                || uri.scheme() != origin.scheme()
+                || uri.authority() != origin.authority()
+                || uri.path() != path
+                || parts != wanted
+            {
+                return Err(invalid_pagination());
+            }
+            next = Some(expected);
+        }
+    }
+    Ok(next)
+}
+
+/// GitLab gives the next page's number, empty on the last one.
+fn next_numbered(headers: &HeaderMap, page: u16) -> Result<Option<u16>> {
+    let Some(value) = headers.get("x-next-page") else {
+        return Ok(None);
+    };
+    match value.to_str().map(str::trim) {
+        Ok("") => Ok(None),
+        Ok(next) if next.parse() == Ok(page + 1) => Ok(Some(page + 1)),
+        _ => Err(invalid_pagination()),
+    }
+}
+
 #[derive(Deserialize)]
 struct Organization {
     login: String,
@@ -374,11 +633,7 @@ mod tests {
         repository: &NewRepository,
         status: u16,
         reply: &str,
-    ) -> (
-        std::result::Result<String, CreateError>,
-        Vec<String>,
-        serde_json::Value,
-    ) {
+    ) -> (std::result::Result<String, CreateError>, Vec<String>, Value) {
         let reply = reply.to_owned();
         let server = Scripted::start(move |_| Reply::Status(status, String::new(), reply.clone()));
         let account = account(kind, &server.base);
@@ -395,6 +650,275 @@ mod tests {
             .and_then(|b| serde_json::from_str(b).ok())
             .unwrap_or_default();
         (outcome, server.seen(), body)
+    }
+
+    const ROW: &str = r#"[{
+        "full_name":"MaYa/notes","name":"notes","visibility":"private","fork":false,
+        "clone_url":"https://unused.invalid/bogus"
+    }]"#;
+
+    /// Reads page 1 of `source` from a server that answers with `rows`.
+    fn listed(kind: ForgeKind, source: RepositorySource, rows: &str) -> Result<RepositoriesPage> {
+        let rows = rows.to_owned();
+        let server = Scripted::start(move |_| Reply::Status(200, String::new(), rows.clone()));
+        account(kind, &server.base).repositories(source, 1)
+    }
+
+    fn paths(page: &RepositoriesPage) -> Vec<&str> {
+        let rows = page.repositories.iter();
+        rows.map(AccountRepository::path).collect()
+    }
+
+    #[test]
+    fn a_list_reads_exactly_one_page_and_keeps_only_the_safe_fields() {
+        let server = Scripted::start(|_| Reply::Status(200, String::new(), ROW.into()));
+        let account = account(ForgeKind::GitHub, &server.base);
+        let result = account
+            .repositories(RepositorySource::Own, 1)
+            .expect("page");
+        assert_eq!(
+            server.seen(),
+            ["/user/repos?affiliation=owner&visibility=all&per_page=100&page=1"]
+        );
+        assert_eq!(server.authorization(), [Some(format!("Bearer {TOKEN}"))]);
+        assert_eq!(account.login(), "maya");
+        let row = result.repositories.first().expect("row");
+        assert_eq!(row.path(), "MaYa/notes");
+        assert_eq!(row.visibility(), Some(RepositoryVisibility::Private));
+        assert_eq!(row.is_fork(), Some(false));
+        assert_eq!(result.next_page, None);
+        assert!(!result.truncated);
+        let shown = format!("{account:?} {result:?}");
+        for hidden in [TOKEN, "notes", "unused.invalid"] {
+            assert!(!shown.contains(hidden), "{hidden} in {shown}");
+        }
+        for page in [0, MAX_PAGE + 1, u16::MAX] {
+            let refused = account.repositories(RepositorySource::Own, page);
+            assert!(matches!(refused, Err(Error::Parse(_))));
+        }
+        account.on.store(false, Ordering::SeqCst);
+        let stopped = account.repositories(RepositorySource::Own, 1);
+        assert_eq!(stopped.err(), Some(Error::Stopped));
+        assert_eq!(server.seen().len(), 1);
+    }
+
+    #[test]
+    fn each_list_asks_its_own_question_of_each_host() {
+        for (kind, source, target) in [
+            (
+                ForgeKind::GitHub,
+                RepositorySource::Shared,
+                "/user/repos?affiliation=organization_member&visibility=all&per_page=100&page=2",
+            ),
+            (
+                ForgeKind::GitHub,
+                RepositorySource::Starred,
+                "/user/starred?sort=created&per_page=100&page=2",
+            ),
+            (
+                ForgeKind::GitLab,
+                RepositorySource::Own,
+                "/users/maya/projects?order_by=last_activity_at&per_page=100&page=2",
+            ),
+            (
+                ForgeKind::GitLab,
+                RepositorySource::Shared,
+                "/projects?membership=true&order_by=last_activity_at&per_page=100&page=2",
+            ),
+            (
+                ForgeKind::GitLab,
+                RepositorySource::Starred,
+                "/projects?starred=true&order_by=last_activity_at&per_page=100&page=2",
+            ),
+        ] {
+            let server = Scripted::start(|_| Reply::Status(200, String::new(), "[]".into()));
+            let page = account(kind, &server.base).repositories(source, 2);
+            assert_eq!(paths(&page.expect("page")), Vec::<&str>::new());
+            assert_eq!(server.seen(), [target]);
+        }
+    }
+
+    #[test]
+    fn gitlab_rows_say_their_visibility_and_whether_they_are_forks() {
+        let rows = r#"[
+            {"path_with_namespace":"team/tools/tides","visibility":"internal","new":1},
+            {"path_with_namespace":"team/fork","visibility":"public",
+             "forked_from_project":{"path_with_namespace":"else/where"}},
+            {"path_with_namespace":"maya/mine","visibility":"private"}
+        ]"#;
+        let page = listed(ForgeKind::GitLab, RepositorySource::Shared, rows).expect("page");
+        assert_eq!(
+            paths(&page),
+            ["team/tools/tides", "team/fork"],
+            "the account's own are in their own list"
+        );
+        let marks: Vec<_> = page
+            .repositories
+            .iter()
+            .map(|r| (r.visibility(), r.is_fork()))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                (Some(RepositoryVisibility::Internal), Some(false)),
+                (Some(RepositoryVisibility::Public), Some(true)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_does_not_expose_foreign_owners_or_invalid_names() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let page_with = |path: &str| {
+                let rows = json!([
+                    { "full_name": path, "path_with_namespace": path },
+                    { "full_name": "maya/good", "path_with_namespace": "maya/good" },
+                ]);
+                listed(kind, RepositorySource::Own, &rows.to_string())
+            };
+            let err = page_with("foreign/notes").expect_err("another account's row");
+            assert!(matches!(err, Error::Parse(_)));
+            let token_name = format!("maya/{TOKEN}");
+            for path in [
+                "maya/r.git",
+                "maya/r.",
+                token_name.as_str(),
+                "maya/r%2fnotes",
+                "maya/",
+                "maya/a b",
+            ] {
+                let page = page_with(path).expect("the other rows stay");
+                assert_eq!(paths(&page), ["maya/good"], "{path}");
+            }
+            let rows = json!([{ "full_name": "../../x", "path_with_namespace": "../../x" }]);
+            let page = listed(kind, RepositorySource::Starred, &rows.to_string());
+            assert_eq!(paths(&page.expect("page")), Vec::<&str>::new());
+        }
+        let row = r#"[{"full_name":"maya/notes","visibility":"unknown"}]"#;
+        let page = listed(ForgeKind::GitHub, RepositorySource::Own, row).expect("optional");
+        assert_eq!(page.repositories[0].visibility(), None);
+        assert_eq!(page.repositories[0].is_fork(), None);
+    }
+
+    #[test]
+    fn github_pagination_is_consecutive_and_of_the_same_request() {
+        let origin = "https://api.github.com";
+        let query = "affiliation=owner&visibility=all";
+        let next = |url: &str| {
+            let mut h = HeaderMap::new();
+            let link = format!("<{url}>; rel=\"next\"").parse().expect("header");
+            h.insert(header::LINK, link);
+            next_page(origin, &h, "/user/repos", query, 1)
+        };
+        let first =
+            format!("{origin}/user/repos?page=2&per_page=100&visibility=all&affiliation=owner");
+        assert_eq!(next(&first).expect("next"), Some(2));
+        for changed in [
+            first.replace("page=2", "page=3"),
+            first.replace("page=2", "page=2&page=2"),
+            first.replace("affiliation=owner", "affiliation=collaborator"),
+            first.replace("/user/repos", "/other"),
+            first.replace("https://", "http://"),
+            first.replace("api.github.com", "api.example.com"),
+            format!("{first}#fragment"),
+        ] {
+            assert!(matches!(next(&changed), Err(Error::Parse(_))), "{changed}");
+        }
+    }
+
+    #[test]
+    fn gitlab_pagination_is_a_number_and_consecutive() {
+        for (header, expected) in [
+            ("", Some(None)),
+            ("X-Next-Page: \r\n", Some(None)),
+            ("X-Next-Page: 2\r\n", Some(Some(2))),
+            ("X-Next-Page: 3\r\n", None),
+            ("X-Next-Page: https://evil.example\r\n", None),
+        ] {
+            let server = Scripted::start(move |_| Reply::Status(200, header.into(), "[]".into()));
+            let page =
+                account(ForgeKind::GitLab, &server.base).repositories(RepositorySource::Starred, 1);
+            assert_eq!(page.ok().map(|p| p.next_page), expected, "{header:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_limit_does_not_look_like_the_last_available_page() {
+        let after = MAX_PAGE + 1;
+        let base = Arc::new(std::sync::OnceLock::<String>::new());
+        let mock_origin = Arc::clone(&base);
+        let server = Scripted::start(move |_| {
+            let base = mock_origin.get().expect("mock origin");
+            Reply::Status(
+                200,
+                format!(
+                    "X-Next-Page: {after}\r\nLink: <{base}/user/starred?page={after}&per_page=100&sort=created>; rel=\"next\"\r\n"
+                ),
+                "[]".into(),
+            )
+        });
+        base.set(server.base.clone()).expect("set mock origin");
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let page = account(kind, &server.base)
+                .repositories(RepositorySource::Starred, MAX_PAGE)
+                .expect("bounded");
+            assert_eq!(page.next_page, None);
+            assert!(page.truncated);
+        }
+        assert_eq!(server.seen().len(), 2);
+    }
+
+    #[test]
+    fn a_list_never_falls_back_to_an_anonymous_call_nor_follows_a_redirect() {
+        let server = Scripted::start(|_| Reply::Status(200, String::new(), ROW.into()));
+        let on = Arc::new(AtomicBool::new(true));
+        let anonymous = Account {
+            kind: ForgeKind::GitHub,
+            login: "maya".into(),
+            http: Http::new(ForgeKind::GitHub, &server.base, None),
+            on,
+        };
+        let refused = anonymous.repositories(RepositorySource::Own, 1);
+        assert!(matches!(refused, Err(Error::Unauthorized(_))));
+        assert_eq!(server.seen(), Vec::<String>::new());
+
+        let server = Scripted::start(|_| {
+            let to = "Location: /not-an-account-page\r\n";
+            Reply::Status(302, to.into(), String::new())
+        });
+        let refused = account(ForgeKind::GitHub, &server.base)
+            .repositories(RepositorySource::Own, 1)
+            .expect_err("redirect");
+        assert!(matches!(refused, Error::Api { status: 302, .. }));
+        assert_eq!(server.seen().len(), 1);
+    }
+
+    #[test]
+    fn a_list_reports_failures_without_retrying() {
+        type Expected = fn(&Error) -> bool;
+        let cases: [(u16, &str, &str, Expected); 6] = [
+            (401, "", "{}", |e| matches!(e, Error::Unauthorized(_))),
+            (403, "", "{}", |e| matches!(e, Error::Unauthorized(_))),
+            (404, "", "{}", |e| matches!(e, Error::NotFound(_))),
+            (429, "Retry-After: 2\r\n", "{}", |e| {
+                matches!(e, Error::RateLimited { reset: Some(_) })
+            }),
+            (503, "", "<html>", |e| {
+                matches!(e, Error::Api { status: 503, .. })
+            }),
+            (200, "", "not json", |e| matches!(e, Error::Parse(_))),
+        ];
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for (status, headers, body, expected) in cases {
+                let server =
+                    Scripted::start(move |_| Reply::Status(status, headers.into(), body.into()));
+                let error = account(kind, &server.base)
+                    .repositories(RepositorySource::Own, 1)
+                    .expect_err("failure");
+                assert!(expected(&error), "{status}: {error:?}");
+                assert_eq!(server.seen().len(), 1);
+            }
+        }
     }
 
     #[test]

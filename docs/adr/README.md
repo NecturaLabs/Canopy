@@ -36,7 +36,8 @@ on, use the template's context, options, decision and consequences headings.
 | [0022](0022-pinned-release-toolchain.md) | Local, CI and release builds share an exact Rust pin updated by Dependabot, and releases record the toolchain for each shipped target | accepted |
 | [0023](0023-search-requests-on-the-host.md) | Request search reaches unloaded rows through same-host GitHub GraphQL or GitLab REST | accepted |
 | [0024](0024-follow-git-configuration-and-guard-pulls.md) | Follow existing Git choices by default, preview pulls, and make Git config writes opt-in; records the defaults audits | accepted |
-| [0025](0025-browse-owned-github-repositories-on-demand.md) | List the signed-in GitHub account’s own repositories only when asked, behind a separate off switch | accepted |
+| [0025](0025-browse-owned-github-repositories-on-demand.md) | List the signed-in GitHub account’s own repositories only when asked, behind a separate off switch | accepted; extended by 0029 |
 | [0026](0026-hand-git-the-commit-plan-as-its-editor.md) | For an interactive rebase only, git's editors are Canopy's own executable, which copies the checked plan and messages | accepted |
 | [0027](0027-show-what-the-host-says-about-a-repository.md) | What the host says about the open repository, in the sidebar's About section: asked when the section is open, behind its own switch, kept in memory | accepted |
 | [0028](0028-create-repositories-after-a-confirmation.md) | Create GitHub and GitLab repositories under the account, an organization or a group: private by default, after a confirmation, in one request that is never repeated | accepted |
+| [0029](0029-browse-every-repository-of-an-account.md) | The Welcome repository list covers GitHub, GitLab and self-hosted GitLab: own, organization or group, and starred lists, each read only when picked | accepted |

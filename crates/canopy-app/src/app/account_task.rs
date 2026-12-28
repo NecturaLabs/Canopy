@@ -143,6 +143,14 @@ impl<T: Send + 'static> Task<T> {
         Some(Self { on, reply })
     }
 
+    /// A task whose answer never comes, for a picture of the wait.
+    pub fn unanswered() -> Self {
+        Self {
+            on: Arc::new(AtomicBool::new(true)),
+            reply: crossbeam_channel::never(),
+        }
+    }
+
     /// A task that already has its answer, for tests.
     #[cfg(test)]
     pub fn answered(answer: T) -> (Self, Arc<AtomicBool>) {

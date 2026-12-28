@@ -4,7 +4,8 @@
 A stand-in for the GitHub REST API with a few canned pull requests, so the pull request view can
 be developed and screenshotted without a network or a token. Point Canopy at it with
 CANOPY_HOSTING_API_BASE=http://127.0.0.1:<port> (development builds and --screenshot honour it).
-The account may create repositories for itself, and for an organization or group; creating one that
+The account's own, shared and starred repositories are listed, 120 of its own so that there is a
+second page. It may create repositories for itself, and for an organization or group; creating one that
 exists is refused. Every repository starts with the same pull requests and keeps its own copy: creating, commenting,
 approving, closing, reopening and merging change what later reads return, until the mock stops.
 POST /graphql answers the request list's checks and reviews (the rollup query) in GitHub's GraphQL
@@ -86,6 +87,26 @@ BODY = """Adds a theme toggle to the header and remembers the choice.
 VIEWER = "maya-chen"
 ORGANIZATIONS = ["demo-org", "tide-lab"]
 GROUPS = {11: "demo-group", 12: "demo-group/tools"}
+
+
+def listed(owner, name, visibility, fork=False):
+    """A repository in the words of both providers."""
+    origin = {"path_with_namespace": f"upstream/{name}"} if fork else None
+    row = {"full_name": f"{owner}/{name}", "path_with_namespace": f"{owner}/{name}", "visibility": visibility, "fork": fork}
+    return {**row, "forked_from_project": origin} if origin else row
+
+
+SHARED = [("demo-org", "harbor", "private", False), ("demo-org", "tide-tables", "internal", False),
+          ("demo-org", "chart-viewer", "public", True)]
+STARRED = [("someone", "tiny-weather", "public", True), ("demo-org", "tide-tables", "internal", False)]
+
+
+def account_lists(viewer):
+    """The account's own, shared and starred repositories."""
+    own = [listed(viewer, f"notes-{n:03}", "public" if n % 3 == 0 else "private", n % 10 == 0) for n in range(1, 121)]
+    return own, [listed(*row) for row in SHARED], [listed(*row) for row in STARRED]
+
+
 ABOUT = {"description": "A paste service with a small API and a dark theme", "topics": ["paste", "rust", "self-hosted"]}
 
 
@@ -241,6 +262,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/user":
             return self.reply({"login": VIEWER})
+        if path in {"/user/repos", "/user/starred"}:
+            own, shared, starred = account_lists(VIEWER)
+            affiliation = parse_qs(urlsplit(self.path).query).get("affiliation", [""])[0]
+            rows = starred if path.endswith("starred") else shared if affiliation == "organization_member" else own
+            return self.answer(self.page, rows, path)
         if path == "/user/orgs":
             return self.reply([{"login": name} for name in ORGANIZATIONS])
         if len(parts) == 3 and parts[0] == "repos":
@@ -422,6 +448,12 @@ class GitLabHandler(Handler):
     def do_GET(self):
         if urlsplit(self.path).path == "/user":
             return self.reply({"id": 1, "username": "canopy-fixture"})
+        lists = urlsplit(self.path)
+        if lists.path in {"/projects", "/users/canopy-fixture/projects"}:
+            own, shared, starred = account_lists("canopy-fixture")
+            query = parse_qs(lists.query)
+            rows = starred if "starred" in query else shared + own if "membership" in query else own
+            return self.answer(self.page, rows, lists.path)
         if urlsplit(self.path).path == "/groups":
             return self.reply([{"id": number, "full_path": path} for number, path in GROUPS.items()])
         project = self.project_route.fullmatch(unquote(urlsplit(self.path).path))
