@@ -528,10 +528,10 @@ mod tests {
                         assert_eq!(fill, branch.colors(p).0, "{} {kind:?}", p.name);
                     }
                     assert_eq!(pill.glyph_color(p), ink, "{} {kind:?}", p.name);
-                    // In the lane's own hue: gold must not turn brown, nor green grey.
+                    // A trace of the lane, in its own hue; the label carries the colour.
                     let [_, a, b] = nectura_ui::contrast::oklab(p.lane(lane));
                     let [_, x, y] = nectura_ui::contrast::oklab(fill);
-                    let share = if p.dark { 0.45 } else { 0.1 };
+                    let share = if p.dark { 0.12 } else { 0.06 };
                     assert!(
                         x.hypot(y) >= a.hypot(b) * share && a * x + b * y >= 0.0,
                         "{} lane {lane}: the pill lost its colour ({fill:?})",

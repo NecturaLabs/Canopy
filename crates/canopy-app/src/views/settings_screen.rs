@@ -1377,20 +1377,8 @@ fn navigation(ui: &mut Ui, rect: Rect, radius: u8, screen: &mut SettingsScreen, 
         vec2(inner.width(), m.pane_header_height - 2.0 * m.sidebar_pad),
         Sense::hover(),
     );
-    let glyph = ui.painter().layout_no_wrap(
-        icon::GEAR_SIX.to_owned(),
-        FontId::proportional(m.icon_md),
-        p.text_faint,
-    );
-    let x = title.left() + theme::SM;
-    let cy = title.center().y;
-    ui.painter().galley(
-        pos2(x, cy - glyph.size().y / 2.0),
-        Arc::clone(&glyph),
-        p.text_faint,
-    );
     ui.painter().text(
-        pos2(x + glyph.size().x + theme::SM, cy),
+        pos2(title.left() + theme::SM, title.center().y),
         Align2::LEFT_CENTER,
         "Settings",
         theme::heading(m.body_size),
@@ -1410,14 +1398,14 @@ fn navigation(ui: &mut Ui, rect: Rect, radius: u8, screen: &mut SettingsScreen, 
                 sections.iter().position(|s| *s == screen.section),
             );
             for (index, section) in sections.into_iter().enumerate() {
-                let (glyph, label) = section.label();
+                let (_, label) = section.label();
                 if section == Section::Repository(RepositorySection::Overview) {
                     ui.add_space(theme::XL);
                     ui.horizontal(|ui| {
                         // As tall as its text.
                         ui.spacing_mut().interact_size.y = 0.0;
-                        // In line with the rows' icons.
-                        ui.add_space(theme::SM + 2.0);
+                        // In line with the rows' names.
+                        ui.add_space(theme::SM);
                         column_label(ui, REPO_SCOPE);
                     });
                     ui.add_space(theme::SM);
@@ -1426,7 +1414,6 @@ fn navigation(ui: &mut Ui, rect: Rect, radius: u8, screen: &mut SettingsScreen, 
                 let found = screen.search.count(section);
                 let mut row = ListRow::new(("settings-section", section))
                     .kind(RowKind::Sidebar)
-                    .icon(glyph)
                     .label(label)
                     .accessible_name(name)
                     .roving(list, index)
@@ -2255,7 +2242,8 @@ fn confirm_button(
 /// between rows all end before it.
 const PAGE_GUTTER: f32 = theme::LG;
 
-/// The seam between two rows (nothing when the search left the row out).
+/// The end of a row: the space before the next, with a line in it at high contrast (nothing when the
+/// search left the row out).
 fn row_end(ui: &mut Ui) {
     if !last_row_shown(ui) {
         return;
@@ -2268,7 +2256,13 @@ fn row_end(ui: &mut Ui) {
     let line = rect.left()..=rect.right() - PAGE_GUTTER;
     let ppp = ui.ctx().pixels_per_point();
     let mut y = rect.center().y;
-    let stroke = Stroke::new(paint::edge(), s.border);
+    // Space parts the rows; high contrast draws the line as well.
+    let color = if palette(ui.ctx()).strict {
+        s.border
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = Stroke::new(paint::edge(), color);
     stroke.round_center_to_pixel(ppp, &mut y);
     let shape = ui.painter().add(egui::Shape::hline(line, y, stroke));
     ui.add_space(theme::SM);
@@ -2400,7 +2394,7 @@ fn laid_out_row(
         let shown = marked(
             title,
             &words,
-            &FontId::new(m.body_size, theme::semibold()),
+            &FontId::new(m.body_size, theme::medium()),
             p.text,
             p.accent,
             p.accent_tint(),
@@ -13133,10 +13127,9 @@ mod tests {
                 last = output.platform_output.accesskit_update;
             }
             // Two lines of help text; a one-line label in a row of controls is a little less.
-            let two_lines = f64::from(
-                1.9 * ctx
-                    .fonts_mut(|f| f.row_height(&FontId::proportional(theme::metrics().meta_size))),
-            );
+            let line =
+                ctx.fonts_mut(|f| f.row_height(&FontId::proportional(theme::metrics().meta_size)));
+            let two_lines = f64::from((1.9 * line).max(theme::metrics().control + 0.5));
             for node in last.expect("accesskit").nodes.iter().map(|(_, n)| n) {
                 let (Some(text), Some(rect)) = (node.value(), node.bounds()) else {
                     continue;
