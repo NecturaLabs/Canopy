@@ -710,6 +710,11 @@ The command exits non-zero and names any operation whose repeated p95 exceeds it
 one fixture. `--samples` changes the odd number of warm samples; use the default for
 budget checks.
 
+Since the history is kept between reads (`history.rs`), the repeats of the snapshot and history rows
+time a refresh with unmoved refs, and only their first column times a walk. The baseline below is
+from before that; on the machine the change was measured on (i9-9900K, release), the median refresh
+of a page went from 17.7 to 4.6 ms at 5,300 commits and from 492 to 169 ms at 212,000.
+
 The initial baseline was measured at Canopy `0f4c62d` plus this harness on a shared
 AMD EPYC 9V74 Linux VM (Debian 13, kernel 6.18.64, tmpfs fixtures, Git 2.56.1,
 Rust 1.100.0, workspace release profile, 21 warm samples). All figures are
@@ -737,9 +742,9 @@ repository's core calls, not UI worker jobs with 30 open repositories.
 | Operation | 5,000 mainline p95 limit (ms) | 50,000 mainline p95 limit (ms) |
 |---|---:|---:|
 | `snapshot-page` | 50 | 250 |
-| `snapshot-all` | 250 | 2000 |
-| `history-page` | 150 | 300 |
-| `history-all` | 100 | 1200 |
+| `snapshot-all` | 100 | 500 |
+| `history-page` | 10 | 60 |
+| `history-all` | 20 | 150 |
 | `graph-page` | 0.5 | 0.6 |
 | `graph-all` | 1.25 | 25 |
 | `commit-details` | 0.25 | 0.25 |
@@ -760,7 +765,8 @@ First is the first frame of that case, not a fresh process or empty global UI ca
 frames are excluded, then the harness reports the median and nearest-rank p95 over 121 frames
 with scroll input. Supply a ceiling derived from an idle reference run, in milliseconds, using
 `--frames --frame-p95-limit-ms MS` without `--report-only`. The command names every case over that
-ceiling and exits non-zero. There is no default headless budget: the [30-tab stress
+ceiling and exits non-zero. 4 ms is the reference ceiling on an i9-9900K, where the slowest case (the resolver) has a p95 of 1.6 ms.
+There is no default headless budget: the [30-tab stress
 test](stress-test.md) measures native frame cadence, so its limits do not apply to these CPU
 timings. Compare the same host and release configuration. A reference UI budget and workload
 coverage for a wide graph remain open.
