@@ -431,14 +431,21 @@ fn card_text<'a>(kind: ToastKind, body: &'a str, help: Option<&'static str>) -> 
     // with progress. A remote hook's explanation is more useful than git's generic push error.
     let lines: Vec<&str> = body.lines().map(str::trim).collect();
     let find = |test: &dyn Fn(&str) -> bool| lines.iter().position(|l| test(l));
-    let start = find(&|l| {
-        l.starts_with("fatal:")
-            || l.starts_with("remote: fatal:")
-            || l.starts_with("remote: error:")
-    })
-    .or_else(|| find(&|l| remote_says(l)))
-    .or_else(|| find(&|l| l.starts_with("error:")))
-    .or_else(|| find(&|l| !l.is_empty()));
+    // A push of unpublished submodule commits ends in this alone, after a paragraph that says why.
+    let bare = |l: &str| l.eq_ignore_ascii_case("fatal: aborting.");
+    let before_bare =
+        find(&|l| bare(l)).and_then(|end| find(&|l| !l.is_empty()).filter(|s| *s < end));
+    let start = before_bare
+        .or_else(|| {
+            find(&|l| {
+                l.starts_with("fatal:")
+                    || l.starts_with("remote: fatal:")
+                    || l.starts_with("remote: error:")
+            })
+        })
+        .or_else(|| find(&|l| remote_says(l)))
+        .or_else(|| find(&|l| l.starts_with("error:")))
+        .or_else(|| find(&|l| !l.is_empty()));
     let Some(start) = start else {
         return CardText {
             body: None,
@@ -4756,6 +4763,23 @@ mod tests {
         // #268: the lines that continue git's message are part of it.
         let plain = card_text(ToastKind::Error, "something went wrong\nand more", None);
         assert_eq!(
+
+    /// Git ends a push that records unpublished submodule commits with a bare "Aborting"; the
+    /// paragraph before it names the submodule.
+    #[test]
+    fn a_failure_card_says_what_came_before_a_bare_aborting() {
+        let raw = "The following submodule paths contain changes that can\nnot be found on any remote:\n  vendor/lib\n\nPlease try\n\n\tgit push --recurse-submodules=on-demand\n\nor cd to the path and use\n\n\tgit push\n\nto push them to a remote.\n\nfatal: Aborting.\nfatal: the remote end hung up unexpectedly";
+        let said = card_text(ToastKind::Error, raw, None);
+        assert_eq!(
+            said.body.as_deref(),
+            Some(
+                "The following submodule paths contain changes that can\nnot be found on any remote:\nvendor/lib"
+            )
+        );
+        assert_eq!(said.details, Some(raw));
+        let alone = card_text(ToastKind::Error, "fatal: Aborting.", None);
+        assert_eq!(alone.body.as_deref(), Some("fatal: Aborting."));
+    }
             plain.body.as_deref(),
             Some("something went wrong\nand more")
         );
