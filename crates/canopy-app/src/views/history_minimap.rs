@@ -12,13 +12,14 @@ use egui::{
 use crate::ui::theme::Palette;
 
 const GUTTER_WIDTH: f32 = 32.0;
-const GUTTER_GAP: f32 = 8.0;
 const THUMB_MIN_HEIGHT: f32 = 12.0;
-/// The selected commit's mark, how far it sits from the track's left edge, and the least its
-/// centre keeps from the viewport's top and bottom edges: it stands clear of the outline.
-const SELECTED_MARK: egui::Vec2 = egui::vec2(4.0, 2.0);
-const SELECTED_MARK_X: f32 = 4.0;
-const SELECTED_MARK_CLEAR: f32 = 4.5;
+/// How far the band of the visible rows stays from the gutter's sides: in line with the rows' own
+/// ends, and clear of the window's edge.
+const BAND_INSET: f32 = 4.0;
+/// The height of the selected commit's mark, a bar across the band.
+const SELECTED_MARK: f32 = 2.0;
+/// The length of a mark for a commit with a branch or a tag, at the band's right side.
+const REF_MARK: f32 = 5.0;
 
 pub(super) fn gutter_id(repository: &Path) -> Id {
     Id::new(("history-minimap", repository))
@@ -34,7 +35,7 @@ pub(super) fn track(pane: Rect, body_top: f32, view_h: f32, loaded_h: f32) -> Op
 }
 
 pub(super) fn list_right(track: Rect) -> f32 {
-    track.left() - GUTTER_GAP
+    track.left()
 }
 
 #[derive(Clone, Copy)]
@@ -76,24 +77,6 @@ impl Viewport {
         let top =
             self.track.top() + self.travel() * offset.clamp(0.0, self.max_scroll) / self.max_scroll;
         self.track.with_min_y(top).with_max_y(top + self.thumb_h)
-    }
-
-    /// Where the mark for a commit at `y` goes: clear of the outline, on the side of it the
-    /// commit is on, or inside where the track leaves no room outside.
-    fn mark_y(self, y: f32, offset: f32) -> f32 {
-        let thumb = self.thumb(offset);
-        let half = SELECTED_MARK.y / 2.0;
-        let (above, below) = (thumb.top() - half - 1.0, thumb.bottom() + half + 1.0);
-        if y < thumb.top() && above >= self.track.top() + half {
-            y.clamp(self.track.top() + half, above)
-        } else if y > thumb.bottom() && below <= self.track.bottom() - half {
-            y.clamp(below, self.track.bottom() - half)
-        } else {
-            y.clamp(
-                thumb.top() + SELECTED_MARK_CLEAR,
-                thumb.bottom() - SELECTED_MARK_CLEAR,
-            )
-        }
     }
 
     fn start(self, pos: egui::Pos2, offset: f32) -> Drag {
@@ -160,30 +143,36 @@ impl Viewport {
             .painter()
             .with_clip_rect(ui.clip_rect().intersect(self.track));
         painter.rect_filled(self.track, 0, p.s().pane);
+        // The rows in view, as a band behind the lanes: it is a scroll thumb, so it is drawn like
+        // one, not outlined like a focused control. High contrast outlines it as it does all.
+        let band = self
+            .thumb(offset)
+            .shrink2(egui::vec2(BAND_INSET, 0.0))
+            .intersect(self.track.shrink2(egui::vec2(0.0, 1.0)));
+        let radius = crate::ui::theme::metrics().radius_sm;
+        let used = ui.rect_contains_pointer(self.track)
+            || ui.data(|data| data.get_temp::<Drag>(gutter.with("capture")).is_some());
+        painter.rect_filled(band, radius, p.hover_strong());
+        if used {
+            painter.rect_filled(band, radius, p.hover_strong());
+        }
+        if p.strict {
+            let line = Stroke::new(1.0, p.focus);
+            painter.rect_stroke(band, radius, line, StrokeKind::Inside);
+        }
         overview.paint(&painter, self.track, p);
         if let Some(row) = selected_row {
             let progress =
                 (crate::ui::count_f32(row) + 0.5) / crate::ui::count_f32(snapshot.commits.len());
-            let y = self.mark_y(self.track.top() + self.track.height() * progress, offset);
+            let half = SELECTED_MARK / 2.0;
+            let y = (self.track.top() + self.track.height() * progress)
+                .clamp(self.track.top() + half, self.track.bottom() - half);
             painter.rect_filled(
-                Rect::from_center_size(
-                    pos2(
-                        self.track.left() + SELECTED_MARK_X + SELECTED_MARK.x / 2.0,
-                        y,
-                    ),
-                    SELECTED_MARK,
-                ),
+                Rect::from_x_y_ranges(band.x_range(), y - half..=y + half),
                 1,
-                p.text,
+                p.accent,
             );
         }
-        // Last, so nothing breaks the viewport's outline.
-        painter.rect_stroke(
-            self.thumb(offset).shrink2(egui::vec2(1.0, 0.5)),
-            3,
-            Stroke::new(1.0, p.focus),
-            StrokeKind::Inside,
-        );
         if snapshot.truncated {
             // Leave the track's proportions unchanged; this is a cue, not another target.
             let center = pos2(self.track.center().x, self.track.bottom() - 4.0);
@@ -319,29 +308,27 @@ impl Overview {
         let bucket_y = |bucket| h.mul_add(crate::ui::count_f32(bucket), track.top());
         let point = |(lane, bucket)| {
             pos2(
-                track.left() + 8.0 + crate::ui::count_f32(lane) * 3.3,
+                track.left() + BAND_INSET * 2.0 + crate::ui::count_f32(lane) * 3.0,
                 bucket_y(bucket),
             )
         };
         for stroke in &self.strokes {
             painter.line_segment(
                 [point(stroke.start), point(stroke.end)],
-                Stroke::new(0.85, p.lane(stroke.color)),
+                Stroke::new(1.0, p.lane(stroke.color)),
             );
         }
+        // One kind of mark for every branch and tag, and the accent for where the user is: seven
+        // lengths and five colours could not be told apart at this size.
         for &(index, kind) in &self.references {
-            let (length, color) = match kind {
-                RefKind::Head => (6.0, p.accent),
-                RefKind::CurrentBranch => (5.0, p.accent),
-                RefKind::LocalBranch => (4.5, p.success),
-                RefKind::RemoteBranch => (4.0, p.accent2),
-                RefKind::Tag => (3.5, p.warning),
-                RefKind::Stash => (2.5, p.text_dim),
+            let color = match kind {
+                RefKind::Head | RefKind::CurrentBranch => p.accent,
+                _ => p.text_faint,
             };
-            let right = track.right() - 2.0;
+            let right = track.right() - BAND_INSET * 2.0;
             let y = bucket_y(index) + h * 0.5;
             painter.line_segment(
-                [pos2(right - length, y), pos2(right, y)],
+                [pos2(right - REF_MARK, y), pos2(right, y)],
                 Stroke::new(1.0, color),
             );
         }
@@ -659,12 +646,16 @@ mod tests {
         }
     }
 
-    /// The selected commit's mark never touches the viewport's outline, wherever the list is
-    /// scrolled to: it sat over the outline's left side and chipped it.
+    /// The rows in view are a band clear of the gutter's sides, drawn behind the lanes and with no
+    /// outline that would read as focus; the selected commit's mark crosses it at the commit's own
+    /// place, whole at both ends of the track.
     #[test]
-    fn the_selection_mark_never_touches_the_viewport_outline() {
+    fn the_band_has_no_outline_and_the_mark_stays_whole() {
         let ctx = Context::default();
-        let snapshot = Arc::new(history_rows(200));
+        let mut snapshot = history_rows(200);
+        // One straight lane.
+        snapshot.graph = vec![GraphRow::default(); 200];
+        let snapshot = Arc::new(snapshot);
         let p = crate::ui::theme::ThemeId::Midnight.palette();
         let track = Rect::from_min_size(Pos2::new(224.0, 12.0), vec2(32.0, 160.0));
         let view = super::Viewport::new(track, 160.0, 2000.0);
@@ -680,34 +671,45 @@ mod tests {
                     view.paint(ui, id(), offset, source, p);
                 });
                 out.textures_delta.clear();
-                let rects: Vec<_> = out
-                    .shapes
+                let shapes: Vec<_> = out.shapes.iter().map(|s| &s.shape).collect();
+                let rects: Vec<_> = shapes
                     .iter()
-                    .filter_map(|s| match &s.shape {
-                        egui::Shape::Rect(r) => Some(r),
+                    .enumerate()
+                    .filter_map(|(at, s)| match s {
+                        egui::Shape::Rect(r) => Some((at, r)),
                         _ => None,
                     })
                     .collect();
-                let outline = rects
+                assert!(
+                    rects.iter().all(|(_, r)| r.stroke.is_empty()),
+                    "row {row} at {offset}: an outline"
+                );
+                let (band_at, band) = rects
                     .iter()
-                    .position(|r| r.stroke.color == p.focus)
-                    .expect("the viewport's outline");
-                let mark = rects
+                    .find(|(_, r)| r.fill == p.hover_strong())
+                    .expect("the rows in view");
+                assert!(
+                    track
+                        .shrink2(vec2(super::BAND_INSET - 0.1, 0.0))
+                        .contains_rect(band.rect),
+                    "row {row} at {offset}: {:?}",
+                    band.rect
+                );
+                let lane = shapes
                     .iter()
-                    .position(|r| r.fill == p.text)
+                    .position(|s| matches!(s, egui::Shape::LineSegment { .. }))
+                    .expect("a lane");
+                assert!(*band_at < lane, "the band is behind the lanes");
+                let (_, mark) = rects
+                    .iter()
+                    .find(|(_, r)| r.fill == p.accent)
                     .expect("the selected commit's mark");
-                let (box_, tick) = (rects[outline].rect, rects[mark].rect);
+                let height = mark.rect.height();
+                assert!((height - super::SELECTED_MARK).abs() < 0.01, "{height}");
                 assert!(
-                    box_.shrink(1.9).contains_rect(tick) || !box_.expand(0.9).intersects(tick),
-                    "row {row} at {offset}: {tick:?} touches {box_:?}"
-                );
-                assert!(
-                    track.contains_rect(tick),
-                    "row {row}: {tick:?} left the track"
-                );
-                assert!(
-                    mark < outline,
-                    "the outline is drawn whole, over everything"
+                    track.contains_rect(mark.rect),
+                    "row {row}: {:?} left the track",
+                    mark.rect
                 );
             }
         }

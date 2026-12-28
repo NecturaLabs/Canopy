@@ -30,9 +30,6 @@ use crate::ui::theme::{self, Palette, Syntax, palette};
 use crate::ui::widgets;
 use crate::worker::Op;
 
-/// How far from the left edge the hunk actions may sit, so they stay near the code on very wide
-/// panes.
-const HUNK_ACTIONS_MAX_X: f32 = 960.0;
 /// Below this pane width the hunk actions show their icons only.
 const HUNK_ACTIONS_ICON_ONLY: f32 = 420.0;
 
@@ -532,7 +529,10 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         return;
     }
     let pane = ui.available_width();
+    // The first hunk's band starts at the header's seam: a gap there left the band afloat.
+    let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
     header(ui, tab, &sel, actions);
+    ui.spacing_mut().item_spacing.y = gap;
 
     if let Some(e) = tab.diff_error.clone() {
         let refused = e.contains(crate::worker::NOT_TRUSTED);
@@ -783,16 +783,6 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                         ) {
                             click_line(line_sel, hunk, h, l, m);
                         }
-                        // The edge of the numbers, only beside context: a changed line's gutter
-                        // has a tint of its own, and a grey line beside it reads as a stray thread.
-                        if line.kind == LineKind::Context {
-                            paint::seam_v(
-                                ui.painter(),
-                                origin.x + gutter_w + GUTTER_CLEAR,
-                                rect.y_range(),
-                                s.border,
-                            );
-                        }
                     }
                     Row::Pair(h, left, right) => {
                         let hunk = &d.hunks[h];
@@ -867,8 +857,137 @@ fn shows_split(tab: &RepoTab, width: f32) -> bool {
     tab.split_diff && (width >= SPLIT_MIN_WIDTH || tab.split_anyway)
 }
 
-/// From this width a diff header always takes one row.
-const HEADER_ONE_ROW_WIDTH: f32 = 720.0;
+/// From this width the diff header's buttons keep their labels.
+const HEADER_LABELS_WIDTH: f32 = 520.0;
+
+/// A strip over a pane of code ([`theme::Metrics::pane_header_height`]) with the seam under it: what
+/// is shown at the left, cut to leave the controls at the right edge their room. The controls lay
+/// out left to right, so Tab meets them in reading order; the room they need is learnt from the
+/// frame before.
+pub(super) fn code_header(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    identity: impl FnOnce(&mut Ui),
+    controls: impl FnOnce(&mut Ui),
+) {
+    let m = theme::metrics();
+    let offered = ui.data(|d| d.get_temp::<Rect>(header_place_id()));
+    withdraw_header(ui.ctx());
+    let strip = offered.unwrap_or_else(|| {
+        ui.allocate_space(vec2(ui.available_width(), m.pane_header_height))
+            .1
+    });
+    // A strip of its own is inside the pane's clip; an offered one is above it.
+    let clip = if offered.is_some() {
+        strip
+    } else {
+        ui.clip_rect()
+    };
+    let inner = Rect::from_min_max(
+        pos2(strip.left() + theme::MD, strip.top()),
+        pos2(
+            (strip.right() - theme::SM).max(strip.left() + theme::MD),
+            strip.bottom(),
+        ),
+    );
+    let width_id = ui.id().with(("code-header-controls", egui::Id::new(salt)));
+    let known: f32 = ui.data(|d| d.get_temp(width_id)).unwrap_or(0.0);
+    let split = (inner.right() - known).max(inner.left());
+    let place = |id: &str, rect: Rect| {
+        UiBuilder::new()
+            .id_salt(("code-header", id.to_owned()))
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center))
+    };
+    let left = Rect::from_min_max(
+        inner.min,
+        pos2((split - theme::MD).max(inner.left()), inner.bottom()),
+    );
+    let mut left_ui = ui.new_child(place("identity", left));
+    left_ui.set_clip_rect(left.expand2(vec2(FOCUS_ROOM, 0.0)).intersect(clip));
+    left_ui.spacing_mut().item_spacing.x = theme::SM;
+    identity(&mut left_ui);
+    let mut right_ui = ui.new_child(place(
+        "controls",
+        Rect::from_min_max(pos2(split, inner.top()), inner.max),
+    ));
+    right_ui.set_clip_rect(clip);
+    right_ui.spacing_mut().item_spacing.x = theme::SM;
+    controls(&mut right_ui);
+    let used = right_ui.min_rect().width();
+    if (used - known).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(width_id, used));
+        ui.ctx()
+            .request_discard("the code header's controls changed width");
+    }
+    if offered.is_none() {
+        paint::seam_h(
+            ui.painter(),
+            strip.x_range(),
+            strip.bottom() - paint::SEAM * 0.5,
+            palette(ui.ctx()).s().border,
+        );
+    }
+}
+
+fn header_place_id() -> egui::Id {
+    egui::Id::new("code-header-place")
+}
+
+/// Gives the next [`code_header`] of this frame `place`, the free end of a strip already on screen,
+/// instead of a row of its own: a very small window has no room for both. [`withdraw_header`] takes
+/// back what nothing used.
+pub(super) fn offer_header(ctx: &egui::Context, place: Rect) {
+    ctx.data_mut(|d| d.insert_temp(header_place_id(), place));
+}
+
+pub(super) fn withdraw_header(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Rect>(header_place_id()));
+}
+
+/// The room a folder needs beside its file's name: less shows only its first letter and dots.
+pub(super) const DIR_MIN_WIDTH: f32 = 36.0;
+
+/// What a focus ring takes outside its control.
+const FOCUS_ROOM: f32 = 3.0;
+
+/// What a code pane's header says a file is: its status letter, its name, its folder and the name it
+/// had, each cut before the next one is.
+pub(super) fn file_identity(ui: &mut Ui, entry: &canopy_core::FileEntry) {
+    let p = palette(ui.ctx());
+    let m = theme::metrics();
+    ChangeBadge::new(entry.kind).show(ui);
+    let (name, dir) = widgets::split_path(&entry.path);
+    let name = RichText::new(name).font(FontId::new(m.lead_size, theme::semibold()));
+    ui.add(egui::Label::new(name.color(p.text)).truncate())
+        .kit_tooltip(&entry.path)
+        .show();
+    let faint = |ui: &mut Ui, text: String, tip: &str| {
+        if ui.available_width() > DIR_MIN_WIDTH {
+            let text = RichText::new(text).size(m.meta_size).color(p.text_faint);
+            ui.add(egui::Label::new(text).truncate())
+                .kit_tooltip(tip)
+                .show();
+        }
+    };
+    if !dir.is_empty() {
+        faint(ui, dir.to_owned(), dir);
+    }
+    if let Some(old) = &entry.old_path {
+        faint(ui, format!("← {old}"), old);
+    }
+}
+
+/// A button of the diff header, with its name or without.
+struct HeaderButton<'a> {
+    label: &'a str,
+    glyph: &'a str,
+    tip: Option<&'a str>,
+    tone: Option<Tone>,
+    /// Why it is off.
+    off: Option<&'a str>,
+    id: egui::Id,
+}
 
 /// The file header: name, counts, layout and options, and the file-level action.
 fn header(
@@ -877,276 +996,168 @@ fn header(
     sel: &crate::tab::FileSelection,
     actions: &mut Vec<Action>,
 ) {
-    let p = palette(ui.ctx());
-    let m = theme::metrics();
-    let compact = ui.available_height() < theme::XL * 10.0;
     let raster = tab.image_diff.is_some();
     let gitlink = sel.entry.kind != ChangeKind::Typechange
         && (sel.entry.old_mode == Some(0o160_000) || sel.entry.new_mode == Some(0o160_000));
-    // A wide header always takes one row, its name cut to leave the controls their room; a
-    // narrower one takes one row when the name, counts and controls fit there whole, as
-    // measured when they last laid out on two rows for this file.
+    // A file without lines has nothing to lay out, give context to or blame.
+    let lines = !gitlink && !raster && !tab.diff.as_deref().is_some_and(|d| d.binary);
     let pane = ui.available_width();
-    let wide = pane >= HEADER_ONE_ROW_WIDTH;
-    let parts_id = ui.id().with((
-        "diff-header-parts",
-        &sel.entry.path,
-        &sel.entry.old_path,
-        crate::number_format::in_view(ui) as u8,
-        sel.source,
-        sel.conflicted,
-        raster,
-        tab.diff.as_deref().map(|d| (d.additions, d.deletions)),
-    ));
-    let parts = ui.data(|d| d.get_temp::<(f32, f32)>(parts_id));
-    let inner_width = ui.available_width() - 2.0 * theme::MD;
-    let single_row = wide
-        || parts.is_some_and(|(identity, controls)| identity + theme::SM + controls <= inner_width);
-    // One row of small controls fills `file_header_height`; wrapped rows get the usual gaps.
-    let vertical_padding = if single_row {
-        ((m.file_header_height - m.control_sm) / 2.0).max(0.0)
-    } else if compact {
-        theme::XS
-    } else {
-        theme::SM
-    };
-    let frame = egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(
-            crate::ui::points_i8(theme::MD),
-            crate::ui::points_i8(vertical_padding),
-        ))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            let stat = tab
-                .diff
-                .as_deref()
-                .filter(|d| {
-                    // A file without a line diff (binary, or an LFS pointer card) has no counts.
-                    let no_lines = (d.binary || d.lfs.is_some()) && d.additions + d.deletions == 0;
-                    !gitlink && !raster && !d.too_large && !no_lines
-                })
-                .map(|d| {
-                    (
-                        d.additions,
-                        d.deletions,
-                        diff_counts_galley(ui, d.additions, d.deletions),
-                    )
-                });
-            let identity = |ui: &mut Ui| {
-                ChangeBadge::new(sel.entry.kind).show(ui);
-                let path_labels = |ui: &mut Ui| {
-                    let (name, dir) = widgets::split_path(&sel.entry.path);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(name)
-                                .font(FontId::new(m.lead_size, theme::semibold()))
-                                .color(p.text),
-                        )
-                        .truncate(),
-                    )
-                    .kit_tooltip(&sel.entry.path)
-                    .show();
-                    if !dir.is_empty() {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(dir).size(m.meta_size).color(p.text_faint),
-                            )
-                            .truncate(),
-                        )
-                        .kit_tooltip(dir)
-                        .show();
-                    }
-                    if let Some(old) = &sel.entry.old_path {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("← {old}"))
-                                    .size(m.meta_size)
-                                    .color(p.text_faint),
-                            )
-                            .truncate(),
-                        )
-                        .kit_tooltip(old)
-                        .show();
-                    }
-                };
-                if let (true, Some((_, _, counts))) = (single_row, &stat) {
-                    // Leave a complete count pair even if the path and rename need ellipsis.
-                    let mut text = ui.available_rect_before_wrap();
-                    text.max.x = (text.right() - counts.size().x - ui.spacing().item_spacing.x)
-                        .max(text.left());
-                    if text.width() > 0.0 {
-                        let mut path = ui
-                            .new_child(UiBuilder::new().id_salt("diff-path-labels").max_rect(text));
-                        path.set_clip_rect(text.intersect(ui.clip_rect()));
-                        path_labels(&mut path);
-                        // The child may report a minimum wider than its clip for several path
-                        // labels. Only advance across the space reserved for it.
-                        ui.advance_cursor_after_rect(path.min_rect().intersect(text));
-                    }
-                } else {
-                    path_labels(ui);
-                }
-                if let Some((added, removed, counts)) = &stat {
-                    show_diff_counts(ui, *added, *removed, Arc::clone(counts));
-                }
-            };
-            let mut controls = |ui: &mut Ui| {
-                if !gitlink && !raster {
-                    diff_options(ui, tab, actions);
-                    if !sel.conflicted {
-                        let one_column = tab
-                            .diff
-                            .as_deref()
-                            .is_some_and(|d| gutters(d) != (true, true));
-                        let split = shows_split(tab, pane);
-                        if let Some(split) = layout_toggle(ui, split, one_column, wide) {
-                            tab.split_anyway = split && pane < SPLIT_MIN_WIDTH;
-                            actions.push(Action::SetSplitDiff(split));
-                        }
-                    }
-                    if Button::new("Blame")
-                        .secondary()
-                        .size(Size::Sm)
-                        .icon(icon::USER_LIST)
-                        .enabled(sel.can_blame())
-                        .disabled_reason("This file has no commits yet")
-                        .tooltip("Show who last changed each line")
-                        .id_salt("diff-blame")
-                        .show(ui)
-                        .clicked()
-                    {
-                        actions.push(Action::BlameFile);
-                    }
-                }
-                let path = sel.entry.path.clone();
-                // Keyed by the file too: a press that began on one file's button and ends after
-                // a refresh selected another file clicks neither.
-                let file_action = |label: &str, glyph: &str| {
-                    Button::new(label)
-                        .secondary()
-                        .size(Size::Sm)
-                        .icon(glyph)
-                        .id_salt(("diff-file-action", label.to_owned(), path.clone()))
-                };
-                match (&sel.source, sel.conflicted) {
-                    (_, true) => {
-                        if file_action("Mark resolved", icon::CHECK)
-                            .icon_tone(Tone::Success)
-                            .show(ui)
-                            .clicked()
-                        {
-                            actions.push(Action::Op(Op::Stage(vec![path])));
-                        }
-                    }
-                    // A commit's files have no action.
-                    (DiffSource::Commit(_), _) => {}
-                    (DiffSource::Unstaged, false) => {
-                        if file_action("Stage file", icon::PLUS).show(ui).clicked() {
-                            actions.push(Action::Op(Op::Stage(vec![path])));
-                        }
-                    }
-                    (DiffSource::Staged, false) => {
-                        if file_action("Unstage file", icon::MINUS).show(ui).clicked() {
-                            actions.push(Action::Op(Op::Unstage(vec![path])));
-                        }
-                    }
-                }
-            };
-            if single_row {
-                ui.horizontal(|ui| {
-                    // The room the controls need, learnt from how they laid out last frame: it
-                    // grows while they wrap and settles on what they use, so a font
-                    // or button change needs no new guess. The numbers are only the first one.
-                    let width_id = ui.id().with(("diff-controls-width", raster));
-                    let learnt = ui
-                        .data(|d| d.get_temp::<f32>(width_id))
-                        .or_else(|| parts.filter(|_| !wide).map(|(_, controls)| controls));
-                    let controls_width =
-                        learnt.unwrap_or(if matches!(sel.source, DiffSource::Commit(_)) {
-                            280.0
-                        } else {
-                            400.0
-                        });
-                    let identity_width =
-                        (ui.available_width() - controls_width - theme::SM).max(0.0);
-                    ui.allocate_ui_with_layout(
-                        vec2(identity_width, m.control_sm),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                            identity(ui);
-                        },
-                    );
-                    // Once their width is known the controls keep to the right edge, with a little
-                    // slack so a rounding difference never wraps them.
-                    if learnt.is_some() {
-                        ui.add_space((ui.available_width() - controls_width - theme::SM).max(0.0));
-                    }
-                    let laid_out = ui.horizontal_wrapped(controls).response.rect;
-                    let learnt = if laid_out.height() > m.control_sm * 1.5 {
-                        controls_width + 40.0
-                    } else {
-                        laid_out.width().max(1.0)
-                    };
-                    if (learnt - controls_width).abs() > 0.5 {
-                        ui.data_mut(|d| d.insert_temp(width_id, learnt));
-                        ui.ctx().request_repaint();
-                    }
-                });
-            } else if compact {
-                ui.horizontal_wrapped(|ui| {
-                    identity(ui);
-                    controls(ui);
-                });
-            } else {
-                ui.vertical(|ui| {
-                    // A part that wraps even on a row of its own can never share one: its
-                    // widest line is not its width.
-                    let one_line = |r: Rect| {
-                        if r.height() > m.control_sm * 1.5 {
-                            f32::INFINITY
-                        } else {
-                            r.width()
-                        }
-                    };
-                    let identity = one_line(ui.horizontal_wrapped(identity).response.rect);
-                    let controls = one_line(ui.horizontal_wrapped(controls).response.rect);
-                    // What one row would need: when it fits, the next pass lays it out so.
-                    if parts != Some((identity, controls)) {
-                        ui.data_mut(|d| d.insert_temp(parts_id, (identity, controls)));
-                        if identity + theme::SM + controls <= ui.available_width() {
-                            ui.ctx().request_discard("the diff header fits one row");
-                        }
-                    }
-                });
-            }
+    let labels = pane >= HEADER_LABELS_WIDTH;
+    let stat = tab
+        .diff
+        .as_deref()
+        .filter(|d| {
+            // A file without a line diff (binary, or an LFS pointer card) has no counts.
+            let no_lines = (d.binary || d.lfs.is_some()) && d.additions + d.deletions == 0;
+            !gitlink && !raster && !d.too_large && !no_lines
+        })
+        .map(|d| {
+            (
+                d.additions,
+                d.deletions,
+                diff_counts_galley(ui, d.additions, d.deletions),
+            )
+        })
+        // A commit's list knows the counts already: they stay up while the diff loads.
+        .or_else(|| {
+            let e = &sel.entry;
+            (tab.diff.is_none() && lines && e.additions + e.deletions > 0).then(|| {
+                (
+                    e.additions,
+                    e.deletions,
+                    diff_counts_galley(ui, e.additions, e.deletions),
+                )
+            })
         });
-    let rect = frame.response.rect;
-    paint::seam_h(
-        ui.painter(),
-        rect.x_range(),
-        rect.bottom() - paint::SEAM * 0.5,
-        p.s().border,
+    let identity = |ui: &mut Ui| {
+        let Some((added, removed, counts)) = &stat else {
+            file_identity(ui, &sel.entry);
+            return;
+        };
+        // Leave a complete count pair even if the path and rename need ellipsis.
+        let mut text = ui.available_rect_before_wrap();
+        text.max.x =
+            (text.right() - counts.size().x - ui.spacing().item_spacing.x).max(text.left());
+        if text.width() > 0.0 {
+            let mut path =
+                ui.new_child(UiBuilder::new().id_salt("diff-path-labels").max_rect(text));
+            path.set_clip_rect(text.intersect(ui.clip_rect()));
+            file_identity(&mut path, &sel.entry);
+            // The child may report a minimum wider than its clip for several path
+            // labels. Only advance across the space reserved for it.
+            ui.advance_cursor_after_rect(path.min_rect().intersect(text));
+        }
+        show_diff_counts(ui, *added, *removed, Arc::clone(counts));
+    };
+    // The buttons keep their names while the pane has room; their tooltips name them always.
+    let button = |ui: &mut Ui, spec: HeaderButton<'_>| {
+        if labels {
+            let mut b = Button::new(spec.label)
+                .secondary()
+                .size(Size::Sm)
+                .icon(spec.glyph)
+                .enabled(spec.off.is_none())
+                .id_salt(spec.id);
+            if let Some(tip) = spec.tip {
+                b = b.tooltip(tip);
+            }
+            if let Some(tone) = spec.tone {
+                b = b.icon_tone(tone);
+            }
+            if let Some(why) = spec.off {
+                b = b.disabled_reason(why);
+            }
+            b.show(ui)
+        } else {
+            let mut b = IconButton::new(spec.glyph, spec.label)
+                .size(Size::Sm)
+                .enabled(spec.off.is_none())
+                .id_salt(spec.id);
+            if let Some(why) = spec.off {
+                b = b.disabled_reason(why);
+            }
+            b.show(ui)
+        }
+    };
+    let controls = |ui: &mut Ui| {
+        if lines {
+            diff_options(ui, tab, actions);
+            if !sel.conflicted {
+                let one_column = tab
+                    .diff
+                    .as_deref()
+                    .is_some_and(|d| gutters(d) != (true, true));
+                let split = shows_split(tab, pane);
+                if let Some(split) = layout_toggle(ui, split, one_column) {
+                    tab.split_anyway = split && pane < SPLIT_MIN_WIDTH;
+                    actions.push(Action::SetSplitDiff(split));
+                }
+            }
+            let blame = HeaderButton {
+                label: "Blame",
+                glyph: icon::USER_LIST,
+                tip: Some("Show who last changed each line"),
+                tone: None,
+                off: (!sel.can_blame()).then_some("This file has no commits yet"),
+                id: egui::Id::new("diff-blame"),
+            };
+            if button(ui, blame).clicked() {
+                actions.push(Action::BlameFile);
+            }
+        }
+        let path = sel.entry.path.clone();
+        let (label, glyph, tone) = match (&sel.source, sel.conflicted) {
+            (_, true) => ("Mark resolved", icon::CHECK, Some(Tone::Success)),
+            // A commit's files have no action.
+            (DiffSource::Commit(_), _) => return,
+            (DiffSource::Unstaged, false) => ("Stage file", icon::PLUS, None),
+            (DiffSource::Staged, false) => ("Unstage file", icon::MINUS, None),
+        };
+        let action = HeaderButton {
+            label,
+            glyph,
+            tip: None,
+            tone,
+            off: None,
+            // Keyed by the file too: a press that began on one file's button and ends after a
+            // refresh selected another file clicks neither.
+            id: egui::Id::new(("diff-file-action", label, &path)),
+        };
+        if button(ui, action).clicked() {
+            actions.push(Action::Op(
+                if sel.source == DiffSource::Staged && !sel.conflicted {
+                    Op::Unstage(vec![path])
+                } else {
+                    Op::Stage(vec![path])
+                },
+            ));
+        }
+    };
+    code_header(
+        ui,
+        (
+            "diff",
+            matches!(sel.source, DiffSource::Commit(_)),
+            sel.conflicted,
+        ),
+        identity,
+        controls,
     );
 }
 
-/// Unified / side-by-side switch, with labels when the header has room for them. For a new or
+/// Unified / side-by-side switch, in icons: the diff under it shows which one is on. For a new or
 /// deleted file, which is always one column, it is shown off on Unified and the choice is kept
 /// for the next modified file.
-fn layout_toggle(ui: &mut Ui, split: bool, one_column: bool, labels: bool) -> Option<bool> {
+fn layout_toggle(ui: &mut Ui, split: bool, one_column: bool) -> Option<bool> {
     const OPTIONS: [(bool, &str, &str); 2] = [
         (false, icon::ROWS, "Unified"),
         (true, icon::COLUMNS, "Side by side"),
     ];
     let mut value = split && !one_column;
-    let segmented = if labels {
-        Segmented::with_icons(&mut value, &OPTIONS)
-    } else {
-        Segmented::icons(&mut value, &OPTIONS)
-    };
     // A new or deleted file stays on Unified, chosen and lit; only Side by side is off.
-    let changed = segmented
-        .size(Size::Sm)
+    let changed = Segmented::icons(&mut value, &OPTIONS)
+        // With its track it is as tall as the small buttons beside it.
+        .size(Size::Xs)
         .label("Diff layout")
         .id_salt("diff-layout")
         .option_enabled(
@@ -1374,7 +1385,7 @@ pub(super) fn fade_edge(painter: &egui::Painter, y: egui::Rangef, edge: f32, und
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// What the numbers' gutter keeps clear after them; its edge and its tint end there.
+/// What the numbers' gutter keeps clear after them; its tint ends there.
 const GUTTER_CLEAR: f32 = 3.0;
 
 /// A hunk header band with its actions (or the actions for the selected lines in it).
@@ -1414,7 +1425,8 @@ fn hunk_header(
     let coordinates = FontId::monospace(m.small_size);
     let note_font = FontId::proportional(m.small_size);
     let visible_left = visible_x.min;
-    let right = visible_x.max - 10.0;
+    // The buttons end where the header's do.
+    let right = visible_x.max - theme::SM;
     if cx.conflicted || matches!(cx.source, DiffSource::Commit(_)) {
         ui.painter().text(
             pos2(visible_left + theme::MD, band.center().y),
@@ -1518,7 +1530,7 @@ fn hunk_header(
         ],
         (DiffSource::Commit(_), _) => Vec::new(),
     };
-    let actions_right = right.min(visible_left + HUNK_ACTIONS_MAX_X);
+    let actions_right = right;
     let icon_only = visible_x.span() < HUNK_ACTIONS_ICON_ONLY;
     // Hunks whose buttons read the same share one width, so scrolling to a new one measures nothing.
     let labels: Vec<&str> = buttons.iter().map(|(_, _, label)| label.as_str()).collect();
@@ -1665,12 +1677,10 @@ fn diff_options(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     let default = tab.diff_default;
     let prefs = &mut tab.diff_prefs;
     let mut changed = false;
-    let lines = if prefs.context == 1 { "line" } else { "lines" };
-    let anchor = Button::new(format!("{} {lines}", prefs.context))
-        .ghost()
+    let anchor = IconButton::new(icon::SLIDERS_HORIZONTAL, "Diff options")
         .size(Size::Sm)
-        .icon(icon::SLIDERS_HORIZONTAL)
-        .tooltip("Diff options: context lines and whitespace (this repository)")
+        // Lit while the diff leaves something out: whitespace changes.
+        .active(prefs.whitespace != WhitespaceMode::Show)
         .id_salt("diff-options-button")
         .show(ui);
     let state = options_open_id().with("open");
@@ -2230,10 +2240,10 @@ mod tests {
         }
     }
 
-    /// F14: a header narrower than 720 pt keeps the file's name and the controls on one row
-    /// when they fit there, and wraps them only when they do not.
+    /// F14: the header is one row at every width: the name gives way, never a control, and a
+    /// narrow pane's buttons go down to their icons.
     #[test]
-    fn a_narrow_header_wraps_only_when_its_parts_do_not_fit() {
+    fn a_narrow_header_keeps_one_row_and_every_control() {
         use crate::ui::kit::testkit::{ctx, spoken};
         let ctx = ctx();
         let (worker, _, _) = crate::worker::Worker::detached();
@@ -2267,23 +2277,31 @@ mod tests {
                 });
             }
             let (name, _) = widgets::split_path(path);
-            let center = |label: &str| {
+            let bounds = |label: &str| {
                 nodes
                     .iter()
                     .find(|n| n.label.as_deref().or(n.value.as_deref()) == Some(label))
                     .and_then(|n| n.bounds)
-                    .map_or_else(|| panic!("{label}: {nodes:?}"), |b| b.center().y)
+                    .unwrap_or_else(|| panic!("{label}: {nodes:?}"))
             };
-            (center(name), center("Blame"))
+            ["Diff options", "Unified", "Blame", "Unstage file"]
+                .map(|control| (bounds(name), control, bounds(control)))
         };
-        let (name, blame) = rows(600.0, "src/main.rs", &mut tab);
-        assert!((name - blame).abs() < 2.0, "one row at 600: {name} {blame}");
         let long = format!("src/{}.rs", "a_very_long_module_name".repeat(4));
-        let (name, blame) = rows(600.0, &long, &mut tab);
-        assert!(
-            blame > name + 8.0,
-            "two rows when the name does not fit: {name} {blame}"
-        );
+        for width in [240.0, 320.0, 520.0, 600.0, 900.0] {
+            for path in ["src/main.rs", long.as_str()] {
+                for (name, control, at) in rows(width, path, &mut tab) {
+                    assert!(
+                        (name.center().y - at.center().y).abs() < 2.0,
+                        "{control} on the name's row at {width}: {name:?} {at:?}"
+                    );
+                    assert!(
+                        at.left() >= name.right() && at.right() <= width,
+                        "{control} whole beside the name at {width}: {name:?} {at:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -2471,7 +2489,7 @@ mod tests {
             let has = |label: &str| nodes.iter().any(|n| n.label.as_deref() == Some(label));
             assert!(has("Unstage file"), "whole-file actions remain available");
             assert_eq!(
-                has("3 lines"),
+                has("Diff options"),
                 mode != 0o160_000,
                 "text options are inapplicable to gitlinks: {nodes:?}"
             );
@@ -2664,7 +2682,7 @@ mod tests {
                         format!("Removed line 1: {old}"),
                         format!("Added line 1: {new}"),
                         "Diff layout".into(),
-                        "3 lines".into(),
+                        "Diff options".into(),
                     ] {
                         assert!(
                             nodes.iter().any(|n| {
@@ -4025,7 +4043,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    if let Some(split) = layout_toggle(ui, true, true, true) {
+                    if let Some(split) = layout_toggle(ui, true, true) {
                         actions.push(Action::SetSplitDiff(split));
                     }
                 },

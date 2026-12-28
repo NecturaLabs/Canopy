@@ -1,7 +1,7 @@
 //! Keyboard handling: bare keys, chords and the commands they run.
 
 use super::*;
-use crate::tab::{RepoTrust, RequestPane};
+use crate::tab::{ChangesPane, RepoTrust, RequestPane};
 use crate::views::diff::FocusChangedLine;
 
 /// What [`InputFixes::apply`] remembers between frames.
@@ -123,9 +123,11 @@ impl CanopyApp {
             && self.dialogs.current().is_none()
             && !self.palette.open
             && !self.cheatsheet.open;
-        // With no overlay, Escape can return to the list or close History's search.
+        // What Escape closes when nothing is on top: in History an expanded commit or the search, in
+        // a very small window's Changes the diff or the commit form, and its open request.
         let can_go_back = self.tabs.get(self.active).is_some_and(|tab| {
             (tab.view == View::History && (tab.history_filter_open || tab.history_layout.expanded))
+                || (tab.view == View::Changes && tab.changes_layout.can_go_back())
                 || (tab.view == View::Requests
                     && tab.requests.pane.showing_request()
                     && !ctx.text_edit_focused())
@@ -232,6 +234,10 @@ impl CanopyApp {
                 {
                     tab.requests.pane = RequestPane::List;
                     tab.requests.focus_selected = true;
+                } else if let Some(tab) = self.tab()
+                    && tab.view == View::Changes
+                {
+                    tab.changes_layout.pane = ChangesPane::Files;
                 } else if let Some(tab) = self.tab()
                     && tab.view == View::History
                 {

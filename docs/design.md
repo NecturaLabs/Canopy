@@ -37,9 +37,8 @@ the shared colours with `theme::palette(ctx)`.
   `pane_edge`) with the gutter on every side, gradient fills (`Fill { top, bottom }`), stronger
   highlights and layered shadows. History splits into two cards, the commit table and the commit
   details, at the details panel's resize handle; a hovered or dragged split shows a thin
-  `focus`-tinted line. The focused card carries the `focus` gradient edge and a lit `focus` line
-  along its top, over the `pane_header` strip with its `focus`-tinted seam
-  (`kit::paint::pane_focus`, which the gallery's pane samples use too).
+  `focus`-tinted line. The focused card's hairline takes a little `focus` all the way round
+  (`kit::paint::pane_focus`, which the gallery's pane samples use too), the same on every side.
 
 Each theme builds both styles from one surface ladder in its own neutral hue: Standard's chrome is
 at least 2.5 L* off the ground and Deeper's cards at least 4 L* (`surface_steps_are_visible`), so
@@ -215,8 +214,8 @@ are not part of the scale.
 | `lead_size` | Inter Medium or SemiBold | 13 / 12 | The text that leads a row, field labels, primary buttons |
 | `body_size` | Inter Regular or Medium | 13 / 12 | Default text, table rows, buttons |
 | `meta_size` | Inter Regular | 12.5 / 12 | Metadata beside a row's main text, toast bodies, setting descriptions |
-| `small_size` | Inter Regular or Medium | 11.5 / 11 | Hints, counts, ref pills, status bar |
-| `micro_size` | Inter SemiBold | 10.5, uppercase, +0.8 tracking | Uppercase section labels and table headers |
+| `small_size` | Inter Regular or Medium | 11.5 / 11 | Hints, ref pills, status bar, section labels and table headers (`theme::section_label`) |
+| `micro_size` | JetBrains Mono Regular | 10.5 | Counts at the end of a row or a section label |
 | `mono_size` | JetBrains Mono Regular | 12.5 / 12 | Diffs, commit message editor, error output |
 | `sha_size` | JetBrains Mono Regular | 12 | Short SHAs and History dates |
 | `chord_size` | JetBrains Mono Regular | 11 / 10.5 | Keycaps |
@@ -228,7 +227,11 @@ in tooltips.
 The shortcuts sheet keeps whole groups in order and balances its two columns by their estimated
 rendered heights, including stacked descriptions; narrow windows use a single column.
 
-Other section headings use sentence case at SMALL semibold in `text-dim`, without tracking.
+Every label is written in sentence case; nothing is set in capitals. A section label (a sidebar
+section, a table column, a menu group) is `small_size` medium in `text_faint`: it names what follows
+and stays quieter than it. The title over a list of files ("Unstaged", "3 files changed") is
+`lead_size` semibold in `text`, with its count beside it as a plain `text_faint` number: how many
+files changed is neither a warning nor a success. Only Conflicts keeps a red badge.
 
 The global Body, Button, Small and Heading styles use the typography tokens in `theme.rs`.
 History rows are 30 points tall, diff lines 20 points.
@@ -237,6 +240,11 @@ Settings grows with the viewport up to 1120 × 900 logical points, keeping a 24-
 margin and a compact section picker when its navigation sidebar would crowd the content.
 
 ## Spacing
+
+In a pane, boxes (selected rows, fields, buttons at an end) stand `SM` from its edges and text 18
+points, `SM` plus a row's padding: a commit's subject, "1 file changed" and the files' letters share
+one line, as Unstaged and its rows do. The sidebar's rows stand `SM` in too, under the view switcher.
+A code pane (diff, blame, resolver) starts its text at `MD`.
 
 A 4 pt base grid: `XS` 4, `SM` 8, `MD` 12, `LG` 16, `XL` 24, `XXL` 32. Everything else that has a
 size (type scale, icons, radii, control and row heights, toolbar anatomy, graph geometry) is a
@@ -403,16 +411,20 @@ in the density's metrics:
   available while files load or no file is selected. When that readable split cannot fit, History and Commit details
   share the area through two explicit mode controls; a selected commit initially shows its details.
 - The commit details' header starts with the subject, always at the same place, elided with its full
-  text in a tooltip. The author's picture and name, the copyable commit ID and the parent links follow
-  it on the same row, with Expand alone at the right end; when they leave the subject less than 280 points they take a second row. Dates
-  remain in the History row's tooltip. A compact window has the subject in the strip beside the History
-  and Commit details switch, and the same facts at the top of the card. The name opens the commit identity
-  card with the committer (when it differs), signature status, profile link and picture explanation.
+  text in a tooltip. The author's picture and name, the commit ID (a button with a copy icon) and the
+  parent links follow it on the same row, neutral until the pointer is on them (`LinkButton::quiet`),
+  the IDs in the code face, with Expand alone at the right end; when they leave the subject less than
+  280 points they take a second row. Dates remain in the History row's tooltip. A compact window has
+  the subject in the strip beside the History and Commit details switch, and the same facts at the
+  top of the card. The name opens the commit identity card with the committer (when it differs),
+  signature status, profile link and picture explanation.
 - The details card holds only the description and the "N files changed" title, in line with the rows under it, with its
   line counts above the file rows: the description scrolls independently behind a fade, leaving
   room for the title and two file rows. A commit
   without a body goes directly to its files. File names take precedence over folders and have
-  full-path tooltips; status badges and line counts use the kit. Automatic inspector height
+  full-path tooltips. A file's status is a letter in its colour with nothing behind it (`ChangeBadge`):
+  green for added and untracked, `accent2` for modified, red for deleted and conflicted, neutral for
+  renamed. Amber is left to warnings. Automatic inspector height
   follows the header and card contents; a manual resize takes precedence.
 - Commit metadata and the Changes file list take at most 40% of their available width, leaving
   the rest for the diff or request details. The request list starts at 45% of the pane (320 to
@@ -527,18 +539,20 @@ in the density's metrics:
 - An unborn branch counts as a branch in the sidebar and shows its name with "no commits yet" in
   both the sidebar and status bar.
 - Diff hunks: the action buttons are 26 px tall. Stage (success tint) is the one filled button;
-  Discard is a ghost like the others, asks first in a danger dialog, and sits apart on the right, and on
-  very wide panes the actions stay within 960 px of the left edge. A new or deleted file is always
+  Discard is a ghost like the others, asks first in a danger dialog, and sits apart on the right, under
+  the header's buttons at every width. No line runs beside the numbers. A new or deleted file is always
   one column without the empty line-number column (the layout switch shows disabled on Unified,
   its tooltip saying why), and
   its lines keep the full added/removed tint only in the gutter, with a quiet wash over the code.
-  A line wider than the pane fades out at the edge. A hunk header shows its title and actions
+  A line wider than the pane fades out at the edge, in blame too. A hunk header shows its title and actions
   only; how to pick lines is in the Stage hunk and Unstage hunk tooltips.
-- The diff header names the file with its folder and its +/− count on the left (a binary or Git
-  LFS file without a line diff has no count); the diff
-  options, layout switch, Blame and the file's action keep to the right edge. From 720 points it
-  is one row, the name cut to leave the controls their room; narrower, it is one row when both
-  parts fit whole (measured on the two-row layout for that file) and two rows otherwise.
+- The diff, blame and the resolver share one header (`diff::code_header`): a single row of
+  `pane_header_height` at every width, with the file's status letter, name and folder at the left and
+  the controls at the right edge, all `control_sm` tall. The name is cut before a control gives way,
+  and a folder that would show only its first letters is left out. The diff's counts follow the name
+  (a binary or Git LFS file without a line diff has none), then the diff options, the layout switch
+  (icons only), Blame and the file's action, which go down to their icons under 520 points. A binary
+  file offers its action alone. The first hunk starts at the header's seam.
 - A pane narrower than 760 points (`SPLIT_MIN_WIDTH`) shows a diff unified whatever the stored
   layout, which it leaves alone; the switch shows what is on screen, and choosing Side by side
   there applies there (`RepoTab::split_anyway`).
@@ -581,8 +595,9 @@ in the density's metrics:
   narrow column (a small window at a large zoom): it drops the branch, then the file count
   ("Commit 2 files to main", "Commit 2 files", "Commit"); screen readers still hear the whole
   label.
-- The commit composer has no heading: it is pinned to the bottom of the column under a hairline,
-  as tall as its fields, Amend last commit and the button need, and the lists scroll above it
+- The commit composer has no heading: it is pinned to the bottom of the column, as tall as
+  its fields, Amend last commit and the button measure, `SM` apart, and the lists scroll above it,
+  fading out where they go on under it
   (they keep up to 60% of the column, so the composer's fields scroll in a short one). Row actions (stage, unstage, mark resolved) show on the selected row
   and under the pointer on any row. Changes and commit details draw file rows the same way
   (`commit_detail::file_list_row_with`); a conflicted file's action is a labelled ghost
@@ -591,9 +606,11 @@ in the density's metrics:
   design spec's Commit / Commit and push `SplitButton`, and Amend last commit is a plain
   `Checkbox` with no indeterminate state. Both kit components exist; the composer does not use
   them yet.
-- A conflict is one hairline block in the flow of the file, with no fill or card of its own. Each
+- A conflict is one hairline block in the flow of the file, with no card of its own. Each
   version (Current, Incoming, and Ancestor when it is shown) has one strip with its name, its
-  branch and its Accept button, over its lines. The sides are next to each other when every line
+  branch and its Accept button, over its lines, which are as far apart as the diff's. A side that
+  comes from a branch has its strip and the branch's pill in the branch's lane colour, so the two
+  sides are the two lines of the graph. The sides are next to each other when every line
   fits in half the width, else under each other; a line too long for the whole width scrolls
   sideways. Accept both (a menu with the order) and Edit are Ghost buttons along the bottom.
 - A chosen version's button has a check and the versions left out are dimmed. A Result strip
@@ -620,6 +637,10 @@ in the density's metrics:
   column is too short to pin it. A page draws its buttons itself: a panel nested in a scroll area
   paints and takes clicks past the area's edge.
 - Minimum window size is 900×560 desktop units (`app::update_window_minimum`); interface zoom does not increase it. At 200% interface zoom, a 960×600 window gives the layout 480×300 logical points.
+- A window under 640 points wide or 400 tall shows one part of Changes at a time, Files, Diff or
+  Commit, with the switch History uses there (`changes::one_pane`). Choosing a file opens its diff,
+  whose header shares the switch's row (`diff::offer_header`), the Commit shortcut opens the form,
+  and Esc goes back to the files. A larger window has every part again, with the same file and draft.
 - Below `COMPACT_WIDTH` the view switcher names only the active view; the others keep their icon
   and count. In windows under 600 points tall the history inspector starts at 290 points and the
   commit composer stops at 260, so the lists keep their rows. Prose and its fields (pull request
@@ -665,9 +686,10 @@ a menu, a radio group, a segmented control, a tab list, a select's open list, a 
 Unfiltered History uses a focused header when scrolling hides the focused commit, keeping its
 identity by SHA across refreshes. Its offscreen menu only copies that commit's SHA or message. Arrow keys
 reveal the selection, even at either end of the list.
-In a long, unfiltered History pane, the minimap sits in its own gutter. Its outline shows the
-visible range, unbroken: the selected commit's mark stands clear of it, inside while the commit is
-in view and outside once it is scrolled out. A click or drag scrolls without picking a commit or taking a Tab stop. The
+In a long, unfiltered History pane, the minimap sits in its own gutter. The rows in view are a
+translucent band behind the lanes, like a scroll thumb, with no outline (high contrast has one); the
+selected commit is an accent bar across it, and every branch or tag tip the same short mark, in the
+accent for the checked-out one. A click or drag scrolls without picking a commit or taking a Tab stop. The
 miniature graph combines nearby rows to keep painting bounded even for large histories.
 
 Linux's adapter drops two states, so there the name carries them: a disclosure's ", expanded" or
@@ -820,9 +842,10 @@ whole in a tooltip at the Helpful level (up to 600 characters), never for a secr
 ### Ref pill
 
 Rounded rectangle (10-point radius, height 19px, horizontal padding 7px) with a Small Medium label and a
-leading icon. One tonal design for every ref in its commit's lane colour (`Palette::pill`): the
-`badge` surface tinted 28% with the lane colour (40% for the checked-out branch; 16% and 28% on
-light themes), and a white label and glyph wherever white reads at 4.5:1 on the pill over every component
+leading icon. One tonal design for every ref in its commit's lane colour (`Palette::pill`): on a
+dark theme the lane's own hue at a set depth (`OKLab` lightness 0.44, 0.51 for the checked-out branch), on
+a light one 24% of it over white (36%), never mixed into a grey, which made gold brown and green
+khaki; and a white label and glyph wherever white reads at 4.5:1 on the pill over every component
 surface; where it does not (the light themes), label and glyph are the lane colour lifted only as
 far as 4.5:1 needs (`Palette::ink`). The kind shows only in the glyph (branch, dot for the checked-out branch, cloud
 for a remote branch, tag, archive for a stash); the checked-out branch's label is semibold.

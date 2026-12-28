@@ -52,6 +52,15 @@ fn section_with_action(
     action: Option<(&str, &str)>,
 ) -> (bool, KitResponse<bool>) {
     let mut open = !tab.collapsed.contains(key);
+    // A header belongs to what is under it: it keeps clear of the last row of an open section
+    // above it.
+    let after_rows = ui.ctx().data_mut(|d| {
+        let above = Id::new("sidebar-section-above-open");
+        std::mem::replace(d.get_temp_mut_or(above, false), open)
+    });
+    if after_rows && !first {
+        ui.add_space(theme::SM);
+    }
     let mut header = SectionHeader::new(title).open(&mut open).first(first);
     if count > 0 {
         header = header.count(count);
@@ -641,10 +650,10 @@ pub fn show_on(
                 let reason = merged.and_then(|m| m.reason(&b.name)).filter(|_| !kept.contains(&b.name));
                 let mut hint = b.upstream.as_ref().map_or_else(|| "No upstream".to_owned(), |u| format!("Tracks {u}"));
                 if let Some(w) = worktree {
-                    hint = format!("Checked out in the worktree {} · {hint}", folder_name(w));
+                    hint = format!("Checked out in the worktree {}\n{hint}", folder_name(w));
                 }
                 if let Some(r) = reason {
-                    hint = format!("{} · {hint}", r.label());
+                    hint = format!("{}\n{hint}", r.label());
                 }
                 // Only the checked-out branch is in colour: a list of green and amber glyphs
                 // beside the work asked for attention it had not earned.
@@ -784,7 +793,7 @@ pub fn show_on(
 
         // Worktrees: the repository's working folders, once `git worktree add` made a second.
         if snap.worktrees.len() > 1
-            && section(ui, tab, "worktrees", "Worktrees", snap.worktrees.len(), true)
+            && section(ui, tab, "worktrees", "Worktrees", snap.worktrees.len(), false)
         {
             let here = snap.worktrees.iter().position(|w| w.current);
             let list = Roving::new(ui.ctx(), ("sidebar-worktrees", &tab.path), snap.worktrees.len(), here.or(Some(0)));
@@ -797,37 +806,41 @@ pub fn show_on(
                     None => "detached".to_owned(),
                 });
                 let ready = w.state == WorktreeState::Ready;
-                let mut hint = format!("{} · on {on}", w.path.display());
+                // One fact a line.
+                let mut hint = format!("{}\nOn {on}", w.path.display());
                 if w.main {
-                    hint.push_str(" · main working folder");
+                    hint.push_str("\nMain working folder");
                 }
                 if w.current {
-                    hint.push_str(" · open here");
+                    hint.push_str("\nOpen here");
                     if !w.main {
                         hint.push_str("; switch to another folder to remove it");
                     }
                 }
                 let mut spoken = format!("{name}, worktree on {on}");
-                // What the row says besides the branch.
-                let mut detail = on.clone();
+                // What the row says after the folder's name: the branch, unless the name already
+                // holds it, or in its place why the folder cannot be used.
+                let mut detail = Some(on).filter(|on| !name.contains(on.as_str()));
                 match w.state {
                     WorktreeState::Ready => {}
                     WorktreeState::Missing => {
-                        hint.push_str(" · folder missing");
+                        hint.push_str("\nThe folder is missing");
                         spoken.push_str(", folder missing");
-                        detail = format!("missing · {on}");
+                        detail = Some("missing".to_owned());
                     }
                     WorktreeState::Unreadable => {
-                        hint.push_str(" · folder cannot be read");
+                        hint.push_str("\nThe folder cannot be read");
                         spoken.push_str(", folder cannot be read");
-                        detail = format!("unreadable · {on}");
+                        detail = Some("unreadable".to_owned());
                     }
                 }
                 if let Some(reason) = &w.locked {
                     let why = if reason.is_empty() { String::new() } else { format!(": {reason}") };
-                    hint = format!("{hint} · locked{why}; unlock it with git worktree unlock to remove it");
+                    hint = format!("{hint}\nLocked{why}. Unlock it with git worktree unlock to remove it.");
                     spoken = format!("{spoken}, locked{why}");
-                    detail = format!("locked · {detail}");
+                    if ready {
+                        detail = Some("locked".to_owned());
+                    }
                 }
                 let glyph = if w.current {
                     icon::CHECK_CIRCLE
@@ -839,7 +852,7 @@ pub fn show_on(
                     icon::FOLDER_SIMPLE
                 };
                 let selected = tab.sidebar_shows(|p| matches!(p, SidebarItem::Worktree(path) if *path == w.path), w.head);
-                let resp = row(ui, &Row { id: ui.id().with(("worktree", &w.path)), glyph, label: &name, selected, current: w.current, ahead: 0, behind: 0, hint: Some(&hint), detail: Some(&detail), spoken: Some(&spoken) }, Some((list, i)));
+                let resp = row(ui, &Row { id: ui.id().with(("worktree", &w.path)), glyph, label: &name, selected, current: w.current, ahead: 0, behind: 0, hint: Some(&hint), detail: detail.as_deref(), spoken: Some(&spoken) }, Some((list, i)));
                 if resp.clicked()
                     && let Some(head) = w.head {
                         pick = Some(SidebarItem::Worktree(w.path.clone()));
@@ -2280,21 +2293,21 @@ mod tests {
         // Branches: a branch's glyph, then a remote branch's.
         let rows = lefts(icon::GIT_BRANCH);
         assert!(rows.len() >= 2, "{rows:?}");
-        let header = left_of("BRANCHES");
+        let header = left_of("Branches");
         assert!(rows[0] > header + step, "branches {header} {rows:?}");
-        let worktrees = left_of("WORKTREES");
+        let worktrees = left_of("Worktrees");
         assert!(
             lefts(icon::FOLDER_SIMPLE)[0] > worktrees + step,
             "worktrees"
         );
-        assert!(lefts(icon::TAG)[0] > left_of("TAGS") + step, "tags");
+        assert!(lefts(icon::TAG)[0] > left_of("Tags") + step, "tags");
         assert!(
-            lefts(icon::ARCHIVE)[0] > left_of("STASHES") + step,
+            lefts(icon::ARCHIVE)[0] > left_of("Stashes") + step,
             "stashes"
         );
         // Remotes: the remote sits right of the header, its branch one level further in than the
         // remote's chevron (F10: a folder's chevron is in the glyph column of its level).
-        let remotes = left_of("REMOTES");
+        let remotes = left_of("Remotes");
         let origin = left_of("origin");
         assert!(origin > remotes + step, "remote {remotes} {origin}");
         let chevron = texts
