@@ -59,7 +59,7 @@ fn git_file(git_path: &str) -> Option<PathBuf> {
 /// Reruns the script when the checked-out commit changes.
 ///
 /// Cargo takes a watched file that does not exist for a changed one and compiles the app again on
-/// every command, so only files that exist are watched: a fresh clone has no `packed-refs`, and a
+/// every command, so only files that exist are watched: CI's checkout has no `packed-refs`, and a
 /// packed branch no file of its own. The reflog changes with every commit, checkout and reset, and
 /// stands in for a file that appears later. Without a reflog the missing branch file is watched.
 /// One case is missed: `git update-ref`, run elsewhere, moving the packed branch of a linked worktree.
