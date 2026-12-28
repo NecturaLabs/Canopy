@@ -35,6 +35,7 @@ UI-agnostic and synchronous. It returns plain data and never spawns threads of i
 | `model.rs` | Plain data passed to the UI: `RepoSnapshot`, `BranchInfo`, `RemoteInfo`, `TagInfo`, `StashInfo`, `FileEntry`, `WorkingStatus`, `CommitSummary`, `CommitDetails`, `RefLabel`. |
 | `repo.rs` | `Repo`: open, discover (walking upward), init. `snapshot()` gathers HEAD, repository state, branches with ahead/behind, remotes, tags, stashes, status and the first N commits in topological order. |
 | `graph.rs` | Lane layout for the commit graph (below). Unit tested. |
+| `history.rs` | The ordered history of an open repository, kept while no ref moves: `Repo::history` returns the newest commits with their graph rows, walking everything only when `HEAD`, a branch, a remote branch, a tag or the end of a shallow clone has changed. |
 | `image_diff.rs` | Reads up to 20 MiB per raster diff side, checking regular worktree files and blob metadata before copying. Only an explicit retry in a trusted folder may fetch missing objects. |
 | `diff.rs` | `FileDiff`, `Hunk`, `DiffLine`, `Whitespace`; context and whitespace options; builds single-hunk patches for hunk staging. |
 | `message.rs` | Hints on a commit message before it is committed: a summary over 72 characters and description lines over 72 that cannot be wrapped (not indented, not quoted, more than one word). Pure; counts characters, not bytes. The composer shows them when Settings → Git → Check commit messages is on, and they never block the commit. |
@@ -466,8 +467,8 @@ without any further computation.
 
 The layout runs on the worker as part of the snapshot. It keeps the active lanes and next colour
 between rows. Given the same commit order, continuing from that state gives the same rows as one
-pass, including at boundaries between merges and disconnected histories. Each snapshot still
-starts a fresh walk and layout.
+pass, including at boundaries between merges and disconnected histories. A further page continues from
+the state the last one ended in; a moved ref starts a fresh walk and layout (`history.rs`).
 
 ## Why libgit2 and the git CLI
 
@@ -647,8 +648,11 @@ files (`mangled.rs`).
 
 ## Performance
 
-- The snapshot loads the first 2000 commits by default; "Load more" extends the walk. Graph layout
-  for those rows is computed once per snapshot, on the worker.
+- The snapshot loads the first 2000 commits by default. libgit2 sorts by walking the whole history
+  first, so the order of that walk, the commits read and the graph's layout state are kept on the
+  worker (`history.rs`) and used again while no ref has moved: a refresh after a file changed reads no
+  commit, and the next page reads only its own. The next page loads by itself when the end of the
+  list comes on screen; a search waits for its button.
 - Large results cross from the worker as `Arc`s (snapshot, commit details, diff, conflict file)
   and the tab keeps them that way: a frame clones pointers, never the data. Facts a frame would
   otherwise recompute from the snapshot (remote branches per remote, graph width, visible submodule rows and their states) are derived
