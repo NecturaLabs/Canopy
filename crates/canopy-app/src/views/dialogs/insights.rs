@@ -7,6 +7,7 @@ use super::{Dialog, DialogWidth, InitialFocus, KitDialog, Outcome, answer};
 use crate::action::Action;
 use crate::number_format::{self, NumberFormat};
 use crate::tab::RepoTab;
+use crate::ui::kit::avatar::{Avatar, AvatarSize, Person};
 use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::paint;
 use crate::ui::kit::progress::Spinner;
@@ -66,71 +67,126 @@ fn week_date(seconds: i64, iso: bool) -> String {
 }
 
 fn body(ui: &mut Ui, data: &Insights, iso: bool) {
-    let m = theme::metrics();
-    let p = palette(ui.ctx());
     let repo = &data.repository;
     let format = number_format::in_view(ui);
-    ui.label(format!(
-        "{} objects · {} KiB of Git objects",
-        format.integer(i128::from(repo.objects)),
-        format.integer(i128::from(repo.size_bytes / 1024))
-    ));
+    note(
+        ui,
+        &format!(
+            "{} KiB in {} Git objects",
+            format.integer(i128::from(repo.size_bytes / 1024)),
+            format.integer(i128::from(repo.objects)),
+        ),
+    );
     if let Some(commit) = &repo.last_commit {
-        ui.label(format!(
-            "Last commit · {} · {}",
-            date(commit.committed_at, iso),
-            commit.author.name
-        ))
+        note(
+            ui,
+            &format!(
+                "Last commit {} by {}",
+                date(commit.committed_at, iso),
+                commit.author.name
+            ),
+        )
         .kit_tooltip(&commit.summary)
         .show();
     } else {
-        ui.label("No commits yet");
+        note(ui, "No commits yet");
     }
-    ui.add_space(m.section_gap);
-    section(ui, "Weekly commits");
-    ui.label(
-        RichText::new("The last 52 weeks (UTC), counted on every branch, remote branch and tag.")
-            .color(p.text_dim),
+    ui.add_space(theme::MD);
+    section(ui, "Commits by week");
+    note(
+        ui,
+        "The last 52 weeks (UTC), on every branch, remote branch and tag",
     );
+    ui.add_space(theme::XS);
     chart(ui, &repo.weeks, iso, format);
     weekly_counts(ui, &repo.weeks, iso, format);
-    ui.add_space(m.section_gap);
+    ui.add_space(theme::MD);
     section(ui, "Top authors");
     if repo.authors.is_empty() {
-        ui.label("No authors yet");
+        note(ui, "No authors yet");
     }
-    for author in repo.authors.iter().take(10) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format.integer(i128::from(author.commits))).color(p.accent));
-            ui.label(&author.name);
-            ui.label(RichText::new(&author.email).color(p.text_dim));
-        });
-    }
-    ui.add_space(m.section_gap);
+    authors(ui, &repo.authors, format);
+    ui.add_space(theme::MD);
     section(ui, "Local branches");
     let default = data
         .branches
         .first()
         .and_then(|b| b.default_branch.as_deref());
-    ui.label(
-        RichText::new(default.map_or_else(
-            || "Default branch unknown".into(),
-            |name| format!("Compared with {name} · upstream refs are cached"),
-        ))
-        .color(p.text_dim),
+    note(
+        ui,
+        &default.map_or_else(
+            || "The default branch is not known.".to_owned(),
+            |name| format!("Compared with {name}. Upstream counts are from the last fetch."),
+        ),
     );
-    ui.label(
-        RichText::new(
-            "Unique: commits on no other local branch · stale: no commit for over 90 days",
-        )
-        .color(p.text_dim),
+    note(
+        ui,
+        "Unique: commits no other local branch has. Stale: no commit for over 90 days.",
     );
     if data.branches.is_empty() {
-        ui.label("No local branches yet");
+        note(ui, "No local branches yet");
     }
     branch_table(ui, &data.branches, iso, format);
-    ui.add_space(m.dialog_gap);
-    ui.label(RichText::new("Local history only; shallow clones omit older commits. Squash merged? means every changed branch path already matches the default branch. This hint can miss merges after further edits and does not prove a merge occurred.").color(p.text_dim));
+    ui.add_space(theme::SM);
+    note(
+        ui,
+        "Only commits on this computer are counted: a shallow clone leaves out older ones. \
+         “Squash merged?” means the default branch already holds everything the branch changed. \
+         It is a hint: edits made there since can hide a merge.",
+    );
+}
+
+/// A line of small print.
+fn note(ui: &mut Ui, text: &str) -> egui::Response {
+    let m = theme::metrics();
+    let dim = palette(ui.ctx()).text_dim;
+    ui.add(egui::Label::new(RichText::new(text).size(m.meta_size).color(dim)).wrap())
+}
+
+/// The widest an author's bar gets, for the most commits.
+const AUTHOR_BAR: f32 = 96.0;
+/// The most authors shown.
+const AUTHORS: usize = 10;
+
+/// Who made the most commits: a picture, a name, and how many beside a bar of their share.
+fn authors(ui: &mut Ui, authors: &[canopy_core::AuthorActivity], format: NumberFormat) {
+    let m = theme::metrics();
+    let p = palette(ui.ctx());
+    let share = |n: u64| crate::ui::count_f32(usize::try_from(n).unwrap_or(usize::MAX));
+    let most = authors.first().map_or(1.0, |a| share(a.commits).max(1.0));
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(theme::SM, theme::XS);
+        for author in authors.iter().take(AUTHORS) {
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), m.control_sm),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    let (bar, _) =
+                        ui.allocate_exact_size(egui::vec2(AUTHOR_BAR, theme::XS), Sense::hover());
+                    let part = AUTHOR_BAR * share(author.commits) / most;
+                    let radius = egui::CornerRadius::same(nectura_ui::saturate_u8(theme::XS / 2.0));
+                    ui.painter().rect_filled(bar, radius, p.hover_strong());
+                    ui.painter()
+                        .rect_filled(bar.with_max_x(bar.left() + part), radius, p.accent);
+                    ui.label(format.integer(i128::from(author.commits)));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        Avatar::new(Person::new(&author.name, &author.email))
+                            .size(AvatarSize::Row)
+                            .show(ui);
+                        ui.label(&author.name);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&author.email)
+                                    .size(m.meta_size)
+                                    .color(p.text_faint),
+                            )
+                            .truncate(),
+                        );
+                    });
+                },
+            );
+        }
+    });
 }
 
 fn divergence(value: Option<canopy_core::Divergence>, format: NumberFormat) -> String {
@@ -168,18 +224,20 @@ fn chart(ui: &mut Ui, weeks: &[canopy_core::WeekActivity], iso: bool, format: Nu
             egui::pos2(x, rect.bottom() - height),
             egui::pos2(x + (width - m.item_spacing.x / 4.0).max(1.0), rect.bottom()),
         );
-        ui.painter().rect_filled(
-            bar,
-            0.0,
-            if week.commits == 0 {
-                p.text_faint
-            } else {
-                p.accent
-            },
-        );
+        // Rounded at the top only: it stands on the line.
+        let top = nectura_ui::saturate_u8((bar.width() / 2.0).min(2.0));
+        let radius = egui::CornerRadius {
+            nw: top,
+            ne: top,
+            sw: 0,
+            se: 0,
+        };
+        if week.commits > 0 {
+            ui.painter().rect_filled(bar, radius, p.accent);
+        }
         ui.interact(hit, ui.id().with(("week", i)), Sense::hover())
             .kit_tooltip(format!(
-                "Week of {} · {} commits",
+                "Week of {}: {} commits",
                 week_date(week.start, iso),
                 format.integer(i128::from(week.commits))
             ))
@@ -205,7 +263,7 @@ fn chart(ui: &mut Ui, weeks: &[canopy_core::WeekActivity], iso: bool, format: Nu
                 egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
                 |ui| {
                     ui.label(dim(format!(
-                        "Peak: {} commits/week",
+                        "At most {} in a week",
                         format.integer(i128::from(max))
                     )));
                 },
@@ -302,7 +360,6 @@ fn branch_table(
             .min_scrolled_height(height_for((branches.len() + 1).min(TABLE_ROWS)))
             .show_rows(ui, m.row_height, branches.len() + 1, |ui, rows| {
                 egui::Grid::new("insights-branch-table")
-                    .striped(true)
                     .start_row(rows.start)
                     .spacing(m.item_spacing)
                     .min_row_height(m.row_height)
@@ -312,7 +369,10 @@ fn branch_table(
                                 for header in
                                     ["Branch", columns[0], columns[1], columns[2], "State"]
                                 {
-                                    ui.label(RichText::new(header).strong());
+                                    ui.label(theme::section_label(
+                                        header,
+                                        palette(ui.ctx()).text_faint,
+                                    ));
                                 }
                             } else {
                                 branch_row(ui, &branches[row - 1], name_width, iso, format);
@@ -373,7 +433,7 @@ fn weekly_counts(
         for week in weeks {
             let response = ui.add(
                 egui::Label::new(format!(
-                    "Week of {} (UTC) · {} commits",
+                    "Week of {}: {} commits",
                     week_date(week.start, iso),
                     format.integer(i128::from(week.commits))
                 ))
@@ -396,7 +456,12 @@ fn state_label(branch: &canopy_core::BranchMetrics) -> String {
         None => "—",
     };
     if branch.stale {
-        format!("{state} · stale")
+        // A branch that is only stale needs no dash before the word.
+        if branch.merged.is_none() {
+            "Stale".to_owned()
+        } else {
+            format!("{state}, stale")
+        }
     } else {
         state.into()
     }
@@ -463,18 +528,14 @@ mod tests {
             number_format::set_for_frame(&ctx, format);
             let integer = |value| format.integer(value);
             let expected = [
-                format!(
-                    "{} objects · {} KiB of Git objects",
-                    integer(1_234),
-                    integer(6_789)
-                ),
-                format!("Peak: {} commits/week", integer(56_789)),
-                format!("Week of 2026-08-17 (UTC) · {} commits", integer(56_789)),
+                format!("{} KiB in {} Git objects", integer(6_789), integer(1_234)),
+                format!("At most {} in a week", integer(56_789)),
+                format!("Week of 2026-08-17: {} commits", integer(56_789)),
                 integer(9_876),
                 format!("{} / {}", integer(12_345), integer(67_890)),
                 format!("{} / {}", integer(23_456), integer(34_567)),
                 integer(4_567),
-                "Last commit · 2026-08-17 · Fixture Author".into(),
+                "Last commit 2026-08-17 by Fixture Author".into(),
                 "topic-1234".into(),
                 "—".into(),
             ];
