@@ -14,8 +14,11 @@ use crate::ui::theme::Palette;
 const GUTTER_WIDTH: f32 = 32.0;
 const GUTTER_GAP: f32 = 8.0;
 const THUMB_MIN_HEIGHT: f32 = 12.0;
-/// The selected commit's mark at the track's left edge.
-const SELECTED_MARK: egui::Vec2 = egui::vec2(6.0, 2.5);
+/// The selected commit's mark, how far it sits from the track's left edge, and the least its
+/// centre keeps from the viewport's top and bottom edges: it stands clear of the outline.
+const SELECTED_MARK: egui::Vec2 = egui::vec2(4.0, 2.0);
+const SELECTED_MARK_X: f32 = 4.0;
+const SELECTED_MARK_CLEAR: f32 = 4.5;
 
 pub(super) fn gutter_id(repository: &Path) -> Id {
     Id::new(("history-minimap", repository))
@@ -73,6 +76,24 @@ impl Viewport {
         let top =
             self.track.top() + self.travel() * offset.clamp(0.0, self.max_scroll) / self.max_scroll;
         self.track.with_min_y(top).with_max_y(top + self.thumb_h)
+    }
+
+    /// Where the mark for a commit at `y` goes: clear of the outline, on the side of it the
+    /// commit is on, or inside where the track leaves no room outside.
+    fn mark_y(self, y: f32, offset: f32) -> f32 {
+        let thumb = self.thumb(offset);
+        let half = SELECTED_MARK.y / 2.0;
+        let (above, below) = (thumb.top() - half - 1.0, thumb.bottom() + half + 1.0);
+        if y < thumb.top() && above >= self.track.top() + half {
+            y.clamp(self.track.top() + half, above)
+        } else if y > thumb.bottom() && below <= self.track.bottom() - half {
+            y.clamp(below, self.track.bottom() - half)
+        } else {
+            y.clamp(
+                thumb.top() + SELECTED_MARK_CLEAR,
+                thumb.bottom() - SELECTED_MARK_CLEAR,
+            )
+        }
     }
 
     fn start(self, pos: egui::Pos2, offset: f32) -> Drag {
@@ -140,29 +161,29 @@ impl Viewport {
             .with_clip_rect(ui.clip_rect().intersect(self.track));
         painter.rect_filled(self.track, 0, p.s().pane);
         overview.paint(&painter, self.track, p);
-        painter.rect_stroke(
-            self.thumb(offset).shrink2(egui::vec2(1.0, 0.5)),
-            3,
-            Stroke::new(1.0, p.focus),
-            StrokeKind::Inside,
-        );
-        // Over the viewport's frame, so the selected commit stays visible at either end.
         if let Some(row) = selected_row {
             let progress =
                 (crate::ui::count_f32(row) + 0.5) / crate::ui::count_f32(snapshot.commits.len());
-            let y = (self.track.top() + self.track.height() * progress).clamp(
-                self.track.top() + SELECTED_MARK.y,
-                self.track.bottom() - SELECTED_MARK.y,
-            );
+            let y = self.mark_y(self.track.top() + self.track.height() * progress, offset);
             painter.rect_filled(
-                Rect::from_min_size(
-                    pos2(self.track.left() + 1.0, y - SELECTED_MARK.y / 2.0),
+                Rect::from_center_size(
+                    pos2(
+                        self.track.left() + SELECTED_MARK_X + SELECTED_MARK.x / 2.0,
+                        y,
+                    ),
                     SELECTED_MARK,
                 ),
                 1,
                 p.text,
             );
         }
+        // Last, so nothing breaks the viewport's outline.
+        painter.rect_stroke(
+            self.thumb(offset).shrink2(egui::vec2(1.0, 0.5)),
+            3,
+            Stroke::new(1.0, p.focus),
+            StrokeKind::Inside,
+        );
         if snapshot.truncated {
             // Leave the track's proportions unchanged; this is a cue, not another target.
             let center = pos2(self.track.center().x, self.track.bottom() - 4.0);
@@ -635,6 +656,60 @@ mod tests {
                     color: 3
                 }
             );
+        }
+    }
+
+    /// The selected commit's mark never touches the viewport's outline, wherever the list is
+    /// scrolled to: it sat over the outline's left side and chipped it.
+    #[test]
+    fn the_selection_mark_never_touches_the_viewport_outline() {
+        let ctx = Context::default();
+        let snapshot = Arc::new(history_rows(200));
+        let p = crate::ui::theme::ThemeId::Midnight.palette();
+        let track = Rect::from_min_size(Pos2::new(224.0, 12.0), vec2(32.0, 160.0));
+        let view = super::Viewport::new(track, 160.0, 2000.0);
+        for row in [0, 1, 40, 99, 100, 198, 199] {
+            for step in 0..=60_u8 {
+                let offset = 1840.0 * f32::from(step) / 60.0;
+                let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                    let source = super::GraphSource {
+                        snapshot: &snapshot,
+                        generation: 1,
+                        selected: Some(snapshot.commits[row].oid),
+                    };
+                    view.paint(ui, id(), offset, source, p);
+                });
+                out.textures_delta.clear();
+                let rects: Vec<_> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Rect(r) => Some(r),
+                        _ => None,
+                    })
+                    .collect();
+                let outline = rects
+                    .iter()
+                    .position(|r| r.stroke.color == p.focus)
+                    .expect("the viewport's outline");
+                let mark = rects
+                    .iter()
+                    .position(|r| r.fill == p.text)
+                    .expect("the selected commit's mark");
+                let (box_, tick) = (rects[outline].rect, rects[mark].rect);
+                assert!(
+                    box_.shrink(1.9).contains_rect(tick) || !box_.expand(0.9).intersects(tick),
+                    "row {row} at {offset}: {tick:?} touches {box_:?}"
+                );
+                assert!(
+                    track.contains_rect(tick),
+                    "row {row}: {tick:?} left the track"
+                );
+                assert!(
+                    mark < outline,
+                    "the outline is drawn whole, over everything"
+                );
+            }
         }
     }
 
