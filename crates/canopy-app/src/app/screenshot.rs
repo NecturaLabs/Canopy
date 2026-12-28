@@ -27,6 +27,58 @@ pub(super) struct Screenshot {
     /// `--overlay worktrees` and the worktree overlays: the sidebar's Worktrees section, which
     /// starts closed, is opened once the first tab has its snapshot.
     pub(super) opens_worktrees: bool,
+    /// `--overlay settings-repository-hosting-*`: stages one deterministic Hosting status offline
+    /// so dark and light screenshots can cover every state of the Hosting block (#135).
+    pub(super) hosting: Option<HostingShot>,
+}
+
+/// Deterministic Hosting-block states staged offline for `--overlay settings-repository-hosting-*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HostingShot {
+    Off,
+    Rejected,
+    RateLimited,
+    Working,
+    NoCredential,
+    Unknown,
+}
+
+impl HostingShot {
+    fn of(overlay: &str) -> Option<Self> {
+        match overlay {
+            "settings-repository-hosting-off" => Some(Self::Off),
+            "settings-repository-hosting-rejected" => Some(Self::Rejected),
+            "settings-repository-hosting-rate-limited" => Some(Self::RateLimited),
+            "settings-repository-hosting-working" => Some(Self::Working),
+            "settings-repository-hosting-no-credential" => Some(Self::NoCredential),
+            "settings-repository-hosting-unknown" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+
+    fn forges() -> [(String, canopy_core::forge::Forge); 2] {
+        use canopy_core::forge::{Forge, ForgeKind};
+        [
+            (
+                "origin".to_owned(),
+                Forge {
+                    kind: ForgeKind::GitHub,
+                    host: "github.com".to_owned(),
+                    port: None,
+                    path: "example-org/harbor".to_owned(),
+                },
+            ),
+            (
+                "upstream".to_owned(),
+                Forge {
+                    kind: ForgeKind::GitHub,
+                    host: "github.com".to_owned(),
+                    port: None,
+                    path: "upstream-org/harbor".to_owned(),
+                },
+            ),
+        ]
+    }
 }
 
 /// The `--overlay` names of the dialogs that open from the repository's own state.
@@ -61,6 +113,7 @@ impl Screenshot {
             pending_dialog: overlay
                 .and_then(|name| REPOSITORY_DIALOGS.iter().copied().find(|d| *d == name)),
             opens_worktrees: matches!(overlay, Some("worktrees" | "menu-worktree")),
+            hosting: overlay.and_then(HostingShot::of),
         }
     }
 }
@@ -201,6 +254,69 @@ impl CanopyApp {
         shown
     }
 
+    /// Stages one deterministic Hosting block state on the active tab using an offline host handle
+    /// so no network or CLI probe runs. Returns whether the state is ready to shoot.
+    fn show_demo_hosting(&mut self, ctx: &egui::Context, state: HostingShot) -> bool {
+        const RATE_LIMIT_HOLD: Duration = Duration::from_secs(600);
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return true;
+        };
+        if tab.snap.is_none() {
+            return false;
+        }
+        let demo_forges = HostingShot::forges();
+        // Refuse repositories that already carry a real GitHub or GitLab remote so the startup
+        // path can never spawn a real API worker against a live host.
+        if tab
+            .forges
+            .iter()
+            .any(|(_, forge)| !demo_forges.iter().any(|(_, demo)| demo == forge))
+        {
+            tracing::error!(
+                "settings-repository-hosting-* needs a repository without a GitHub or GitLab remote"
+            );
+            return false;
+        }
+        tab.forges = demo_forges.into();
+        // The one the tab itself picks (the branch may track either): an offline host for any
+        // other would be replaced by a real one on the next frame.
+        let Some((_, primary)) = tab.forge().cloned() else {
+            tracing::error!("settings-repository-hosting-* needs hosting on Automatic");
+            return false;
+        };
+        self.settings.download_avatars = false;
+        if state == HostingShot::Off {
+            self.settings.hosting_api = false;
+            tab.host = None;
+            tab.requests.cli = None;
+            tab.requests.token_rejected = false;
+            tab.requests.refresh.held_until = None;
+        } else {
+            if tab.host.as_ref().map(|host| &host.forge) != Some(&primary) {
+                tab.host = Some(crate::hosting::HostWorker::offline(
+                    primary.clone(),
+                    ctx.clone(),
+                ));
+            }
+            self.settings.hosting_api = true;
+            tab.requests.loading = false;
+            tab.requests.details_loading = false;
+            tab.requests.token_rejected = state == HostingShot::Rejected;
+            tab.requests.refresh.held_until =
+                (state == HostingShot::RateLimited).then(|| Instant::now() + RATE_LIMIT_HOLD);
+            tab.requests.cli = match state {
+                HostingShot::Working | HostingShot::Rejected | HostingShot::RateLimited => {
+                    Some(Ok(crate::hosting::demo_account()))
+                }
+                HostingShot::NoCredential => {
+                    Some(crate::hosting::signed_out(primary.kind, &primary.host))
+                }
+                HostingShot::Unknown | HostingShot::Off => None,
+            };
+        }
+        true
+    }
+
     pub(super) fn handle_screenshot(&mut self, ctx: &egui::Context) {
         if self.screenshot.is_none() {
             return;
@@ -208,6 +324,8 @@ impl CanopyApp {
         // `--demo-requests`: the active tab shows invented requests instead of loading them.
         let demo = demo_requests::chosen();
         let demo_shown = demo.is_none_or(|scenario| self.show_demo_requests(ctx, scenario));
+        let hosting_shot = self.screenshot.as_ref().and_then(|s| s.hosting);
+        let hosting_shown = hosting_shot.is_none_or(|state| self.show_demo_hosting(ctx, state));
         if let Some(Dialog::Insights { repo }) = self.dialogs.current_mut()
             && let Some(tab) = self.tabs.get_mut(self.active)
             && repo.as_os_str().is_empty()
@@ -424,6 +542,7 @@ impl CanopyApp {
             && search_ready
             && stale_ready
             && demo_shown
+            && hosting_shown
             && self.pending_opens == 0
             && self.git_version_check.is_none()
             && !crate::ui::art::growing(ctx)
@@ -1123,5 +1242,100 @@ mod tests {
             }
         }
         assert!(dialog_overlay("settings", &settings).is_none());
+    }
+
+    #[test]
+    fn every_hosting_status_overlay_is_listed_and_parses() {
+        let cases = [
+            ("settings-repository-hosting-off", HostingShot::Off),
+            (
+                "settings-repository-hosting-rejected",
+                HostingShot::Rejected,
+            ),
+            (
+                "settings-repository-hosting-rate-limited",
+                HostingShot::RateLimited,
+            ),
+            ("settings-repository-hosting-working", HostingShot::Working),
+            (
+                "settings-repository-hosting-no-credential",
+                HostingShot::NoCredential,
+            ),
+            ("settings-repository-hosting-unknown", HostingShot::Unknown),
+        ];
+        for (name, expected) in cases {
+            assert!(OVERLAYS.contains(&name), "{name} missing from OVERLAYS");
+            assert_eq!(HostingShot::of(name), Some(expected), "{name}");
+        }
+        assert_eq!(HostingShot::of("settings-repository-hosting"), None);
+    }
+
+    #[test]
+    fn a_staged_hosting_state_never_asks_for_a_real_host() {
+        let states = [
+            HostingShot::Off,
+            HostingShot::Rejected,
+            HostingShot::RateLimited,
+            HostingShot::Working,
+            HostingShot::NoCredential,
+            HostingShot::Unknown,
+        ];
+        // The branch tracks nothing, either demo remote's name, or a remote of its own.
+        for remote in [None, Some("origin"), Some("upstream"), Some("other")] {
+            for state in states {
+                let ctx = egui::Context::default();
+                let mut app = test_app();
+                app.tabs.push(test_tab(canopy_core::RepoSnapshot {
+                    branches: vec![canopy_core::BranchInfo {
+                        name: "topic".into(),
+                        target: None,
+                        is_head: true,
+                        upstream: remote.map(|remote| format!("{remote}/topic")),
+                        ahead: 0,
+                        behind: 0,
+                        worktree: None,
+                    }],
+                    branch_upstreams: remote
+                        .map(|remote| {
+                            let upstream = canopy_core::BranchUpstream {
+                                remote: remote.into(),
+                                branch: "topic".into(),
+                            };
+                            ("topic".to_owned(), upstream)
+                        })
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                }));
+                assert!(app.show_demo_hosting(&ctx, state), "{state:?}, {remote:?}");
+                let on = state != HostingShot::Off;
+                assert_eq!(app.settings.hosting_api, on, "{state:?}");
+                let tab = &app.tabs[app.active];
+                // What `RepoTab::ensure_host` compares before it starts a host.
+                assert_eq!(
+                    tab.host.as_ref().map(|host| &host.forge),
+                    tab.forge().map(|(_, forge)| forge).filter(|_| on),
+                    "{state:?}, {remote:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_hosting_state_is_not_staged_over_a_real_remote() {
+        let mut app = test_app();
+        let mut tab = test_tab(canopy_core::RepoSnapshot::default());
+        let real = canopy_core::forge::Forge {
+            path: "someone/project".to_owned(),
+            ..HostingShot::forges()[0].1.clone()
+        };
+        tab.forges = vec![("origin".to_owned(), real.clone())];
+        app.tabs.push(tab);
+        let before = app.settings.hosting_api;
+        assert!(!app.show_demo_hosting(&egui::Context::default(), HostingShot::Working));
+        let tab = &app.tabs[app.active];
+        assert!(tab.host.is_none());
+        assert_eq!(tab.forges[0].1, real);
+        assert_eq!(app.settings.hosting_api, before);
     }
 }
