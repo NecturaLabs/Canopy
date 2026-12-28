@@ -1,5 +1,6 @@
-//! Bottom-right notifications, with a bounded scroll stack when several need attention: the queue,
-//! its timers and the decisions notifications ask for ([`Offer`]). Each card is a
+//! Bottom-right notifications: the queue, its timers and the decisions notifications ask for
+//! ([`Offer`]). The stack covers little of the window; the cards that do not fit fold into a button
+//! that opens the notification center. Each card is a
 //! `kit::toast::ToastCard`. Every notification also
 //! goes to the notification center (the status bar's bell), which lists the recent ones whether
 //! or not their [`Topic`] shows as a card.
@@ -26,7 +27,9 @@ use super::kit::Tone;
 use super::kit::button::IconButton;
 use super::kit::chip::Badge;
 use super::kit::overlay::{self, Popover, TooltipExt};
-use super::kit::toast::{ACTIONS_GAP, COLUMN_GAP, Choice, TITLE_GAP, ToastCard, body_text};
+use super::kit::toast::{
+    ACTIONS_GAP, BODY_LEADING, COLUMN_GAP, Choice, TITLE_GAP, ToastCard, body_text,
+};
 use super::kit::{Button, KitResponse, Size, paint};
 use super::motion;
 use super::theme;
@@ -499,6 +502,99 @@ pub fn fits_card(text: &str) -> bool {
     !clamp(text).1
 }
 
+/// What a notification says at `width`, and whether that leaves some of it out. Text Canopy wrote
+/// itself, the `help` for an error and what a decision is about, is never cut.
+fn said<'a>(
+    ctx: &egui::Context,
+    text: &'a str,
+    (kind, help, offer): (ToastKind, Option<&'static str>, Option<&Offer>),
+    width: f32,
+) -> (Cow<'a, str>, bool) {
+    if help.is_some() || (offer.is_some() && kind != ToastKind::Error) {
+        return (Cow::Borrowed(text), false);
+    }
+    cut_lines(ctx, text, width)
+}
+
+/// `text` cut to the [`BODY_LINES`] lines a card draws at `width`, with what it says ending in
+/// "…" when any was left out.
+fn cut_lines<'a>(ctx: &egui::Context, text: &'a str, width: f32) -> (Cow<'a, str>, bool) {
+    if drawn_lines(ctx, text, width) <= BODY_LINES {
+        return (Cow::Borrowed(text), false);
+    }
+    // Down word by word: the "…" needs room too, and can itself start a line.
+    let ends: Vec<usize> = text
+        .char_indices()
+        .filter(|(_, c)| c.is_whitespace())
+        .map(|(at, _)| at)
+        .collect();
+    let cut = |at: usize| format!("{}…", text.get(..at).unwrap_or(text).trim_end());
+    let fitting = ends.partition_point(|&at| drawn_lines(ctx, &cut(at), width) <= BODY_LINES);
+    let at = fitting.checked_sub(1).and_then(|last| ends.get(last));
+    let shown = at.map_or_else(
+        || {
+            // One endless word: by characters.
+            let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+            let fitting =
+                ends.partition_point(|&at| drawn_lines(ctx, &cut(at), width) <= BODY_LINES);
+            cut(ends[fitting.saturating_sub(1)])
+        },
+        |&at| cut(at),
+    );
+    (Cow::Owned(shown), true)
+}
+
+/// How many lines `text` takes under a notification's title at `width` ([`body_text`]).
+fn drawn_lines(ctx: &egui::Context, text: &str, width: f32) -> usize {
+    let font = egui::FontId::proportional(theme::metrics().meta_size);
+    paragraphs(text)
+        .map(|paragraph| {
+            ctx.fonts_mut(|f| {
+                let color = egui::Color32::PLACEHOLDER;
+                f.layout(paragraph.to_owned(), font.clone(), color, width)
+                    .rows
+                    .len()
+            })
+        })
+        .sum()
+}
+
+/// The paragraphs [`body_text`] sets apart.
+fn paragraphs(text: &str) -> impl Iterator<Item = &str> {
+    text.split("\n\n")
+        .map(str::trim)
+        .filter(|paragraph| !paragraph.is_empty())
+}
+
+/// The width of a card's text, in a card `width` wide.
+fn text_width(width: f32) -> f32 {
+    let m = theme::metrics();
+    (width - m.toast_pad.sum().x - m.icon_toast - COLUMN_GAP).max(0.0)
+}
+
+/// How tall a card is that says `body` under its title, and asks for a decision or not.
+fn card_height(ctx: &egui::Context, width: f32, body: Option<&str>, decision: bool) -> f32 {
+    let m = theme::metrics();
+    let title = ctx.fonts_mut(|f| f.row_height(&egui::FontId::new(m.body_size, theme::semibold())));
+    let mut text = title;
+    if let Some(body) = body {
+        let line = (m.meta_size * BODY_LEADING).round();
+        let lines = super::count_f32(drawn_lines(ctx, body, text_width(width)));
+        let gaps = super::count_f32(paragraphs(body).count().saturating_sub(1));
+        text += TITLE_GAP + lines * line + gaps * theme::SM;
+    }
+    if decision {
+        text += TITLE_GAP + ACTIONS_GAP + m.control_sm;
+    }
+    m.toast_pad.sum().y + text.max(m.icon_toast)
+}
+
+/// How tall the "N more" button's card is, and the room around the button in it.
+fn fold_height() -> f32 {
+    theme::metrics().control_sm + 2.0 * FOLD_PAD
+}
+const FOLD_PAD: f32 = 3.0;
+
 /// The first `limit` characters of `text`, back to the last space when that keeps most of
 /// them, and whether any were left out.
 fn cut_chars(text: &str, limit: usize) -> (&str, bool) {
@@ -557,6 +653,10 @@ struct Toast {
     left: f64,
     help: Option<&'static str>,
     offer: Option<Offer>,
+    /// Folded behind the "N more" button on the last frame: its time does not run.
+    folded: bool,
+    /// Has been on screen.
+    seen: bool,
 }
 
 /// How many notifications the notification center keeps.
@@ -585,6 +685,8 @@ fn room_above_status_bar(screen_height: f32) -> f32 {
 /// The lines of a notification's text a card and the center show; the rest is in the center's
 /// tooltip and its Copy.
 const BODY_LINES: usize = 4;
+/// The most of the height above the status bar the stack takes, when it holds more than a card.
+const STACK_SHARE: f32 = 0.3;
 /// The characters of a notification's text a card and the center show, so one long line of
 /// git's output cannot make a card taller than a few lines.
 const BODY_CHARS: usize = 280;
@@ -631,6 +733,8 @@ pub struct Toasts {
     settings_open: bool,
     /// Offers taken in the center, handed out by [`Toasts::show`].
     chosen: Vec<Offer>,
+    /// The "N more" button was clicked: the bell opens the center when it is next drawn.
+    open_center: bool,
     /// When the timers last ran.
     ticked: Option<f64>,
     /// A card's button had keyboard focus last frame (the timers wait, as for the pointer).
@@ -1183,6 +1287,8 @@ impl Toasts {
             left,
             help,
             offer,
+            folded: false,
+            seen: false,
         });
         if self.items.len() > 5 {
             // Evict an older card, never the one that just arrived. Prefer an older routine
@@ -1200,6 +1306,9 @@ impl Toasts {
                 // Not made: it waits in the center, counted on the bell as when it runs out.
                 tracing::warn!(title = %gone.title, "a sixth decision pushed out the oldest card");
                 self.mark_unread(gone.id);
+            } else if !gone.seen && gone.topic.counts() {
+                // Never on screen: the bell counts it, as it would without a card.
+                self.mark_unread(gone.id);
             }
         }
         ctx.request_repaint();
@@ -1215,6 +1324,9 @@ impl Toasts {
     }
 
     fn show_cards(&mut self, ctx: &egui::Context) -> Vec<Offer> {
+        // The bell takes this in the frame after the click, or nobody does: the center never
+        // opens later by itself.
+        self.open_center = false;
         // Taken every frame, cards or not: a view asks again each frame its row shows.
         let clear = ctx
             .data_mut(|d| d.remove_temp::<KeepClear>(keep_clear_id()))
@@ -1230,7 +1342,7 @@ impl Toasts {
         let elapsed = self.ticked.map_or(0.0, |t| (now - t).max(0.0));
         self.ticked = Some(now);
         if !paused {
-            for t in &mut self.items {
+            for t in self.items.iter_mut().filter(|t| !t.folded) {
                 t.left -= elapsed;
             }
         }
@@ -1276,6 +1388,39 @@ impl Toasts {
             }
         }
         let lift = screen.right_bottom().y - m.status_bar_height - theme::LG - corner.y;
+        // What each card says, newest first, and how many of them fit.
+        let settings_open = self.settings_open;
+        let asks = |t: &Toast| {
+            t.offer
+                .as_ref()
+                .is_some_and(|o| !(settings_open && o.opens_git_settings()))
+        };
+        let texts: Vec<Option<String>> = self
+            .items
+            .iter()
+            .map(|t| {
+                let text = card_text(t.kind, &t.body, t.help).body?;
+                let about = (t.kind, t.help, t.offer.as_ref());
+                Some(said(ctx, &text, about, text_width(width)).0.into_owned())
+            })
+            .collect();
+        let heights = self
+            .items
+            .iter()
+            .zip(&texts)
+            .rev()
+            .map(|(t, text)| card_height(ctx, width, text.as_deref(), asks(t)));
+        let cap = (room_above_status_bar(screen.height()) - lift) * STACK_SHARE;
+        let shown = cards_that_fit(heights, cap);
+        let folded = self.items.len() - shown;
+        for (index, t) in self.items.iter_mut().enumerate() {
+            t.folded = index < folded;
+            t.seen |= !t.folded;
+        }
+        let failures = self.items[..folded]
+            .iter()
+            .any(|t| t.kind == ToastKind::Error);
+        let mut open_center = false;
         egui::Area::new(Id::new("notifications"))
             .order(Order::Tooltip)
             .pivot(Align2::RIGHT_BOTTOM)
@@ -1295,12 +1440,8 @@ impl Toasts {
                     .min_scrolled_height(0.0)
                     .max_height(max_height)
                     .show(ui, |ui| {
-                        let settings_open = self.settings_open;
-                        for (index, t) in self.items.iter().enumerate().rev() {
-                            let offer = t
-                                .offer
-                                .as_ref()
-                                .filter(|o| !(settings_open && o.opens_git_settings()));
+                        for (index, t) in self.items.iter().enumerate().skip(folded).rev() {
+                            let offer = t.offer.as_ref().filter(|_| asks(t));
                             // Toasts that arrived together enter one after another.
                             let stagger = self.items[..index]
                                 .iter()
@@ -1313,8 +1454,7 @@ impl Toasts {
                                     .born(t.born)
                                     .stagger(u8::try_from(stagger).unwrap_or(u8::MAX))
                                     .clickable(offer.is_none());
-                            let text = card_text(t.kind, &t.body, t.help);
-                            if let Some(body) = text.body.as_deref() {
+                            if let Some(body) = texts[index].as_deref() {
                                 card = card.body(body);
                             }
                             if let Some(offer) = offer {
@@ -1344,9 +1484,18 @@ impl Toasts {
                                 taken = Some(t.id);
                             }
                         }
+                        if folded > 0 {
+                            let button = fold_button(ui, folded, failures);
+                            open_center = button.clicked();
+                            self.focus_held |= button.has_focus();
+                        }
                     });
             });
-        self.slide(ctx, now, &cards);
+        if open_center {
+            self.open_center = true;
+            ctx.request_repaint();
+        }
+        self.slide(ctx, now, corner.y, &cards);
         if let Some(id) = dismiss {
             self.items.retain(|t| t.id != id);
         }
@@ -1359,6 +1508,7 @@ impl Toasts {
             && let Some(next) = self
                 .items
                 .iter()
+                .filter(|t| !t.folded)
                 .map(|t| t.left)
                 .filter(|left| left.is_finite())
                 .reduce(f64::min)
@@ -1368,12 +1518,14 @@ impl Toasts {
         actions
     }
 
-    /// Moves each card from where it was towards where the stack now puts it: a card whose
+    /// Moves each card from where it was towards where the stack, which ends at `bottom`, now puts
+    /// it: a card whose
     /// neighbour left (or arrived beneath it) slides into its new place instead of jumping.
     fn slide(
         &mut self,
         ctx: &egui::Context,
         now: f64,
+        bottom: f32,
         cards: &[(
             u64,
             egui::LayerId,
@@ -1382,9 +1534,6 @@ impl Toasts {
             egui::Rect,
         )],
     ) {
-        let Some(bottom) = cards.iter().map(|c| c.4.bottom()).reduce(f32::max) else {
-            return;
-        };
         let mut places = Vec::with_capacity(cards.len());
         let mut moving = false;
         for &(id, layer, start, end, rect) in cards {
@@ -1422,6 +1571,48 @@ impl Toasts {
             ctx.request_repaint();
         }
     }
+}
+
+/// How many of the cards, `heights` tall from the newest, the stack shows within `cap`: always
+/// the newest, then each that leaves room for the "N more" button while any is left out.
+fn cards_that_fit(heights: impl ExactSizeIterator<Item = f32>, cap: f32) -> usize {
+    let count = heights.len();
+    let mut used = 0.0;
+    for (index, height) in heights.enumerate() {
+        used += height + if index > 0 { theme::SM } else { 0.0 };
+        let fold = if index + 1 < count {
+            theme::SM + fold_height()
+        } else {
+            0.0
+        };
+        if index > 0 && used + fold > cap {
+            return index;
+        }
+    }
+    count
+}
+
+/// What stands for the cards that do not fit, under the ones that do: it opens the notification
+/// center, which has them all. The danger glyph says that a failure is among them.
+fn fold_button(ui: &mut Ui, folded: usize, failures: bool) -> egui::Response {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        let pad = egui::Margin::same(super::points_i8(FOLD_PAD));
+        overlay::floating(ui, overlay::Layer::Toast, pad, |ui| {
+            let mut button = Button::new(format!("{} more", number_format::count(ui, folded)))
+                .ghost()
+                .size(Size::Sm)
+                .tooltip("Open the notification center")
+                .id_salt("notifications-more");
+            button = if failures {
+                button.icon(icon::WARNING_CIRCLE).icon_tone(Tone::Danger)
+            } else {
+                button.icon(icon::BELL)
+            };
+            button.show(ui)
+        })
+        .inner
+    })
+    .inner
 }
 
 /// Where the bell's badge goes: over the button's top right corner, but never outside `clip`,
@@ -1462,6 +1653,9 @@ impl Toasts {
         let mut settings = false;
         let popover = Popover::new("notification-center", &response).width(CENTER_WIDTH);
         let popover_id = popover.id();
+        if std::mem::take(&mut self.open_center) {
+            egui::Popup::open_id(ui.ctx(), popover_id);
+        }
         let chosen = self.chosen.len();
         let shown = popover.show(|ui| settings = self.center(ui));
         // What these open (Settings, a pull) takes over; the center would linger behind it.
@@ -1684,10 +1878,13 @@ impl Toasts {
                                 let body = e.body.trim();
                                 // What the card says (a hint before git's own words), the full
                                 // output in the tooltip.
-                                let said = card_text(e.kind, &e.body, e.help);
-                                if let Some(text) = said.body.as_deref() {
-                                    let label = body_text(ui, text);
-                                    if said.details.is_some() {
+                                let text = card_text(e.kind, &e.body, e.help);
+                                if let Some(whole) = text.body.as_deref() {
+                                    let about = (e.kind, e.help, e.offer.as_ref());
+                                    let (shown, cut) =
+                                        said(ui.ctx(), whole, about, ui.available_width());
+                                    let label = body_text(ui, &shown);
+                                    if cut || text.details.is_some() {
                                         // Copy gives all of it; the tooltip a screenful.
                                         let (tip, cut) = cut_chars(body, TOOLTIP_CHARS);
                                         let tip = if cut {
@@ -2242,7 +2439,7 @@ mod tests {
     }
 
     #[test]
-    fn five_error_notifications_fit_and_remain_reachable_at_max_zoom() {
+    fn five_error_notifications_fit_and_none_is_lost_at_max_zoom() {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
@@ -2259,15 +2456,7 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(450.0, 280.0));
         let mut seen = std::collections::HashSet::new();
         for frame in 0..60 {
-            let mut events = vec![egui::Event::PointerMoved(egui::pos2(400.0, 180.0))];
-            if frame > 10 {
-                events.push(egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: vec2(0.0, -30.0),
-                    phase: egui::TouchPhase::Move,
-                    modifiers: egui::Modifiers::default(),
-                });
-            }
+            let events = vec![egui::Event::PointerMoved(egui::pos2(400.0, 180.0))];
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
@@ -2286,7 +2475,8 @@ mod tests {
             assert!(screen.contains_rect(bounds), "{bounds:?}");
             for shape in &output.shapes {
                 if let egui::Shape::Text(text) = &shape.shape
-                    && text.galley.text().starts_with("Push failed ")
+                    && (text.galley.text().starts_with("Push failed ")
+                        || text.galley.text().ends_with(" more"))
                     && shape
                         .clip_rect
                         .intersects(text.galley.rect.translate(text.pos.to_vec2()))
@@ -2313,11 +2503,10 @@ mod tests {
             output.drop_without_applying_deltas();
         }
         assert_eq!(toasts.items.len(), 5, "overflow must not drop errors");
-        assert_eq!(
-            seen.len(),
-            5,
-            "every notification must be reachable by scrolling: {seen:?}"
-        );
+        // A window this short has room for one: the others are behind the button under it, and in
+        // the notification center it opens.
+        assert_eq!(seen, ["Push failed 5", "4 more"].map(str::to_owned).into());
+        assert_eq!(toasts.history.len(), 5);
     }
 
     fn visible_cards(output: &egui::FullOutput) -> Vec<egui::Rect> {
@@ -2403,6 +2592,200 @@ mod tests {
             toasts.items.is_empty(),
             "clicking a non-error card must dismiss it"
         );
+    }
+
+    /// One frame of the bell and the cards in a window of `size`.
+    fn frame_with_bell(
+        ctx: &egui::Context,
+        toasts: &mut Toasts,
+        size: egui::Vec2,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let at = egui::pos2(size.x - 24.0, size.y - 24.0);
+                let bell = egui::Rect::from_min_size(at, vec2(24.0, 24.0));
+                toasts.bell(&mut ui.new_child(egui::UiBuilder::new().max_rect(bell)));
+                toasts.show(ctx);
+            },
+        );
+        output.textures_delta.clear();
+        output
+    }
+
+    fn long_errors(ctx: &egui::Context, count: usize) -> Toasts {
+        let mut toasts = Toasts::default();
+        for i in 0..count {
+            toasts.push(
+                ctx,
+                ToastKind::Error,
+                Topic::Error,
+                format!("Push failed {i}"),
+                format!(
+                    "error: {i} {}",
+                    "the server refused this for a reason ".repeat(20)
+                ),
+            );
+        }
+        toasts
+    }
+
+    fn themed() -> egui::Context {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        ctx
+    }
+
+    /// Three errors covered a third of a small window: the newest shows, the rest are a button
+    /// that opens the notification center, where every one of them is.
+    #[test]
+    fn older_cards_fold_into_a_button_that_opens_the_center() {
+        for (size, folded) in [
+            (vec2(900.0, 560.0), "2 more"),
+            (vec2(1440.0, 900.0), "2 more"),
+            (vec2(1440.0, 1100.0), "1 more"),
+            (vec2(450.0, 280.0), "2 more"),
+        ] {
+            let ctx = themed();
+            let mut toasts = long_errors(&ctx, 3);
+            let mut output = frame_with_bell(&ctx, &mut toasts, size, 1.0, Vec::new());
+            for n in 1..4 {
+                output.drop_without_applying_deltas();
+                let time = 1.0 + f64::from(n) * 0.1;
+                output = frame_with_bell(&ctx, &mut toasts, size, time, Vec::new());
+            }
+            let stack = ctx
+                .memory(|m| m.area_rect(Id::new("notifications")))
+                .expect("the stack");
+            let share = stack.area() / (size.x * size.y);
+            let small = size.y < 400.0;
+            assert!(share <= 0.3 || small, "{share} of {size:?}");
+            assert!(
+                text_at(&output, "Push failed 2").is_some(),
+                "the newest leads"
+            );
+            assert!(
+                text_at(&output, "Push failed 0").is_none(),
+                "the oldest folds first"
+            );
+            let button = text_at(&output, folded).expect("the fold's button");
+            assert_eq!(toasts.items.len(), 3, "folded is not gone");
+            for events in [
+                crate::ui::kit::testkit::press(button),
+                crate::ui::kit::testkit::release(button),
+                Vec::new(),
+                Vec::new(),
+            ] {
+                output.drop_without_applying_deltas();
+                output = frame_with_bell(&ctx, &mut toasts, size, 1.6, events);
+            }
+            assert!(toasts.center_open, "the button opens the center");
+            assert_eq!(toasts.history.len(), 3);
+            assert!(text_at(&output, "Notifications").is_some());
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    /// The height a card is expected to have, which decides how many fit, is the one it gets.
+    #[test]
+    fn a_cards_expected_height_is_its_real_one() {
+        for density in [theme::Density::Comfortable, theme::Density::Dense] {
+            let ctx = crate::ui::kit::testkit::ctx_with(
+                theme::ThemeId::Midnight,
+                theme::Style::Standard,
+                density,
+            );
+            let long = "a few words ".repeat(12);
+            for (body, decision) in [
+                (None, false),
+                (Some("One line."), false),
+                (Some(long.as_str()), false),
+                (Some("One.\n\nTwo.\n\nThree."), false),
+                (Some("One line."), true),
+                (None, true),
+            ] {
+                let width = theme::metrics().toast_width;
+                let mut drawn = 0.0;
+                let mut expected = 0.0;
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.set_width(width);
+                    let mut card = ToastCard::new(Id::new("card"), Tone::Danger, "Push failed");
+                    if let Some(body) = body {
+                        card = card.body(body);
+                    }
+                    if decision {
+                        card = card.choice(Offer::ReviewUpdate.choice());
+                    }
+                    drawn = ui.scope(|ui| card.show(ui)).response.rect.height();
+                    expected = card_height(&ctx, width, body, decision);
+                })
+                .drop_without_applying_deltas();
+                assert!(
+                    (drawn - expected).abs() < 1.0,
+                    "{body:?} {decision} {density:?}: {expected} expected, {drawn} drawn"
+                );
+            }
+        }
+    }
+
+    /// A line is one the card draws, not one git wrote: a long one wraps, and counts for each.
+    #[test]
+    fn the_line_limit_counts_wrapped_lines() {
+        let ctx = themed();
+        let mut toasts = long_errors(&ctx, 1);
+        let size = vec2(900.0, 560.0);
+        frame_with_bell(&ctx, &mut toasts, size, 1.0, Vec::new()).drop_without_applying_deltas();
+        let output = frame_with_bell(&ctx, &mut toasts, size, 1.4, Vec::new());
+        let body = output
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("error: 0") => {
+                    Some(std::sync::Arc::clone(&t.galley))
+                }
+                _ => None,
+            })
+            .expect("the message");
+        assert_eq!(body.rows.len(), BODY_LINES, "{:?}", body.text());
+        assert!(body.text().ends_with('…'), "{:?}", body.text());
+        let said = card_text(ToastKind::Error, &toasts.items[0].body, None);
+        assert!(said.details.is_some(), "the center has all of it");
+        output.drop_without_applying_deltas();
+    }
+
+    /// A card nobody has seen does not run out, and one pushed out unseen counts on the bell.
+    #[test]
+    fn a_folded_failure_waits_to_be_seen() {
+        let ctx = themed();
+        let mut toasts = long_errors(&ctx, 3);
+        let size = vec2(900.0, 560.0);
+        let mut seen = std::collections::BTreeSet::new();
+        for step in 0..500 {
+            let time = 1.0 + f64::from(step) * 0.1;
+            let output = frame_with_bell(&ctx, &mut toasts, size, time, Vec::new());
+            for i in 0..3 {
+                if text_at(&output, &format!("Push failed {i}")).is_some() {
+                    seen.insert(i);
+                }
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(seen.len(), 3, "each had its time on screen: {seen:?}");
+        assert!(toasts.items.is_empty());
+
+        let mut toasts = long_errors(&ctx, 7);
+        assert_eq!(toasts.items.len(), 5);
+        assert_eq!(toasts.unread, 2, "two failures were pushed out unseen");
+        assert_eq!(toasts.history.len(), 7);
+        frame_with_bell(&ctx, &mut toasts, size, 60.0, Vec::new()).drop_without_applying_deltas();
     }
 
     #[test]

@@ -67,6 +67,8 @@ fn section_with_action(
         header = header.action(glyph, label);
     }
     let shown = header.show(ui);
+    let rect = shown.response.rect;
+    DrawnRows::note(ui, rect.top(), 1, rect.height());
     tab.set_sidebar_open(key, open);
     (open, shown)
 }
@@ -439,8 +441,80 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     show_on(ui, tab, actions, ground);
 }
 
+/// Where a drawer's rows end, while it is drawn: runs of rows of one height, each as its top, how
+/// many and how tall.
+#[derive(Debug, Clone, Default)]
+struct DrawnRows(Vec<(f32, usize, f32)>);
+
+impl DrawnRows {
+    fn id() -> Id {
+        Id::new("drawer-rows")
+    }
+
+    /// Notes `count` rows of `row_h` from `top`, when a drawer asked for them.
+    fn note(ui: &Ui, top: f32, count: usize, row_h: f32) {
+        ui.data_mut(|d| {
+            if let Some(mut rows) = d.get_temp::<Self>(Self::id()) {
+                rows.0.push((top, count, row_h));
+                d.insert_temp(Self::id(), rows);
+            }
+        });
+    }
+
+    /// The end of the last row that is whole within `cap` of `top`.
+    fn last_whole(&self, top: f32, cap: f32) -> Option<f32> {
+        self.0
+            .iter()
+            .filter_map(|&(from, count, row_h)| {
+                let from = from - top;
+                let whole = crate::ui::saturate_usize(((cap - from) / row_h).floor()).min(count);
+                (whole > 0).then(|| from + crate::ui::count_f32(whole) * row_h)
+            })
+            .reduce(f32::max)
+    }
+}
+
+/// [`show_on`] in the compact window's drawer: as tall as its content, or, past `cap`, ending
+/// under the last row that is whole within it.
+pub fn show_drawer(
+    ui: &mut Ui,
+    tab: &mut RepoTab,
+    actions: &mut Vec<Action>,
+    ground: Color32,
+    cap: f32,
+) {
+    let height_id = ui.id().with("drawer-height");
+    let height = ui
+        .data(|d| d.get_temp::<f32>(height_id))
+        .unwrap_or(cap)
+        .min(cap);
+    ui.set_max_height(height);
+    ui.data_mut(|d| d.insert_temp(DrawnRows::id(), DrawnRows::default()));
+    let content = show_on(ui, tab, actions, ground);
+    let rows = ui
+        .data_mut(|d| d.remove_temp::<DrawnRows>(DrawnRows::id()))
+        .unwrap_or_default();
+    let Some(content) = content else { return };
+    let fit = if content.height() <= cap {
+        content.height()
+    } else {
+        rows.last_whole(content.top(), cap).unwrap_or(cap)
+    };
+    if (fit - height).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(height_id, fit));
+        ui.ctx().request_discard("the branch drawer's rows changed");
+    }
+}
+
 /// Draws the same sidebar over a different surface, such as the compact navigation popover.
-pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground: Color32) {
+///
+/// Returns the whole content's place, scrolled out of view or not, once there is any.
+pub fn show_on(
+    ui: &mut Ui,
+    tab: &mut RepoTab,
+    actions: &mut Vec<Action>,
+    ground: Color32,
+) -> Option<egui::Rect> {
     let row_h = RowKind::Sidebar.height();
     let Some(snap) = tab.snap.clone() else {
         // The first load: placeholder rows, after a moment so a quick load never flashes them.
@@ -452,12 +526,12 @@ pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground
             .widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Loading the repository")
             });
-        return;
+        return None;
     };
     // The row clicked this frame, picked once the sections are drawn.
     let mut pick = None;
     let mut drop_hint = None;
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    let list = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(theme::XS);
 
@@ -849,6 +923,8 @@ pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground
                     .accessible_name(spoken)
                     .roving(list, remote_at)
                     .show(ui);
+                let rect = shown.response.rect;
+                DrawnRows::note(ui, rect.top(), 1, rect.height());
                 at += 1;
                 if shown.value == Some(TreeNav::FirstChild) {
                     list.focus(ui.ctx(), remote_at + 1);
@@ -1113,6 +1189,10 @@ pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground
         }
         tab.sidebar_changed = false;
     }
+    Some(egui::Rect::from_min_size(
+        list.inner_rect.min - list.state.offset,
+        list.content_size,
+    ))
 }
 
 /// The same identity drives painting and the membership check for removed rows.
@@ -1356,6 +1436,7 @@ fn animated_rows(
     key: impl Fn(usize) -> Option<Id>,
     mut row: impl FnMut(&mut Ui, usize),
 ) {
+    DrawnRows::note(ui, ui.cursor().top(), count, row_h);
     virtual_rows(ui, count, row_h, |ui, i| {
         if let Some(key) = key(i) {
             flip.item(ui, key, None, |ui| row(ui, i));
@@ -1433,6 +1514,70 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The compact window's branch drawer ends under a whole row, whatever its height allows, and
+    /// where its list ends when that comes first.
+    #[test]
+    fn the_drawer_ends_on_a_whole_row() {
+        let branch = |name: String| canopy_core::BranchInfo {
+            name,
+            target: None,
+            is_head: false,
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            worktree: None,
+        };
+        for (branches, folders) in [(30, 0), (4, 9), (2, 0)] {
+            for cap in (300..420).step_by(17) {
+                let cap = f32::from(u16::try_from(cap).expect("a height"));
+                let mut tab = tab_with(vec![origin()]);
+                let mut snap = (**tab.snap.as_ref().expect("snapshot")).clone();
+                snap.branches = (0..branches)
+                    .map(|i| branch(format!("topic-{i}")))
+                    .chain((0..folders).map(|i| branch(format!("group-{i}/leaf"))))
+                    .collect();
+                tab.snap_index = crate::tab::SnapIndex::new(&snap);
+                tab.snap = Some(std::sync::Arc::new(snap));
+                let ctx = egui::Context::default();
+                crate::ui::fonts::install(&ctx);
+                theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+                let mut height = 0.0;
+                let mut shapes = Vec::new();
+                for _ in 0..4 {
+                    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        ui.set_width(260.0);
+                        let top = ui.cursor().top();
+                        show_drawer(ui, &mut tab, &mut Vec::new(), Color32::BLACK, cap);
+                        height = ui.min_rect().bottom() - top;
+                    });
+                    out.textures_delta.clear();
+                    shapes = out.shapes;
+                }
+                let mut last = 0.0_f32;
+                for c in &shapes {
+                    if let egui::Shape::Text(t) = &c.shape {
+                        let text = t.visual_bounding_rect();
+                        assert!(
+                            !c.clip_rect.intersects(text)
+                                || c.clip_rect.expand(0.5).contains_rect(text),
+                            "{:?} is cut at {cap}: {text:?} in {:?}",
+                            t.galley.text(),
+                            c.clip_rect
+                        );
+                        if c.clip_rect.intersects(text) {
+                            last = last.max(text.bottom());
+                        }
+                    }
+                }
+                assert!(height <= cap + 0.5, "{height} is over {cap}");
+                assert!(
+                    height - last < RowKind::Sidebar.height() + theme::LG,
+                    "{height} leaves room under the last row, at {last}"
+                );
+            }
+        }
     }
 
     #[test]

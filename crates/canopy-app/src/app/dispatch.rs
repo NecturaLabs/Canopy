@@ -313,11 +313,7 @@ impl CanopyApp {
                 }
                 Action::Reveal(oid) => {
                     if let Some(t) = self.tab() {
-                        t.view = View::History;
-                        t.history_layout.show_list();
-                        t.filter.clear();
-                        t.select_commit(oid);
-                        t.scroll_to_selected = true;
+                        t.reveal_commit(oid);
                     }
                 }
                 Action::Refresh => {
@@ -336,8 +332,7 @@ impl CanopyApp {
                 Action::LoadMore => {
                     let page = self.settings.commit_page;
                     if let Some(t) = self.tab() {
-                        t.commit_limit += page;
-                        t.refresh();
+                        t.load_more_commits(page);
                     }
                 }
                 Action::Fetch => {

@@ -119,12 +119,12 @@ In a trusted repository git runs these as in a terminal.
 | Commit graph with coloured lanes | Done | Yes | Yes | Yes |
 | Ref labels (HEAD, local, remote, tags) | Done | Yes | Yes | Yes |
 | Author avatars | Done (GitHub/GitLab pictures, initials fallback) | Yes | Yes | Yes |
-| On-demand History search by message, author or commit ID (Ctrl+F or `/` toggles it) | Done | Yes | Yes | Yes |
+| On-demand History search by message, author or commit ID (Ctrl+F or `/` toggles it): counts what it found ("2 of 29 commits") and selects the first result. Clearing it returns to the commit, file and place in the list from before; a result you clicked, moved to or opened (its details or a file) stays selected instead, and so does a branch, tag or file version you go to. While older commits are not loaded, Load more commits ends the results. A search that finds nothing says so in place of the table and the details, with Clear search | Done | Yes | Yes | Yes |
 | Commit details: summary, copyable commit ID, parent links and author picture/name in the header; scrolling description and changed-file card, per-file diff, expand/return and compact full view | Done | Yes | Yes | Yes |
 | Incremental loading ("Load more") | Done | ? | ? | ? |
 | Search the history for changed text (Shift+F in History, or the palette): the commits and files whose change added or removed a string (`git log -S`) or touched lines matching a regular expression (`-G`), newest first, up to 300 commits; a result opens that commit with the file's diff; reads blobs through the git CLI with lazy fetch off and no textconv or external diff, so a partial clone downloads nothing (an object it lacks fails the search with git's message) and a repository's own diff programs never run; the searched text is not logged | Done | Yes | ? | ? |
 | File history: the commits that changed a file, followed back through renames (`git log --follow`), from the Changes file menu, a commit's file menu or the command palette; choosing one opens that commit's diff of the file, leaving the working tree alone; each row keeps its author and date whole (the summary is cut first), a merge commit that lists no change to the file shows a merge glyph instead of a status, and the dialog says when it lists only the commits up to the one it was opened from | Done | Yes | Yes | Yes |
-| Blame: a file's lines with the short commit ID, author and date of the commit that last changed each (follows renames); the Blame button in a file's diff header, or "Blame selected file" in the command palette, shows it in place of the diff, as of the commit being viewed or the working tree; clicking a line's commit opens it in History; changes not committed yet are marked | Done | Yes | Yes | Yes |
+| Blame: a file's lines with the short id, author and date of the commit that last changed each (follows renames); the Blame button in a file's diff header, or "Blame selected file" in the command palette, shows it in place of the diff, as of the commit being viewed or the working tree; lines in a row from one commit name it once, on the first of them in view, and again on the line under the pointer; clicking a line's commit opens it in History; changes not committed yet are marked | Done | Yes | Yes | Yes |
 | Reflog view | Planned | ? | ? | ? |
 | Undo last operation | Planned | ? | Yes | No |
 | History minimap: click or drag beside a long, unfiltered graph to scroll through loaded commits without changing the selection | Unreleased (#101) | No | ? | No |
@@ -168,7 +168,7 @@ change when current settings change; Canopy never rewrites existing commits to f
 | Hunk staging, unstaging and discard | Done | Yes | Yes | Yes |
 | Line-level staging | Done | Yes | Yes | Yes |
 | Diff with old and new line numbers | Done | Yes | Yes | Yes |
-| Side-by-side diff: scroll both panes together to read long lines; line numbers and change markers stay in place. New or deleted files stay in one column. | Done; scrolling and fixed numbers unreleased (#391) | Yes | Yes | No |
+| Side-by-side diff: scroll both panes together to read long lines; line numbers and change markers stay in place. New or deleted files stay in one column. A diff pane narrower than 760 points shows unified and keeps the choice for when there is room; choosing Side by side there shows it anyway, in that tab. Focus first changed line scrolls both halves to the first character that differs. | Done; scrolling and fixed numbers unreleased (#391) | Yes | Yes | No |
 | Syntax highlighting in diffs, blame and conflicts | Done | Yes | Yes | ? |
 | Image diff: local PNG and JPEG, old and new side by side | Unreleased | Yes | Yes | ? |
 | Ignore whitespace, context lines setting | Done | Yes | Yes | Yes |
@@ -406,6 +406,14 @@ actions with Open Accounts, which opens Settings → Accounts. The only credenti
 A request's details start with its summary line (commits, files changed, lines, conflict
 state) with the lines in the added and removed colours, as the commit and file diffs show them.
 
+With no list to show, one message takes the place of the list and the details, under the state
+switch. A list that could not load says why, with Retry, and with Open Accounts only where a
+sign-in would change the answer: the CLI is signed out or its sign-in was refused, and the host
+itself did not fail. A project without open (or closed) requests offers Show all. A reload that
+fails keeps the rows, their later pages and the open request, however many loads fail, and says over
+them why and when they were loaded, with Retry; an open request that alone could not be read again
+says so itself. A search that fails leaves the loaded rows filtered here.
+
 The request list stays current without pressing Reload: a fetch (manual or the background one),
 pull or push that succeeds refreshes it, and the open request, quietly (no spinner or toast; the
 list, selection and open request stay on screen, and a failed refresh keeps them), opening
@@ -460,7 +468,7 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Custom theme: Midnight or Daylight recoloured from an accent (swatches, hue, intensity) and a tint (swatches, hue, strength); text and lines keep their contrast; works with High contrast | Done | No | Yes | No |
 | Confirmation for destructive operations | Done | Yes | Yes | Yes |
 | Toast notifications with git's error output and a viewport-bounded overflow stack | Done | ? | ? | ? |
-| Notification cards that stay as long as their words take to read (5–10 s, errors 8–15 s, decisions 15 s then the center), paused while pointed at, focused or the window is away; decisions as two named buttons, no close button | Done | ? | ? | ? |
+| Notification cards that stay as long as their words take to read (5–10 s, errors 8–15 s, decisions 15 s then the center), paused while pointed at, focused or the window is away; decisions as two named buttons, no close button; the stack takes at most 30% of the height, and older cards fold into a "2 more" button that opens the notification center, also while a clone runs, waiting their turn on screen | Done | ? | ? | ? |
 | Notification settings (Settings → Notifications): cards on or off, and per type — errors, needs your attention, updates, finished operations, confirmations; by default only the first three show as cards | Done | ? | ? | ? |
 | Tooltip settings (Appearance → Tooltips): Helpful (default; only what the screen does not show), All, or Off (only why a control is unavailable), and a Quick, Normal or Slow delay | Done | ? | ? | ? |
 | Links: a web link shows its address and offers Copy link; links in text are underlined; a cut-off field value shows whole in a tooltip | Done | ? | ? | ? |
