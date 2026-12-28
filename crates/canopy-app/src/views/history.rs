@@ -1377,19 +1377,20 @@ pub(crate) fn start_bisect(
     }))
 }
 
-/// The menu items that go to a commit: check it out, or start a branch there.
-pub(crate) fn checkout_items(m: &mut Menu<'_>, oid: Oid, actions: &mut Vec<Action>) {
+/// The menu items that go to a commit: check it out, or start a branch there. `keys` names the
+/// shortcut, which a dialog's own menu leaves out: no key reaches the view under it.
+pub(crate) fn checkout_items(m: &mut Menu<'_>, oid: Oid, keys: bool, actions: &mut Vec<Action>) {
     if m.item(icon::SIGN_IN, "Check out this commit")
         .show(m.ui)
         .clicked()
     {
         actions.push(Action::Op(Op::CheckoutDetached(oid)));
     }
-    if m.item(icon::GIT_BRANCH, "New branch here…")
-        .shortcut(Command::NewBranch)
-        .show(m.ui)
-        .clicked()
-    {
+    let mut branch = m.item(icon::GIT_BRANCH, "New branch here…");
+    if keys {
+        branch = branch.shortcut(Command::NewBranch);
+    }
+    if branch.show(m.ui).clicked() {
         actions.push(Action::OpenDialog(Dialog::new_branch_at(
             crate::views::dialogs::Start::Commit(oid),
         )));
@@ -1460,7 +1461,7 @@ pub fn commit_menu(
         }
         m.separator();
     }
-    checkout_items(m, oid, actions);
+    checkout_items(m, oid, true, actions);
     if m.item(icon::TAG, "New tag here…")
         .shortcut(Command::Tag)
         .show(m.ui)

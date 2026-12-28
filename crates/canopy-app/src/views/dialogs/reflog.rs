@@ -171,7 +171,7 @@ fn list(
                     if gone {
                         m.heading("This commit is no longer in the repository");
                     } else {
-                        history::checkout_items(m, entry.oid, actions);
+                        history::checkout_items(m, entry.oid, false, actions);
                         m.separator();
                         history::reset_menu(m, head, entry.oid, actions);
                         m.separator();
