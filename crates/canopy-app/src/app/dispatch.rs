@@ -778,10 +778,7 @@ impl CanopyApp {
                     crate::selfupdate::request_restart(exe);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                Action::SkipVersion(v) => {
-                    self.settings.skipped_version = Some(v);
-                    self.updater.state = UpdateState::UpToDate;
-                }
+                Action::SkipVersion(v) => self.settings.skipped_version = Some(v),
                 Action::CreateRequest { source } => self.create_request(ctx, &source),
                 Action::Host { target, job } => {
                     if let HostJob::Create(request) = &job
@@ -2286,5 +2283,28 @@ mod tests {
         assert!(
             matches!(app.dialogs.current(), Some(Dialog::FileHistory { repo, path, from: None }) if path == "a.txt" && repo == &app.tabs[0].path)
         );
+    }
+
+    /// Skipping a build only stops the offers for it: "Stop skipping" brings the offer back without
+    /// another check, and Settings never calls Canopy up to date meanwhile.
+    #[test]
+    fn a_skipped_build_stays_known_and_is_offered_again_when_no_longer_skipped() {
+        use crate::updater::UpdateState;
+        let manifest = canopy_hosting::updates::UpdateManifest::parse(br#"{"version":"900"}"#)
+            .expect("manifest");
+        let available = UpdateState::Available(Box::new(updater::Available {
+            build: 900,
+            manifest,
+        }));
+        let mut app = test_app();
+        app.updater.state = available.clone();
+        app.apply(
+            &egui::Context::default(),
+            vec![Action::SkipVersion("900".into())],
+        );
+        assert_eq!(app.settings.skipped_version.as_deref(), Some("900"));
+        assert_eq!(app.updater.state, available);
+        assert_eq!(app.updater.offered(Some("900")), &UpdateState::UpToDate);
+        assert_eq!(app.updater.offered(None), &available);
     }
 }

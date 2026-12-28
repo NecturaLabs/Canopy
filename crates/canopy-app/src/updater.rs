@@ -123,6 +123,17 @@ pub struct Updater {
     install_rx: Option<Receiver<InstallMsg>>,
 }
 
+impl Updater {
+    /// What the status bar offers: the state, without a build the user chose to skip. The state
+    /// itself goes on saying that the build is available (Settings shows it).
+    pub fn offered(&self, skipped: Option<&str>) -> &UpdateState {
+        match &self.state {
+            UpdateState::Available(a) if a.is_skipped(skipped) => &UpdateState::UpToDate,
+            state => state,
+        }
+    }
+}
+
 impl Default for Updater {
     fn default() -> Self {
         Self {

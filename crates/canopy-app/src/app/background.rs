@@ -672,8 +672,6 @@ impl CanopyApp {
                             "",
                             Offer::ReviewUpdate,
                         );
-                    } else {
-                        self.updater.state = UpdateState::UpToDate;
                     }
                 }
                 UpdateState::UpToDate if manual => self.toasts.push(

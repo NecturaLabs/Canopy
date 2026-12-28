@@ -1699,7 +1699,8 @@ impl eframe::App for CanopyApp {
                         ui,
                         self.tabs.get(self.active),
                         &self.git_version,
-                        &self.updater.state,
+                        self.updater
+                            .offered(self.settings.skipped_version.as_deref()),
                         &self.updater.install,
                         &mut self.toasts,
                         &mut actions,

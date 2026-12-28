@@ -6917,7 +6917,9 @@ fn update_status(
             ),
             UpdateState::Failed(e) => (format!("{}  {e}", icon::WARNING), p.danger),
         };
-        ui.label(RichText::new(text).size(m.meta_size).color(color));
+        crate::views::commit_detail::without_icons(
+            ui.label(RichText::new(text).size(m.meta_size).color(color)),
+        );
     });
     ui.add_space(theme::SM);
     ui.horizontal_wrapped(|ui| {
@@ -6962,7 +6964,7 @@ fn update_status(
         ui.add_space(theme::SM);
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new(format!("Skipping version {v}."))
+                RichText::new(format!("Skipping {}.", skipped_name(&v)))
                     .size(m.meta_size)
                     .color(p.text_dim),
             );
@@ -6976,6 +6978,11 @@ fn update_status(
             }
         });
     }
+}
+
+/// The skipped build as the interface names builds. An earlier Canopy saved `build 412` for `412`.
+fn skipped_name(saved: &str) -> String {
+    format!("build {}", saved.trim().trim_start_matches("build "))
 }
 
 /// Takes an export's or import's result once its file chooser and file access are done.
