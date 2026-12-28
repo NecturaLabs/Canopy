@@ -26,6 +26,11 @@ inputs:
     required: false
     default: "false"
 
+outputs:
+  cache-hit:
+    description: "'true' when the build cache for exactly these dependencies was restored"
+    value: ${{ steps.cache.outputs.cache-hit }}
+
 # The isolated install runs rustup-init RUSTUP_VERSION from static.rust-lang.org and refuses it
 # unless its SHA-256 is the one recorded here (rustup publishes checksums, not signatures; a
 # checksum fetched beside the file would prove nothing). To move to a newer rustup, take the
@@ -152,7 +157,8 @@ runs:
         cargo -V
         rustup show
 
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+    - id: cache
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       if: inputs.cache == 'true' && inputs.isolated != 'true'
       with:
         key: ${{ inputs.cache-key }}
