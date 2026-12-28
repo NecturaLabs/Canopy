@@ -4717,9 +4717,7 @@ mod tests {
                 ..Default::default()
             }));
             tab.reconcile_file_selection();
-            tab.file
-                .as_ref()
-                .map(|f| (f.source, f.entry.path.clone()))
+            tab.file.as_ref().map(|f| (f.source, f.entry.path.clone()))
         };
         tab.file = Some(FileSelection {
             source: DiffSource::Unstaged,

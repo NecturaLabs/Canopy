@@ -133,9 +133,15 @@ impl Cheatsheet {
                     let remaining = (height - (ui.cursor().min.y - content_top) - pad).max(0.0);
                     let ground = overlay::ground(ctx, Layer::Popover);
                     egui::Frame::NONE
-                        .inner_margin(egui::Margin::symmetric(crate::ui::points_i8(pad), crate::ui::points_i8(theme::SM)))
+                        .inner_margin(egui::Margin {
+                            // The scroll bar runs in the right padding, beside the keys.
+                            right: 0,
+                            ..egui::Margin::symmetric(crate::ui::points_i8(pad), crate::ui::points_i8(theme::SM))
+                        })
                         .show(ui, |ui| {
+                            let column = ui.available_width() - pad;
                             overlay::scroll_body(ui, "cheatsheet-list", remaining, ground, |ui| {
+                                    ui.set_max_width(column);
                                     if width < 800.0 {
                                         for section in Section::ALL {
                                             rows(ui, section, &q);

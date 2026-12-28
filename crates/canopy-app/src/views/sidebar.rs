@@ -599,6 +599,7 @@ pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground
                     .label(leaf.clone())
                     .accessible_name(spoken)
                     .selected(selected)
+                    .current(b.is_head)
                     .tooltip(hint)
                     .roving(list, at);
                 if !notes.is_empty() {
@@ -612,10 +613,6 @@ pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground
                     }
                 let resp = branch_drag_response(shown_row.response, b.target.is_some());
                 branch_drag_row(ui, &resp, tab, &snap, || DropBranch::local(b), actions, &mut drop_hint);
-                if b.is_head {
-                    // Announced as the current branch, apart from being selected.
-                    ui.ctx().accesskit_node_builder(resp.id, |n| n.set_aria_current(egui::accesskit::AriaCurrent::True));
-                }
                 if resp.clicked()
                     && let Some(t) = b.target {
                         pick = Some(SidebarItem::Branch(b.name.clone()));

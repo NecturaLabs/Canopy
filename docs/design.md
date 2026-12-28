@@ -315,6 +315,7 @@ kit's helpers in `nectura-ui/src/kit/anim.rs`.
 | `TAB_CLOSE` | 250ms | A closed repository tab collapsing |
 | `EXIT_POPUP` / `EXIT_DIALOG` / `EXIT_TOAST` | 100 / 120 / 160ms | Exits |
 | `TOOLTIP_DELAY` / `TOOLTIP_SKIP` | 450 / 300ms | First tooltip delay (Settings' Tooltip delay: Quick 150ms, Normal, Slow 1s); no delay right after one closed |
+| (kit) | 200ms | Another theme or contrast: the window's last picture fades out over the new look (`kit::crossfade`). A slow frame moves it on by a thirtieth of a second at most (`motion::step`) |
 | `LOADING_DELAY` / `LOADING_MIN` | 150 / 400ms | Passive loading (skeleton rows, a field checking its value) appears late and stays a minimum time. A button's own operation (Fetch, Pull) is the user's action: its spinner starts at the click and crossfades in over `BASE` |
 
 In Changes, History and the sidebar's branch, remote branch, tag, stash and submodule lists, row
@@ -396,8 +397,8 @@ in the density's metrics:
   elide, and busy graphs compress their lane spacing. Measurements stay bounded to the viewport.
 - History details sit below the graph, initially 40% of its available height, growing with
   a tall window. The pane starts at 260 points or more and can be dragged down to 160; its maximum leaves
-  history controls and six complete rows. Expand opens the details in the content area, with Back
-  to history to restore the split. Both controls sit beside the commit summary and remain
+  history controls and six complete rows. Expand slides the details up over the table (`SLOW`), and
+  Back to history or Esc slides them down to the height they had. Both controls sit beside the commit summary and remain
   available while files load or no file is selected. When that readable split cannot fit, History and Commit details
   share the area through two explicit mode controls; a selected commit initially shows its details.
 - Commit details keep the author's picture and name, the copyable commit id and the parent links
@@ -845,8 +846,9 @@ clipped word ("Mer").
 ### Banner and callout
 
 `kit::surface::Banner` is the one repository-state notice at the top of a view (a merge, rebase or
-cherry-pick in progress): a neutral `elevated` strip with the tone in its icon and seam only (a wash of
-amber as wide as the window is brown on a dark ground and beige on a light one), title and body
+cherry-pick in progress): a neutral `elevated` strip with the ordinary seam and the tone in its icon only (a wash of
+amber as wide as the window is brown on a dark ground and beige on a light one, and a coloured line
+on one side of a strip matches no line around it; high contrast tones the seam too), title and body
 left, and up to two `Sm` ghost actions right. Each action is a `NoticeAction`: a label, an optional
 glyph and its tone (Abort's `danger` circle), and, when unavailable, disabled with the reason on
 hover ("Resolve the 2 conflicts first"), so History, Changes and Requests share one layout.
@@ -1019,6 +1021,9 @@ through the other. At narrow widths, compact toolbar controls preserve room for 
 while their labels and shortcuts remain discoverable in tooltips and the palette.
 
 ### Dialog
+
+A dialog that follows another keeps the scrim up and only the cards cross over; each is painted
+centred and at its own width from its first frame.
 
 Overlay card, `radius-lg`, `xl` padding, 460 points wide by default, centred and no taller than
 fits between the tab strip and the status bar (`kit::overlay::modal_room`, which the settings

@@ -139,6 +139,7 @@ mod tests {
             askpass: None,
             trust_seen: 0,
             applied: None,
+            crossfade: None,
             system: SystemMode::Fixed(None),
             following_system: false,
             seen_system: None,

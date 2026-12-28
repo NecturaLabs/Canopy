@@ -609,6 +609,8 @@ pub fn show(
     // The dialog's motion: the scrim fades in while the card grows from a little smaller.
     let entrance = overlay::Entrance::of(ctx, id, motion::SLOW, motion::SLOW, false, None);
     let modal = egui::Modal::new(id)
+        // The entrance is the only fade: egui's own would take the scrim with it.
+        .area(egui::Modal::default_area(id).fade_in(false))
         .frame(egui::Frame::NONE)
         .backdrop_color(p.scrim.gamma_multiply(entrance.fade))
         .show(ctx, |ui| {

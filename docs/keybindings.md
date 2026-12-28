@@ -123,7 +123,7 @@ Works also while typing.
 | Ctrl+= (also Ctrl++) / Ctrl+− | Zoom in / out |
 | Ctrl+0 | Reset zoom |
 | Ctrl+Q | Quit Canopy |
-| Esc | Close the dialog, palette, cheatsheet or History search (in the request filter: clear it, then leave it) |
+| Esc | Close the dialog, palette, cheatsheet, expanded commit or History search (in the request filter: clear it, then leave it) |
 
 ## Lists and views
 

@@ -14,7 +14,7 @@ use crate::keymap::Command;
 use crate::settings::Settings;
 use crate::tab::{RepoTab, RepoTrust};
 use crate::ui::kit::a11y;
-use crate::ui::kit::anim::Flip;
+use crate::ui::kit::anim::{self, Flip};
 use crate::ui::kit::avatar::{self, Person};
 use crate::ui::kit::chip::Badge;
 use crate::ui::kit::choice::Segmented;
@@ -28,6 +28,7 @@ use crate::ui::kit::row::{ListRow, Roving, RowKind, caps_galley};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{EmptyState, HeaderKind, PaneHeader};
 use crate::ui::kit::{Button, IconButton, Tone, paint};
+use crate::ui::motion;
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets::forge_icon;
 use crate::ui::{art, widgets};
@@ -238,7 +239,19 @@ pub fn show(
                 }
             });
     }
-    if compact || layout.expanded {
+    // Expand carries the pane's top edge up over the table, and back down.
+    let grown = if compact {
+        0.0
+    } else {
+        anim::ease_bool(
+            ui.ctx(),
+            egui::Id::new(("history-details-expand", &tab.path)),
+            layout.expanded,
+            motion::SLOW,
+            motion::BASE,
+        )
+    };
+    if compact || (layout.expanded && grown >= 1.0) {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(s.pane))
             .show(ui, |ui| {
@@ -309,7 +322,13 @@ pub fn show(
             .show(ui, |ui| table(ui, tab, settings, actions));
         // The details are drawn after the table, so Tab and screen readers meet the commit list
         // first.
-        let top = details.inner;
+        let mut top = details.inner;
+        if grown > 0.0 {
+            // On its way to or from Expand it slides over the table, which keeps its own size.
+            top.min.y -= (h - height) * grown;
+            ui.painter()
+                .rect_filled(top, egui::CornerRadius::ZERO, s.pane);
+        }
         let mut pane = ui.new_child(
             UiBuilder::new()
                 .id_salt(panel_id.with("content"))
@@ -541,8 +560,6 @@ fn graph_slide(
     commits: &[canopy_core::CommitSummary],
     view: Option<(egui::Vec2, f32, f32)>,
 ) -> f32 {
-    use crate::ui::motion;
-
     let now = ui.input(|i| i.time);
     let duration = f64::from(motion::time(motion::ROW_MOVE));
     let offset = ui.data_mut(|data| {
@@ -3421,6 +3438,39 @@ mod tests {
             );
         }
     }
+    /// Expand moves the pane's top edge up over a few frames, and coming back leaves the pane at
+    /// the height it had.
+    #[test]
+    fn expanding_moves_the_details_and_returns_to_the_same_height() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let (mut tab, _dir) = populated_tab(&ctx);
+        let stored = || {
+            egui::containers::panel::PanelState::load(&ctx, egui::Id::new("details"))
+                .map(|s| s.size().y)
+        };
+        let size = vec2(1440.0, 900.0);
+        for _ in 0..3 {
+            visible_details(&ctx, &mut tab, size);
+        }
+        let resting = stored().expect("the pane's height");
+        motion::set_reduced(false);
+        for expanded in [true, false] {
+            tab.history_layout.expanded = expanded;
+            for frame in 0..40 {
+                let visible = visible_details(&ctx, &mut tab, size);
+                assert!(!visible.is_empty(), "expanded {expanded}, frame {frame}");
+                let now = stored().expect("the pane's height");
+                assert!(
+                    (now - resting).abs() < 0.1,
+                    "expanded {expanded}, frame {frame}: {now} of {resting}"
+                );
+            }
+        }
+        motion::set_reduced(true);
+    }
+
     #[test]
     fn expanded_details_can_return_without_a_selected_file() {
         let ctx = egui::Context::default();
