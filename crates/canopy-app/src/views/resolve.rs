@@ -242,7 +242,8 @@ fn header(ui: &mut Ui, r: &mut Resolver, abs: &std::path::Path, actions: &mut Ve
                 ui.spacing_mut().item_spacing.y = theme::XS;
                 ui.horizontal(name);
                 ui.horizontal(|ui| {
-                    ui.set_height(m.control_sm);
+                    // As tall as its tallest control.
+                    ui.set_height(crate::ui::kit::button::icon_button_side(Size::Sm));
                     let row = ui.max_rect();
                     let right_id = ui.id().with(("resolve-header-narrow-right", &path));
                     let right_w: f32 = ui.ctx().data(|d| d.get_temp(right_id)).unwrap_or(0.0);
@@ -503,27 +504,26 @@ fn reserve_footer(ui: &mut Ui, r: &Resolver) -> egui::Rect {
         .data(|d| d.get_temp::<f32>(height_id))
         .unwrap_or_else(|| theme::metrics().control);
     let shown = egui::Panel::bottom(egui::Id::new(("resolve-footer", &r.path)))
-        .exact_size(inner_height + 20.0)
+        .exact_size(inner_height + 2.0 * FOOTER_PAD.y)
         .resizable(false)
         .show_separator_line(false)
-        .frame(
-            egui::Frame::new()
-                .fill(s.panel)
-                .inner_margin(egui::Margin::symmetric(14, 10)),
-        )
+        .frame(egui::Frame::new().fill(s.panel).inner_margin(FOOTER_PAD))
         .show(ui, |ui| ui.max_rect());
     // The conflict notice that brought the user here must not cover Save resolved file (#253).
     crate::ui::toast::keep_clear(ui.ctx(), shown.response.rect);
     shown.inner
 }
 
+/// The padding around the footer's buttons, where their focus rings are drawn.
+const FOOTER_PAD: egui::Vec2 = vec2(14.0, 10.0);
+
 /// Draws the footer buttons inside the rectangle reserved by [`reserve_footer`].
 fn draw_footer(ui: &mut Ui, rect: egui::Rect, r: &mut Resolver, actions: &mut Vec<Action>) {
     let s = theme::surfaces(ui.ctx());
-    let top = rect.top() - 10.0;
+    let top = rect.top() - FOOTER_PAD.y;
     paint::seam_h(
         ui.painter(),
-        rect.expand2(vec2(14.0, 0.0)).x_range(),
+        rect.expand2(FOOTER_PAD).x_range(),
         top + 0.5,
         s.border,
     );
@@ -533,7 +533,7 @@ fn draw_footer(ui: &mut Ui, rect: egui::Rect, r: &mut Resolver, actions: &mut Ve
             .max_rect(rect)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
-    foot.set_clip_rect(rect.intersect(ui.clip_rect()));
+    foot.set_clip_rect(rect.expand2(FOOTER_PAD).intersect(ui.clip_rect()));
     let used = foot
         .vertical(|ui| footer_buttons(ui, r, actions))
         .response
@@ -3007,6 +3007,44 @@ mod tests {
                     .iter()
                     .any(|n| n.role == role && n.label.as_deref() == Some(label)),
                 "missing resolved {role:?} named {label:?}"
+            );
+        }
+    }
+
+    /// The focus ring is drawn around its button, in the padding of the footer.
+    #[test]
+    fn the_footer_leaves_room_for_the_focus_ring() {
+        const RING: f32 = 4.0;
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut r = Resolver::new("f".into());
+        r.reload(None, Ok(Arc::new(ConflictFile::parse(&text(1, 2)))));
+        let mut clips = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    footer(ui, &mut r, &mut Vec::new());
+                });
+            });
+            out.textures_delta.clear();
+            clips = out
+                .shapes
+                .iter()
+                .filter(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => text.galley.text() == "Save resolved file",
+                    _ => false,
+                })
+                .map(|shape| shape.clip_rect)
+                .collect();
+        }
+        let id = egui::Id::new(("resolve-footer", &r.path));
+        let panel = egui::containers::panel::PanelState::load(&ctx, id).expect("the footer");
+        let inner = panel.outer_rect.shrink2(vec2(FOOTER_PAD.x, FOOTER_PAD.y));
+        assert!(!clips.is_empty(), "the button is drawn");
+        for clip in clips {
+            assert!(
+                clip.contains_rect(inner.expand(RING)),
+                "{clip:?} cuts {inner:?}"
             );
         }
     }

@@ -168,7 +168,8 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
                     .max_rect(composer_rect)
                     .layout(Layout::top_down(Align::Min)),
             );
-            composer_ui.set_clip_rect(composer_rect.intersect(ui.clip_rect()));
+            // Focus rings are drawn in the padding.
+            composer_ui.set_clip_rect(composer_rect.expand(margin).intersect(ui.clip_rect()));
             let place = ComposerPlace::Pinned { margin };
             composer(&mut composer_ui, tab, &snap, place, actions);
         });
@@ -3739,5 +3740,57 @@ mod tests {
             ],
             "unexpected Changes & composer Tab order"
         );
+    }
+
+    /// The focus ring is drawn around its control, in the padding of the composer.
+    #[test]
+    fn the_composer_leaves_room_for_the_focus_ring() {
+        const RING: f32 = 4.0;
+        const NAME: &str = "Amend last commit";
+        let ctx = crate::ui::kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "composer-ring-fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        tab.snap = Some(std::sync::Arc::new(unstaged_snapshot()));
+        let mut left = None;
+        let mut clips = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                show(ui, &mut tab, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.expect("a tree");
+            left = tree
+                .nodes
+                .iter()
+                .find_map(|(_, n)| (n.label() == Some(NAME)).then(|| n.bounds()).flatten())
+                .map(|bounds| crate::ui::to_f32(bounds.x0));
+            clips = out
+                .shapes
+                .iter()
+                .filter(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => text.galley.text() == NAME,
+                    _ => false,
+                })
+                .map(|shape| shape.clip_rect)
+                .collect();
+        }
+        let left = left.expect("the checkbox");
+        assert!(!clips.is_empty(), "its label is drawn");
+        for clip in clips {
+            assert!(
+                clip.left() <= left - RING,
+                "{clip:?} cuts the ring at {left}"
+            );
+        }
     }
 }
