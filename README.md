@@ -91,7 +91,7 @@ push) always ask for confirmation. The full matrix, including what is planned, i
 
 ![Edit commits: reorder, reword, squash or drop commits before anything changes](docs/screenshots/edit-commits.png)
 
-![Welcome screen with Open, Clone and Init actions](docs/screenshots/welcome.png)
+![Welcome screen: open, clone or create a repository, or browse yours](docs/screenshots/welcome.png)
 
 ![History view in the light "Daylight" theme](docs/screenshots/history-light.png)
 

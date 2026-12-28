@@ -2692,18 +2692,13 @@ fn custom_theme_rows(ui: &mut Ui, c: &mut CustomTheme) {
             .show(ui);
     });
     let accents = custom_theme::HUES.map(|(hue, name)| (hue, c.accent_sample(hue), name));
-    row(
-        ui,
-        "Accent",
-        "The colour of buttons, links and selections.",
-        |ui| {
-            revert(ui, &mut c.accent_hue, &defaults.accent_hue, "Accent");
-            Swatches::new(&mut c.accent_hue, &accents)
-                .label("Accent")
-                .id_salt("custom-accent")
-                .show(ui);
-        },
-    );
+    row(ui, "Accent", "The colour of buttons and links.", |ui| {
+        revert(ui, &mut c.accent_hue, &defaults.accent_hue, "Accent");
+        Swatches::new(&mut c.accent_hue, &accents)
+            .label("Accent")
+            .id_salt("custom-accent")
+            .show(ui);
+    });
     row(
         ui,
         "Accent hue",

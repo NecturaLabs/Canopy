@@ -2472,7 +2472,15 @@ fn action_bar(
     // Approve and Merge… (in the merge box below) are what an open request is for, so these are only
     // words; on a finished one Open on the host leads.
     let open = r.state == RequestState::Open;
-    ui.horizontal_wrapped(|ui| {
+    // Words without a ground start where the title does: their padding hangs out.
+    let hang = if open { m.button_pad_x } else { 0.0 };
+    let place = ui.available_rect_before_wrap();
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(place.with_min_x(place.left() - hang))
+            .layout(Layout::top_down(Align::Min)),
+    );
+    row.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(theme::SM, theme::SM);
         let check_out = |ui: &mut Ui, actions: &mut Vec<Action>| {
             let button = Button::new("Check out")
@@ -2569,6 +2577,8 @@ fn action_bar(
             }
         });
     });
+    let used = row.min_rect();
+    ui.advance_cursor_after_rect(used.with_min_x(place.left()));
     if r.state == RequestState::Open {
         ui.add_space(theme::SM);
         let blocker = merge_blocker(tab, r, d);

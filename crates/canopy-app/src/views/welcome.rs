@@ -60,7 +60,7 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
                     }
                     if !settings.recent.is_empty() {
                         ui.add_space(theme::XL);
-                        SectionHeader::new("Recent").first(true).show(ui);
+                        section(ui, "Recent");
                         let home = settings::home_dir();
                         for path in &settings.recent {
                             recent(ui, path, &home, actions);
@@ -72,12 +72,20 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
         });
 }
 
+/// A list's label, in line with its rows' icons and names.
+fn section(ui: &mut Ui, title: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(theme::XS);
+        SectionHeader::new(title).first(true).show(ui);
+    });
+}
+
 /// What the actions take: the page keeps them in view in the smallest window.
 const ACTIONS_ROOM: f32 = 230.0;
 
 /// Open, clone, create and browse, each a row with its keys.
 fn ways_to_start(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
-    SectionHeader::new("Start").first(true).show(ui);
+    section(ui, "Start");
     let mut way = |glyph: &str, label: &str, keys: Option<Command>| {
         let mut row = ListRow::new(("welcome", label)).icon(glyph).label(label);
         if let Some(command) = keys {
@@ -197,7 +205,7 @@ fn intro(ui: &mut Ui, width: f32, actions: &mut Vec<Action>) {
                 .id_salt("welcome-intro")
                 .action(NoticeAction::new("Got it"))
                 .show_with(ui, |ui| {
-                    // The tips span the column, like the cards above them.
+                    // The tips span the column, like the rows above them.
                     ui.set_min_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = theme::XS;
                     for (chord, what) in &keys {
@@ -211,7 +219,8 @@ fn intro(ui: &mut Ui, width: f32, actions: &mut Vec<Action>) {
                                     KeyChord::new(chord.clone()).show(ui);
                                 },
                             );
-                            ui.label(RichText::new(*what).size(m.body_size).color(p.text));
+                            let what = RichText::new(*what).size(m.body_size).color(p.text);
+                            ui.add(egui::Label::new(what).wrap());
                         });
                     }
                 });
@@ -309,6 +318,28 @@ mod tests {
             Command::History,
         ] {
             assert!(!key(c).contains('·'), "{c:?}: {}", key(c));
+        }
+    }
+
+    /// The first-run tips stay inside the page's column, also in the smallest window at 200%.
+    #[test]
+    fn the_first_run_tips_wrap_inside_their_column() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        for width in [COLUMN_WIDTH, 418.0, 300.0] {
+            let mut left = 0.0;
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    left = ui.cursor().left();
+                    intro(ui, width, &mut Vec::new());
+                });
+                out.textures_delta.clear();
+                shapes = std::mem::take(&mut out.shapes);
+            }
+            for shape in &shapes {
+                let right = shape.shape.visual_bounding_rect().right();
+                assert!(right <= left + width + 1.0, "{width}: {right} from {left}");
+            }
         }
     }
 

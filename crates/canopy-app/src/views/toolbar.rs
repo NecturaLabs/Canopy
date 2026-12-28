@@ -156,11 +156,11 @@ fn doc_tabs(tabs: &[RepoTab], active: usize) -> Vec<DocTab<'_>> {
                 .filter(|b| b.upstream.is_some())
                 .map_or((0, 0), |b| (b.ahead, b.behind));
             let detail = tab_detail(tab, i);
-            // The one on screen has its counts on Push and Pull.
-            let (ahead, behind) = if i == active { (0, 0) } else { (ahead, behind) };
             let doc = DocTab::new(&tab.path, &tab.name)
                 .icon(tab.icon)
                 .sync(ahead, behind)
+                // The one on screen has its counts on Push and Pull.
+                .counts_hidden(i == active)
                 .busy(tab.running.is_some())
                 .detail(detail);
             match &tab.running {
@@ -316,21 +316,17 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     let left_pad = theme::SM + if at_left_edge { card_inset } else { 0.0 };
     let right_pad = theme::SM + card_inset;
     let busy_reason = "Wait for the running operation to finish";
-    // Too narrow for every tool at full size: the places (Terminal, Files, the host) go down to
-    // their icons, then only the active view keeps its name and the Local
+    // Too narrow for every tool at full size: only the active view keeps its name and the Local
     // only badge goes, then the work tools and last the remote ones go down to their icons; past
     // that the tools that still do not fit move, in order, into a More menu at the right end. The
-    // bar never scrolls.
+    // bar never scrolls. Terminal, Files and the host are icons at every width.
     let full_id = Id::new(("toolbar-full-width", &tab.path));
     let full_w: f32 = ui.data(|d| d.get_temp(full_id)).unwrap_or(0.0);
     let narrow_window = ui.ctx().content_rect().width() < theme::COMPACT_WIDTH;
     // In the order they give way: the places first, the remote tools last.
     let mut tools = remote_tools(ui, tab, busy, busy_reason);
     tools.append(&mut spare_tools(tab, busy, busy_reason));
-    // The places give up their labels before anything else gives way.
-    let labels = place_labels(ui, &tools);
-    let bare = full_w > width + 0.5;
-    let squeezed = full_w - labels > width + 0.5;
+    let squeezed = full_w > width + 0.5;
     for tool in &mut tools {
         tool.bare = tool.group == SpareGroup::Places;
     }
@@ -375,7 +371,7 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
             if !squeezed && let Some(needed) = plan.full {
                 // What the bar needs at full size; measured only then, so it is known while
                 // squeezed too and the bar opens up again once the window has room.
-                let needed = needed + right_pad + if bare { labels } else { 0.0 };
+                let needed = needed + right_pad;
                 if (needed - full_w).abs() > 0.5 {
                     ui.data_mut(|d| d.insert_temp(full_id, needed));
                     ui.ctx().request_repaint();
@@ -438,24 +434,6 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
             }
         });
     });
-}
-
-/// What the labels of the places (Terminal, Files, the host) take on the bar.
-fn place_labels(ui: &Ui, tools: &[Spare]) -> f32 {
-    let m = theme::metrics();
-    let font = egui::FontId::new(m.tool_caption, theme::medium());
-    tools
-        .iter()
-        .filter(|t| t.group == SpareGroup::Places)
-        .map(|t| {
-            let label = ui.painter().layout_no_wrap(
-                t.label.clone(),
-                font.clone(),
-                egui::Color32::PLACEHOLDER,
-            );
-            label.size().x + m.tool_gap
-        })
-        .sum()
 }
 
 /// Paints `add` and remembers how far it moved the cursor under `id`; returns whether that
@@ -1027,7 +1005,13 @@ fn view_tabs(
         tabs = tabs.badge_room(2);
     }
     for (i, ((_, _, label), command)) in options.iter().zip(commands).enumerate() {
-        tabs = tabs.option_tooltip(i, *label).option_shortcut(i, command);
+        // The tab stops counting at 99.
+        let tip = match i {
+            1 if changes > 0 => format!("{label}: {}", crate::number_format::count(ui, changes)),
+            2 if n > 0 => format!("{label}: {} open", crate::number_format::count(ui, n)),
+            _ => (*label).to_owned(),
+        };
+        tabs = tabs.option_tooltip(i, tip).option_shortcut(i, command);
     }
     if tabs.show(ui).changed() && chosen != view {
         actions.push(Action::SetView(chosen));
