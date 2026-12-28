@@ -49,40 +49,37 @@ pub fn web_address(url: &str) -> bool {
 }
 
 /// Opens a web page in the default browser.
-#[cfg_attr(
-    any(target_os = "linux", target_os = "macos", target_os = "windows"),
-    expect(
-        clippy::disallowed_methods,
-        reason = "starts the platform's URL opener, never git"
-    )
-)]
 pub fn open_url(url: &str) -> Result<(), String> {
     if !web_address(url) {
         tracing::warn!("refused to open a non-web address");
         return Err("Only http:// and https:// addresses can be opened.".into());
     }
-    #[cfg(target_os = "linux")]
-    let cmd = {
-        let mut c = Command::new("xdg-open");
-        c.arg(url);
-        c
-    };
-    #[cfg(target_os = "macos")]
-    let cmd = {
-        let mut c = Command::new("open");
-        c.arg(url);
-        c
-    };
-    #[cfg(target_os = "windows")]
-    let cmd = {
-        let mut c = Command::new("rundll32");
-        c.args(["url.dll,FileProtocolHandler", url]);
-        c
-    };
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     return Err("unsupported platform".into());
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    spawn(cmd).map_err(|e| e.to_string())
+    spawn(url_opener(url)).map_err(|e| e.to_string())
+}
+
+/// The platform's program that opens `url` in the default browser, with `url` as one whole
+/// argument: no shell reads it, so `&` and `%` in an address stay part of the address.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "starts the platform's URL opener, never git"
+)]
+fn url_opener(url: &str) -> Command {
+    #[cfg(target_os = "linux")]
+    let mut cmd = Command::new("xdg-open");
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    };
+    cmd.arg(url);
+    cmd
 }
 
 /// Shows `dir` in the file manager: `command` when there is one (`%d` stands for the folder,
@@ -909,6 +906,21 @@ mod tests {
         assert!(!web_address("https://github.com/\u{7f}"));
         assert!(!web_address("--help"));
         assert!(!web_address("https://a\nb"));
+    }
+
+    #[test]
+    fn a_page_reaches_the_systems_opener_as_one_argument() {
+        let url = "https://gitlab.example.com:8443/team/demo/-/tree/fix%2Fa?x=1&y=%20#notes";
+        let cmd = url_opener(url);
+        let args: Vec<_> = cmd.get_args().collect();
+        #[cfg(target_os = "linux")]
+        let (program, expected) = ("xdg-open", vec![url]);
+        #[cfg(target_os = "macos")]
+        let (program, expected) = ("open", vec![url]);
+        #[cfg(target_os = "windows")]
+        let (program, expected) = ("rundll32", vec!["url.dll,FileProtocolHandler", url]);
+        assert_eq!(cmd.get_program(), program);
+        assert_eq!(args, expected);
     }
 
     #[test]
