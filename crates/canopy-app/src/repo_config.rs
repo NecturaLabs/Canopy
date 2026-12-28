@@ -1357,7 +1357,9 @@ mod tests {
             (out.code == Some(0)).then(|| {
                 let fields: Vec<_> = out.stdout.split(|b| *b == 0).collect();
                 let text = |at: usize| String::from_utf8_lossy(fields[at]).into_owned();
-                let file = text(1).strip_prefix("file:").map(|file| real(dir.join(file)));
+                let file = text(1)
+                    .strip_prefix("file:")
+                    .map(|file| real(dir.join(file)));
                 (text(2), text(0), file)
             })
         };
