@@ -278,8 +278,10 @@ fn read_login(
     // The CLI exits non-zero when any account on the host has a problem; a line saying the host
     // is signed in still counts.
     if !report.signed_in {
+        // `glab` breaks its error into lines of a fixed width, anywhere in a phrase.
         let signed_out = {
             let t = status.text.to_lowercase();
+            let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
             SIGNED_OUT_WORDS.iter().any(|w| t.contains(w))
         };
         return Err(if signed_out {
@@ -514,14 +516,15 @@ const SIGNED_OUT_WORDS: [&str; 8] = [
 ];
 
 /// The lines of a failing `auth status` that say what failed, when any do: the host's name and the
-/// lines about protocols and endpoints around them only get in the way.
+/// lines about protocols and endpoints around them only get in the way, and so does the banner
+/// `glab` puts over its last line, the word "ERROR" alone.
 fn failure_lines(text: &str) -> String {
     const WORDS: [&str; 6] = ["fail", "error", "denied", "invalid", "expired", "unauthor"];
     let said: Vec<&str> = text
         .lines()
         .filter(|line| {
             let line = line.to_lowercase();
-            WORDS.iter().any(|w| line.contains(w))
+            line.trim() != "error" && WORDS.iter().any(|w| line.contains(w))
         })
         .collect();
     if said.is_empty() {
@@ -1329,6 +1332,88 @@ echo "  ✓ Token found in operating system keyring: {TOKEN}" >&2"#
         assert_eq!(login.account.user.as_deref(), Some("tanuki"));
         assert_eq!(login.account.scopes, None);
         assert_eq!(login.into_parts().0, TOKEN);
+    }
+
+    /// What `glab auth status --show-token` printed, run by hand against a local stand-in for a
+    /// self-hosted GitLab with a made-up token (`docs/playbook/native-checks.md`): the current
+    /// release, 1.141.0, and 1.53.0, which words the token line and the notes below it otherwise.
+    #[test]
+    fn gitlab_signed_in_as_real_releases_print_it() {
+        let head = "gitlab.corp:8443
+  ✓ Logged in to gitlab.corp:8443 as tanuki (/home/t/.config/glab-cli/config.yml)
+  ✓ Git operations for gitlab.corp:8443 configured to use https protocol.
+  ✓ API calls for gitlab.corp:8443 are made over https protocol.
+  ✓ REST API Endpoint: https://gitlab.corp:8443/api/v4/
+  ✓ GraphQL Endpoint: https://gitlab.corp:8443/api/graphql/";
+        let tails = [
+            format!(
+                "  ✓ Token found in configuration file (plaintext): {TOKEN}
+  ! To store this token more securely, run glab auth login --hostname gitlab.corp:8443 to move it into the operating system keyring."
+            ),
+            format!("  ✓ Token: {TOKEN}\n  ! Invalid token provided in configuration file."),
+        ];
+        for tail in tails {
+            let fake = Fake::new(&format!("cat >&2 <<'END'\n{head}\n{tail}\nEND"));
+            let login = fake
+                .login(ForgeKind::GitLab, "gitlab.corp:8443")
+                .expect("signed in");
+            assert_eq!(login.account.user.as_deref(), Some("tanuki"));
+            assert_eq!(login.account.scopes, None, "glab lists none");
+            assert_eq!(login.into_parts().0, TOKEN);
+        }
+    }
+
+    /// Current releases wrap their error to a fixed width, so a long host name breaks it anywhere.
+    /// As 1.141.0 printed it.
+    #[test]
+    fn gitlab_not_signed_in_reads_through_the_line_breaks_of_a_long_host_name() {
+        for before_break in ["has not", "has not been"] {
+            let after = "has not been authenticated with glab"
+                .strip_prefix(before_break)
+                .expect("a part of it")
+                .trim_start();
+            let words = format!(
+                "          \n   ERROR  \n          \n  x gitlab.a-long-name.example {before_break}            \n  {after}; run `glab auth login --hostname\n  gitlab.a-long-name.example` to authenticate.   \n"
+            );
+            let fake = Fake::new(&format!("cat >&2 <<'END'\n{words}END\nexit 1"));
+            let err = fake
+                .login(ForgeKind::GitLab, "gitlab.a-long-name.example")
+                .expect_err("signed out");
+            assert!(matches!(&err, CliError::SignedOut { .. }), "{err:?}");
+        }
+    }
+
+    /// An expired token and a server that cannot be reached, as 1.141.0 prints them: the reason is
+    /// shown, without the token below it or the banner around glab's last line.
+    #[test]
+    fn gitlab_failing_says_why_and_nothing_else() {
+        for reason in [
+            "GET https://gitlab.corp/api/v4/user: 401 {message: 401 Unauthorized}",
+            "Get \"https://gitlab.corp/api/v4/user\": dial tcp 192.0.2.1:443: connect: connection refused",
+        ] {
+            let fake = Fake::new(&format!(
+                "cat >&2 <<'END'
+gitlab.corp
+  x gitlab.corp: API call failed: {reason}
+  ✓ Git operations for gitlab.corp configured to use ssh protocol.
+  ✓ REST API Endpoint: https://gitlab.corp/api/v4/
+  ✓ Token found in configuration file (plaintext): madeuptoken0123456789abcdef
+          
+   ERROR  
+          
+  x could not authenticate to one or more of the configured GitLab instances.
+END
+exit 1"
+            ));
+            let err = fake
+                .login(ForgeKind::GitLab, "gitlab.corp")
+                .expect_err("not usable");
+            let CliError::Failed { message, .. } = &err else {
+                panic!("{err:?}");
+            };
+            assert!(message.ends_with(reason), "{message}");
+            assert!(!format!("{err} {err:?}").contains("madeuptoken"), "{err:?}");
+        }
     }
 
     #[test]
