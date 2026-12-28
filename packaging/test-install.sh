@@ -493,6 +493,17 @@ edited" ]
     check "one with a file of the user's is kept" [ "$(cat "$opt/.previous.mixed/notes.txt" 2>/dev/null)" = "my notes" ]
     check "and named" out_has ".previous.mixed holds files that are not Canopy's"
     rm -rf "$opt/.previous.mixed"
+    mkdir -p "$opt/.previous.odd" "$opt/.previous.stuck/share/locked" "$opt/.staging.dead"
+    echo "mine too" >"$opt/.previous.odd/README.md VERSION"
+    echo old >"$opt/.previous.stuck/share/locked/file"
+    chmod 555 "$opt/.previous.stuck/share/locked"
+    run_status
+    check "a backup that cannot be removed is no failure" [ "$status" = 0 ]
+    check "it is named" out_has "could not remove $opt/.previous.stuck"
+    check "a file whose name joins two of Canopy's is kept" [ -f "$opt/.previous.odd/README.md VERSION" ]
+    check "a killed run's staging folder is removed" [ ! -e "$opt/.staging.dead" ]
+    chmod 755 "$opt/.previous.stuck/share/locked"
+    rm -rf "$opt/.previous.stuck" "$opt/.previous.odd"
 
     echo "== an archive with a link"
     for kind in symbolic hard; do
@@ -530,6 +541,44 @@ EOF
     run_status
     check "the next run finishes the install" [ "$status" = 0 ]
     check "the next run finishes the install (2)" [ -L "$home/.local/bin/canopy" ]
+    home=$home_was
+
+    echo "== a first install killed while the files move in, and one killed while it downloads"
+    home=$tmp/home-cut
+    for moment in moving downloading; do
+        rm -rf "$home"
+        mkdir -p "$home" "$tmp/cut-$moment"
+        case $moment in
+            moving) tool=mv match='*"/new/legal"*' ;;
+            *) tool=curl match='*"canopy-build-103-"*' ;;
+        esac
+        cat >"$tmp/cut-$moment/$tool" <<EOF
+#!/bin/sh
+case "\$*" in $match) kill -9 "\$PPID"; exit 0 ;; esac
+exec "$(command -v $tool)" "\$@"
+EOF
+        chmod 755 "$tmp/cut-$moment/$tool"
+        run_path=$tmp/cut-$moment:/usr/local/bin:/usr/bin:/bin
+        run_status
+        run_path=/usr/local/bin:/usr/bin:/bin
+        check "the install was killed ($moment)" [ "$status" = 137 ]
+        run_status
+        check "the next run installs ($moment)" [ "$status" = 0 ]
+        check "Canopy runs ($moment)" [ "$("$home/.local/bin/canopy")" = "canopy 103 (fake)" ]
+        check "nothing of the killed run is left ($moment)" no_leftovers "$home/.local/opt/canopy"
+    done
+
+    echo "== a first install killed right after it placed the icon"
+    rm -rf "$home"
+    mkdir -p "$home"
+    # shellcheck disable=SC2016 # the installer's own text
+    sed 's|^    link_command "$ROOT/bin/canopy" "$tmp_receipt"$|    kill -9 "$$"|' "$installer" >"$tmp/install-cut-icon.sh"
+    run_raw CANOPY_INSTALL_BASE_URL="$base" "$SH" "$tmp/install-cut-icon.sh"
+    check "the install was killed (icon)" [ "$status" = 137 ]
+    run_status
+    check "the next run finishes (icon)" [ "$status" = 0 ]
+    run_raw "$SH" "$home/.local/opt/canopy/uninstall.sh"
+    check "uninstall takes the icon along" [ -z "$(find "$home" -name 'io.necturalabs.Canopy.*')" ]
     home=$home_was
 
     echo "== a first install whose last step fails"

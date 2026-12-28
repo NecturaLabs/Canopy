@@ -875,15 +875,8 @@ swap_in() {
         }
     done
     SWAP_PHASE=in
-    for e in "$new"/*; do
-        [ -e "$e" ] || [ -L "$e" ] || continue
-        mv -- "$e" "$ROOT/" || {
-            swap_abort
-            return 1
-        }
-    done
-    # Claim the folder while the swap can still be undone: a run cut short after it would leave
-    # Canopy's files in a folder the next run takes for somebody else's.
+    # Claim the folder before anything of Canopy's is in it, while the swap can still be undone: a
+    # run cut short from here on leaves a folder the next run knows is its own.
     if [ ! -f "$ROOT/.canopy-install" ]; then
         SWAP_CLAIMED=1
         printf '# Written by the Canopy installer.\nroot=%s\nversion=%s\n' "$ROOT" "$VERSION" \
@@ -892,10 +885,40 @@ swap_in() {
             return 1
         }
     fi
+    for e in "$new"/*; do
+        [ -e "$e" ] || [ -L "$e" ] || continue
+        mv -- "$e" "$ROOT/" || {
+            swap_abort
+            return 1
+        }
+    done
     SWAP_PHASE=
-    rm -rf -- "$SWAP_OLD"
+    # The new version is in place: a backup that will not go away is no failure any more.
+    rm -rf -- "$SWAP_OLD" 2>/dev/null || warn "could not remove $SWAP_OLD"
     SWAP_OLD=
     clear_stale_previous
+    return 0
+}
+
+# Whether folder $1 holds anything but what a killed first install leaves: its lock, staging and
+# backup folders.
+holds_others_files() {
+    for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        [ -e "$e" ] || [ -L "$e" ] || continue
+        case ${e##*/} in
+            .lock | .lock.stale.* | .staging.* | .previous.*) ;;
+            *) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# Whether $1 is, exactly, one of the installer's own entries.
+is_installed_entry() {
+    for known in $INSTALLED_ENTRIES; do
+        if [ "$1" = "$known" ]; then return 0; fi
+    done
+    return 1
 }
 
 # Removes the .previous.* folders of runs that were killed, now that a version is in place. One that
@@ -907,13 +930,10 @@ clear_stale_previous() {
         own=1
         for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do
             [ -e "$e" ] || [ -L "$e" ] || continue
-            case " $INSTALLED_ENTRIES " in
-                *" ${e##*/} "*) ;;
-                *) own=0 ;;
-            esac
+            is_installed_entry "${e##*/}" || own=0
         done
         if [ "$own" = 1 ]; then
-            rm -rf -- "$d"
+            rm -rf -- "$d" 2>/dev/null || warn "could not remove $d"
         else
             warn "$d holds files that are not Canopy's; kept it"
         fi
@@ -1023,10 +1043,17 @@ integrate_linux() {
         if [ ! -f "$dst" ] || ! cmp -s -- "$dst" "$src"; then
             warn "$dst was not installed by this installer; left it alone"
         fi
-    elif mkdir -p "$(dirname "$dst")" && put_file "$src" "$dst"; then
-        printf 'icon=%s|%s\n' "$dst" "$src" >>"$tmp_receipt"
     else
-        warn "could not write $dst"
+        # Listed before it is there: a run cut short in between must not leave an icon that no
+        # receipt names, which the next run and the uninstaller would take for somebody else's.
+        if ! grep -qxF "icon=$dst|$src" "$receipt" 2>/dev/null; then
+            printf 'icon=%s|%s\n' "$dst" "$src" >>"$receipt"
+        fi
+        if mkdir -p "$(dirname "$dst")" && put_file "$src" "$dst"; then
+            printf 'icon=%s|%s\n' "$dst" "$src" >>"$tmp_receipt"
+        else
+            warn "could not write $dst"
+        fi
     fi
     link_command "$ROOT/bin/canopy" "$tmp_receipt"
     mv -f -- "$tmp_receipt" "$receipt"
@@ -1067,10 +1094,14 @@ install_linux() {
     ROOT=$(cd "$ROOT" && pwd -P)
     check_path "$ROOT"
     check_root "$ROOT"
-    if [ ! -f "$ROOT/.canopy-install" ] && [ -n "$(ls -A "$ROOT")" ]; then
+    if [ ! -f "$ROOT/.canopy-install" ] && holds_others_files "$ROOT"; then
         die "$ROOT is not empty and was not created by this installer; choose another CANOPY_INSTALL_DIR"
     fi
     take_lock "$ROOT/.lock"
+    # The lock is held, so any staging folder is a killed run's.
+    for e in "$ROOT"/.staging.*; do
+        if [ -d "$e" ] && [ ! -L "$e" ]; then rm -rf -- "$e" 2>/dev/null || warn "could not remove $e"; fi
+    done
     WORK=$(mktemp -d "$ROOT/.staging.XXXXXX")
     if [ -f "$ROOT/.canopy-install" ] && [ -f "$ROOT/VERSION" ]; then OLD_VERSION=$(head -n 1 "$ROOT/VERSION"); fi
 

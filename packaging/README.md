@@ -91,8 +91,9 @@ tagged `canopy-build-<number>`. Nothing, in the scripts, the docs or the app, us
    entry over an existing name. If something cannot be put back, it says where the rest is. A
    first install that fails leaves nothing, not even the parent folders it created (such as
    `~/.local/opt`); a pre-existing empty folder is left empty and unclaimed. On a first install the
-   receipt is the swap's last step, written while the swap can still be undone, so a run cut short
-   later leaves a folder the next run knows is Canopy's. Once the new version is in place, the
+   receipt is written before the first new file goes in, while the swap can still be undone, so a
+   run cut short at any moment leaves a folder the next run carries on from. Its lock, staging and
+   backup folders do not count as somebody else's files. Once the new version is in place, the
    `.previous.*` folders of runs that were killed are removed when they hold the installer's own
    entries and nothing else.
 5. Register the app with the desktop (below), print where everything went, and report whether
@@ -232,13 +233,6 @@ Run `pwsh -NoProfile -File packaging/test-windows-swap.ps1` to check the swap he
 temporary folders. The Windows CI job runs the same test with Windows PowerShell. It parses the
 installer and exercises the swap helpers, without running the installer or touching Start Menu,
 registry or PATH entries.
-
-CI does not run the full Windows installer. The former Windows smoke checks covered parsing with
-Windows PowerShell 5.1 and PowerShell 7, arguments, rejected test feeds, unchanged Start Menu,
-Apps & features and user `PATH` entries, and cleanup after `iex`. They did not test a successful
-install or upgrade. Windows installer hardening and native verification are still open
-([#39](https://github.com/NecturaLabs/Canopy/issues/39) and
-[#70](https://github.com/NecturaLabs/Canopy/issues/70)).
 
 ## Release archives
 
