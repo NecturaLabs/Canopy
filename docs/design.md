@@ -27,8 +27,10 @@ the shared colours with `theme::palette(ctx)`.
 
 - **Standard** (the default) is round-2 concept 1: flat fills, two-tone chrome (`panel` one step
   lighter than the `bg` ground in dark themes, darker in light), flush panes divided by 1 pt
-  `border` seams, raised `raised` secondary buttons with a 1 pt `raised_edge`, tonal primary and
-  danger buttons, and soft shadows only under floating layers. Content is painted on `pane`, which equals `bg`.
+  `border` seams, flat `raised` secondary buttons, tonal primary and danger buttons, and soft
+  shadows only under floating layers. A line parts two regions, marks a place to type or rings a
+  layer in front; a control is told apart by its fill, never by a rim (`Palette::control_ring`,
+  which only high contrast has). Content is painted on `pane`, which equals `bg`.
 - **Deeper** is concept 4, "a floating instrument": the ground recedes and what you work on floats
   over it. The tab strip sits on the ground and the action bar is a lifted card (`deck`, with the
   deck's gradient, highlight and shadow and a `pane_edge` ring). Content panes are cards (`pane`,
@@ -124,6 +126,10 @@ selection, a double focus ring, an underlined active tab, links underlined at re
 Hyperlegible titles, filled active icons, line art without glows, tighter corners, no glass. The
 strict targets (text 10:1, outlines and focus 4.5:1) are tested for every theme at high contrast
 (`every_palette` in the theme tests).
+
+In the graph a lane's line runs unbroken through its nodes. A branch or merge is one sweep: it leaves
+the node sideways and is vertical where the next row takes it over (`kit::graph::bend_points`). A merge is
+hollow, and the checked-out commit has a ring in its lane's colour with a gap of the row's ground.
 
 The history graph's node shape (dots, rings, squares, diamonds) and its lines between lanes
 (curves, metro, circuit) are the user's choice in Settings (`theme::NodeShape`, `theme::Curve`,
@@ -241,8 +247,8 @@ size (type scale, icons, radii, control and row heights, toolbar anatomy, graph 
 | Body text | 13 | 12 |
 | Controls (sm / md / lg) | 24 / 28 / 32 | 20 / 24 / 28 |
 | History row / file row | 28 / 30 | 24 / 24 |
-| Tab strip / action bar / status bar | 42 / 58 / 28 | 34 / 36 / 24 |
-| Tool buttons | 46 tall, icon over caption | 26 tall, icon beside label |
+| Tab strip / action bar / status bar | 40 / 46 / 28 | 34 / 36 / 24 |
+| Tool buttons | 30 tall | 26 tall |
 | Zebra rows | off | on |
 
 Deeper overrides the geometry only: controls 30 (26 Dense), panes as cards with a 6 pt gutter
@@ -353,7 +359,7 @@ in the density's metrics:
 | `icon_lg` | 16 / 15 | Beside a dialog's title |
 | `icon_tool` | 17 / 15 | Toolbar tools |
 | `icon_toast` | 18 / 15 | A notification's leading glyph |
-| `icon_xl` | 24 / 22 | The welcome screen's action cards |
+| `icon_xl` | 24 / 22 | The logo in the tab strip |
 | `icon_hero` | 32 / 28 | The centre of an empty or finished state |
 
 ## Layout
@@ -456,8 +462,10 @@ in the density's metrics:
 - History search stays hidden until Ctrl+F or `/` opens it and focuses the field. The same
   shortcut, Esc or the close button hides it and clears the query. The commit count does not
   occupy the table header; an in-progress operation banner remains visible without search.
-- The action toolbar uses `action_bar_height` (58 points in Comfortable density), with 46-point tools and body-size
-  captions. It never scrolls: when the tools are wider than the bar, only the active view keeps its name and the Local
+- The action toolbar is one row of tools, each an icon beside its label, in groups parted by a gap
+  instead of a line; Terminal, Files and the host are icons at the right end. With every label it fits a
+  1280 point window. The tab strip and the toolbar are one surface: the only seam is the one over the
+  content. The toolbar never scrolls: when the tools are wider than the bar, only the active view keeps its name and the Local
   only badge goes; the tools that still do not fit move, in order, into a More menu (dots-three icon, "More actions")
   pinned at the right end, each row with the tool's icon, label, shortcut and disabled reason. The view switcher stays on the bar.
   At the narrowest widths, Fetch, Pull and Push or Publish move into More. Document tabs scroll horizontally when needed.
@@ -474,8 +482,8 @@ in the density's metrics:
   at most 32% of the bar (320 points at most) and the upstream's name 24% (240 points at most);
   a longer name is cut in its middle with "…", with the full name in its tooltip and accessible name.
   An item that does not fit whole in what is left is left out, never cut.
-- Welcome action cards explain Open, Clone and Init in two short lines without requiring hover;
-  the shortcut stays in each card's top corner.
+- Welcome lists the ways to start (open, clone, new, browse GitHub) as rows with their keys at the
+  right, in one column with the recent repositories under them.
 - The welcome illustration's layout bounds end just below its trunk. The stack uses the height
   saved there to sit nearer the vertical centre at tall window sizes, keeping the title close to
   the art and reducing the empty space below the actions.
@@ -483,15 +491,14 @@ in the density's metrics:
   Host/fingerprint lead; raw SSH text is in Details. Copy and published-fingerprint comparison
   links help users verify the key; parsing never grants trust.
 - Request details separate navigation from review actions. The method picker and primary Merge
-  action form one group; Close is in More. Description precedes expanded checks and reviews.
+  action stand in one row, without a box around them; Close is in More. The description is plain text on the page. It precedes expanded checks and reviews.
 - Git identity uses an explicit primary Save action and a danger Clear action in the same row
   grid as other settings; its description explains the save boundary.
 - The view switcher always includes Requests, disabled with an explanation until a GitHub or
   GitLab remote is available.
 - Sidebar remote actions (Publish and Add remote) use outlined compact buttons; local-only
   status is a non-interactive dim label above them, without a card ground. The toolbar's
-  local-only status uses the tools' icon/caption alignment and density, separated by a quiet
-  divider, without a badge capsule or button behaviour. Its explanation is about repository
+  local-only status uses the tools' alignment and density, without a badge capsule or button behaviour. Its explanation is about repository
   remotes, rather than a promise about all application network activity.
 - Ignore management uses the shared form dialog, labelled fields/selects and segmented pages
   for Add rule, Ignored files and Why ignored. A preview names the destination and impact before
@@ -605,10 +612,12 @@ setters (`size`, `icon`, `enabled`, `tooltip`, `disabled_reason`, `shortcut`, `i
 `full_width`, `min_width`), and `show(ui)`; each also implements `egui::Widget`. Components read
 colours, metrics and options themselves and report their AccessKit role and label. Buttons come in
 Primary, Secondary, Ghost and Danger at Sm, Md and Lg, plus icon, tool, link and split buttons.
-Primary and Danger are tonal, never solid (`Palette::tonal`): the raised control ground tinted 16%
-with the accent (or `danger`), 22% hovered and 28% pressed, a hairline of it mixed 45% into
-`raised_edge`, and a semibold label in that colour lifted to 4.5:1; they cast the control's shadow
-like a Secondary. Disabled controls are the whole control at 42% and stay hoverable for their reason. Keyboard focus
+Primary and Danger are tonal, never solid (`Palette::tonal`): the raised control ground tinted
+with the saturated fill of the accent (or `danger`), 46% on dark themes and 16% on light ones and
+more when hovered and pressed, and a semibold label in that colour lifted to 4.5:1. A button's
+shortcut is a step quieter than its label and reads at 4.5:1 too. Disabled controls have the flat
+`disabled_fill` and stay hoverable for their reason; a disabled icon-only button is a faint bare
+icon (`Palette::disabled_icon`, 3:1). Keyboard focus
 draws a 2 pt ring 2 pt outside the control (`danger_base` on danger buttons), only after keyboard
 use. `tools/screenshot.sh <repo> out.png --overlay gallery [--style deeper] [--density dense]
 [--gallery-page N]` renders every component in every state; a page past the end shows the last,
@@ -780,8 +789,8 @@ whole in a tooltip at the Helpful level (up to 600 characters), never for a secr
 
 Rounded rectangle (10-point radius, height 19px, horizontal padding 7px) with a Small Medium label and a
 leading icon. One tonal design for every ref in its commit's lane colour (`Palette::pill`): the
-`badge` surface tinted 16% with the lane colour (28% for the checked-out branch), a hairline of it
-at 45%, and a white label and glyph wherever white reads at 4.5:1 on the pill over every component
+`badge` surface tinted 28% with the lane colour (40% for the checked-out branch; 16% and 28% on
+light themes), and a white label and glyph wherever white reads at 4.5:1 on the pill over every component
 surface; where it does not (the light themes), label and glyph are the lane colour lifted only as
 far as 4.5:1 needs (`Palette::ink`). The kind shows only in the glyph (branch, dot for the checked-out branch, cloud
 for a remote branch, tag, archive for a stash); the checked-out branch's label is semibold.
@@ -851,8 +860,8 @@ on one side of a strip matches no line around it; high contrast tones the seam t
 left, and up to two `Sm` ghost actions right. Each action is a `NoticeAction`: a label, an optional
 glyph and its tone (Abort's `danger` circle), and, when unavailable, disabled with the reason on
 hover ("Resolve the 2 conflicts first"), so History, Changes and Requests share one layout.
-`Callout` is the inline note, as wide as its room, in the same manner: neutral, outlined in its tone (on a light theme on the pane's own colour, since
-grey inside a coloured edge reads as disabled), icon, optional title, wrapped text and up
+`Callout` is the inline note, as wide as its room, in the same manner: a neutral box with the tone in
+its icon (high contrast outlines it in the tone), icon, optional title, wrapped text and up
 to two actions under it, their labels in line with the text (`Callout::show_actions` reports a click). Screen readers
 hear it as a group named for its tone (Note, Success, Warning, Error) holding the title, text and
 actions once each; the icon is painted, never spoken. `Card::compact`
@@ -1190,8 +1199,7 @@ buttons also use a bounded row so successive frames cannot grow the card beyond 
 
 What AccessKit reports is part of each component, checked by tests that read a frame's nodes.
 A control is named by what it does, once: a card or row names itself and hides the text drawn
-inside it (the welcome quick actions give their help as the description and their keys as the
-keyboard shortcut). Icon glyphs are never spoken (`commit_detail::without_icons` strips the
+inside it (the welcome screen's rows give their keys as the keyboard shortcut). Icon glyphs are never spoken (`commit_detail::without_icons` strips the
 private-use characters and hides a label that is only a glyph); counts read as words ("2 ahead,
 1 behind origin/main"). A disabled button adds ", unavailable" to its name and its reason as the
 description (`commit_detail::say_unavailable`), because the Linux AT-SPI adapter reports every
