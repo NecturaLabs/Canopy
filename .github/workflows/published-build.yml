@@ -23,11 +23,41 @@ env:
   GALLIUM_DRIVER: llvmpipe
 
 jobs:
+  # The newest build, stable or beta. The feed's files are cached for some minutes after a release.
+  newest:
+    name: Which build
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      build: ${{ steps.find.outputs.build }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build=$(gh release list -R NecturaLabs/app-updates --exclude-drafts --limit 100 --json tagName \
+            --jq '[.[].tagName | capture("^canopy-build-(?<n>[0-9]+)$").n | tonumber] | max')
+          test "$build" -gt 0
+          for _ in $(seq 60); do
+            serves=$(curl -fsSL "$FEED/beta.json" | jq -r .version)
+            [ "$serves" = "$build" ] && echo "build=$build" >> "$GITHUB_OUTPUT" && exit 0
+            sleep 15
+          done
+          echo "::error::the feed still offers $serves, not build $build"
+          exit 1
+
   unix:
     name: ${{ matrix.name }}
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    needs: newest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      BUILD: ${{ needs.newest.outputs.build }}
+    defaults:
+      run:
+        # With pipefail, so that an installer that fails into a pipe fails the step.
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -48,10 +78,13 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends xvfb libxkbcommon-x11-0 libegl1 libgl1 libgl1-mesa-dri libxcursor1 libxi6 libxrandr2
       - name: Install with the published one-liner
         run: |
-          curl -fsSL "$FEED/install.sh" | sh
-          PATH="$HOME/.local/bin:$PATH" canopy --version | tee version.txt
-          build=$(curl -fsSL "$FEED/latest.json" | jq -r .version)
-          grep -F "build $build " version.txt || grep -F "build $build" version.txt
+          curl -fsSL "$FEED/install.sh" | sh -s -- --beta
+          "$HOME/.local/bin/canopy" --version | tee version.txt
+          grep -wF "build $BUILD" version.txt
+          case $RUNNER_OS in
+            Linux) test -f "$HOME/.local/share/applications/io.necturalabs.Canopy.desktop" ;;
+            macOS) test -d "$HOME/Applications/Canopy.app" ;;
+          esac
       - name: A repository to open
         run: |
           git init -q -b main demo && cd demo
@@ -83,18 +116,21 @@ jobs:
           retention-days: 14
       - name: Install again, then uninstall and purge
         run: |
-          curl -fsSL "$FEED/install.sh" | sh | tee again.txt
-          grep -F "Reinstalled Canopy build" again.txt || [ "$RUNNER_OS" = macOS ]
+          curl -fsSL "$FEED/install.sh" | sh -s -- --beta | tee again.txt
+          grep -F "Reinstalled Canopy build $BUILD" again.txt
           curl -fsSL "$FEED/install.sh" | sh -s -- --uninstall --purge --yes
-          test ! -e "$HOME/.local/bin/canopy"
-          test ! -e "$HOME/.local/opt/canopy"
-          test ! -e "$HOME/Applications/Canopy.app"
+          # The program, its menu entry and icons, settings, logs and caches. The runner's own
+          # checkout folder is in the home folder too.
+          left=$(find "$HOME" -path "$HOME/work" -prune -o -iname '*canopy*' -print 2>/dev/null || true)
+          if [ -n "$left" ]; then printf 'left behind:\n%s\n' "$left"; exit 1; fi
 
   windows:
     name: Windows, ${{ matrix.name }}
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    needs: newest
     runs-on: windows-latest
     timeout-minutes: 15
+    env:
+      BUILD: ${{ needs.newest.outputs.build }}
     strategy:
       fail-fast: false
       matrix:
@@ -111,10 +147,10 @@ jobs:
           "$($os.Caption) $($os.Version), PowerShell $($PSVersionTable.PSVersion)"
       - name: Install with the published one-liner
         run: |
-          irm "$env:FEED/install.ps1" | iex
+          & ([scriptblock]::Create((irm "$env:FEED/install.ps1"))) -Beta
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\Canopy\canopy.exe'
           if (-not (Test-Path -LiteralPath $exe)) { throw 'canopy.exe is missing' }
-          $want = (irm "$env:FEED/latest.json").version
+          $want = $env:BUILD
           $have = (Get-Content (Join-Path $env:LOCALAPPDATA 'Programs\Canopy\VERSION')).Trim()
           if ($have -ne "$want") { throw "installed $have, the feed has $want" }
           $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.necturalabs.Canopy'
@@ -170,3 +206,7 @@ jobs:
           $left = @(Get-ChildItem -Force (Join-Path $env:LOCALAPPDATA 'Programs\Canopy') | ForEach-Object Name)
           if (($left -join ',') -ne 'libgallium_wgl.dll,opengl32.dll') { throw "left behind: $left" }
           if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.necturalabs.Canopy') { throw 'the Apps & features entry is still there' }
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -like '*Canopy*') { throw 'the folder is still on PATH' }
+          $left = @(Get-ChildItem -Force -Recurse -Filter '*canopy*' $env:APPDATA, $env:LOCALAPPDATA -ErrorAction SilentlyContinue |
+            Where-Object FullName -ne (Join-Path $env:LOCALAPPDATA 'Programs\Canopy') | ForEach-Object FullName)
+          if ($left) { throw "left behind: $($left -join ', ')" }
