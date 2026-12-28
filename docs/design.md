@@ -160,8 +160,8 @@ made any other way, so a new one has to say what it means.
 | `Danger` | red | failed or refused | a closed request, failed checks, changes requested, a bad bisect commit, signing that will fail, conflicts, unread errors |
 | `Warning` | amber | still running, or needs the user | running checks, files not downloaded, downloads off until the folder is trusted |
 | `Done` | violet | finished and put away | a merged request |
-| `Information` | cyan | worth knowing, asks for nothing | a review without a verdict, commits to pull, a commit the upstream has, a public repository, a recommended choice, an information toast |
-| `Accent` | the theme's | yours, or Canopy's own | commits to push, an overridden setting, unread notifications, an update |
+| `Information` | cyan | worth knowing, asks for nothing | a review without a verdict, commits to pull, a commit the upstream has, a public repository, a recommended choice, an update, an information toast |
+| `Accent` | the theme's | yours | commits to push, an overridden setting, unread notifications |
 | `Quiet` | slate | a state that is quiet on purpose | a draft, a review nobody gave yet, a skipped check or commit, signing off, a private repository, a renamed file |
 | `Neutral` | grey | no state at all | counts, `+N`, topics, checks that are not loaded |
 

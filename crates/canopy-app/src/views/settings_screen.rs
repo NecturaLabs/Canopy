@@ -6901,7 +6901,7 @@ fn update_status(
             ui.label(
                 RichText::new(format!("Build {build} installed. {instruction}"))
                     .size(m.meta_size)
-                    .color(p.accent),
+                    .color(Meaning::Update.color(p)),
             );
             return;
         }
@@ -6915,7 +6915,7 @@ fn update_status(
                     icon::ARROW_CIRCLE_UP,
                     a.label()
                 ),
-                p.accent,
+                Meaning::Update.color(p),
             ),
             UpdateState::Failed(e) => (format!("{}  {e}", icon::WARNING), p.danger),
         };

@@ -169,10 +169,12 @@ impl Meaning {
             | Self::BisectSkipped
             | Self::SigningOff
             | Self::RepositoryRestricted => Tone::Quiet,
-            Self::ReviewCommented | Self::Behind | Self::OnUpstream | Self::RepositoryPublic => {
-                Tone::Information
-            }
-            Self::Ahead | Self::Overridden | Self::Unread | Self::Update => Tone::Accent,
+            Self::ReviewCommented
+            | Self::Behind
+            | Self::OnUpstream
+            | Self::RepositoryPublic
+            | Self::Update => Tone::Information,
+            Self::Ahead | Self::Overridden | Self::Unread => Tone::Accent,
             Self::Unknown | Self::Count | Self::Name => Tone::Neutral,
         }
     }
