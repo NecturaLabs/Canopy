@@ -395,7 +395,8 @@ in the density's metrics:
   instead of at the far window edge. Narrow views omit lower-priority columns; long messages
   elide, and busy graphs compress their lane spacing. Measurements stay bounded to the viewport.
 - History details sit below the graph, initially 40% of its available height, growing with
-  a tall window. The pane starts at 260 points or more and can be dragged down to 160; its maximum leaves
+  a tall window. It fits the open diff, and keeps its height for one within 64 points of fitting, so the
+  list holds still while the arrows walk through it. The pane starts at 260 points or more and can be dragged down to 160; its maximum leaves
   history controls and six complete rows. Expand slides the details up over the table (`SLOW`), and
   Back to history or Esc slides them down to the height they had. Both controls sit beside the commit summary and remain
   available while files load or no file is selected. When that readable split cannot fit, History and Commit details
