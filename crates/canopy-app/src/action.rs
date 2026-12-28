@@ -43,6 +43,7 @@ pub enum AppearanceChoice {
     Density(Density),
     Translucent(bool),
     HighContrast(ContrastPref),
+    MatchSystem(bool),
     Motion(MotionPref),
 }
 

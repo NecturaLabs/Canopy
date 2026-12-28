@@ -1118,6 +1118,9 @@ impl<'a> RowSearch<'a> {
 fn synonyms(title: &str) -> &'static str {
     match title {
         "Theme" => "colour color dark light mode midnight daylight observatory contrast",
+        "Match system" => "follow os automatic auto dark light mode appearance colour color scheme",
+        "Dark theme" => "match system night midnight observatory colour color",
+        "Light theme" => "match system day daylight colour color",
         "Style" => "standard deeper flat depth shadows look",
         "High contrast" => "contrast accessibility low vision glare legibility readable bold",
         "Translucent surfaces" => "glass blur transparency transparent frosted",
@@ -2725,10 +2728,32 @@ const STALE_DAYS: RangeInclusive<f64> = 1.0..=3650.0;
 
 fn appearance(ui: &mut Ui, s: &mut Settings, preview: &mut Option<f32>) {
     heading(ui, "Theme");
-    if block(ui, "Theme", "") {
+    row_explained(
+        ui,
+        "Match system",
+        "Follow the system's light or dark mode.",
+        "Choosing a theme by name turns this off.",
+        |ui| {
+            revert(
+                ui,
+                &mut s.match_system,
+                &DEFAULTS.match_system,
+                "Match system",
+            );
+            let on = s.match_system;
+            switch_with(Switch::new(&mut s.match_system, ""), ui, on, "Match system");
+        },
+    );
+    if s.match_system {
+        system_theme_row(ui, s, true);
+        system_theme_row(ui, s, false);
+    } else if block(ui, "Theme", "") {
         theme_cards(ui, s);
     }
-    if s.theme == ThemeId::Custom {
+    // A custom theme chosen for either mode keeps its rows after its base changed to the other
+    // mode, or there would be no way to change it back.
+    let chosen = s.match_system && [s.dark_theme, s.light_theme].contains(&ThemeId::Custom);
+    if s.theme == ThemeId::Custom || chosen {
         group_gap(ui, theme::LG);
         heading(ui, "Custom theme");
         custom_theme_rows(ui, &mut s.custom_theme);
@@ -3068,6 +3093,42 @@ fn notifications(ui: &mut Ui, n: &mut crate::settings::NotificationPrefs) {
                 };
                 topic_switch.show(ui);
             });
+        }
+    });
+}
+
+/// Match system's theme for a dark or a light system: the themes of that kind (the custom theme
+/// with the one its base belongs to).
+fn system_theme_row(ui: &mut Ui, s: &mut Settings, dark: bool) {
+    let (title, help, default) = if dark {
+        (
+            "Dark theme",
+            "Shown while the system is dark.",
+            crate::settings::SYSTEM_DARK,
+        )
+    } else {
+        (
+            "Light theme",
+            "Shown while the system is light.",
+            crate::settings::SYSTEM_LIGHT,
+        )
+    };
+    row(ui, title, help, |ui| {
+        let mut chosen = s.system_theme(dark);
+        let before = chosen;
+        revert(ui, &mut chosen, &default, title);
+        let options: Vec<(ThemeId, &str)> = s
+            .themes_for(dark)
+            .into_iter()
+            .map(|t| (t, t.name()))
+            .collect();
+        Segmented::new(&mut chosen, &options).label(title).show(ui);
+        if chosen != before {
+            if dark {
+                s.dark_theme = chosen;
+            } else {
+                s.light_theme = chosen;
+            }
         }
     });
 }
@@ -8924,6 +8985,7 @@ mod tests {
         };
         frame(vec![egui::Event::AccessKitActionRequest(request)]);
         for (key, label) in [
+            (egui::Key::ArrowDown, "Match system"),
             (egui::Key::ArrowDown, "Standard"),
             (egui::Key::ArrowRight, "Deeper"),
             (egui::Key::ArrowLeft, "Standard"),
@@ -11410,18 +11472,25 @@ mod tests {
 
     /// A row shows the value git uses, wherever it is set; a choice writes this repository's file and
     /// nothing else; and the reset control returns the global value, leaving no key behind.
-    #[test]
-    fn every_repository_git_setting_is_shown_written_in_effect_and_reset() {
-        if !crate::repo_config::in_isolated_git_env(
-            "views::settings_screen::tests::every_repository_git_setting_is_shown_written_in_effect_and_reset",
-        ) {
+    ///
+    /// Checked for part `part` of [`CASES`]: a case starts some 80 git processes, so each part is
+    /// the test `test`, which the CI jobs can share out.
+    fn check_repository_git_settings(test: &str, part: usize) {
+        if !crate::repo_config::in_isolated_git_env(&format!(
+            "views::settings_screen::tests::{test}"
+        )) {
             return;
         }
         let dir = repository();
         let repo = dir.path();
         let global_file =
             PathBuf::from(std::env::var_os("GIT_CONFIG_GLOBAL").expect("private global config"));
-        for (setting, global, local) in CASES {
+        let (earlier, cases) = CASES.split_at(part * CASES_IN_A_PART);
+        // The global file keeps the values of the cases before.
+        for &(setting, global, _) in earlier {
+            config::set(repo, Scope::Global, setting, Some(global)).expect("global write");
+        }
+        for &(setting, global, local) in &cases[..CASES_IN_A_PART] {
             let key = setting.key();
             // A closed select says Recommended after the value that is the recommendation (#232).
             let label = |value: &str| {
@@ -11503,6 +11572,50 @@ mod tests {
                 "{key}: the global file is untouched"
             );
         }
+    }
+
+    /// The cases one test checks. There are five tests below, one for each part.
+    const CASES_IN_A_PART: usize = CASES.len() / 5;
+    const _: () = assert!(CASES_IN_A_PART * 5 == CASES.len(), "a case is in no part");
+
+    #[test]
+    fn every_repository_git_setting_is_shown_written_in_effect_and_reset_first_part() {
+        check_repository_git_settings(
+            "every_repository_git_setting_is_shown_written_in_effect_and_reset_first_part",
+            0,
+        );
+    }
+
+    #[test]
+    fn every_repository_git_setting_is_shown_written_in_effect_and_reset_second_part() {
+        check_repository_git_settings(
+            "every_repository_git_setting_is_shown_written_in_effect_and_reset_second_part",
+            1,
+        );
+    }
+
+    #[test]
+    fn every_repository_git_setting_is_shown_written_in_effect_and_reset_third_part() {
+        check_repository_git_settings(
+            "every_repository_git_setting_is_shown_written_in_effect_and_reset_third_part",
+            2,
+        );
+    }
+
+    #[test]
+    fn every_repository_git_setting_is_shown_written_in_effect_and_reset_fourth_part() {
+        check_repository_git_settings(
+            "every_repository_git_setting_is_shown_written_in_effect_and_reset_fourth_part",
+            3,
+        );
+    }
+
+    #[test]
+    fn every_repository_git_setting_is_shown_written_in_effect_and_reset_fifth_part() {
+        check_repository_git_settings(
+            "every_repository_git_setting_is_shown_written_in_effect_and_reset_fifth_part",
+            4,
+        );
     }
 
     /// The Push destination list offers `simple`, `upstream` and `current`, which Canopy's own push

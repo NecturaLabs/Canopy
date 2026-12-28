@@ -1670,6 +1670,83 @@ mod tests {
         );
     }
 
+    /// #63: Tab walks the full History workflow in reading order: commit list (1 stop), commit
+    /// details header, changed files list, diff controls, and the details split handle.
+    #[test]
+    fn history_focus_order_walks_from_commits_through_details_files_and_diff() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let (mut tab, _dir) = populated_tab(&ctx);
+        let parent = Oid::from_bytes(&[2; 20]).expect("parent oid");
+        if let Some(details) = tab.details.as_mut() {
+            std::sync::Arc::make_mut(details).parents = vec![parent];
+        }
+        let settings = Settings::default();
+        let mut step = |events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        show(ui, &mut tab, &settings, &mut Vec::new());
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            let update = out.platform_output.accesskit_update.expect("accesskit");
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .map(|(id, n)| (*id, n.role(), n.label().unwrap_or("").to_owned()))
+        };
+        for _ in 0..3 {
+            step(Vec::new());
+        }
+        let mut stops = Vec::new();
+        let mut seen = Vec::new();
+        for _ in 0..30 {
+            step(crate::ui::kit::testkit::key(egui::Key::Tab));
+            let Some((id, role, label)) = step(Vec::new()) else {
+                break;
+            };
+            if seen.contains(&id) {
+                break;
+            }
+            seen.push(id);
+            stops.push((role, label));
+        }
+        assert_eq!(
+            stops,
+            vec![
+                (
+                    Role::ListItem,
+                    "Commit 0101010, Commit 0, by Author, Jan 2, 2024".into()
+                ),
+                (Role::Button, "Author (commit identity card)".into()),
+                (
+                    Role::Button,
+                    "Copy commit 0101010101010101010101010101010101010101".into()
+                ),
+                (
+                    Role::Button,
+                    "Show parent 1 commit 0202020202020202020202020202020202020202".into()
+                ),
+                (Role::Button, "Expand".into()),
+                (Role::ListItem, "file.rs".into()),
+                (Role::Button, "3 lines".into()),
+                (Role::RadioButton, "Unified".into()),
+                (Role::Button, "Blame".into()),
+                (Role::Splitter, "Resize the commit info".into()),
+                (Role::Splitter, "Resize the commit details".into()),
+            ],
+            "unexpected History Tab order"
+        );
+    }
+
     #[test]
     fn minimap_click_scrolls_history_without_changing_its_selected_or_focused_commit() {
         let ctx = crate::ui::kit::testkit::ctx();
@@ -2147,6 +2224,7 @@ mod tests {
             (Role::TextInput, "Filter commits"),
             (Role::Button, "Close search"),
             (Role::Button, copy.as_str()),
+            (Role::Splitter, "Resize the commit info"),
             (Role::Splitter, "Resize the commit details"),
         ] {
             assert!(
