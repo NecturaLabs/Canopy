@@ -25,6 +25,16 @@ use crate::views::dialogs::Dialog;
 use crate::worker::{IntegrationRequest, Op};
 use canopy_core::{MergeMode, SubmoduleState, WorktreeState};
 
+/// Whether `folder` has `branch` in it as a word of its own: `app-main` holds `main`, `domain` does not.
+fn holds_name(folder: &str, branch: &str) -> bool {
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    folder.match_indices(branch).any(|(at, found)| {
+        let (before, after) = (folder.get(..at), folder.get(at + found.len()..));
+        !word(before.and_then(|b| b.chars().next_back()))
+            && !word(after.and_then(|a| a.chars().next()))
+    })
+}
+
 /// Gap between a row's label and its badges, and between two badges.
 const BADGE_GAP: f32 = theme::XS;
 
@@ -34,35 +44,37 @@ fn section(
     tab: &mut RepoTab,
     key: &str,
     title: &str,
-    glyph: &str,
     count: usize,
     first: bool,
 ) -> bool {
-    section_with_action(ui, tab, key, title, glyph, count, first, None).0
+    section_with_action(ui, tab, key, title, count, first, None).0
 }
 
 /// [`section`] with an icon button (glyph, tooltip) that shows on hover and focus; also returns
 /// the header's response (for its context menu) and whether the button was clicked.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a section header needs its tab, key, title, glyph, count, place and action"
-)]
 fn section_with_action(
     ui: &mut Ui,
     tab: &mut RepoTab,
     key: &str,
     title: &str,
-    glyph: &str,
     count: usize,
     first: bool,
     action: Option<(&str, &str)>,
 ) -> (bool, KitResponse<bool>) {
     let mut open = !tab.collapsed.contains(key);
-    let mut header = SectionHeader::new(title)
-        .icon(glyph)
-        .count(count)
-        .open(&mut open)
-        .first(first);
+    // A header belongs to what is under it: it keeps clear of the last row of an open section
+    // above it.
+    let after_rows = ui.ctx().data_mut(|d| {
+        let above = Id::new("sidebar-section-above-open");
+        std::mem::replace(d.get_temp_mut_or(above, false), open)
+    });
+    if after_rows && !first {
+        ui.add_space(theme::SM);
+    }
+    let mut header = SectionHeader::new(title).open(&mut open).first(first);
+    if count > 0 {
+        header = header.count(count);
+    }
     if let Some((glyph, label)) = action {
         header = header.action(glyph, label);
     }
@@ -551,7 +563,6 @@ pub fn show_on(
             tab,
             "branches",
             "Branches",
-            icon::GIT_BRANCH,
             snap.branches.len() + usize::from(unborn.is_some()),
             true,
             None,
@@ -599,9 +610,8 @@ pub fn show_on(
             if shown.len() + first > 0 { a11y::group(ui, if tree.is_empty() { Role::List } else { Role::Tree }, "Branches"); }
             motion_state.show_lane(ui, lane_paint, MotionLane::Branches, shown.len() + first, |ui, flip| {
             if let Some(name) = unborn {
-                let label = format!("{name} (no commits yet)");
                 flip.item(ui, MotionRow::Branch(name).key(), None, |ui| {
-                    let _ = row(ui, &Row { id: ui.id().with("unborn-branch"), glyph: icon::CHECK_CIRCLE, label: &label, selected: false, current: true, ahead: 0, behind: 0, hint: Some("Current branch; make the first commit to create it"), detail: None, spoken: None }, Some((list, 0)));
+                    let _ = row(ui, &Row { id: ui.id().with("unborn-branch"), glyph: icon::CHECK_CIRCLE, label: name, selected: false, current: true, ahead: 0, behind: 0, hint: Some("Current branch; make the first commit to create it"), detail: Some("no commits yet"), spoken: None }, Some((list, 0)));
                 });
             }
             animated_rows(ui, shown.len(), row_h, flip, |i| Some(branch_motion_key(&tree[shown[i].node], &snap.branches)), |ui, vi| {
@@ -649,18 +659,20 @@ pub fn show_on(
                 let reason = merged.and_then(|m| m.reason(&b.name)).filter(|_| !kept.contains(&b.name));
                 let mut hint = b.upstream.as_ref().map_or_else(|| "No upstream".to_owned(), |u| format!("Tracks {u}"));
                 if let Some(w) = worktree {
-                    hint = format!("Checked out in the worktree {} · {hint}", folder_name(w));
+                    hint = format!("Checked out in the worktree {}\n{hint}", folder_name(w));
                 }
                 if let Some(r) = reason {
-                    hint = format!("{} · {hint}", r.label());
+                    hint = format!("{}\n{hint}", r.label());
                 }
+                // Only the checked-out branch is in colour: a list of green and amber glyphs
+                // beside the work asked for attention it had not earned.
                 let (glyph, tone) = if b.is_head {
                     (icon::CHECK_CIRCLE, Tone::Accent)
                 } else {
                     match reason {
-                        Some(canopy_core::MergedReason::Reachable) => (icon::GIT_MERGE, Tone::Success),
-                        Some(canopy_core::MergedReason::SquashMerged) => (icon::ARROWS_MERGE, Tone::Warning),
-                        Some(canopy_core::MergedReason::UpstreamGone) => (icon::CLOUD_SLASH, Tone::Warning),
+                        Some(canopy_core::MergedReason::Reachable) => (icon::GIT_MERGE, Tone::Neutral),
+                        Some(canopy_core::MergedReason::SquashMerged) => (icon::ARROWS_MERGE, Tone::Neutral),
+                        Some(canopy_core::MergedReason::UpstreamGone) => (icon::CLOUD_SLASH, Tone::Neutral),
                         None => (icon::GIT_BRANCH, Tone::Neutral),
                     }
                 };
@@ -790,7 +802,7 @@ pub fn show_on(
 
         // Worktrees: the repository's working folders, once `git worktree add` made a second.
         if snap.worktrees.len() > 1
-            && section(ui, tab, "worktrees", "Worktrees", icon::FOLDERS, snap.worktrees.len(), true)
+            && section(ui, tab, "worktrees", "Worktrees", snap.worktrees.len(), false)
         {
             let here = snap.worktrees.iter().position(|w| w.current);
             let list = Roving::new(ui.ctx(), ("sidebar-worktrees", &tab.path), snap.worktrees.len(), here.or(Some(0)));
@@ -803,37 +815,41 @@ pub fn show_on(
                     None => "detached".to_owned(),
                 });
                 let ready = w.state == WorktreeState::Ready;
-                let mut hint = format!("{} · on {on}", w.path.display());
+                // One fact a line.
+                let mut hint = format!("{}\nOn {on}", w.path.display());
                 if w.main {
-                    hint.push_str(" · main working folder");
+                    hint.push_str("\nMain working folder");
                 }
                 if w.current {
-                    hint.push_str(" · open here");
+                    hint.push_str("\nOpen here");
                     if !w.main {
                         hint.push_str("; switch to another folder to remove it");
                     }
                 }
                 let mut spoken = format!("{name}, worktree on {on}");
-                // What the row says besides the branch.
-                let mut detail = on.clone();
+                // What the row says after the folder's name: the branch, unless the name already
+                // holds it, or in its place why the folder cannot be used.
+                let mut detail = Some(on).filter(|on| !holds_name(&name, on));
                 match w.state {
                     WorktreeState::Ready => {}
                     WorktreeState::Missing => {
-                        hint.push_str(" · folder missing");
+                        hint.push_str("\nThe folder is missing");
                         spoken.push_str(", folder missing");
-                        detail = format!("missing · {on}");
+                        detail = Some("missing".to_owned());
                     }
                     WorktreeState::Unreadable => {
-                        hint.push_str(" · folder cannot be read");
+                        hint.push_str("\nThe folder cannot be read");
                         spoken.push_str(", folder cannot be read");
-                        detail = format!("unreadable · {on}");
+                        detail = Some("unreadable".to_owned());
                     }
                 }
                 if let Some(reason) = &w.locked {
                     let why = if reason.is_empty() { String::new() } else { format!(": {reason}") };
-                    hint = format!("{hint} · locked{why}; unlock it with git worktree unlock to remove it");
+                    hint = format!("{hint}\nLocked{why}. Unlock it with git worktree unlock to remove it.");
                     spoken = format!("{spoken}, locked{why}");
-                    detail = format!("locked · {detail}");
+                    if ready {
+                        detail = Some("locked".to_owned());
+                    }
                 }
                 let glyph = if w.current {
                     icon::CHECK_CIRCLE
@@ -845,7 +861,7 @@ pub fn show_on(
                     icon::FOLDER_SIMPLE
                 };
                 let selected = tab.sidebar_shows(|p| matches!(p, SidebarItem::Worktree(path) if *path == w.path), w.head);
-                let resp = row(ui, &Row { id: ui.id().with(("worktree", &w.path)), glyph, label: &name, selected, current: w.current, ahead: 0, behind: 0, hint: Some(&hint), detail: Some(&detail), spoken: Some(&spoken) }, Some((list, i)));
+                let resp = row(ui, &Row { id: ui.id().with(("worktree", &w.path)), glyph, label: &name, selected, current: w.current, ahead: 0, behind: 0, hint: Some(&hint), detail: detail.as_deref(), spoken: Some(&spoken) }, Some((list, i)));
                 if resp.clicked()
                     && let Some(head) = w.head {
                         pick = Some(SidebarItem::Worktree(w.path.clone()));
@@ -891,7 +907,7 @@ pub fn show_on(
         // Remotes: a repository with none says so and offers Publish and Add remote…; the header
         // has no action or menu of its own (Add remote… is in the palette too).
         let local_only = snap.remotes.is_empty();
-        let open = section(ui, tab, "remotes", "Remotes", icon::CLOUD, snap.remotes.len(), false);
+        let open = section(ui, tab, "remotes", "Remotes", snap.remotes.len(), false);
         if open {
             if local_only {
                 no_remotes(ui, actions);
@@ -1014,7 +1030,7 @@ pub fn show_on(
         }
 
         // Tags.
-        if section(ui, tab, "tags", "Tags", icon::TAG, snap.tags.len(), false) {
+        if section(ui, tab, "tags", "Tags", snap.tags.len(), false) {
             let remote = snap.remotes.first().map(|r| r.name.clone());
             let tag_forge = tab.forge().map(|(_, f)| f.clone());
             let list = Roving::new(ui.ctx(), ("sidebar-tags", &tab.path), snap.tags.len(), Some(0));
@@ -1061,7 +1077,7 @@ pub fn show_on(
         }
 
         // Stashes.
-        if section(ui, tab, "stashes", "Stashes", icon::ARCHIVE, snap.stashes.len(), false) {
+        if section(ui, tab, "stashes", "Stashes", snap.stashes.len(), false) {
             let list = Roving::new(ui.ctx(), ("sidebar-stashes", &tab.path), snap.stashes.len(), Some(0));
             ui.scope(|ui| {
             if !snap.stashes.is_empty() { a11y::group(ui, Role::List, "Stashes"); }
@@ -1101,7 +1117,7 @@ pub fn show_on(
         // A removal that is staged but not committed is no longer a submodule to act on.
         let submodules = tab.snap_index.submodules.len();
         if submodules > 0 {
-            let (open, header) = section_with_action(ui, tab, "submodules", "Submodules", icon::PACKAGE, submodules, false, Some((icon::PLUS, "Add submodule…")));
+            let (open, header) = section_with_action(ui, tab, "submodules", "Submodules", submodules, false, Some((icon::PLUS, "Add submodule…")));
             if header.value {
                 actions.push(Action::OpenDialog(Dialog::AddSubmodule { url: String::new(), path: String::new(), branch: String::new() }));
             }
@@ -2219,7 +2235,7 @@ mod tests {
         );
     }
 
-    /// #139: the rows of a section sit right of its header's icon in every section, and a
+    /// #139: the rows of a section sit right of its header's title in every section, and a
     /// remote's branches one level right of the remote.
     #[test]
     fn items_sit_right_of_their_section_headers() {
@@ -2283,25 +2299,26 @@ mod tests {
                 .y_range()
         };
         let step = theme::metrics().tree_indent / 2.0;
-        // Branches: the header's glyph first, then the rows' (branch and remote branch).
-        let branch = lefts(icon::GIT_BRANCH);
-        assert!(branch.len() >= 3, "{branch:?}");
-        let (header, rows) = branch.split_first().expect("glyphs");
+        // Branches: a branch's glyph, then a remote branch's.
+        let rows = lefts(icon::GIT_BRANCH);
+        assert!(rows.len() >= 2, "{rows:?}");
+        let header = left_of("Branches");
         assert!(rows[0] > header + step, "branches {header} {rows:?}");
-        let worktrees = lefts(icon::FOLDERS)[0];
+        let worktrees = left_of("Worktrees");
         assert!(
             lefts(icon::FOLDER_SIMPLE)[0] > worktrees + step,
             "worktrees"
         );
-        let tags = lefts(icon::TAG);
-        assert!(tags[1] > tags[0] + step, "tags {tags:?}");
-        let stashes = lefts(icon::ARCHIVE);
-        assert!(stashes[1] > stashes[0] + step, "stashes {stashes:?}");
+        assert!(lefts(icon::TAG)[0] > left_of("Tags") + step, "tags");
+        assert!(
+            lefts(icon::ARCHIVE)[0] > left_of("Stashes") + step,
+            "stashes"
+        );
         // Remotes: the remote sits right of the header, its branch one level further in than the
         // remote's chevron (F10: a folder's chevron is in the glyph column of its level).
-        let cloud = lefts(icon::CLOUD)[0];
+        let remotes = left_of("Remotes");
         let origin = left_of("origin");
-        assert!(origin > cloud + step, "remote {cloud} {origin}");
+        assert!(origin > remotes + step, "remote {remotes} {origin}");
         let chevron = texts
             .iter()
             .find(|(t, r)| t == icon::CARET_RIGHT && r.y_range().intersects(rows_of("origin")))
@@ -3093,5 +3110,20 @@ mod tests {
         assert!(title.contains("main: wip login"), "{title}");
         assert!(body.contains(&canopy_core::short_id(oid)), "{body}");
         assert!(matches!(op, Op::StashDrop(o) if o == oid), "{op:?}");
+    }
+
+    #[test]
+    fn a_worktrees_branch_is_left_out_only_where_the_folder_names_it() {
+        for (folder, branch, held) in [
+            ("app-main", "main", true),
+            ("main", "main", true),
+            ("domain", "main", false),
+            ("mainline", "main", false),
+            ("domain-main", "main", true),
+            ("wt-fix-7", "fix-7", true),
+            ("wt-fix-71", "fix-7", false),
+        ] {
+            assert_eq!(holds_name(folder, branch), held, "{folder} on {branch}");
+        }
     }
 }

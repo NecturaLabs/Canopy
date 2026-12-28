@@ -142,7 +142,13 @@ impl Cheatsheet {
                             let column = ui.available_width() - pad;
                             overlay::scroll_body(ui, "cheatsheet-list", remaining, ground, |ui| {
                                     ui.set_max_width(column);
-                                    if width < 800.0 {
+                                    if !q.is_empty() && Section::ALL.iter().all(|&s| matching(s, &q).is_empty()) {
+                                        ui.add_space(theme::MD);
+                                        ui.vertical_centered(|ui| {
+                                            ui.label(RichText::new("No matching shortcuts").color(p.text_dim));
+                                        });
+                                        ui.add_space(theme::MD);
+                                    } else if width < 800.0 {
                                         for section in Section::ALL {
                                             rows(ui, section, &q);
                                         }
@@ -294,6 +300,24 @@ fn keycaps_width(ui: &egui::Ui, chords: &[String]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unmatched_search_explains_the_empty_sheet() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let mut sheet = Cheatsheet {
+            open: true,
+            query: "zzzzz".into(),
+            ..Default::default()
+        };
+        // The popup uses its first pass to measure its content.
+        crate::ui::kit::testkit::spoken(&ctx, |ui| sheet.show(ui.ctx()));
+        let nodes = crate::ui::kit::testkit::spoken(&ctx, |ui| sheet.show(ui.ctx()));
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.value.as_deref() == Some("No matching shortcuts"))
+        );
+    }
 
     #[test]
     fn alternative_shortcuts_have_separate_keycaps() {

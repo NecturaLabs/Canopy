@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use egui::{
-    Align2, Color32, CornerRadius, FontFamily, FontId, Galley, Painter, Rect, Response, Sense,
-    Stroke, StrokeKind, Ui, Vec2, Widget, WidgetInfo, WidgetType, pos2, vec2,
+    Color32, FontFamily, FontId, Galley, Painter, Rect, Response, Sense, Ui, Widget, WidgetInfo,
+    WidgetType, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 
@@ -16,27 +16,32 @@ use nectura_ui::theme::{self, Palette};
 
 use crate::ui::widgets;
 
-/// `ChangeBadge`: radius 4, letter mono 10.
-const CHANGE_RADIUS: u8 = 4;
-const CHANGE_LETTER: f32 = 10.0;
-
-/// A grouped diff total using the same fixed-width font, spacing and inks as the kit chip.
+/// A grouped diff total using the same fixed-width font, spacing and inks as the kit chip. A side
+/// with nothing in it is left out: a red zero draws the eye to a deletion there is none of. An
+/// unchanged file (a rename, a mode) shows `±0`.
 pub(crate) fn diff_counts_galley(ui: &Ui, added: usize, removed: usize) -> Arc<Galley> {
     let p = theme::palette(ui.ctx());
     let format = crate::number_format::in_view(ui);
     let font = FontId::new(theme::metrics().sha_size, FontFamily::Monospace);
     let mut job = egui::text::LayoutJob::default();
     let fmt = |color| egui::TextFormat::simple(font.clone(), color);
-    job.append(
-        &format!("+{}", format.integer(added as i128)),
-        0.0,
-        fmt(p.diff_added),
-    );
-    job.append(
-        &format!("−{}", format.integer(removed as i128)),
-        6.0,
-        fmt(p.diff_removed),
-    );
+    if added > 0 {
+        job.append(
+            &format!("+{}", format.integer(added as i128)),
+            0.0,
+            fmt(p.diff_added),
+        );
+    }
+    if removed > 0 {
+        job.append(
+            &format!("−{}", format.integer(removed as i128)),
+            if added > 0 { 6.0 } else { 0.0 },
+            fmt(p.diff_removed),
+        );
+    }
+    if added == 0 && removed == 0 {
+        job.append("±0", 0.0, fmt(p.text_faint));
+    }
     ui.painter().layout_job(job)
 }
 
@@ -49,8 +54,11 @@ pub(crate) fn show_diff_counts(
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
     if ui.is_rect_visible(rect) {
+        // Beside a name in the lead face.
+        let font = FontId::new(theme::metrics().lead_size, theme::semibold());
+        let y = widgets::level_with(ui.painter(), &galley, font, rect.center().y);
         ui.painter()
-            .galley(rect.left_top(), galley, theme::palette(ui.ctx()).text);
+            .galley(pos2(rect.left(), y), galley, theme::palette(ui.ctx()).text);
     }
     let format = crate::number_format::in_view(ui);
     let label = format!(
@@ -65,7 +73,8 @@ pub(crate) fn show_diff_counts(
 
 // -------------------------------------------------------------------------------- ChangeBadge
 
-/// A file's status letter (A, M, D, R, C, U) on an 18% wash of its colour.
+/// A file's status letter (A, M, D, R, C, U) in its colour, with no tile behind it: a column of
+/// tinted squares was louder than the file names it stood beside.
 #[derive(Debug, Clone, Copy)]
 #[must_use = "call .show(ui) or ui.add(..)"]
 pub struct ChangeBadge {
@@ -77,34 +86,36 @@ impl ChangeBadge {
         Self { kind }
     }
 
-    /// The badge's fill and letter colours.
-    pub fn colors(self, p: &Palette) -> (Color32, Color32) {
-        let c = widgets::change_style(p, self.kind);
-        let fill = Palette::change_fill(p.wash(c));
-        (fill, p.ink(c, fill))
+    /// The letter's colour.
+    pub fn color(self, p: &Palette) -> Color32 {
+        widgets::change_style(p, self.kind)
     }
 
-    /// The badge's side (it is square).
-    pub const SIDE: f32 = 17.0;
+    /// The letter's column: the widest one with a little air, so names under each other line up.
+    pub fn width() -> f32 {
+        theme::metrics().icon_sm
+    }
 
-    /// Paints the badge in `rect` (`SIDE` square) with any painter (a list row's own painter).
-    pub fn paint(self, painter: &Painter, rect: Rect) {
+    /// Paints the letter centred in the column that starts at `left`; returns the column's end.
+    pub fn paint(self, painter: &Painter, left: f32, cy: f32) -> f32 {
         let p = theme::palette(painter.ctx());
-        let (fill, ink) = self.colors(p);
-        painter.rect_filled(rect, CornerRadius::same(CHANGE_RADIUS), fill);
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            self.kind.letter(),
-            FontId::new(CHANGE_LETTER, FontFamily::Monospace),
-            ink,
+        let color = self.color(p);
+        let g = painter.layout_no_wrap(
+            self.kind.letter().to_owned(),
+            FontId::new(theme::metrics().meta_size, theme::semibold()),
+            color,
         );
+        let end = left + Self::width();
+        let x = f32::midpoint(left, end) - g.size().x / 2.0;
+        painter.galley(pos2(x, cy - g.size().y / 2.0), g, color);
+        end
     }
 
     pub fn show(self, ui: &mut Ui) -> Response {
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(Self::SIDE), Sense::hover());
+        let size = vec2(Self::width(), theme::metrics().badge_height);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
         if ui.is_rect_visible(rect) {
-            self.paint(ui.painter(), rect);
+            self.paint(ui.painter(), rect.left(), rect.center().y);
         }
         let tip = match self.kind {
             ChangeKind::Untracked => "Untracked: a new file Git does not track yet",
@@ -209,7 +220,7 @@ impl RefPill {
 
     /// Fill, ring and label colours ([`Palette::pill`] in the lane's colour): the same for every
     /// kind, a little stronger for the checked-out branch.
-    pub fn colors(&self, p: &Palette) -> (Color32, Color32, Color32) {
+    pub fn colors(&self, p: &Palette) -> (Color32, Option<Color32>, Color32) {
         p.pill(p.lane(self.lane), self.kind == RefKind::CurrentBranch)
     }
 
@@ -278,13 +289,10 @@ impl RefPill {
             vec2(self.chrome_width(ui) + g.size().x, m.ref_pill_height),
         );
         let radius = radius_for(m.pill_radius, m.ref_pill_height);
-        painter.rect(
-            rect,
-            radius,
-            fill,
-            Stroke::new(paint::SEAM, ring),
-            StrokeKind::Inside,
-        );
+        painter.rect_filled(rect, radius, fill);
+        if let Some(ring) = ring {
+            paint::rim(painter, rect, radius, ring);
+        }
         let glyphs = self.glyphs();
         let mut x = rect.left()
             + if glyphs.is_empty() {
@@ -485,9 +493,8 @@ mod tests {
         nectura_ui::kit::testkit::frame(ctx, events, |ui| f(ui));
     }
 
-    /// Every ref pill shares one tonal design in its lane's colour: the badge surface tinted with
-    /// it and a hairline of it, label and glyph white where white reads and in the lane colour
-    /// otherwise; the checked-out branch is tinted more. Label and glyph read at 4.5:1 on the pill
+    /// Every ref pill shares one tonal design in its lane's colour: a ground in its hue, label and
+    /// glyph white where white reads and in the lane colour otherwise; the checked-out branch is tinted more. Label and glyph read at 4.5:1 on the pill
     /// wherever it sits, in either style, and two lanes tell apart.
     #[test]
     fn every_ref_pill_is_tinted_in_its_lane() {
@@ -500,11 +507,12 @@ mod tests {
             let p = id.shown_palette(contrast);
             for lane in (0u16..).take(p.lanes.len()) {
                 let branch = RefPill::new("x", RefKind::LocalBranch).lane(lane);
-                let badge = p.s().badge;
+                // How far a colour is from the ground the pills are seen on.
+                let pane = p.s().pane;
                 let distance = |c: Color32| {
-                    u32::from(badge.r().abs_diff(c.r()))
-                        + u32::from(badge.g().abs_diff(c.g()))
-                        + u32::from(badge.b().abs_diff(c.b()))
+                    u32::from(pane.r().abs_diff(c.r()))
+                        + u32::from(pane.g().abs_diff(c.g()))
+                        + u32::from(pane.b().abs_diff(c.b()))
                 };
                 for kind in KINDS {
                     let pill = RefPill::new("x", kind).lane(lane);
@@ -520,9 +528,19 @@ mod tests {
                         assert_eq!(fill, branch.colors(p).0, "{} {kind:?}", p.name);
                     }
                     assert_eq!(pill.glyph_color(p), ink, "{} {kind:?}", p.name);
-                    assert_ne!(fill, p.s().badge, "{} lane {lane}: tinted", p.name);
+                    // In the lane's own hue: gold must not turn brown, nor green grey.
+                    let [_, a, b] = nectura_ui::contrast::oklab(p.lane(lane));
+                    let [_, x, y] = nectura_ui::contrast::oklab(fill);
+                    let share = if p.dark { 0.45 } else { 0.1 };
                     assert!(
-                        distance(ring) > distance(fill),
+                        x.hypot(y) >= a.hypot(b) * share && a * x + b * y >= 0.0,
+                        "{} lane {lane}: the pill lost its colour ({fill:?})",
+                        p.name
+                    );
+                    // A hairline around it only at high contrast, more of the lane than the fill.
+                    assert_eq!(ring.is_some(), p.strict, "{} {kind:?}", p.name);
+                    assert!(
+                        ring.is_none_or(|ring| distance(ring) > distance(fill)),
                         "{} {kind:?} lane {lane}: the hairline is more of the lane than the fill",
                         p.name
                     );

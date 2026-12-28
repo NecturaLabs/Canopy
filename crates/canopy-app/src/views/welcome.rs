@@ -19,9 +19,12 @@ use crate::views::dialogs::Dialog;
 /// Widest the action cards, the first-run keys and the recent list grow.
 const COLUMN_WIDTH: f32 = 660.0;
 /// Height of an action card.
-const CARD_HEIGHT: f32 = 128.0;
-/// Side of the tinted tile behind an action card's icon.
-const ICON_TILE: f32 = 40.0;
+const CARD_HEIGHT: f32 = 108.0;
+/// A window shorter than this gives the picture and the gaps less room, so the ways to start end
+/// clear of the status bar.
+const SHORT_WINDOW: f32 = 460.0;
+/// Keep all three actions above the fold at the smallest window and highest zoom.
+const COMPACT_HEIGHT: f32 = 300.0;
 /// Width of the keys column in the first-run list, so the descriptions line up.
 const KEYS_COLUMN: f32 = 104.0;
 
@@ -38,7 +41,8 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
             // window otherwise leaves everything in its upper half.
             let height_id = Id::new("welcome-content-height");
             let last: f32 = ui.ctx().data(|d| d.get_temp(height_id)).unwrap_or(0.0);
-            let top = if rect.height() < 400.0 {
+            let short = rect.height() < SHORT_WINDOW;
+            let top = if short {
                 theme::XS
             } else {
                 ((rect.height() - last) * 0.5).max((rect.height() * 0.04).max(theme::LG))
@@ -47,30 +51,22 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
             ui.vertical_centered(|ui| {
                 ui.add_space(top);
                 // The first-run tips take room: the picture gives way so the actions stay in view.
-                let art_share = if settings.seen_intro { 0.46 } else { 0.34 };
-                let art_w = (rect.width() * 0.5)
-                    .min(
-                        rect.height()
-                            * if rect.height() < 400.0 {
-                                0.30
-                            } else {
-                                art_share
-                            },
-                    )
-                    .clamp(120.0, 520.0);
-                art::show(ui, art::welcome(), vec2(art_w, art_w * 25.0 / 64.0));
-                ui.add_space(theme::XS);
-                ui.label(
-                    RichText::new("Canopy")
-                        .font(theme::heading(m.hero_size))
-                        .color(p.text),
-                );
-                ui.label(
-                    RichText::new("A Git client for Linux, macOS and Windows")
-                        .size(m.title_size)
-                        .color(p.text_dim),
-                );
-                ui.add_space(theme::XL);
+                if rect.height() >= COMPACT_HEIGHT {
+                    let art_share = if settings.seen_intro { 0.46 } else { 0.34 };
+                    let art_w = (rect.width() * 0.5)
+                        .min(rect.height() * if short { 0.30 } else { art_share })
+                        .clamp(120.0, 520.0);
+                    art::show(ui, art::welcome(), vec2(art_w, art_w * 25.0 / 64.0));
+                    ui.add_space(theme::XS);
+                    ui.label(
+                        RichText::new("Canopy")
+                            .font(theme::heading(m.hero_size))
+                            .color(p.text),
+                    );
+                    ui.add_space(if short { theme::MD } else { theme::XL });
+                } else {
+                    ui.add_space(theme::MD);
+                }
 
                 let total = (ui.available_width() - theme::XL * 2.0).min(COLUMN_WIDTH);
                 let card_w = (total - theme::MD * 2.0) / 3.0;
@@ -83,7 +79,7 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
                             ui,
                             icon::FOLDER_OPEN,
                             "Open",
-                            "A repository on this computer",
+                            "A local repository",
                             Command::Open,
                             card_w,
                         )
@@ -95,7 +91,7 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
                             ui,
                             icon::CLOUD_ARROW_DOWN,
                             "Clone",
-                            "From GitHub, GitLab or any URL",
+                            "From GitHub, GitLab or a URL",
                             Command::Clone,
                             card_w,
                         )
@@ -107,7 +103,7 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
                             ui,
                             icon::PLANT,
                             "New",
-                            "Start a new repository in a folder",
+                            "Create a repository",
                             Command::Init,
                             card_w,
                         )
@@ -307,7 +303,7 @@ fn intro(ui: &mut Ui, width: f32, actions: &mut Vec<Action>) {
     );
 }
 
-/// A quick action: its icon on a tinted tile, the command's keys, a title and one line of help.
+/// A quick action: its icon, the command's keys, a title and one line of help.
 /// Returns its response.
 fn card(
     ui: &mut Ui,
@@ -334,21 +330,16 @@ fn card(
             ui.set_min_height(CARD_HEIGHT - 2.0 * m.card_pad);
             ui.spacing_mut().item_spacing.y = theme::XS;
             ui.horizontal(|ui| {
-                let (tile, _) =
-                    ui.allocate_exact_size(egui::Vec2::splat(ICON_TILE), egui::Sense::hover());
-                ui.painter().rect_filled(
-                    tile,
-                    egui::CornerRadius::same(m.radius),
-                    Tone::Accent.tint(p),
-                );
+                let (icon, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(m.icon_xl), egui::Sense::hover());
                 ui.painter().text(
-                    tile.center(),
+                    icon.center(),
                     egui::Align2::CENTER_CENTER,
                     glyph,
                     FontId::proportional(m.icon_xl),
-                    p.accent,
+                    p.text_dim,
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // A narrow card leaves them out rather than drawing them over the icon.
                     let room = ui.available_width();
                     let probe = egui::UiBuilder::new().sizing_pass().invisible();
@@ -387,6 +378,25 @@ fn card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_smallest_window_shows_all_three_action_names_at_double_zoom() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let size = vec2(450.0, 212.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| show(ui, &Settings::default(), &mut Vec::new()));
+        output.textures_delta.clear();
+        for name in ["Open", "Clone", "New"] {
+            let bounds = output.shapes.iter().find_map(|c| find_text(&c.shape, name));
+            assert!(
+                bounds.is_some_and(|r| r.bottom() <= size.y),
+                "{name}: {bounds:?}"
+            );
+        }
+    }
 
     #[test]
     fn quick_action_text_fits_a_minimum_zoomed_window() {
@@ -449,7 +459,7 @@ mod tests {
                 ui,
                 icon::CLOUD_ARROW_DOWN,
                 "Clone",
-                "From GitHub, GitLab or any URL",
+                "From GitHub, GitLab or a URL",
                 Command::Clone,
                 220.0,
             );
@@ -470,7 +480,7 @@ mod tests {
             .iter()
             .find(|n| n.label() == Some("Clone"))
             .expect("the card");
-        assert_eq!(card.description(), Some("From GitHub, GitLab or any URL"));
+        assert_eq!(card.description(), Some("From GitHub, GitLab or a URL"));
         assert_eq!(
             card.keyboard_shortcut(),
             Some(hint(Command::Clone).as_str())

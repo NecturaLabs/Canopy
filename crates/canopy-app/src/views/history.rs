@@ -23,7 +23,7 @@ use crate::ui::kit::graph::{self, Lanes, Marks};
 use crate::ui::kit::menu::{self, Menu};
 use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::progress::Spinner;
-use crate::ui::kit::row::{ListRow, Roving, RowKind, caps_galley};
+use crate::ui::kit::row::{ListRow, Roving, RowKind, label_galley};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{EmptyState, HeaderKind, PaneHeader};
 use crate::ui::kit::{Button, Tone, paint};
@@ -99,8 +99,6 @@ pub(super) fn scroll_id(path: &std::path::Path) -> egui::Id {
 const MAX_LANES: u16 = 18;
 /// Left inset of a table cell's content (concept 1's `.h-row > span`).
 const CELL_PAD: f32 = 10.0;
-/// Left inset of the graph column's header label.
-const GRAPH_LABEL_X: f32 = 12.0;
 /// Gap between ref pills, and between the last pill and the summary.
 const PILL_GAP: f32 = 6.0;
 /// The widest one ref pill gets; a longer name is cut with an ellipsis.
@@ -115,7 +113,9 @@ const PILL_MIN: f32 = 64.0;
 const AVATAR_GAP: f32 = 8.0;
 /// The shortest the details pane gets below the table; a window without room for it and the
 /// table shows one of them at a time.
-const DETAIL_MIN: f32 = 260.0;
+const DETAIL_MIN: f32 = 290.0;
+/// How far from fitting the open diff the details pane may be before it changes its height.
+const STEADY: f32 = 64.0;
 /// The shortest the details pane can be dragged: its header and a few lines of the diff.
 const DETAIL_DRAG_MIN: f32 = 160.0;
 
@@ -166,7 +166,9 @@ pub fn show(
     } else {
         compact_table_min
     };
-    let table_required = table_preferred - row_h * 4.0;
+    // Four commits, so the table still reads as a history. Opening the search takes from them:
+    // it never switches the layout.
+    let table_required = compact_table_min - row_h * 2.0;
     let compact = h < DETAIL_MIN + table_required;
     let table_min = table_preferred.min((h - DETAIL_MIN).max(table_required));
     tab.history_layout.compact = compact;
@@ -178,13 +180,15 @@ pub fn show(
         egui::Panel::top("history-detail-controls")
             .exact_size(theme::XL + theme::SM)
             .resizable(false)
+            // The strip draws its own seam.
+            .show_separator_line(false)
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 let strip = ui.max_rect();
                 commit_detail::paint_header_strip(ui, strip);
                 let mut row = ui.new_child(
                     UiBuilder::new()
-                        .max_rect(strip.shrink2(vec2(theme::MD, 0.0)))
+                        .max_rect(strip.shrink2(vec2(theme::SM, 0.0)))
                         .layout(Layout::left_to_right(Align::Center)),
                 );
                 let before = if layout.compact_details && selected {
@@ -200,6 +204,8 @@ pub fn show(
                         (CompactPane::Details, "Commit details"),
                     ],
                 )
+                // With its track it leaves the strip some air above and below.
+                .size(crate::ui::kit::Size::Xs)
                 .label("History pane")
                 .id_salt("history-compact-pane")
                 .enabled(selected)
@@ -283,9 +289,17 @@ pub fn show(
         // their way, a commit with no files, an error) the pane keeps the height it has: a click
         // must not show the pane at another height for the frames before the diff arrives.
         let default_height = match &tab.diff {
-            Some(d) => diff::inspector_height(d, fallback)
-                .max(natural)
-                .min(detail_max),
+            Some(d) => {
+                let fitted = diff::inspector_height(d, fallback)
+                    .max(natural)
+                    .min(detail_max);
+                // The list must hold still while the arrows walk through it: the pane stays as it
+                // is for a diff that nearly fits, and moves for one that leaves it half empty.
+                previous_default
+                    .filter(|height| (natural..=detail_max).contains(height))
+                    .filter(|height| (height - fitted).abs() <= STEADY)
+                    .unwrap_or(fitted)
+            }
             None => {
                 previous_default.map_or(fallback, |previous| previous.clamp(detail_min, detail_max))
             }
@@ -344,7 +358,11 @@ pub fn show(
                 .layout(Layout::top_down(Align::Min)),
         );
         pane.set_clip_rect(top.intersect(ui.clip_rect()));
-        commit_detail::show(&mut pane, tab, settings, actions);
+        let loading = tab.details_loading();
+        let picture = egui::Id::new(("history-details-picture", &tab.path));
+        crate::views::steady(&mut pane, picture, loading, |ui| {
+            commit_detail::show(ui, tab, settings, actions);
+        });
         // The seam between the table and the details (concept 1's `.h-det` top border), in the
         // theme's pane separation.
         let seam = paint::pane_seam(p, s.border);
@@ -711,7 +729,8 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     let graph_w = if show_graph {
         graph::column_width(lanes)
     } else {
-        0.0
+        // The rows' own inset, which the graph column holds otherwise.
+        theme::SM
     };
     let geometry = Lanes::new(lanes);
     let show_author = full.width() >= 560.0;
@@ -749,14 +768,19 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     header.paint(ui.painter(), hdr);
     let header_clip = hdr.intersect(ui.clip_rect());
     for (x, t, shown) in [
-        (full.min.x + GRAPH_LABEL_X, "Graph", show_graph),
+        // Over the first lane's nodes.
+        (
+            full.min.x + m.graph_x0 - m.graph_node_r,
+            "Graph",
+            show_graph,
+        ),
         (desc_x + CELL_PAD, "Description", true),
         (author_x + CELL_PAD, "Author", show_author),
         (date_x + CELL_PAD, "Date", show_date),
         (sha_x + CELL_PAD, "Commit", show_sha),
     ] {
         if shown {
-            let g = caps_galley(ui, t, p.text_faint);
+            let g = label_galley(ui, t, p.text_faint);
             ui.painter()
                 .galley(pos2(x, hdr.center().y - g.size().y / 2.0), g, p.text_faint);
         }
@@ -883,6 +907,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                 );
             }
             if response.has_focus() && !egui::Popup::is_any_open(ui.ctx()) {
+                crate::ui::kit::row::claim_arrows(ui, false);
                 ui.memory_mut(|memory| {
                     memory.set_focus_lock_filter(
                         proxy_id,
@@ -1144,21 +1169,13 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                 }
                 let oid = c.oid;
                 menu::context(&response, |m| {
-                    if tab.trust == RepoTrust::Trusted
+                    // The marks of a bisect under way come first; starting one comes last.
+                    let bisect = (tab.trust == RepoTrust::Trusted
                         && tab.running.is_none()
                         && snap.state == canopy_core::RepoState::Clean
-                        && snap.head.oid != Some(oid)
-                        && let Some(start) = start_bisect(&tab.path, &snap.head, Some(oid))
-                    {
-                        if m.item(icon::GIT_BRANCH, "Bisect: this commit works…")
-                            .shortcut(Command::BisectStartFromGood)
-                            .show(m.ui)
-                            .clicked()
-                        {
-                            actions.push(start);
-                        }
-                        m.separator();
-                    }
+                        && snap.head.oid != Some(oid))
+                    .then(|| start_bisect(&tab.path, &snap.head, Some(oid)))
+                    .flatten();
                     if let Some(good) = tab.bisect_first_good_action(oid) {
                         if m.item(icon::GIT_BRANCH, FIRST_GOOD_ACTION)
                             .shortcut(Command::BisectFirstGood)
@@ -1192,7 +1209,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                         head: snap.head.clone(),
                         base: oid,
                     });
-                    commit_menu(m, &snap.head, c, forge.as_ref(), edit, actions);
+                    commit_menu(m, &snap.head, c, forge.as_ref(), (edit, bisect), actions);
                 });
             };
             if let Some(flip) = &mut flip {
@@ -1363,29 +1380,10 @@ pub fn commit_menu(
     head: &canopy_core::HeadInfo,
     commit: &canopy_core::CommitSummary,
     forge: Option<&Forge>,
-    edit: Option<Action>,
+    (edit, bisect): (Option<Action>, Option<Action>),
     actions: &mut Vec<Action>,
 ) {
     let oid = commit.oid;
-    if let Some(f) = forge {
-        if m.item(
-            forge_icon(f.kind),
-            format!("Open commit on {}", f.kind.name()),
-        )
-        .shortcut(Command::OpenOnForge)
-        .show(m.ui)
-        .clicked()
-        {
-            actions.push(Action::OpenUrl(f.commit_url(&oid.to_string())));
-        }
-        m.separator();
-    }
-    if m.item(icon::SIGN_IN, "Check out this commit")
-        .show(m.ui)
-        .clicked()
-    {
-        actions.push(Action::Op(Op::CheckoutDetached(oid)));
-    }
     if m.item(icon::GIT_BRANCH, "New branch here…")
         .shortcut(Command::NewBranch)
         .show(m.ui)
@@ -1405,6 +1403,12 @@ pub fn commit_menu(
             target: oid,
             message: String::new(),
         }));
+    }
+    if m.item(icon::SIGN_IN, "Check out this commit (detached HEAD)")
+        .show(m.ui)
+        .clicked()
+    {
+        actions.push(Action::Op(Op::CheckoutDetached(oid)));
     }
     m.separator();
     if m.item(icon::CHERRIES, "Cherry-pick").show(m.ui).clicked() {
@@ -1456,19 +1460,6 @@ pub fn commit_menu(
         actions.push(edit);
     }
     m.separator();
-    // Git writes no patch for a merge commit, so a context menu leaves the item out for one.
-    if m.item(icon::FILE_ARROW_UP, "Export as patch…")
-        .enabled(commit.parents.len() < 2)
-        .disabled_reason("A merge commit cannot be exported as a patch")
-        .show(m.ui)
-        .clicked()
-    {
-        actions.push(Action::OpenDialog(Dialog::ExportPatches {
-            oid,
-            folder: "~".into(),
-            count: 1,
-        }));
-    }
     if m.item(icon::COPY, "Copy commit ID")
         .shortcut(Command::CopySha)
         .show(m.ui)
@@ -1481,6 +1472,39 @@ pub fn commit_menu(
         .clicked()
     {
         actions.push(Action::Copy(commit.summary.clone()));
+    }
+    if let Some(f) = forge
+        && m.item(
+            forge_icon(f.kind),
+            format!("Open commit on {}", f.kind.name()),
+        )
+        .shortcut(Command::OpenOnForge)
+        .show(m.ui)
+        .clicked()
+    {
+        actions.push(Action::OpenUrl(f.commit_url(&oid.to_string())));
+    }
+    m.separator();
+    // Git writes no patch for a merge commit, so a context menu leaves the item out for one.
+    if m.item(icon::FILE_ARROW_UP, "Export commits as patches…")
+        .enabled(commit.parents.len() < 2)
+        .disabled_reason("A merge commit cannot be exported as a patch")
+        .show(m.ui)
+        .clicked()
+    {
+        actions.push(Action::OpenDialog(Dialog::ExportPatches {
+            oid,
+            folder: "~".into(),
+            count: 1,
+        }));
+    }
+    if let Some(bisect) = bisect
+        && m.item(icon::GIT_BRANCH, "Bisect: this commit works…")
+            .shortcut(Command::BisectStartFromGood)
+            .show(m.ui)
+            .clicked()
+    {
+        actions.push(bisect);
     }
 }
 
@@ -1719,7 +1743,7 @@ mod tests {
                 ),
                 (Role::Button, "Expand".into()),
                 (Role::ListItem, "file.rs".into()),
-                (Role::Button, "3 lines".into()),
+                (Role::Button, "Diff options".into()),
                 (Role::RadioButton, "Unified".into()),
                 (Role::Button, "Blame".into()),
                 (Role::Splitter, "Resize the commit info".into()),
@@ -3418,6 +3442,35 @@ mod tests {
             "a loaded short diff must reclaim the automatic empty pane space: {:?}",
             panel.size()
         );
+    }
+
+    /// Walking through commits of a few lines more or less keeps the divider where it is; one
+    /// with a much longer diff moves it.
+    #[test]
+    fn the_divider_holds_still_for_diffs_of_similar_length() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let (mut tab, _dir) = populated_tab(&ctx);
+        let long = std::sync::Arc::clone(tab.diff.as_ref().expect("fixture diff"));
+        let size = vec2(2560.0, 1440.0);
+        let mut top_with = |lines: usize| {
+            let mut diff = (*long).clone();
+            diff.hunks[0].lines.truncate(lines);
+            tab.diff = Some(std::sync::Arc::new(diff));
+            (0..4)
+                .map(|_| details_top(&ctx, &mut tab, size))
+                .last()
+                .unwrap_or(f32::NAN)
+        };
+        let resting = top_with(8);
+        for lines in [10, 7, 9, 8] {
+            let now = top_with(lines);
+            assert!(
+                (now - resting).abs() < 0.1,
+                "{lines} lines: {resting} -> {now}"
+            );
+        }
     }
 
     /// The top of the details pane after one frame of History at `size`.

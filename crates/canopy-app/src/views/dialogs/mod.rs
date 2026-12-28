@@ -1299,7 +1299,7 @@ pub fn show(
                 .icon(icon::FILE_ARROW_DOWN)
                 .width(DialogWidth::Form)
                 .initial_focus(InitialFocus::Body)
-                .description("Applies a patch file made by Export as patch, or every .patch file of a folder in order, as commits that keep their authors. A patch that does not fit stops with the conflicts to resolve.")
+                .description("Applies a patch file made by Export commits as patches, or every .patch file of a folder in order, as commits that keep their authors. A patch that does not fit stops with the conflicts to resolve.")
                 .body(|ui| {
                     let start = crate::settings::expand_home(path)
                         .parent()

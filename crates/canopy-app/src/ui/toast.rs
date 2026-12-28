@@ -27,6 +27,7 @@ use super::kit::Tone;
 use super::kit::button::IconButton;
 use super::kit::chip::Badge;
 use super::kit::overlay::{self, Popover, TooltipExt};
+use super::kit::row::ListRow;
 use super::kit::toast::{
     ACTIONS_GAP, BODY_LEADING, COLUMN_GAP, Choice, TITLE_GAP, ToastCard, body_text,
 };
@@ -589,9 +590,16 @@ fn card_height(ctx: &egui::Context, width: f32, body: Option<&str>, decision: bo
     m.toast_pad.sum().y + text.max(m.icon_toast)
 }
 
-/// How tall the "N more" button's card is, and the room around the button in it.
-fn fold_height() -> f32 {
-    theme::metrics().control_sm + 2.0 * FOLD_PAD
+/// How tall what stands for `folded` cards is: a row for each where they fit ([`names_fit`]), else the
+/// "N more" button's card. With the room around either in its card.
+fn fold_height(folded: usize, named: bool) -> f32 {
+    let m = theme::metrics();
+    let content = if named {
+        m.row_height * crate::ui::count_f32(folded)
+    } else {
+        m.control_sm
+    };
+    content + 2.0 * FOLD_PAD
 }
 const FOLD_PAD: f32 = 3.0;
 
@@ -1404,22 +1412,27 @@ impl Toasts {
                 Some(said(ctx, &text, about, text_width(width)).0.into_owned())
             })
             .collect();
-        let heights = self
-            .items
+        // The cards with something to do come first, each part newest first.
+        let mut order: Vec<usize> = (0..self.items.len()).rev().collect();
+        order.sort_by_key(|&index| !asks(&self.items[index]));
+        let heights: Vec<f32> = order
             .iter()
-            .zip(&texts)
-            .rev()
-            .map(|(t, text)| card_height(ctx, width, text.as_deref(), asks(t)));
+            .map(|&index| {
+                let t = &self.items[index];
+                card_height(ctx, width, texts[index].as_deref(), asks(t))
+            })
+            .collect();
         let cap = (room_above_status_bar(screen.height()) - lift) * STACK_SHARE;
-        let shown = cards_that_fit(heights, cap);
-        let folded = self.items.len() - shown;
+        let named = names_fit(&heights, cap);
+        let shown = cards_that_fit(heights.into_iter(), cap, named);
+        let (shown, folded) = order.split_at(shown);
         for (index, t) in self.items.iter_mut().enumerate() {
-            t.folded = index < folded;
+            t.folded = folded.contains(&index);
             t.seen |= !t.folded;
         }
-        let failures = self.items[..folded]
+        let failures = folded
             .iter()
-            .any(|t| t.kind == ToastKind::Error);
+            .any(|&index| self.items[index].kind == ToastKind::Error);
         let mut open_center = false;
         egui::Area::new(Id::new("notifications"))
             .order(Order::Tooltip)
@@ -1440,7 +1453,7 @@ impl Toasts {
                     .min_scrolled_height(0.0)
                     .max_height(max_height)
                     .show(ui, |ui| {
-                        for (index, t) in self.items.iter().enumerate().skip(folded).rev() {
+                        for (index, t) in shown.iter().map(|&index| (index, &self.items[index])) {
                             let offer = t.offer.as_ref().filter(|_| asks(t));
                             // Toasts that arrived together enter one after another.
                             let stagger = self.items[..index]
@@ -1484,8 +1497,13 @@ impl Toasts {
                                 taken = Some(t.id);
                             }
                         }
-                        if folded > 0 {
-                            let button = fold_button(ui, folded, failures);
+                        if named && !folded.is_empty() {
+                            let rows = folded.iter().map(|&index| &self.items[index]);
+                            let (clicked, focused) = fold_rows(ui, rows);
+                            open_center = clicked;
+                            self.focus_held |= focused;
+                        } else if !folded.is_empty() {
+                            let button = fold_button(ui, folded.len(), failures);
                             open_center = button.clicked();
                             self.focus_held |= button.has_focus();
                         }
@@ -1573,15 +1591,16 @@ impl Toasts {
     }
 }
 
-/// How many of the cards, `heights` tall from the newest, the stack shows within `cap`: always
-/// the newest, then each that leaves room for the "N more" button while any is left out.
-fn cards_that_fit(heights: impl ExactSizeIterator<Item = f32>, cap: f32) -> usize {
+/// How many of the cards, `heights` tall from the first, the stack shows within `cap`: always
+/// the first, then each that leaves room for what stands for the others ([`fold_height`]) while
+/// any is left out.
+fn cards_that_fit(heights: impl ExactSizeIterator<Item = f32>, cap: f32, named: bool) -> usize {
     let count = heights.len();
     let mut used = 0.0;
     for (index, height) in heights.enumerate() {
         used += height + if index > 0 { theme::SM } else { 0.0 };
         let fold = if index + 1 < count {
-            theme::SM + fold_height()
+            theme::SM + fold_height(count - index - 1, named)
         } else {
             0.0
         };
@@ -1592,8 +1611,48 @@ fn cards_that_fit(heights: impl ExactSizeIterator<Item = f32>, cap: f32) -> usiz
     count
 }
 
-/// What stands for the cards that do not fit, under the ones that do: it opens the notification
-/// center, which has them all. The danger glyph says that a failure is among them.
+/// Whether the first card and a row for each of the others stay within `cap`. More of them are
+/// counted, not named: a card and its rows would cover the work under them.
+fn names_fit(heights: &[f32], cap: f32) -> bool {
+    heights.split_first().is_none_or(|(first, rest)| {
+        rest.is_empty() || first + theme::SM + fold_height(rest.len(), true) <= cap
+    })
+}
+
+/// The cards that do not fit, by name under the ones that do: each opens the notification center,
+/// which has what it says. Returns whether one was clicked and whether one has the focus.
+fn fold_rows<'a>(ui: &mut Ui, folded: impl Iterator<Item = &'a Toast>) -> (bool, bool) {
+    let p = theme::palette(ui.ctx());
+    let m = theme::metrics();
+    let (mut clicked, mut focused) = (false, false);
+    let pad = egui::Margin::same(super::points_i8(FOLD_PAD));
+    overlay::floating(ui, overlay::Layer::Toast, pad, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for t in folded {
+            let (glyph, color) = center_glyph(t.kind, p);
+            let row = ListRow::new(("notification-folded", t.id))
+                .label(t.title.as_str())
+                .tooltip("Open the notification center")
+                .indent(m.icon_md + theme::SM)
+                .show_with(ui, |row, painter| {
+                    painter.text(
+                        egui::pos2(row.content.left(), row.rect.center().y),
+                        Align2::LEFT_CENTER,
+                        glyph,
+                        egui::FontId::proportional(m.icon_md),
+                        color,
+                    );
+                });
+            clicked |= row.clicked();
+            focused |= row.has_focus();
+        }
+    });
+    (clicked, focused)
+}
+
+/// What stands for the cards that do not fit in a window too short to name them: it opens the
+/// notification center, which has them all. The danger glyph says that a failure is among them.
 fn fold_button(ui: &mut Ui, folded: usize, failures: bool) -> egui::Response {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
         let pad = egui::Margin::same(super::points_i8(FOLD_PAD));
@@ -1615,13 +1674,17 @@ fn fold_button(ui: &mut Ui, folded: usize, failures: bool) -> egui::Response {
     .inner
 }
 
-/// Where the bell's badge goes: over the button's top right corner, but never outside `clip`,
-/// which would cut it off.
+/// What the bell's badge keeps to the edge of the window and the bar's seam.
+const BADGE_CLEAR: f32 = 3.0;
+
+/// Where the bell's badge goes: over the button's top right corner, clear of the edges of `clip`.
 fn badge_origin(button: egui::Rect, size: egui::Vec2, clip: egui::Rect) -> egui::Pos2 {
     let at = button.right_top() + vec2(-size.x * 0.4, -size.y * 0.3);
     egui::pos2(
-        at.x.min(clip.right() - size.x).max(clip.left()),
-        at.y.min(clip.bottom() - size.y).max(clip.top()),
+        at.x.min(clip.right() - size.x - BADGE_CLEAR)
+            .max(clip.left()),
+        at.y.max(clip.top() + BADGE_CLEAR)
+            .min(clip.bottom() - size.y),
     )
 }
 
@@ -1651,7 +1714,9 @@ impl Toasts {
             badge.paint(ui, egui::Rect::from_min_size(at, size));
         }
         let mut settings = false;
-        let popover = Popover::new("notification-center", &response).width(CENTER_WIDTH);
+        let popover = Popover::new("notification-center", &response)
+            .gap(theme::MD)
+            .width(CENTER_WIDTH);
         let popover_id = popover.id();
         if std::mem::take(&mut self.open_center) {
             egui::Popup::open_id(ui.ctx(), popover_id);
@@ -1792,89 +1857,104 @@ impl Toasts {
                                 // Rows as tall as their content, so the body follows the title
                                 // as on a card.
                                 ui.spacing_mut().interact_size.y = 0.0;
-                                ui.horizontal(|ui| {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::TOP),
-                                        |ui| {
-                                            if IconButton::new(icon::X, "Dismiss notification")
-                                                .size(Size::Xs)
-                                                .id_salt(("dismiss", e.id))
-                                                .show(ui)
-                                                .clicked()
-                                            {
-                                                gone = Some(e.id);
-                                            }
-                                            let title = ui
-                                                .allocate_ui_with_layout(
-                                                    vec2(ui.available_width(), 0.0),
-                                                    egui::Layout::top_down(egui::Align::Min),
-                                                    |ui| {
-                                                        let mut job =
-                                                            egui::text::LayoutJob::default();
-                                                        job.append(
-                                                            &e.title,
-                                                            0.0,
-                                                            egui::TextFormat::simple(
-                                                                egui::FontId::new(
-                                                                    m.body_size,
-                                                                    theme::semibold(),
-                                                                ),
-                                                                p.text,
-                                                            ),
-                                                        );
-                                                        if e.count > 1 {
-                                                            // How many times it came, in the dim
-                                                            // text after the title.
-                                                            job.append(
-                                                                &format!(
-                                                                    "  {}×",
-                                                                    number_format::in_view(ui)
-                                                                        .integer(i128::from(
-                                                                            e.count
-                                                                        )),
-                                                                ),
-                                                                0.0,
-                                                                egui::TextFormat::simple(
-                                                                    egui::FontId::proportional(
-                                                                        m.meta_size,
-                                                                    ),
-                                                                    p.text_faint,
-                                                                ),
-                                                            );
-                                                        }
-                                                        ui.add(egui::Label::new(job).wrap())
-                                                    },
-                                                )
-                                                .inner;
-                                            painter.text(
-                                                egui::pos2(
-                                                    slot.center().x,
-                                                    title.rect.top() + m.body_size * 0.5,
-                                                ),
-                                                Align2::CENTER_CENTER,
-                                                glyph,
-                                                egui::FontId::proportional(m.icon_toast),
-                                                color,
-                                            );
-                                        },
+                                let mut job = egui::text::LayoutJob::default();
+                                job.append(
+                                    &e.title,
+                                    0.0,
+                                    egui::TextFormat::simple(
+                                        egui::FontId::new(m.body_size, theme::semibold()),
+                                        p.text,
+                                    ),
+                                );
+                                if e.count > 1 {
+                                    // How many times it came, in the dim
+                                    // text after the title.
+                                    job.append(
+                                        &format!(
+                                            "  {}×",
+                                            number_format::in_view(ui).integer(i128::from(e.count)),
+                                        ),
+                                        0.0,
+                                        egui::TextFormat::simple(
+                                            egui::FontId::proportional(m.meta_size),
+                                            p.text_faint,
+                                        ),
                                     );
-                                });
+                                }
                                 let when = super::widgets::relative_time(e.at, now);
                                 let when = match &e.source {
                                     Some(source) => format!("{source}  ·  {when}"),
                                     None => when,
                                 };
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(when).size(m.meta_size).color(p.text_faint),
+                                let time = |ui: &mut Ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&when)
+                                                .size(m.meta_size)
+                                                .color(p.text_faint),
+                                        )
+                                        .wrap(),
                                     )
-                                    .wrap(),
-                                )
-                                .kit_tooltip(super::widgets::full_date(
-                                    e.at,
-                                    local_offset_minutes(e.at),
-                                ))
-                                .show();
+                                    .kit_tooltip(super::widgets::full_date(
+                                        e.at,
+                                        local_offset_minutes(e.at),
+                                    ))
+                                    .show();
+                                };
+                                let mut inline = false;
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::TOP),
+                                    |ui| {
+                                        if IconButton::new(icon::X, "Dismiss notification")
+                                            .size(Size::Xs)
+                                            .id_salt(("dismiss", e.id))
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            gone = Some(e.id);
+                                        }
+                                        // Keep the repository and time together below a long title.
+                                        let available = ui.available_width();
+                                        let title = painter.layout_job(job.clone());
+                                        let stamp = painter.layout_no_wrap(
+                                            when.clone(),
+                                            egui::FontId::proportional(m.meta_size),
+                                            p.text_faint,
+                                        );
+                                        inline = e.source.is_none()
+                                            && title.size().x + stamp.size().x + COLUMN_GAP
+                                                <= available;
+                                        if inline {
+                                            time(ui);
+                                        }
+                                        let label = ui
+                                            .allocate_ui_with_layout(
+                                                vec2(ui.available_width(), 0.0),
+                                                egui::Layout::top_down(egui::Align::Min),
+                                                |ui| ui.add(egui::Label::new(job).wrap()),
+                                            )
+                                            .inner;
+                                        painter.text(
+                                            egui::pos2(
+                                                slot.center().x,
+                                                label.rect.top()
+                                                    + title
+                                                        .rows
+                                                        .first()
+                                                        .map_or(m.body_size * 0.5, |r| {
+                                                            r.rect().center().y
+                                                        }),
+                                            ),
+                                            Align2::CENTER_CENTER,
+                                            glyph,
+                                            egui::FontId::proportional(m.icon_toast),
+                                            color,
+                                        );
+                                    },
+                                );
+                                if !inline {
+                                    time(ui);
+                                }
                                 let body = e.body.trim();
                                 // What the card says (a hint before git's own words), the full
                                 // output in the tooltip.
@@ -2644,18 +2724,21 @@ mod tests {
         ctx
     }
 
-    /// Three errors covered a third of a small window: the newest shows, the rest are a button
-    /// that opens the notification center, where every one of them is.
+    /// Three errors covered a third of a small window: the newest shows, the rest are a row each,
+    /// with its title, or a button where there is no room for that. Either opens the notification
+    /// center, where every one of them is.
     #[test]
-    fn older_cards_fold_into_a_button_that_opens_the_center() {
-        for (size, folded) in [
-            (vec2(900.0, 560.0), "2 more"),
-            (vec2(1440.0, 900.0), "2 more"),
-            (vec2(1440.0, 1100.0), "1 more"),
-            (vec2(450.0, 280.0), "2 more"),
+    fn older_cards_fold_into_rows_that_open_the_center() {
+        for (size, count, folded) in [
+            (vec2(900.0, 560.0), 3, "2 more"),
+            (vec2(1440.0, 900.0), 3, "Push failed 1"),
+            (vec2(1440.0, 900.0), 5, "Push failed 3"),
+            (vec2(1440.0, 1100.0), 3, "Push failed 0"),
+            (vec2(1280.0, 490.0), 5, "4 more"),
+            (vec2(450.0, 280.0), 3, "2 more"),
         ] {
             let ctx = themed();
-            let mut toasts = long_errors(&ctx, 3);
+            let mut toasts = long_errors(&ctx, count);
             let mut output = frame_with_bell(&ctx, &mut toasts, size, 1.0, Vec::new());
             for n in 1..4 {
                 output.drop_without_applying_deltas();
@@ -2665,19 +2748,25 @@ mod tests {
             let stack = ctx
                 .memory(|m| m.area_rect(Id::new("notifications")))
                 .expect("the stack");
-            let share = stack.area() / (size.x * size.y);
-            let small = size.y < 400.0;
-            assert!(share <= 0.3 || small, "{share} of {size:?}");
+            let share = stack.height() / size.y;
+            let named = !folded.ends_with("more");
+            // A card has the height it needs; the button beside it is one row.
             assert!(
-                text_at(&output, "Push failed 2").is_some(),
+                share <= if named { 0.3 } else { 0.34 } || size.y < 400.0,
+                "{share} of {size:?}"
+            );
+            assert!(
+                text_at(&output, &format!("Push failed {}", count - 1)).is_some(),
                 "the newest leads"
             );
-            assert!(
-                text_at(&output, "Push failed 0").is_none(),
-                "the oldest folds first"
+            assert_eq!(
+                text_at(&output, "Push failed 0").is_some(),
+                named,
+                "the oldest is named where there is room"
             );
-            let button = text_at(&output, folded).expect("the fold's button");
-            assert_eq!(toasts.items.len(), 3, "folded is not gone");
+            assert!(toasts.items[0].folded, "the oldest folds first");
+            let button = text_at(&output, folded).expect("the folded card");
+            assert_eq!(toasts.items.len(), count, "folded is not gone");
             for events in [
                 crate::ui::kit::testkit::press(button),
                 crate::ui::kit::testkit::release(button),
@@ -2688,7 +2777,7 @@ mod tests {
                 output = frame_with_bell(&ctx, &mut toasts, size, 1.6, events);
             }
             assert!(toasts.center_open, "the button opens the center");
-            assert_eq!(toasts.history.len(), 3);
+            assert_eq!(toasts.history.len(), count);
             assert!(text_at(&output, "Notifications").is_some());
             output.drop_without_applying_deltas();
         }
@@ -2766,7 +2855,8 @@ mod tests {
     fn a_folded_failure_waits_to_be_seen() {
         let ctx = themed();
         let mut toasts = long_errors(&ctx, 3);
-        let size = vec2(900.0, 560.0);
+        // Too short to name the folded cards, so a title on screen is a card's.
+        let size = vec2(900.0, 440.0);
         let mut seen = std::collections::BTreeSet::new();
         for step in 0..500 {
             let time = 1.0 + f64::from(step) * 0.1;
@@ -2891,7 +2981,7 @@ mod tests {
             .expect("the stack")
     }
 
-    /// #253: a row of actions at the bottom of a view (the resolver's Mark resolved) stays
+    /// #253: a row of actions at the bottom of a view (the resolver's Save as resolved) stays
     /// clickable while a card shows: the stack rises above it, only while the row is there and
     /// only when it would cover it.
     #[test]
@@ -4420,7 +4510,45 @@ mod tests {
         assert_eq!(toasts.history.len(), 2);
     }
 
-    /// Git opens a clone with a progress line; the card must say why it failed, not that.
+    #[test]
+    fn a_notification_without_a_repository_keeps_time_beside_a_short_title() {
+        use crate::ui::kit::testkit;
+        for (title, inline) in [
+            ("Update failed", true),
+            (
+                "Could not install the downloaded update in the current installation folder",
+                false,
+            ),
+        ] {
+            let ctx = testkit::ctx();
+            let mut toasts = Toasts::default();
+            toasts.push(&ctx, ToastKind::Error, Topic::Error, title, "denied");
+            let shapes = testkit::frame(&ctx, Vec::new(), |ui| {
+                ui.set_max_width(CENTER_WIDTH);
+                toasts.center(ui);
+            });
+            let bounds = |text: &str| {
+                shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == text => {
+                            Some(t.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let title = bounds(title);
+            let time = bounds("just now");
+            assert!(!title.intersects(time));
+            if inline {
+                assert!(title.y_range().contains(time.center().y) && title.right() <= time.left());
+            } else {
+                assert!(time.top() >= title.bottom());
+            }
+        }
+    }
+
     #[test]
     fn a_long_notification_title_leaves_room_for_its_source_and_time() {
         let ctx = egui::Context::default();

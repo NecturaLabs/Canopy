@@ -208,9 +208,9 @@ pub(super) fn bar(ui: &mut Ui, tab: &mut RepoTab) {
     });
     egui::Frame::new()
         .inner_margin(egui::Margin {
-            left: 14,
-            right: 14,
-            top: 10,
+            left: 8,
+            right: 8,
+            top: 8,
             bottom: 8,
         })
         .show(ui, |ui| {

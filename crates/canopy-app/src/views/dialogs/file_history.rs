@@ -5,12 +5,13 @@ use egui::Ui;
 use super::{Dialog, DialogWidth, InitialFocus, KitDialog, Outcome, answer, note, working};
 use crate::action::Action;
 use crate::tab::RepoTab;
+use crate::ui::kit::git::ChangeBadge;
 use crate::ui::kit::overlay::{Layer, ground};
 use crate::ui::kit::row::{ListRow, RowKind};
-use crate::ui::theme::palette;
+use crate::ui::theme::{self, palette};
 use crate::ui::widgets::absolute_date;
-use crate::views::commit_detail::virtual_rows;
-use canopy_core::{ChangeKind, FileHistory};
+use crate::views::commit_detail::{ROW_GAP, virtual_rows};
+use canopy_core::FileHistory;
 use egui_phosphor::regular as icon;
 
 /// Space for visible commit rows before the list scrolls.
@@ -24,6 +25,7 @@ pub(super) fn show(ctx: &egui::Context, dialog: &Dialog, tab: Option<&RepoTab>) 
     let mut chosen = None;
     let result = KitDialog::new(super::salt(dialog))
         .title("File history")
+        .icon(icon::CLOCK_COUNTER_CLOCKWISE)
         .description(path)
         .width(DialogWidth::Wide)
         .initial_focus(InitialFocus::Cancel)
@@ -54,15 +56,14 @@ fn list(
     let p = palette(ui.ctx());
     note(
         ui,
-        "Follows the file through renames. Choose a commit to see the file's diff there; \
-         your working tree is not changed.",
+        "The commits that changed this file, through its renames. Choose one to see what it changed.",
         p.text_dim,
     );
     if let Some(from) = from {
         note(
             ui,
             format!(
-                "Lists the commits up to {}, the one you came from; newer commits are not shown.",
+                "Up to {}, the commit you came from. Newer ones are not listed.",
                 canopy_core::short_id(from)
             ),
             p.text_dim,
@@ -71,8 +72,8 @@ fn list(
     if history.truncated {
         note(
             ui,
-            format!("Showing the newest {} commits.", history.entries.len()),
-            p.warning,
+            format!("Only the newest {} are listed.", history.entries.len()),
+            p.text_dim,
         );
     }
     let ground = ground(ui.ctx(), Layer::Dialog);
@@ -94,14 +95,30 @@ fn list(
                     };
                     let row = ListRow::new(("file-history", entry.oid))
                         .kind(RowKind::File)
-                        .icon(glyph(entry.kind))
+                        // What the commit did to the file, as a letter in the lists' column.
+                        .indent(ChangeBadge::width() + ROW_GAP)
                         .label(&entry.summary)
                         .detail(detail)
                         .whole_detail()
                         .trailing(canopy_core::short_id(entry.oid))
                         .tooltip(tip)
                         .ground(ground)
-                        .show(ui);
+                        .show_with(ui, |rc, painter| {
+                            let (left, cy) = (rc.content.left(), rc.rect.center().y);
+                            if let Some(kind) = entry.kind {
+                                ChangeBadge::new(kind).paint(painter, left, cy);
+                            } else {
+                                // A merge: git lists no change to the file for it.
+                                let font = egui::FontId::proportional(theme::metrics().icon_sm);
+                                let g = painter.layout_no_wrap(
+                                    icon::GIT_MERGE.to_owned(),
+                                    font,
+                                    p.text_faint,
+                                );
+                                let at = egui::pos2(left, cy - g.size().y / 2.0);
+                                painter.galley(at, g, p.text_faint);
+                            }
+                        });
                     if row.clicked() {
                         chosen = Some(entry.clone());
                     }
@@ -109,16 +126,4 @@ fn list(
             );
         });
     chosen
-}
-
-/// The row's glyph: what the commit did to the file.
-fn glyph(kind: Option<ChangeKind>) -> &'static str {
-    match kind {
-        Some(ChangeKind::Added) => icon::PLUS,
-        Some(ChangeKind::Deleted) => icon::TRASH,
-        Some(ChangeKind::Renamed) => icon::ARROWS_LEFT_RIGHT,
-        Some(_) => icon::PENCIL_SIMPLE,
-        // A merge: git lists no change to the file for it.
-        None => icon::GIT_MERGE,
-    }
 }

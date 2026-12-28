@@ -416,6 +416,8 @@ impl CanopyApp {
                 // folder shows (a signature, say) names the folder.
                 trusted_folders: screenshot_trusted(&launch),
                 trust_safety: launch.overlay.as_deref() != Some("privacy-trust-off"),
+                // Only the screenshot fixture may override the source of Git choices.
+                follow_git_config: launch.overlay.as_deref() != Some("settings-git-pull"),
                 ..Settings::default()
             };
         }
@@ -590,7 +592,13 @@ impl CanopyApp {
         }
         match launch.overlay.as_deref() {
             Some("settings") => app.settings_screen = Some(SettingsScreen::default()),
-            Some("settings-git" | "settings-git-pull") => {
+            Some("settings-git-pull") => {
+                app.settings_screen = Some(SettingsScreen::at_group(
+                    settings_screen::Section::Git,
+                    "Remote",
+                ));
+            }
+            Some("settings-git") => {
                 app.settings_screen = Some(SettingsScreen::at(settings_screen::Section::Git));
             }
             Some("settings-git-commits") => {
@@ -611,9 +619,11 @@ impl CanopyApp {
             }
             // Chosen commands, which show the help for the placeholders each one takes.
             Some("settings-integrations-custom") => {
-                "code --wait %f".clone_into(&mut app.settings.editor);
-                "wezterm start --cwd %d".clone_into(&mut app.settings.terminal);
-                "nautilus %d".clone_into(&mut app.settings.file_manager);
+                if shooting {
+                    "code --wait %f".clone_into(&mut app.settings.editor);
+                    "wezterm start --cwd %d".clone_into(&mut app.settings.terminal);
+                    "nautilus %d".clone_into(&mut app.settings.file_manager);
+                }
                 app.settings_screen =
                     Some(SettingsScreen::at(settings_screen::Section::Integrations));
             }
@@ -1549,8 +1559,10 @@ impl eframe::App for CanopyApp {
         }
         crate::ui::kit::surface::Deck::new(deck_height > m.tab_strip_height)
             .paint(&background, screen);
+        // The deck draws the one seam under the two bars.
         egui::Panel::top("tabs")
             .exact_size(m.tab_strip_height)
+            .show_separator_line(false)
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 toolbar::tabs(
@@ -1589,6 +1601,7 @@ impl eframe::App for CanopyApp {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             egui::Panel::top("actions")
                 .exact_size(m.action_bar_height)
+                .show_separator_line(false)
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
                     if compact {
@@ -2090,7 +2103,8 @@ fn content_pane(
             let wide = ui.painter().clone();
             let below = wide.add(egui::Shape::Noop);
             let radius = egui::CornerRadius::same(m.pane_radius);
-            // Content stays inside the rounded card.
+            // Content stays inside the rounded card (a panel clips to itself: its square corners are
+            // masked below).
             let clip = card.shrink(f32::from(radius.nw) * 0.3);
             ui.set_clip_rect(clip.intersect(ui.clip_rect()));
             let gap = m.pane_gutter;
@@ -2148,8 +2162,8 @@ fn content_pane(
                 }
                 split_gutter(ui, &wide, &cards, radius, split);
             }
-            // The card that holds the keyboard (the table or list) gets the focus edge and a lit
-            // top.
+            outer_corners(&wide, card, &cards, radius, p);
+            // The card that holds the keyboard (the table or list) gets the focus ring.
             if focus_edge {
                 crate::ui::kit::paint::pane_focus(&wide, cards[0], radius, p.focus, 1.0);
             }
@@ -2227,6 +2241,34 @@ fn split_gutter(
             Split::Horizontal(y) => painter.hline(band.x_range().shrink(r), y, stroke),
             Split::Vertical(x) => painter.vline(x, band.y_range().shrink(r), stroke),
         };
+    }
+}
+
+/// Rounds the four corners of `area`, which holds `cards`: the panes' fills are square and reached
+/// past the cards' arcs, as white specks on a light ground. The ground goes back over them, then the
+/// cards' edges.
+fn outer_corners(
+    painter: &egui::Painter,
+    area: egui::Rect,
+    cards: &[egui::Rect],
+    radius: egui::CornerRadius,
+    p: &theme::Palette,
+) {
+    let s = p.surfaces(theme::Style::Deeper);
+    let r = f32::from(radius.nw);
+    let quarter = std::f32::consts::FRAC_PI_2;
+    for (at, dx, dy, from) in [
+        (area.left_top(), r, r, 2.0 * quarter),
+        (area.right_top(), -r, r, 3.0 * quarter),
+        (area.right_bottom(), -r, -r, 0.0),
+        (area.left_bottom(), r, -r, quarter),
+    ] {
+        corner_mask(painter, at, at + egui::vec2(dx, dy), r, from, s.bg);
+    }
+    if let Some(edge) = s.pane_edge {
+        for card in cards {
+            crate::ui::kit::paint::rim(painter, *card, radius, edge);
+        }
     }
 }
 
@@ -2380,13 +2422,11 @@ fn push_unreadable_settings_notice(
 ) {
     let body = match kept {
         Some(kept) => format!(
-            "Canopy started with its default settings because the file was unreadable: {reason}. \
-             The file is kept as {}.",
+            "Using default settings. The original file is at {}.\n{reason}",
             kept.display()
         ),
         None => format!(
-            "Canopy started with its default settings because the file was unreadable: {reason}. \
-             The file could not be moved aside. Settings changes will not be saved during this session."
+            "Using default settings. The file could not be moved aside. Settings changes will not be saved during this session.\n{reason}"
         ),
     };
     toasts.push(
@@ -2473,10 +2513,8 @@ mod tests {
                 out.drop_without_applying_deltas();
                 out = run(&mut app, Vec::new());
             }
-            let more = ["1 more", "2 more", "3 more"]
-                .iter()
-                .find_map(|text| at(&out, text))
-                .expect("the button");
+            // The older ones have no card any more, only the button that counts them.
+            let more = at(&out, "3 more").expect("the folded card");
             for events in [
                 crate::ui::kit::testkit::press(more),
                 crate::ui::kit::testkit::release(more),
@@ -2805,6 +2843,7 @@ mod tests {
         let mut unmoved = Toasts::default();
         push_unreadable_settings_notice(&mut unmoved, &ctx, "bad", None);
         let json = unmoved.to_json();
+        assert!(json.contains("Using default settings"));
         assert!(json.contains("could not be moved aside"));
         assert!(json.contains("will not be saved during this session"));
     }

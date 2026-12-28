@@ -6,7 +6,7 @@ use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use egui::{FontId, Id, RichText, Ui};
 use egui_phosphor::regular as icon;
 
-use super::kit::Button;
+use super::kit::{Button, Size};
 use super::theme::{self, palette};
 
 /// What the native chooser picks.
@@ -152,6 +152,7 @@ impl FolderPicker {
         let choosing = self.pending.is_some() && active;
         let label = if choosing { "Choosing…" } else { idle_label };
         if Button::new(label)
+            .size(Size::Lg)
             .secondary()
             .icon(if pick == Pick::File {
                 icon::FILE

@@ -2,9 +2,7 @@
 
 use std::ops::Range;
 
-use egui::{
-    Align, Align2, CornerRadius, FontId, Layout, Rect, RichText, Ui, UiBuilder, pos2, vec2,
-};
+use egui::{Align, CornerRadius, FontId, Layout, Rect, RichText, Ui, UiBuilder, pos2, vec2};
 use egui_phosphor::regular as icon;
 
 use canopy_core::forge::Forge;
@@ -17,7 +15,7 @@ use crate::ui::kit::button::LinkButton;
 use crate::ui::kit::git::{ChangeBadge, diff_counts_galley};
 use crate::ui::kit::overlay::{Popover, TooltipExt};
 use crate::ui::kit::progress::Spinner;
-use crate::ui::kit::row::{ListRow, RowKind, caps_galley};
+use crate::ui::kit::row::{ListRow, PAD, RowKind};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::{Button, IconButton, Size, menu, paint};
 use crate::ui::theme::{self, Style, palette};
@@ -61,15 +59,8 @@ pub fn show(
         pane_max.min(640.0),
         pane_max.min(m.detail_info_width),
     );
-    // A compact window keeps the changed files in view: the tighter inset of its controls.
-    let pad = if tab.history_layout.compact {
-        egui::Margin::same(crate::ui::points_i8(theme::SM))
-    } else {
-        egui::Margin::symmetric(
-            crate::ui::points_i8(m.detail_pad.x),
-            crate::ui::points_i8(m.detail_pad.y),
-        )
-    };
+    // The rows' ends stand this far in, as in Changes; text aligns with their letters.
+    let pad = egui::Margin::same(crate::ui::points_i8(theme::SM));
     let panel_id = egui::Id::new("detail-meta");
     let handle_id = SplitHandle::id_in(ui, "detail-meta");
     let stored = egui::containers::panel::PanelState::load(ui.ctx(), panel_id)
@@ -91,8 +82,10 @@ pub fn show(
             };
             if !headed {
                 let note = crate::avatars::explain_tab(settings, tab).map(PictureNote::from);
-                commit_facts(ui, &d, tab, note.as_ref(), actions);
-                ui.add_space(theme::SM);
+                egui::Frame::new()
+                    .inner_margin(text_margin())
+                    .show(ui, |ui| commit_facts(ui, &d, tab, note.as_ref(), actions));
+                ui.add_space(theme::XS);
             }
             // Up to two whole file rows, the "N files changed" title above them and the gaps
             // between them.
@@ -106,17 +99,12 @@ pub fn show(
                 - theme::XS * 2.0
                 - ui.spacing().item_spacing.y * 2.0)
                 .max(0.0);
-            // The pane header owns the summary; compact windows render it here.
-            let summary = !headed;
-            if summary || !body_of(&d).is_empty() {
-                let first_line = if summary {
-                    theme::heading(m.headline_size)
-                } else {
-                    FontId::proportional(m.meta_size)
-                };
+            // The subject is in the header, or in a compact window's strip beside its switch.
+            if !body_of(&d).is_empty() {
+                let first_line = FontId::proportional(m.meta_size);
                 let first_line = ui.fonts_mut(|f| f.row_height(&first_line));
                 ui.add_space(theme::XS);
-                message_block(ui, room.max(first_line), |ui| message(ui, &d, summary));
+                message_block(ui, room.max(first_line), |ui| message(ui, &d));
             }
             ui.add_space(theme::XS);
             file_stats(ui, &d);
@@ -172,7 +160,7 @@ pub fn natural_height(ui: &Ui, d: Option<&CommitDetails>) -> f32 {
     };
     let header = d.map_or(m.pane_header_height, |d| header_height(ui, d));
     header
-        + m.detail_pad.y * 2.0
+        + theme::SM * 2.0
         + body
         + d.map_or(m.section_header_height, |d| file_stats_height(ui, d))
         + file_row_height() * crate::ui::count_f32(files)
@@ -204,8 +192,11 @@ fn text_row(ui: &Ui, size: f32) -> f32 {
     })
 }
 
-/// The summary and navigation lead the header; identity and ids share its row when they fit,
-/// otherwise they wrap on a second row. Compact windows move these facts into the card.
+/// The least width the subject keeps before the author and the ids take a row of their own.
+const SUBJECT_MIN: f32 = 280.0;
+
+/// The subject leads the header, always from its left edge; the author and the ids follow it on its
+/// row when they fit, otherwise they take a second row. Compact windows move these facts into the card.
 fn header(
     ui: &mut Ui,
     tab: &mut RepoTab,
@@ -256,41 +247,42 @@ fn header(
                     top.bottom(),
                 ),
             );
-            let mut measured = m.pane_header_height;
+            // Who and which commit follow the subject, so what identifies a commit reads as one
+            // line; with no room for both they take a row of their own under it.
+            let subject = details.as_ref().map_or("Commit details", |d| {
+                d.message.lines().next().unwrap_or("").trim()
+            });
+            let font = FontId::new(m.headline_size, theme::semibold());
+            let natural = widgets::single_line_galley(
+                ui,
+                subject.to_owned(),
+                font.clone(),
+                p.text,
+                summary.width(),
+            )
+            .size()
+            .x
+            .ceil()
+                + 1.0;
+            let mut facts = None;
             if let Some(d) = details.as_deref() {
                 let width = facts_width(ui, d);
-                let available = summary.width();
-                let inline = facts_fit_inline(width, available, m.body_size * 4.0);
-                let facts = if inline {
-                    Rect::from_min_size(top.min, vec2(width, top.height()))
+                if facts_fit_inline(width, summary.width(), SUBJECT_MIN) {
+                    let left = (summary.left() + natural + theme::XL).min(summary.right() - width);
+                    facts = Some((
+                        Rect::from_min_max(pos2(left, summary.top()), summary.max),
+                        true,
+                    ));
+                    summary.max.x = left - theme::XL;
                 } else {
-                    Rect::from_min_max(
-                        top.min,
-                        pos2(summary.right(), row.bottom().max(top.bottom())),
-                    )
-                };
-                let mut facts_ui = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(facts)
-                        .layout(Layout::left_to_right(Align::Center)),
-                );
-                let note = crate::avatars::explain_tab(settings, tab).map(PictureNote::from);
-                let used = commit_facts(&mut facts_ui, d, tab, note.as_ref(), actions);
-                if inline {
-                    summary.min.x = facts.right() + theme::SM;
-                } else {
-                    // The ids take the first row; the subject follows below them.
-                    let below = used.height().max(m.pane_header_height) + theme::XS;
-                    summary = Rect::from_min_max(
-                        pos2(top.left(), top.top() + below),
-                        pos2(top.right(), top.top() + below + m.pane_header_height),
-                    );
-                    measured = below + m.pane_header_height;
-                }
-                let id = egui::Id::new(("commit-header-height", d.oid));
-                if (measured - height).abs() > 0.5 {
-                    ui.ctx().data_mut(|data| data.insert_temp(id, measured));
-                    ui.ctx().request_repaint();
+                    let below = top.top() + m.pane_header_height;
+                    facts = Some((
+                        Rect::from_min_max(
+                            pos2(top.left(), below),
+                            pos2(top.right(), row.bottom().max(below)),
+                        ),
+                        false,
+                    ));
                 }
             }
             let summary_rect = summary;
@@ -300,15 +292,11 @@ fn header(
                     .layout(Layout::left_to_right(Align::Center)),
             );
             summary_ui.set_clip_rect(summary_rect.intersect(ui.clip_rect()));
-            let summary = details.as_ref().map_or("Commit details", |d| {
-                d.message.lines().next().unwrap_or("").trim()
-            });
-            let font = FontId::new(m.body_size, theme::semibold());
             let (_, label_rect) =
                 summary_ui.allocate_space(vec2(summary_rect.width(), summary_rect.height()));
             let galley = widgets::single_line_galley(
                 &summary_ui,
-                summary.to_owned(),
+                subject.to_owned(),
                 font,
                 p.text,
                 label_rect.width(),
@@ -326,8 +314,25 @@ fn header(
                 summary_ui.id().with("commit-summary"),
                 egui::Sense::hover(),
             );
-            band.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, summary));
-            band.kit_tooltip(summary).show();
+            band.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, subject));
+            band.kit_tooltip(subject).show();
+            if let (Some(d), Some((rect, inline))) = (details.as_deref(), facts) {
+                let mut facts_ui = ui.new_child(UiBuilder::new().max_rect(rect).layout(
+                    Layout::left_to_right(if inline { Align::Center } else { Align::Min }),
+                ));
+                let note = crate::avatars::explain_tab(settings, tab).map(PictureNote::from);
+                let used = commit_facts(&mut facts_ui, d, tab, note.as_ref(), actions);
+                let measured = if inline {
+                    m.pane_header_height
+                } else {
+                    m.pane_header_height + used.height() + theme::SM
+                };
+                if (measured - height).abs() > 0.5 {
+                    let id = egui::Id::new(("commit-header-height", d.oid));
+                    ui.ctx().data_mut(|data| data.insert_temp(id, measured));
+                    ui.ctx().request_repaint();
+                }
+            }
             let mut buttons = ui.new_child(
                 UiBuilder::new()
                     .max_rect(top)
@@ -373,19 +378,19 @@ fn facts_width(ui: &Ui, d: &CommitDetails) -> f32 {
                 .x
         };
         let name = width(d.author.name.clone(), m.body_size).min(m.detail_info_width / 3.0);
-        let ids = width("Commit".to_owned(), m.body_size)
-            + width(short_id(d.oid), m.body_size)
+        let ids = m.icon_md
+            + m.button_gap
             + m.button_pad_x_sm * 2.0
             + if d.parents.is_empty() {
                 0.0
             } else {
                 width(parents_label(d).to_owned(), m.body_size)
-                    + d.parents
-                        .iter()
-                        .map(|oid| width(short_id(*oid), m.sha_size))
-                        .sum::<f32>()
             };
-        m.avatar_detail
+        // The code face has one width for every digit.
+        let id = fonts.glyph_width(&FontId::monospace(m.sha_size), '0')
+            * crate::ui::count_f32(short_id(d.oid).len());
+        let ids = ids + id * crate::ui::count_f32(d.parents.len() + 1);
+        m.avatar_row
             + name
             + m.icon_md
             + ids
@@ -415,7 +420,9 @@ fn commit_facts(
                 .response
                 .rect
                 .width();
-            measured.1 = ui.horizontal(|ui| commit_ids(ui, d, tab, actions)).inner;
+            measured.1 = ui
+                .horizontal(|ui| commit_ids(ui, d, tab, 0.0, actions))
+                .inner;
         })
         .response
         .rect
@@ -431,7 +438,11 @@ fn commit_facts(
                 .rect
                 .width();
             measured.1 = ui
-                .horizontal_wrapped(|ui| commit_ids(ui, d, tab, actions))
+                .horizontal_wrapped(|ui| {
+                    // The copy button's padding hangs out, so its icon stands under the picture.
+                    let hang = theme::metrics().button_pad_x_sm;
+                    commit_ids(ui, d, tab, hang, actions)
+                })
                 .inner;
         })
         .response
@@ -445,22 +456,33 @@ fn commit_facts(
 }
 
 /// The commit id (a button that copies it) and the parent ids (links to them); returns their
-/// width on one line, whether or not they wrapped.
-fn commit_ids(ui: &mut Ui, d: &CommitDetails, tab: &mut RepoTab, actions: &mut Vec<Action>) -> f32 {
+/// width on one line, whether or not they wrapped. The copy button starts `hang` left of the row.
+fn commit_ids(
+    ui: &mut Ui,
+    d: &CommitDetails,
+    tab: &mut RepoTab,
+    hang: f32,
+    actions: &mut Vec<Action>,
+) -> f32 {
     let m = theme::metrics();
     ui.spacing_mut().item_spacing.x = theme::SM;
     let mut parts: Vec<f32> = Vec::new();
-    parts.push(fact_label(ui, "Commit").width());
-    // The button's own padding, so the id sits as close to its label as the parents' do.
-    ui.add_space(-m.button_pad_x_sm);
-    let copy = Button::new(short_id(d.oid))
+    // In a place of its own: a negative space would move the row's edge, and with it all that follows.
+    let place = ui.available_rect_before_wrap();
+    let mut out = ui.new_child(
+        UiBuilder::new()
+            .max_rect(place.translate(vec2(-hang, 0.0)))
+            .layout(*ui.layout()),
+    );
+    let copy = Button::new(RichText::new(short_id(d.oid)).font(FontId::monospace(m.sha_size)))
+        .icon(icon::COPY)
         .ghost()
-        .plain_text()
         .size(Size::Xs)
-        .show(ui)
+        .show(&mut out)
         .kit_tooltip("Copy the commit ID")
         .detail(d.oid.to_string())
         .show();
+    ui.advance_cursor_after_rect(copy.rect.with_min_x(copy.rect.left() + hang));
     parts.push(copy.rect.width());
     copy.widget_info(|| {
         egui::WidgetInfo::labeled(
@@ -472,20 +494,34 @@ fn commit_ids(ui: &mut Ui, d: &CommitDetails, tab: &mut RepoTab, actions: &mut V
     if copy.clicked() {
         actions.push(Action::Copy(d.oid.to_string()));
     }
-    if !d.parents.is_empty() {
+    if let Some(first) = d.parents.first() {
+        // The label starts the next row with its first id, never ends one without it.
+        let mono = FontId::monospace(m.sha_size);
+        let needs = widgets::text_width(ui, parents_label(d), &FontId::proportional(m.meta_size))
+            + theme::SM
+            + widgets::text_width(ui, &short_id(*first), &mono);
+        if ui.layout().main_wrap && needs > ui.available_size_before_wrap().x {
+            ui.end_row();
+            // As tall as the link, so that the label shares its centre line.
+            ui.set_row_height(theme::MIN_TARGET);
+        }
         parts.push(fact_label(ui, parents_label(d)).width());
     }
     for (i, parent) in d.parents.iter().enumerate() {
         // The link sits in its own scope for a stable id, and a scope does not wrap by itself:
         // start the next row when the id would not fit whole.
         let text = short_id(*parent);
-        let needs = widgets::text_width(ui, &text, &FontId::new(m.sha_size, theme::medium()));
+        let needs = widgets::text_width(ui, &text, &FontId::monospace(m.sha_size));
         if ui.layout().main_wrap && needs > ui.available_size_before_wrap().x {
             ui.end_row();
         }
         let link = ui
             .push_id(("parent", i, parent), |ui| {
-                LinkButton::new(text).text_size(m.sha_size).show(ui)
+                LinkButton::new(text)
+                    .quiet()
+                    .mono()
+                    .text_size(m.sha_size)
+                    .show(ui)
             })
             .inner
             .kit_tooltip("Show this parent commit")
@@ -504,9 +540,8 @@ fn commit_ids(ui: &mut Ui, d: &CommitDetails, tab: &mut RepoTab, actions: &mut V
             tab.scroll_to_selected = true;
         }
     }
-    // Their widths and the gaps between them, less the copy button's pulled-in padding.
+    // Their widths and the gaps between them.
     parts.iter().sum::<f32>() + theme::SM * crate::ui::count_f32(parts.len().saturating_sub(1))
-        - m.button_pad_x_sm
 }
 
 /// The word before the parent ids: one label for all of them.
@@ -518,19 +553,20 @@ fn parents_label(d: &CommitDetails) -> &'static str {
     }
 }
 
-/// A muted word naming the value that follows it in the header's facts; returns its rect.
+/// A faint word naming the value that follows it in the header's facts; returns its rect.
 fn fact_label(ui: &mut Ui, text: &str) -> Rect {
     let m = theme::metrics();
     ui.label(
         RichText::new(text)
-            .font(FontId::new(m.body_size, theme::medium()))
-            .color(palette(ui.ctx()).text_dim),
+            .size(m.meta_size)
+            .color(palette(ui.ctx()).text_faint),
     )
     .rect
 }
 
-/// Left and right insets of the detail header's content (concept 1's `.dh`).
-const PANE_HEADER_PAD: (f32, f32) = (14.0, 10.0);
+/// Left and right insets of the detail header's content: its text in line with the file rows'
+/// letters under it, its button with the rows' ends.
+const PANE_HEADER_PAD: (f32, f32) = (theme::SM + PAD, theme::SM);
 
 /// The detail header's ground: the chrome step over a seam in Standard; in Deeper the card's own
 /// ground (the header sits inside the floating pane) over the same seam.
@@ -553,10 +589,15 @@ pub(super) fn paint_header_strip(ui: &Ui, rect: Rect) {
     );
 }
 
-/// The description above the file section, flush with the column: its natural height up to
+/// What moves text in the details card in line with the letters of the file rows.
+fn text_margin() -> egui::Margin {
+    egui::Margin::symmetric(crate::ui::points_i8(PAD), 0)
+}
+
+/// The description above the file section, in line with its rows' text: its natural height up to
 /// `room` (what the changed files' reserved rows leave, at least one line), scrolling past it
 /// behind a faded edge so no line is cut through its glyphs.
-fn message_block(ui: &mut Ui, room: f32, body: impl FnOnce(&mut Ui) -> bool) {
+fn message_block(ui: &mut Ui, room: f32, body: impl FnOnce(&mut Ui)) {
     let s = palette(ui.ctx()).s();
     let out = egui::ScrollArea::vertical()
         .id_salt("commit-message")
@@ -566,7 +607,9 @@ fn message_block(ui: &mut Ui, room: f32, body: impl FnOnce(&mut Ui) -> bool) {
         .show(ui, |ui| {
             // As tall as its text, like the rest of the column.
             ui.spacing_mut().interact_size.y = 0.0;
-            body(ui)
+            egui::Frame::new()
+                .inner_margin(text_margin())
+                .show(ui, body);
         });
     paint::scroll_fade(ui, &out, s.pane);
 }
@@ -579,29 +622,12 @@ fn body_of(d: &CommitDetails) -> &str {
         .map_or("", |(_, rest)| rest.trim())
 }
 
-/// The commit message: its summary as a headline in compact mode, then the rest of the message. Returns whether it drew anything.
-fn message(ui: &mut Ui, d: &CommitDetails, summary: bool) -> bool {
-    let p = palette(ui.ctx());
-    let m = theme::metrics();
-    let head = d.message.trim().lines().next().unwrap_or("").trim();
-    let body = body_of(d);
-    if summary {
-        ui.add(
-            egui::Label::new(
-                RichText::new(head)
-                    .font(theme::heading(m.headline_size))
-                    .color(p.text),
-            )
-            .wrap(),
-        );
-    }
-    if !body.is_empty() {
-        if summary {
-            ui.add_space(theme::XS);
-        }
-        ui.add(egui::Label::new(RichText::new(body).color(p.text_dim).size(m.meta_size)).wrap());
-    }
-    summary || !body.is_empty()
+/// The commit message after its subject.
+fn message(ui: &mut Ui, d: &CommitDetails) {
+    let body = RichText::new(body_of(d))
+        .color(palette(ui.ctx()).text_dim)
+        .size(theme::metrics().meta_size);
+    ui.add(egui::Label::new(body).wrap());
 }
 
 /// Why the repository's authors show initials instead of pictures, for the author line: the view's
@@ -650,10 +676,11 @@ fn person(
         .get(&d.author.email)
         .map(egui::TextureHandle::id);
     Avatar::new(Person::new(&d.author.name, &d.author.email).picture(picture))
-        .size(AvatarSize::Detail)
+        .size(AvatarSize::Row)
         .id_salt(("commit-author", &d.author.email))
         .show(ui);
     let name = LinkButton::new(&d.author.name)
+        .quiet()
         .max_text_width(theme::metrics().detail_info_width / 3.0)
         .show(ui);
     let mut tip = name.kit_tooltip(&d.author.name);
@@ -678,6 +705,7 @@ fn person(
     }
     Popover::new("commit-identity", &name)
         .width(IDENTITY_CARD_WIDTH)
+        .above()
         .show(|ui| identity_card(ui, d, forge.as_ref(), status.as_ref(), note, actions));
 }
 
@@ -830,7 +858,7 @@ fn committed_by(d: &CommitDetails) -> Option<String> {
         .then(|| format!("Committed by {} <{}>", d.committer.name, d.committer.email))
 }
 
-/// The section's title, centred: "N files changed" in the section-header label style and its
+/// The section's title, in line with the rows under it: "N files changed" in the section-header label style and its
 /// line counts, in one band as tall as a section header. A partial clone that has not downloaded
 /// the file contents says so in the band's tooltip, and in the band while the words fit.
 fn file_stats(ui: &mut Ui, d: &CommitDetails) {
@@ -848,7 +876,7 @@ fn file_stats(ui: &mut Ui, d: &CommitDetails) {
     );
     let width = ui.available_width();
     let painter = ui.painter();
-    let title = caps_galley(ui, &text, p.text_dim);
+    let title = list_title(ui, &text);
     let stat = d.stats_known.then(|| diff_counts_galley(ui, adds, dels));
     let words = (!d.stats_known).then(|| {
         painter.layout_no_wrap(
@@ -860,7 +888,7 @@ fn file_stats(ui: &mut Ui, d: &CommitDetails) {
     let title_w = title.size().x;
     let after = stat.or(words);
     let after_w = after.as_ref().map_or(0.0, |g| g.size().x);
-    let joined = title_w + theme::SM + after_w <= width;
+    let joined = title_w + theme::SM * 2.0 + after_w <= width;
     // Keep known large totals visible on a second line rather than clipping half a number.
     let stacked = !joined && d.stats_known && after_w <= width;
     let height = m.section_header_height
@@ -875,27 +903,17 @@ fn file_stats(ui: &mut Ui, d: &CommitDetails) {
     }
     let (_, rect) = ui.allocate_space(vec2(width, height));
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    let total_w = if joined {
-        title_w + theme::SM + after_w
-    } else {
-        title_w
-    };
-    let left = (rect.center().x - total_w / 2.0).max(rect.left());
+    let left = rect.left() + PAD;
     let cy = rect.top() + m.section_header_height / 2.0;
-    painter.galley(pos2(left, cy - title.size().y / 2.0), title, p.text_dim);
+    painter.galley(pos2(left, cy - title.size().y / 2.0), title, p.text);
     if let Some(galley) = after {
         if joined {
             let fallback = if d.stats_known { p.text } else { p.text_faint };
-            painter.galley(
-                pos2(left + title_w + theme::SM, cy - galley.size().y / 2.0),
-                galley,
-                fallback,
-            );
+            let font = FontId::new(m.lead_size, theme::semibold());
+            let y = widgets::level_with(&painter, &galley, font, cy);
+            painter.galley(pos2(left + title_w + theme::SM, y), galley, fallback);
         } else if stacked {
-            let at = pos2(
-                rect.center().x - after_w / 2.0,
-                rect.top() + m.section_header_height,
-            );
+            let at = pos2(left, rect.top() + m.section_header_height);
             painter.galley(at, galley, p.text);
         }
     }
@@ -1161,7 +1179,6 @@ fn file_list_row_inner(
     let p = palette(ui.ctx());
     let m = theme::metrics();
     let (name, dir) = widgets::split_path(&f.path);
-    let (badge_fill, badge_ink) = ChangeBadge::new(f.kind).colors(p);
     let stats = (f.additions != 0 || f.deletions != 0).then(|| diffstat_galley(ui, f));
     let name_font = FontId::new(m.body_size, theme::medium());
     let dir_font = FontId::proportional(m.meta_size);
@@ -1193,18 +1210,7 @@ fn file_list_row_inner(
     }
     let response = row.show_with(ui, |rc, painter| {
         let cy = rc.rect.center().y;
-        let badge = Rect::from_min_size(
-            pos2(rc.content.left(), cy - CHANGE_BADGE / 2.0),
-            vec2(CHANGE_BADGE, CHANGE_BADGE),
-        );
-        painter.rect_filled(badge, CornerRadius::same(4), badge_fill);
-        painter.text(
-            badge.center(),
-            Align2::CENTER_CENTER,
-            f.kind.letter(),
-            FontId::new(CHANGE_LETTER, egui::FontFamily::Monospace),
-            badge_ink,
-        );
+        let letter_end = ChangeBadge::new(f.kind).paint(painter, rc.content.left(), cy);
         let mut right = rc.content.right() - reserve;
         if missing != Missing::No {
             let glyph = painter.layout_no_wrap(
@@ -1218,13 +1224,14 @@ fn file_list_row_inner(
         }
         if let Some(g) = stats {
             right -= g.size().x;
-            painter.galley(pos2(right, cy - g.size().y / 2.0), g, p.text);
+            let y = widgets::level_with(painter, &g, name_font.clone(), cy);
+            painter.galley(pos2(right, y), g, p.text);
             right -= ROW_GAP;
         }
         if f.lfs {
             right = paint_lfs_tag(painter, right, cy, p) - ROW_GAP;
         }
-        let x = badge.right() + ROW_GAP;
+        let x = letter_end + ROW_GAP;
         let end = paint_line(painter, x, right, cy, name, name_font, rc.text);
         if !dir.is_empty() {
             paint_line(
@@ -1282,10 +1289,15 @@ fn paint_lfs_tag(painter: &egui::Painter, right: f32, cy: f32, p: &theme::Palett
     rect.left()
 }
 
-/// The status letter's square (concept 1's `.fs`, as `kit::git::ChangeBadge`) and its letter.
-const CHANGE_BADGE: f32 = 17.0;
-const CHANGE_LETTER: f32 = 10.0;
-/// Gap between a file row's badge, name, folder and counts (concept 1's `.frow`).
+/// The title over a list of files ("Unstaged", "3 files changed"): it names the pane's content, so
+/// it leads the rows instead of fading like a sidebar section's label.
+pub(crate) fn list_title(ui: &Ui, text: &str) -> std::sync::Arc<egui::Galley> {
+    let font = FontId::new(theme::metrics().lead_size, theme::semibold());
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font, palette(ui.ctx()).text)
+}
+
+/// Gap between a file row's letter, name, folder and counts (concept 1's `.frow`).
 pub(crate) const ROW_GAP: f32 = 8.0;
 
 fn diffstat_galley(ui: &Ui, f: &FileEntry) -> std::sync::Arc<egui::Galley> {
@@ -1735,7 +1747,8 @@ mod tests {
             });
             let count = |wanted: &str| names.iter().filter(|(name, _)| name == wanted).count();
             assert_eq!(count(label), 1, "{parents} parents: {names:?}");
-            assert_eq!(count("Commit"), 1, "{names:?}");
+            // The ID needs no word before it: its button has a copy icon and says what it does.
+            assert_eq!(count("Commit"), 0, "{names:?}");
             for i in 1..=parents {
                 let prefix = format!("Show parent {i} commit ");
                 assert_eq!(
@@ -1762,6 +1775,8 @@ mod tests {
         );
         let d = details_with("Merge", 3, "Author");
         let mut actions = Vec::new();
+        // The copy button's empty padding hangs out into the column's inset; its text does not.
+        let hang = f64::from(theme::metrics().button_pad_x_sm);
         for width in [200.0_f32, 300.0, 420.0] {
             let mut last = None;
             for _ in 0..3 {
@@ -1789,7 +1804,7 @@ mod tests {
             assert_eq!(ids.len(), 4, "{width}: {ids:?}");
             for (name, at) in ids {
                 assert!(
-                    at.x0 >= 0.0 && at.x1 <= f64::from(width),
+                    at.x0 >= -hang && at.x1 <= f64::from(width),
                     "{width}: {name} at {at:?}"
                 );
             }
@@ -2015,7 +2030,6 @@ mod tests {
                     for _ in 0..20 {
                         ui.label("more of the body");
                     }
-                    true
                 });
                 used = ui.min_rect().height();
             });
@@ -2024,15 +2038,15 @@ mod tests {
         (first, column, used)
     }
 
-    /// The message sits flush with the column, with no disclosure row above it, and takes no
-    /// more than its room, scrolling past it.
+    /// The message lines up with the text of the file rows under it, with no disclosure row above
+    /// it, and takes no more than its room, scrolling past it.
     #[test]
-    fn the_message_shows_flush_and_within_its_room() {
+    fn the_message_lines_up_with_the_rows_and_keeps_to_its_room() {
         for density in [Density::Comfortable, Density::Dense] {
             let ctx = ctx(density);
             let (first, column, used) = message_at(&ctx, 80.0);
             assert!(
-                (first.left() - column).abs() < 0.5,
+                (first.left() - column - super::PAD).abs() < 0.5,
                 "{density:?}: message at {} against the column at {column}",
                 first.left()
             );

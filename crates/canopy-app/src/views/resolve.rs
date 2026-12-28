@@ -1,7 +1,7 @@
 //! The conflict resolver, shown in Changes for a conflicted file: every conflict as a card with
 //! our and their side next to each other (and the common ancestor for diff3 files), a choice per
 //! conflict (ours, theirs, both in either order, the ancestor, or a hand edit), the resulting text,
-//! and Save progress / Mark resolved. Files Canopy cannot show line by line (binary, deleted on
+//! and Save progress / Save as resolved. Files Canopy cannot show line by line (binary, deleted on
 //! one side) get a whole-file choice instead.
 
 use std::collections::HashMap;
@@ -16,7 +16,7 @@ use crate::action::Action;
 use crate::highlight::{ConflictColours, LineSpans, Span};
 use crate::tab::{RepoTab, RepoTrust, Resolver};
 use crate::ui::kit::field::CodeArea;
-use crate::ui::kit::git::ChangeBadge;
+use crate::ui::kit::git::RefPill;
 use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::{Button, IconButton, Size, menu, paint};
@@ -53,10 +53,12 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         .is_some_and(|snap| snap.state == canopy_core::RepoState::Rebase);
     let current = tab.snap.as_ref().and_then(|snap| snap.head.branch.clone());
     let read_only = tab.trust == RepoTrust::Untrusted;
+    let lanes = side_lanes(tab, current.as_deref());
     let Some(r) = tab.resolver.as_mut() else {
         return;
     };
     r.current = current;
+    r.lanes = lanes;
     r.read_only = read_only;
     let abs = tab.path.join(&r.path);
     if !by_line(r) || ui.available_height() < PINNED_MIN {
@@ -87,6 +89,23 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     let foot = reserve_footer(ui, r);
     body(ui, r);
     draw_footer(ui, foot, r, actions);
+}
+
+/// The graph colours of the branches the two sides come from, as History draws them; none for a side
+/// that is a commit or a stash, or a branch whose commit is not loaded.
+fn side_lanes(tab: &RepoTab, current: Option<&str>) -> [Option<u16>; 2] {
+    let file = tab.resolver.as_ref().and_then(|r| r.file.as_ref());
+    let Some(region) = file
+        .and_then(|file| file.as_ref().ok())
+        .and_then(|file| file.regions().next())
+    else {
+        return [None; 2];
+    };
+    let lane = |name: &str| tab.snap_index.tip_colors.get(name).copied();
+    [
+        lane(side_label(&region.ours_label, &Choice::Ours, current)),
+        lane(side_label(&region.theirs_label, &Choice::Theirs, current)),
+    ]
 }
 
 /// Whether the file is resolved conflict by conflict, not as a whole.
@@ -172,134 +191,41 @@ fn whole(ui: &mut Ui, r: &Resolver, actions: &mut Vec<Action>) {
 }
 
 fn header(ui: &mut Ui, r: &mut Resolver, abs: &std::path::Path, actions: &mut Vec<Action>) {
-    let p = palette(ui.ctx());
-    let s = theme::surfaces(ui.ctx());
-    let m = theme::metrics();
-    let width = ui.available_width();
-    let bar = egui::Frame::new()
-        .fill(s.pane_header)
-        .inner_margin(egui::Margin::symmetric(
-            crate::ui::points_i8(theme::MD),
-            crate::ui::points_i8(((m.file_header_height - m.control_sm) / 2.0).max(theme::XS)),
-        ))
-        .show(ui, |ui| {
-            ui.set_width((width - theme::MD * 2.0).max(0.0));
-            let path = r.path.clone();
-            let name = |ui: &mut Ui| {
-                ui.spacing_mut().item_spacing.x = theme::SM;
-                ChangeBadge::new(canopy_core::ChangeKind::Conflicted).show(ui);
-                let (name, dir) = widgets::split_path(&path);
-                let name = RichText::new(name).font(FontId::new(m.lead_size, theme::semibold()));
-                ui.add(egui::Label::new(name.color(p.text)).truncate())
-                    .kit_tooltip(&path)
-                    .show();
-                if !dir.is_empty() {
-                    let dir = RichText::new(dir).size(m.meta_size).color(p.text_faint);
-                    ui.add(egui::Label::new(dir).truncate());
-                }
-            };
-            if width >= HEADER_ONE_ROW {
-                ui.horizontal(|ui| {
-                    ui.set_height(m.control_sm);
-                    let row = ui.max_rect();
-                    let right_id = ui.id().with(("resolve-header-right", &path));
-                    let right_w: f32 = ui.ctx().data(|d| d.get_temp(right_id)).unwrap_or(0.0);
-                    let left_max = (row.right() - right_w - theme::SM).max(row.left());
-                    let left_rect =
-                        egui::Rect::from_min_max(row.min, egui::pos2(left_max, row.bottom()));
-                    let mut left = ui.new_child(
-                        egui::UiBuilder::new()
-                            .id_salt("resolve-header-name")
-                            .max_rect(left_rect)
-                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    );
-                    left.set_clip_rect(left_rect.intersect(ui.clip_rect()));
-                    name(&mut left);
-                    // Anchored at the right edge but laid out left to right so Tab visits
-                    // Ancestor before Open in editor.
-                    let right_rect = egui::Rect::from_min_max(
-                        egui::pos2((row.right() - right_w).max(row.left()), row.top()),
-                        row.max,
-                    );
-                    let mut right = ui.new_child(
-                        egui::UiBuilder::new()
-                            .id_salt("resolve-header-controls")
-                            .max_rect(right_rect)
-                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    );
-                    right.spacing_mut().item_spacing.x = theme::SM;
-                    progress(&mut right, r);
-                    ancestor_toggle(&mut right, r);
-                    open_in_editor(&mut right, abs, actions);
-                    let used = right.min_rect().width();
-                    if (used - right_w).abs() > 0.5 {
-                        ui.ctx().data_mut(|d| d.insert_temp(right_id, used));
-                        ui.ctx().request_discard("resolver header controls width");
-                    }
-                    ui.advance_cursor_after_rect(row);
-                });
-            } else {
-                ui.spacing_mut().item_spacing.y = theme::XS;
-                ui.horizontal(name);
-                ui.horizontal(|ui| {
-                    // As tall as its tallest control.
-                    ui.set_height(crate::ui::kit::button::icon_button_side(Size::Sm));
-                    let row = ui.max_rect();
-                    let right_id = ui.id().with(("resolve-header-narrow-right", &path));
-                    let right_w: f32 = ui.ctx().data(|d| d.get_temp(right_id)).unwrap_or(0.0);
-                    let mut left = ui.new_child(
-                        egui::UiBuilder::new()
-                            .id_salt("resolve-header-progress")
-                            .max_rect(egui::Rect::from_min_max(
-                                row.min,
-                                egui::pos2(
-                                    (row.right() - right_w - theme::SM).max(row.left()),
-                                    row.bottom(),
-                                ),
-                            ))
-                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    );
-                    left.spacing_mut().item_spacing.x = theme::SM;
-                    progress(&mut left, r);
-                    let right_rect = egui::Rect::from_min_max(
-                        egui::pos2((row.right() - right_w).max(row.left()), row.top()),
-                        row.max,
-                    );
-                    let mut right = ui.new_child(
-                        egui::UiBuilder::new()
-                            .id_salt("resolve-header-narrow-controls")
-                            .max_rect(right_rect)
-                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    );
-                    right.spacing_mut().item_spacing.x = theme::XS;
-                    ancestor_toggle(&mut right, r);
-                    if IconButton::new(icon::ARROW_SQUARE_OUT, OPEN_IN_EDITOR)
-                        .size(Size::Sm)
-                        .show(&mut right)
-                        .clicked()
-                    {
-                        actions.push(Action::OpenInEditor(abs.to_path_buf()));
-                    }
-                    let used = right.min_rect().width();
-                    if (used - right_w).abs() > 0.5 {
-                        ui.ctx().data_mut(|d| d.insert_temp(right_id, used));
-                        ui.ctx().request_discard("resolver narrow controls width");
-                    }
-                    ui.advance_cursor_after_rect(row);
-                });
+    let named = ui.available_width() >= HEADER_LABELS;
+    let entry = canopy_core::FileEntry {
+        path: r.path.clone(),
+        old_path: None,
+        kind: canopy_core::ChangeKind::Conflicted,
+        additions: 0,
+        deletions: 0,
+        lfs: false,
+        old_mode: None,
+        new_mode: None,
+    };
+    let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
+    super::diff::code_header(
+        ui,
+        ("resolve", named),
+        |ui| super::diff::file_identity(ui, &entry),
+        |ui| {
+            progress(ui, r);
+            ancestor_toggle(ui, r);
+            if named {
+                open_in_editor(ui, abs, actions);
+            } else if IconButton::new(icon::ARROW_SQUARE_OUT, OPEN_IN_EDITOR)
+                .size(Size::Sm)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::OpenInEditor(abs.to_path_buf()));
             }
-        });
-    let bar = bar.response.rect;
-    paint::seam_h(
-        ui.painter(),
-        bar.x_range(),
-        bar.max.y - 0.5,
-        s.pane_header_seam,
+        },
     );
+    ui.spacing_mut().item_spacing.y = gap;
 }
 
-/// The narrowest header that has the name and the controls in one row.
-const HEADER_ONE_ROW: f32 = 480.0;
+/// From this width the header's buttons keep their labels.
+const HEADER_LABELS: f32 = 480.0;
 
 /// How many of the file's conflicts have a resolution.
 fn progress(ui: &mut Ui, r: &Resolver) {
@@ -507,15 +433,15 @@ fn reserve_footer(ui: &mut Ui, r: &Resolver) -> egui::Rect {
         .exact_size(inner_height + 2.0 * FOOTER_PAD.y)
         .resizable(false)
         .show_separator_line(false)
-        .frame(egui::Frame::new().fill(s.panel).inner_margin(FOOTER_PAD))
+        .frame(egui::Frame::new().fill(s.pane).inner_margin(FOOTER_PAD))
         .show(ui, |ui| ui.max_rect());
-    // The conflict notice that brought the user here must not cover Mark resolved (#253).
+    // The conflict notice that brought the user here must not cover Save as resolved (#253).
     crate::ui::toast::keep_clear(ui.ctx(), shown.response.rect);
     shown.inner
 }
 
 /// The padding around the footer's buttons, where their focus rings are drawn.
-const FOOTER_PAD: egui::Vec2 = vec2(14.0, 10.0);
+const FOOTER_PAD: egui::Vec2 = vec2(theme::MD, 10.0);
 
 /// Draws the footer buttons inside the rectangle reserved by [`reserve_footer`].
 fn draw_footer(ui: &mut Ui, rect: egui::Rect, r: &mut Resolver, actions: &mut Vec<Action>) {
@@ -570,7 +496,7 @@ fn footer_buttons(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
         } else {
             "Choose a version for every conflict first"
         };
-        let save = Button::new("Mark resolved")
+        let save = Button::new("Save as resolved")
             .primary()
             .icon(icon::CHECK)
             .enabled(all)
@@ -636,13 +562,13 @@ fn number_font() -> FontId {
     FontId::monospace(theme::metrics().small_size)
 }
 
-/// Height of one laid-out code line: what a label of it takes (the galley's height, rounded the
-/// way egui rounds rows), so the lines sit exactly where one label per line would put them.
+/// Height of one code line: the diff's, or the font's own where a zoom makes that taller.
 fn code_row_height(ui: &Ui) -> f32 {
     ui.painter()
         .layout_no_wrap("M".to_owned(), code_font(), egui::Color32::PLACEHOLDER)
         .size()
         .y
+        .max(theme::metrics().diff_line_height)
 }
 
 /// Height of `n` code lines stacked `spacing` apart (`row_h` each), as [`code_lines`] lays them
@@ -870,16 +796,17 @@ fn code_lines(
             resp.clone().kit_tooltip(line.as_str()).show();
         }
         if let Some(Numbers { first, .. }) = numbers {
-            ui.painter().text(
-                egui::pos2(rect.min.x + gutter - theme::SM, top + row_h / 2.0),
-                egui::Align2::RIGHT_CENTER,
-                (first + i).to_string(),
-                number_font(),
-                palette(ui.ctx()).text_faint,
-            );
+            let ink = palette(ui.ctx()).text_faint;
+            let painter = ui.painter();
+            let g = painter.layout_no_wrap((first + i).to_string(), number_font(), ink);
+            let cy = top + row_h / 2.0;
+            let y = widgets::level_with(painter, &g, code_font(), cy);
+            let x = rect.min.x + gutter - theme::SM - g.size().x;
+            painter.galley(egui::pos2(x, y), g, ink);
         }
+        let y = top + (row_h - galley.size().y) / 2.0;
         ui.painter()
-            .galley(egui::pos2(rect.min.x + gutter, top), galley, color);
+            .galley(egui::pos2(rect.min.x + gutter, y), galley, color);
     }
     resp.clicked()
 }
@@ -1115,7 +1042,10 @@ fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Res
         return;
     };
     egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(16, 12))
+        .inner_margin(egui::Margin::symmetric(
+            crate::ui::points_i8(theme::MD),
+            crate::ui::points_i8(theme::SM),
+        ))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1307,6 +1237,9 @@ fn choice_button(label: &str, on: bool, key: impl std::hash::Hash + std::fmt::De
 /// Room between a block's edge and what is in it.
 const BLOCK_PAD: f32 = theme::MD;
 
+/// How much of its branch's colour a version's strip takes (out of 255).
+const STRIP_TINT: u8 = 30;
+
 /// Height of the strip that names a version of the conflict.
 fn strip_height() -> f32 {
     theme::metrics().control_sm + theme::SM
@@ -1317,6 +1250,9 @@ fn strip_height() -> f32 {
 struct Version<'a> {
     title: &'a str,
     detail: &'a str,
+    /// The graph colour of the branch it comes from: its strip and its name take it, so the two
+    /// sides are the two lines of the graph.
+    lane: Option<u16>,
     lines: &'a [String],
     /// Their syntax colours, left out when dimmed.
     spans: LineSpans<'a>,
@@ -1341,15 +1277,21 @@ impl Version<'_> {
             ui.set_width(width);
             let (strip, _) = ui.allocate_exact_size(vec2(width, strip_height()), Sense::hover());
             ui.painter().rect_filled(strip, self.corners, s.pane_header);
+            if let Some(lane) = self.lane.filter(|_| !self.dimmed) {
+                let wash = theme::Palette::tint(p.wash(p.lane(lane)), STRIP_TINT);
+                ui.painter().rect_filled(strip, self.corners, wash);
+            }
             if self.below {
                 paint::seam_h(ui.painter(), strip.x_range(), strip.top() + 0.5, s.border);
             }
-            paint::seam_h(
-                ui.painter(),
-                strip.x_range(),
-                strip.bottom() - 0.5,
-                s.border,
-            );
+            if p.strict {
+                paint::seam_h(
+                    ui.painter(),
+                    strip.x_range(),
+                    strip.bottom() - 0.5,
+                    s.border,
+                );
+            }
             let mut row = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(strip.shrink2(vec2(BLOCK_PAD, 0.0)))
@@ -1364,7 +1306,14 @@ impl Version<'_> {
                         .font(FontId::new(m.meta_size, theme::semibold()))
                         .color(p.text),
                 );
-                if !self.detail.is_empty() && ui.available_width() >= DETAIL_MIN_WIDTH {
+                let room = ui.available_width();
+                if let Some(lane) = self.lane.filter(|_| room >= DETAIL_MIN_WIDTH) {
+                    RefPill::new(self.detail, canopy_core::RefKind::LocalBranch)
+                        .lane(lane)
+                        .max_width(room)
+                        .tooltip(self.detail)
+                        .show(ui);
+                } else if !self.detail.is_empty() && room >= DETAIL_MIN_WIDTH {
                     let detail = RichText::new(self.detail).size(m.meta_size);
                     ui.add(egui::Label::new(detail.color(p.text_dim)).truncate())
                         .kit_tooltip(self.detail)
@@ -1477,7 +1426,7 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
     let edge = if focused && count > 1 {
         p.accent
     } else {
-        s.edge
+        s.border
     };
     let radius = theme::metrics().radius;
     let inner = radius.saturating_sub(1);
@@ -1529,6 +1478,7 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                     clicked |= Version {
                         title,
                         detail: side_label(label, &side, r.current.as_deref()),
+                        lane: r.lanes[usize::from(side == Choice::Theirs)],
                         lines,
                         spans: spans(&side),
                         dimmed: left_out,
@@ -1576,6 +1526,7 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                 clicked |= Version {
                     title: "Ancestor",
                     detail: &region.base_label,
+                    lane: None,
                     lines: base,
                     spans: spans(&Choice::Base),
                     dimmed: choice.is_some() && !on,
@@ -1607,6 +1558,7 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                 clicked |= Version {
                     title: "Result",
                     detail: choice_label(&c),
+                    lane: None,
                     lines: &lines,
                     spans: spans(&c),
                     dimmed: false,
@@ -1904,7 +1856,7 @@ mod tests {
     }
 
     /// #253: a notification card that arrives with the resolver open (the conflict notice that
-    /// took the user there) leaves Mark resolved and Save progress clickable.
+    /// took the user there) leaves Save as resolved and Save progress clickable.
     #[test]
     fn notification_cards_leave_the_resolver_footer_clear() {
         use crate::ui::toast::{ToastKind, Toasts, Topic};
@@ -2427,7 +2379,7 @@ mod tests {
         let (on_screen, height) = bars(1);
         assert!(on_screen > 0, "the bars of a conflict on screen");
         // Just below the 800 points: near enough to be drawn, not to be seen.
-        assert_eq!(bars(54), (0, height));
+        assert_eq!(bars(46), (0, height));
     }
 
     /// The fade that says a line goes on covers the lines alone, not the edge of the conflict.
@@ -2933,9 +2885,9 @@ mod tests {
                         && n.disabled
                         && n.label
                             .as_deref()
-                            .is_some_and(|l| l.starts_with("Mark resolved"))
+                            .is_some_and(|l| l.starts_with("Save as resolved"))
                 }),
-                "disabled Mark resolved should be named with its reason at {size:?}"
+                "disabled Save as resolved should be named with its reason at {size:?}"
             );
             assert!(
                 nodes.iter().any(|n| {
@@ -2945,7 +2897,7 @@ mod tests {
                 }),
                 "Ancestor toggle should expose toggled state at {size:?}"
             );
-            // Once all conflicts are resolved, Mark resolved is enabled with its plain name.
+            // Once all conflicts are resolved, Save as resolved is enabled with its plain name.
             if let Some(r) = tab.resolver.as_mut() {
                 r.choices[1] = Some(Choice::Theirs);
             }
@@ -2954,9 +2906,9 @@ mod tests {
                 ready.iter().any(|n| {
                     n.role == Role::Button
                         && !n.disabled
-                        && n.label.as_deref() == Some("Mark resolved")
+                        && n.label.as_deref() == Some("Save as resolved")
                 }),
-                "enabled Mark resolved missing at {size:?}"
+                "enabled Save as resolved missing at {size:?}"
             );
         }
 
@@ -3044,7 +2996,7 @@ mod tests {
                 .shapes
                 .iter()
                 .filter(|shape| match &shape.shape {
-                    egui::Shape::Text(text) => text.galley.text() == "Mark resolved",
+                    egui::Shape::Text(text) => text.galley.text() == "Save as resolved",
                     _ => false,
                 })
                 .map(|shape| shape.clip_rect)
@@ -3149,7 +3101,7 @@ mod tests {
                     (Role::Label, "Ancestor".into()),
                     (Role::Button, "Accept both".into()),
                     (Role::Button, "Edit".into()),
-                    (Role::Button, "Mark resolved".into()),
+                    (Role::Button, "Save as resolved".into()),
                     (Role::Button, "Undo all choices".into()),
                 ],
                 "unexpected Tab order at {size:?}"

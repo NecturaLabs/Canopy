@@ -196,6 +196,8 @@ impl Scenario {
         let forge = self.forge();
         tab.forges = vec![("origin".to_owned(), forge.clone())];
         tab.host = Some(HostWorker::offline(forge, ctx.clone()));
+        // A change of project clears the old filter. Apply the scene's query afterwards.
+        tab.reconcile_request_view_forge();
         self.fill(tab, now);
     }
 
@@ -238,9 +240,13 @@ impl Scenario {
                 requests.more = true;
             }
             Scene::Search => {
-                requests.list = list(StateFilter::Open);
+                "diff".clone_into(&mut tab.request_view.text);
+                requests.list = Some(Ok(summaries(kind, StateFilter::Open, now)
+                    .iter()
+                    .filter(|r| r.title.contains(&tab.request_view.text))
+                    .cloned()
+                    .collect()));
                 requests.more = true;
-                "update".clone_into(&mut tab.request_view.text);
                 requests.query = tab.request_view.host_query();
             }
             Scene::Filtered | Scene::NoMatch => {

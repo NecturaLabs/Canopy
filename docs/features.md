@@ -34,7 +34,7 @@ Update this table in the same change that adds or alters a feature.
 | Several repositories in tabs; closing or changing a worktree preserves unsent commit messages, conflict edits, request comments and new request text for this session, and a comment being written goes with you to the worktree you change to | Done | Yes | Yes | Yes |
 | A tab opened without being shown (a restored session, extra command-line repositories) loads when it is first shown: until then it is a name in the strip, with no repository thread, file watcher, fetch or counts (its tooltip says it is not loaded), and the notices a repository raises when it opens (Git settings that differ from the recommendation, leftover files) wait until it is first shown; the shown tab loads at once, whichever way it becomes the shown one (#62) | Done | ? | ? | ? |
 | Background work is bounded however many tabs are open: at most four automatic fetches run at once (a tab that falls due meanwhile waits for a free slot, longest waiting first; a fetch you start is never held back), and the refreshes file changes cause in tabs that are not shown share two to four runs at a time by the number of cores, while the shown tab always refreshes at once (#62) | Done | ? | ? | ? |
-| Welcome screen with recent repositories | Done | Yes | Yes | Yes |
+| Welcome shows Open, Clone and New above recent repositories. The actions stay visible at double zoom in a 900 × 560 window | Done | Yes | Yes | Yes |
 | Browse a signed-in account’s owned repositories on GitHub.com from Welcome, off by default. Filter loaded repositories, load another page or open the Clone confirmation. Organizations, stars and GitLab are not covered yet | In progress (#80) | ? | ? | ? |
 | Auto refresh (file watcher, window focus) | Done | Yes | Yes | Yes |
 | Submodules: a sidebar section with state, open in a tab, initialize/update, sync, add and confirmed remove; Discard on a submodule's row in Changes goes back to the recorded commit and throws away changes to its tracked files, keeps its untracked files unless Settings → Git → Discard in a submodule says to delete them (a settings file cannot), and refuses to leave a commit on no branch; a submodule's diff lists the commits between its two pointers; pull, checkout and clone bring submodules along (Settings → Git → Update submodules) | In progress (#60) | Yes | Yes | Yes |
@@ -125,7 +125,7 @@ In a trusted repository git runs these as in a terminal.
 | Incremental loading ("Load more") | Done | ? | ? | ? |
 | Search the history for changed text (Shift+F in History, or the palette): the commits and files whose change added or removed a string (`git log -S`) or touched lines matching a regular expression (`-G`), newest first, up to 300 commits; a result opens that commit with the file's diff; reads blobs through the git CLI with lazy fetch off and no textconv or external diff, so a partial clone downloads nothing (an object it lacks fails the search with git's message) and a repository's own diff programs never run; the searched text is not logged | Done | Yes | ? | ? |
 | File history: the commits that changed a file, followed back through renames (`git log --follow`), from the Changes file menu, a commit's file menu or the command palette; choosing one opens that commit's diff of the file, leaving the working tree alone; each row keeps its author and date whole (the summary is cut first), a merge commit that lists no change to the file shows a merge glyph instead of a status, and the dialog says when it lists only the commits up to the one it was opened from | Done | Yes | Yes | Yes |
-| Blame: a file's lines with the short id, author and date of the commit that last changed each (follows renames); the Blame button in a file's diff header, or "Blame selected file" in the command palette, shows it in place of the diff, as of the commit being viewed or the working tree; lines in a row from one commit name it once, on the first of them in view, and again on the line under the pointer; clicking a line's commit opens it in History; changes not committed yet are marked | Done | Yes | Yes | Yes |
+| Blame: a file's lines with the short id, author and date of the commit that last changed each (follows renames); the Blame button in a file's diff header, or "Blame selected file" in the command palette, shows it in place of the diff, as of the commit being viewed or the working tree; lines in a row from one commit name it once, on the first of them in view, and again on the line under the pointer, with a rail in one colour down the run; clicking a line's commit opens it in History; changes not committed yet are marked | Done | Yes | Yes | Yes |
 | Reflog view | Planned | ? | ? | ? |
 | Undo last operation | Planned | ? | Yes | No |
 | History minimap: click or drag beside a long, unfiltered graph to scroll through loaded commits without changing the selection | Unreleased (#101) | No | ? | No |
@@ -138,8 +138,8 @@ The minimap is on by default; turn it off in Settings → Appearance → History
 in narrow panes, while searching, or when three screens or fewer are enough to show the loaded history.
 
 Operation state and guarded Continue/Abort actions stay visible in History, Changes and Requests.
-A merge has only Abort there: Commit merge in the composer finishes it, with the message written
-there. The banner names both branches, and turns to the success tone when every conflict is resolved.
+A merge has Abort there and, with no conflict left, Commit merge, which goes to the composer that
+finishes it. The banner names both branches, and turns to the success tone when every conflict is resolved.
 The merge composer names the conclusion and prefills Git's merge message without replacing a draft.
 
 Recovery currently uses explicit actions: History → Revert creates an inverse commit, Reset
@@ -261,9 +261,9 @@ the remote after a labelled confirmation.
 The merged markers and the cleanup measure branches against one base: `develop` in a git-flow
 repository, else the default branch of `origin` (or the first remote with one) as its
 remote-tracking branch, else a local `main` or `master`. A branch counts as merged when its tip is
-reachable from the base (proof: `git branch -d` suffices; a merge glyph in the success tone), as
+reachable from the base (proof: `git branch -d` suffices; a merge glyph), as
 gone when its upstream was deleted on the remote (a crossed-out cloud), and as possibly
-squash-merged when merging it would change nothing (merging arrows in the warning tone; a
+squash-merged when merging it would change nothing (merging arrows; a
 heuristic, skipped past 150 branches and on Git before 2.38). The tooltip names the check and
 screen readers hear it with the name. Update from base takes its base from the branch: a git-flow
 branch's kind (hotfix from production, the rest from develop), otherwise the default branch of the
@@ -310,7 +310,7 @@ remote its upstream is on. A remote base is compared as last fetched, so fetch f
 | Tags: lightweight and annotated, delete, push | Done | Yes | Yes | Yes |
 | Stash: save (message, untracked), apply, pop, drop; an apply or pop that conflicts stops for you in Changes (a Needs your attention notice) and keeps the stash; not offered while a file is conflicted | Done | Yes | Yes | Yes |
 | Pop and drop act on the stash you picked, by its commit, even if the list changed | Done | ? | ? | ? |
-| Patches: Export as patch… in a commit's menu writes the commit, or it and up to 49 commits before it along first parents (How many commits), as numbered .patch files with their authors, skipping merge commits, which git has no patch for; Apply patch… in the palette applies a file or a folder of them as commits, stopping in "Applying patches" for conflicts | Done | Yes | ? | Yes |
+| Patches: Export commits as patches… in a commit's menu writes the commit, or it and up to 49 commits before it along first parents (How many commits), as numbered .patch files with their authors, skipping merge commits, which git has no patch for; Apply patch… in the palette applies a file or a folder of them as commits, stopping in "Applying patches" for conflicts | Done | Yes | ? | Yes |
 
 Requests supports Ctrl+Shift+A to approve and Ctrl+Shift+M to open the merge confirmation,
 with the same state and busy guards as the buttons.
@@ -330,6 +330,10 @@ does not load a fallback on its own. Changing projects clears the old request vi
 Pinned worktrees keep their request filters in the current tab only. Automatic worktrees restore
 free-text and author filters only for the same hosting project. The remote choice and saved
 request filters are local and are not exported.
+
+In small windows, choose a row to read the request. Actions shows the branches and review
+controls. Use List or Escape to return to the selected row. Expanding the window restores
+both panes and keeps the selection and draft comment.
 
 Request list icons show lifecycle and draft state. A row leads with the request's number and title
 (`#154 Title`, `!154` for a merge request), which wraps to a second line before it is cut, then the
@@ -448,7 +452,7 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Feature | Canopy v0.1 | Fork | GitKraken | Sourcetree |
 |---|---|---|---|---|
 | Command palette | Done | Yes | Yes | No |
-| Keyboard shortcuts for common operations | Done | Yes | Yes | Yes |
+| Keyboard shortcuts for common operations and a searchable shortcut sheet that reports when nothing matches | Done | Yes | Yes | Yes |
 | Keyboard cheatsheet and vim-style single-key actions | Done | ? | ? | ? |
 | Settings screen (appearance, Git, integrations, accounts, updates, privacy, keyboard; relative/calendar History dates with English or ISO calendar format) | Done | ? | ? | ? |
 | Compact layouts and 80–200% interface zoom (Ctrl+=, Ctrl+- and Ctrl+0 work in dialogs, Settings and the palette too) | Done to 160%; 200% unreleased (#409) | ? | ? | ? |
@@ -469,7 +473,7 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Custom theme: Midnight or Daylight recoloured from an accent (swatches, hue, intensity) and a tint (swatches, hue, strength); text and lines keep their contrast; works with High contrast | Done | No | Yes | No |
 | Confirmation for destructive operations | Done | Yes | Yes | Yes |
 | Toast notifications with git's error output and a viewport-bounded overflow stack | Done | ? | ? | ? |
-| Notification cards that stay as long as their words take to read (5–10 s, errors 8–15 s, decisions 15 s then the center), paused while pointed at, focused or the window is away; decisions as two named buttons, no close button; the stack takes at most 30% of the height, and older cards fold into a "2 more" button that opens the notification center, also while a clone runs, waiting their turn on screen | Done | ? | ? | ? |
+| Notification cards that stay as long as their words take to read (5–10 s, errors 8–15 s, decisions 15 s then the center), paused while pointed at, focused or the window is away; decisions as two named buttons, no close button; the stack takes at most 30% of the height, and the others fold into a row each with their title, or into one "N more" button where those do not fit, which opens the notification center, also while a clone runs, waiting their turn on screen | Done | ? | ? | ? |
 | Notification settings (Settings → Notifications): cards on or off, and per type — errors, needs your attention, updates, finished operations, confirmations; by default only the first three show as cards | Done | ? | ? | ? |
 | Tooltip settings (Appearance → Tooltips): Helpful (default; only what the screen does not show), All, or Off (only why a control is unavailable), and a Quick, Normal or Slow delay | Done | ? | ? | ? |
 | Links: a web link shows its address and offers Copy link; links in text are underlined; a cut-off field value shows whole in a tooltip | Done | ? | ? | ? |

@@ -1,7 +1,7 @@
 //! Keyboard handling: bare keys, chords and the commands they run.
 
 use super::*;
-use crate::tab::RepoTrust;
+use crate::tab::{ChangesPane, RepoTrust, RequestPane};
 use crate::views::diff::FocusChangedLine;
 
 /// What [`InputFixes::apply`] remembers between frames.
@@ -123,9 +123,14 @@ impl CanopyApp {
             && self.dialogs.current().is_none()
             && !self.palette.open
             && !self.cheatsheet.open;
-        // What Escape closes in History when nothing is on top: an expanded commit or the search.
-        let history_open = self.tabs.get(self.active).is_some_and(|tab| {
-            tab.view == View::History && (tab.history_filter_open || tab.history_layout.expanded)
+        // What Escape closes when nothing is on top: in History an expanded commit or the search, in
+        // a very small window's Changes the diff or the commit form, and its open request.
+        let can_go_back = self.tabs.get(self.active).is_some_and(|tab| {
+            (tab.view == View::History && (tab.history_filter_open || tab.history_layout.expanded))
+                || (tab.view == View::Changes && tab.changes_layout.can_go_back())
+                || (tab.view == View::Requests
+                    && tab.requests.pane.showing_request()
+                    && !ctx.text_edit_focused())
         });
         // Only a text field, or an open list's type-ahead, takes letters; any other focused widget
         // (a button the pointer or Tab left focus on, after Esc closed its menu) keeps just Space,
@@ -164,7 +169,7 @@ impl CanopyApp {
             }
             if b.command == Command::Dismiss {
                 // An open menu is the topmost layer: it takes this Escape and closes itself.
-                return (overlay || history_open) && !menu_open;
+                return (overlay || can_go_back) && !menu_open;
             }
             // Zoom works on every screen, so a dialog's text can be enlarged before answering it,
             // and Ctrl+Q quits as the window's close button does.
@@ -223,6 +228,17 @@ impl CanopyApp {
                     if !screen.dismiss_search() {
                         self.settings_screen = None;
                     }
+                } else if let Some(tab) = self.tab()
+                    && tab.view == View::Requests
+                    && tab.requests.pane.showing_request()
+                {
+                    tab.requests.pane = RequestPane::List;
+                    tab.requests.focus_selected = true;
+                } else if let Some(tab) = self.tab()
+                    && tab.view == View::Changes
+                {
+                    tab.changes_layout.focus_file = tab.changes_layout.can_go_back();
+                    tab.changes_layout.pane = ChangesPane::Files;
                 } else if let Some(tab) = self.tab()
                     && tab.view == View::History
                 {
@@ -547,6 +563,9 @@ impl CanopyApp {
                     .get_mut(self.active)
                     .filter(|t| {
                         t.view == View::Changes
+                            // A choice is never made on a conflict that is not on screen.
+                            && (!t.changes_layout.compact
+                                || t.changes_layout.pane == ChangesPane::Diff)
                             && t.file.as_ref().zip(t.resolver.as_ref()).is_some_and(
                                 |(file, resolver)| {
                                     file.conflicted && file.entry.path == resolver.path
@@ -724,6 +743,22 @@ mod tests {
         if let [Action::OpenUrl(url)] = run(&mut app, Command::OpenOnForge).as_slice() {
             assert!(!url.contains("0202020"), "{url}");
         }
+    }
+
+    #[test]
+    fn escape_returns_from_a_request_to_its_row_without_losing_a_draft() {
+        let mut app = test_app();
+        app.tabs.push(requests_tab(3));
+        let r = &mut app.tabs[0].requests;
+        r.pane = RequestPane::Expanded;
+        r.selected = Some(2);
+        r.comment = "Draft".into();
+        run(&mut app, Command::Dismiss);
+        let r = &app.tabs[0].requests;
+        assert_eq!(r.pane, RequestPane::List);
+        assert!(r.focus_selected);
+        assert_eq!(r.selected, Some(2));
+        assert_eq!(r.comment, "Draft");
     }
 
     #[test]
@@ -1590,5 +1625,54 @@ mod tests {
             ),
             "{actions:?}"
         );
+    }
+
+    /// In a very small window a conflict key does nothing while the conflicts are not on screen.
+    #[test]
+    fn conflict_keys_wait_for_the_conflicts_to_be_on_screen() {
+        let mut app = test_app();
+        let mut snap = canopy_core::RepoSnapshot::default();
+        let entry = canopy_core::FileEntry {
+            path: "a.rs".into(),
+            old_path: None,
+            kind: canopy_core::ChangeKind::Modified,
+            additions: 1,
+            deletions: 0,
+            lfs: false,
+            old_mode: None,
+            new_mode: None,
+        };
+        snap.status.conflicted = vec![entry.clone()];
+        let mut tab = test_tab(snap);
+        tab.view = View::Changes;
+        tab.file = Some(crate::tab::FileSelection {
+            source: canopy_core::DiffSource::Unstaged,
+            entry,
+            conflicted: true,
+        });
+        let mut resolver = crate::tab::Resolver::new("a.rs".into());
+        let text = "<<<<<<< HEAD\none\n=======\ntwo\n>>>>>>> topic\n";
+        let file = canopy_core::ConflictFile::parse(text);
+        resolver.reload(
+            Some(canopy_core::ConflictKind::BothModified),
+            Ok(std::sync::Arc::new(file)),
+        );
+        tab.resolver = Some(resolver);
+        tab.changes_layout.compact = true;
+        app.tabs.push(tab);
+        let ready = |app: &CanopyApp| {
+            app.tabs[0]
+                .resolver
+                .as_ref()
+                .is_some_and(crate::tab::Resolver::is_ready)
+        };
+        run(&mut app, Command::TakeOurs);
+        assert!(!ready(&app), "the files are on screen, not the conflicts");
+        app.tabs[0].changes_layout.pane = ChangesPane::Diff;
+        run(&mut app, Command::TakeOurs);
+        assert!(ready(&app));
+        run(&mut app, Command::Dismiss);
+        assert_eq!(app.tabs[0].changes_layout.pane, ChangesPane::Files);
+        assert!(app.tabs[0].changes_layout.focus_file);
     }
 }

@@ -175,7 +175,10 @@ fn doc_tabs(tabs: &[RepoTab]) -> Vec<DocTab<'_>> {
         .collect()
 }
 
-/// The theme menu: every theme with its swatch (ground and accent), the active one checked, then
+/// What a theme swatch keeps clear above and below its lines.
+const SWATCH_INSET: f32 = 3.0;
+
+/// The theme menu: every theme with its swatch (ground and two lanes), the active one checked, then
 /// the Match system switch and the high contrast choices.
 fn theme_items(
     m: &mut menu::Menu<'_>,
@@ -189,18 +192,29 @@ fn theme_items(
     for t in ThemeId::ALL {
         // A blank glyph keeps the icon column, where the swatch is painted.
         let r = m.item(" ", t.name()).checked(t == current).show(m.ui);
-        // A theme circle, like Settings' theme cards: the theme's pane with its accent at the
-        // centre, as a graph node sits on it.
+        // The theme's pane with its first two graph lanes on it: two dark themes with one accent
+        // differ in the second.
         let tp = t.palette();
-        let radius = metrics.icon_md / 2.0;
-        let center = pos2(r.rect.left() + theme::SM + radius, r.rect.center().y);
+        let side = metrics.icon_md;
+        let swatch = egui::Rect::from_min_size(
+            pos2(r.rect.left() + theme::SM, r.rect.center().y - side / 2.0),
+            Vec2::splat(side),
+        );
+        let radius = egui::CornerRadius::same(metrics.radius_sm);
         let painter = m.ui.painter();
-        painter.circle_filled(center, radius, tp.s().pane);
-        painter.circle_filled(center, radius * 0.45, tp.accent);
-        painter.circle_stroke(
-            center,
-            radius - paint::SEAM / 2.0,
+        painter.rect_filled(swatch, radius, tp.s().pane);
+        for (share, lane) in [(0.34, 0), (0.66, 1)] {
+            painter.vline(
+                swatch.left() + side * share,
+                (swatch.top() + SWATCH_INSET)..=(swatch.bottom() - SWATCH_INSET),
+                Stroke::new(metrics.graph_edge, tp.lane(lane)),
+            );
+        }
+        painter.rect_stroke(
+            swatch,
+            radius,
             Stroke::new(paint::SEAM, s.edge),
+            egui::StrokeKind::Inside,
         );
         if r.clicked() {
             picked = Some(Action::SetTheme(t));
@@ -216,16 +230,17 @@ fn theme_items(
             !match_system,
         )));
     }
-    for pref in crate::settings::ContrastPref::ALL {
-        let label = format!("High contrast: {}", pref.label());
-        if m.item(icon::CIRCLE_HALF, &label)
-            .checked(pref == contrast)
-            .show(m.ui)
-            .clicked()
-        {
-            picked = Some(Action::SetAppearance(AppearanceChoice::HighContrast(pref)));
+    m.submenu_with_value(icon::CIRCLE_HALF, "High contrast", contrast.label(), |m| {
+        for pref in crate::settings::ContrastPref::ALL {
+            if m.item("", pref.label())
+                .checked(pref == contrast)
+                .show(m.ui)
+                .clicked()
+            {
+                picked = Some(Action::SetAppearance(AppearanceChoice::HighContrast(pref)));
+            }
         }
-    }
+    });
     picked
 }
 
@@ -247,7 +262,7 @@ fn search_trigger(ui: &mut Ui) -> egui::Response {
                 SearchField::new(&mut nothing)
                     .placeholder("Search commands…")
                     .shortcut(Command::Palette)
-                    .read_only(true)
+                    .launcher()
                     .size(size)
                     .width(m.search_trigger.x)
                     .id_salt("title-search")
@@ -285,9 +300,6 @@ fn search_trigger(ui: &mut Ui) -> egui::Response {
 /// Why nothing can be stashed: git refuses while a file is conflicted.
 pub(crate) const STASH_CONFLICTS: &str = "Resolve the conflicts first";
 
-/// Below this width, remote tools can move into More so the view switcher stays visible.
-const REMOTE_OVERFLOW_WIDTH: f32 = 480.0;
-
 /// The action bar of the active repository: the view switcher, then the tool groups.
 pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     let m = theme::metrics();
@@ -308,13 +320,24 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     let left_pad = theme::SM + if at_left_edge { card_inset } else { 0.0 };
     let right_pad = theme::SM + card_inset;
     let busy_reason = "Wait for the running operation to finish";
-    // Too narrow for every tool at full size: only the active view keeps its name and the Local
-    // only badge goes; past that the tools that still do not fit move, in order, into a More menu
-    // at the right end. The bar never scrolls.
+    // Too narrow for every tool at full size: the places (Terminal, Files, the host) go down to
+    // their icons, then only the active view keeps its name and the Local
+    // only badge goes, then the work tools and last the remote ones go down to their icons; past
+    // that the tools that still do not fit move, in order, into a More menu at the right end. The
+    // bar never scrolls.
     let full_id = Id::new(("toolbar-full-width", &tab.path));
     let full_w: f32 = ui.data(|d| d.get_temp(full_id)).unwrap_or(0.0);
     let narrow_window = ui.ctx().content_rect().width() < theme::COMPACT_WIDTH;
-    let squeezed = full_w > width + 0.5;
+    // In the order they give way: the places first, the remote tools last.
+    let mut tools = remote_tools(ui, tab, busy, busy_reason);
+    tools.append(&mut spare_tools(tab, busy, busy_reason));
+    // The places give up their labels before anything else gives way.
+    let labels = place_labels(ui, &tools);
+    let bare = full_w > width + 0.5;
+    let squeezed = full_w - labels > width + 0.5;
+    for tool in &mut tools {
+        tool.bare = bare && tool.group == SpareGroup::Places;
+    }
     let bar = ui.max_rect();
     ui.scope(|ui| {
         // A tool measured for the first time may run past the edge for the one pass before the
@@ -341,27 +364,22 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
             );
             ui.add_space(theme::SM);
             tool_divider(ui);
-            let mut tools = spare_tools(tab, busy, busy_reason);
-            let mut remote = remote_tools(ui, tab, busy, busy_reason);
-            if width < REMOTE_OVERFLOW_WIDTH {
-                remote.append(&mut tools);
-                tools = remote;
-            } else {
-                for tool in remote {
-                    if tool.show(ui, &running)
-                        && let Some(action) = tool.action
-                    {
-                        actions.push(action);
-                    }
-                }
-            }
             let fixed = ui.cursor().min.x - bar_start;
             let badge = local_only && !narrow_window && !squeezed;
-            let plan = Shelf::plan(ui.ctx(), &tools, badge, fixed, width - right_pad);
+            let mut plan = Shelf::plan(ui.ctx(), &tools, badge, fixed, width - right_pad);
+            for group in [SpareGroup::Work, SpareGroup::Remote] {
+                if !plan.overflow || !squeezed {
+                    break;
+                }
+                for tool in tools.iter_mut().filter(|t| t.group == group) {
+                    tool.bare = true;
+                }
+                plan = Shelf::plan(ui.ctx(), &tools, badge, fixed, width - right_pad);
+            }
             if !squeezed && let Some(needed) = plan.full {
                 // What the bar needs at full size; measured only then, so it is known while
                 // squeezed too and the bar opens up again once the window has room.
-                let needed = needed + right_pad;
+                let needed = needed + right_pad + if bare { labels } else { 0.0 };
                 if (needed - full_w).abs() > 0.5 {
                     ui.data_mut(|d| d.insert_temp(full_id, needed));
                     ui.ctx().request_repaint();
@@ -426,6 +444,24 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     });
 }
 
+/// What the labels of the places (Terminal, Files, the host) take on the bar.
+fn place_labels(ui: &Ui, tools: &[Spare]) -> f32 {
+    let m = theme::metrics();
+    let font = egui::FontId::new(m.tool_caption, theme::medium());
+    tools
+        .iter()
+        .filter(|t| t.group == SpareGroup::Places)
+        .map(|t| {
+            let label = ui.painter().layout_no_wrap(
+                t.label.clone(),
+                font.clone(),
+                egui::Color32::PLACEHOLDER,
+            );
+            label.size().x + m.tool_gap
+        })
+        .sum()
+}
+
 /// Paints `add` and remembers how far it moved the cursor under `id`; returns whether that
 /// changed.
 fn measured(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui)) -> bool {
@@ -465,6 +501,8 @@ struct Spare {
     tool: Option<Tool>,
     action: Option<Action>,
     group: SpareGroup,
+    /// Only its icon shows; the tooltip names it.
+    bare: bool,
 }
 
 impl Spare {
@@ -480,6 +518,7 @@ impl Spare {
             tool: None,
             action: None,
             group,
+            bare: false,
         }
     }
     fn tooltip(mut self, text: impl Into<String>) -> Self {
@@ -514,9 +553,11 @@ impl Spare {
         let mut button = ToolButton::new(self.glyph, self.label.clone())
             .tooltip(self.tooltip.clone())
             .enabled(self.enabled)
+            .icon_only(self.bare)
             .disabled_reason(self.reason.clone());
         if let Some(badge) = &self.badge {
-            button = button.badge(badge.clone());
+            // The count alone: the tool's own arrow says which way.
+            button = button.badge(badge.trim_start_matches(['↓', '↑']));
         }
         match self.tool {
             Some(tool) => running.show(ui, button, tool, self.shortcut),
@@ -814,23 +855,23 @@ struct Shelf {
     full: Option<f32>,
 }
 
-/// Whether tools stand icon over caption (Comfortable), which sets their widths.
-fn stacked() -> bool {
-    theme::metrics().tool_layout == theme::ToolLayout::Stacked
+/// The density's caption size, in whole points: it sets the tools' widths.
+fn caption() -> u8 {
+    crate::ui::saturate_u8(theme::metrics().tool_caption)
 }
 
 impl Shelf {
     fn tool_id(t: &Spare) -> Id {
-        Id::new(("toolbar-tool-width", &t.label, stacked()))
+        Id::new(("toolbar-tool-width", &t.label, t.bare, caption()))
     }
     fn divider_id() -> Id {
-        Id::new(("toolbar-divider-width", stacked()))
+        Id::new(("toolbar-divider-width", caption()))
     }
     fn badge_id() -> Id {
-        Id::new(("toolbar-badge-width", stacked()))
+        Id::new(("toolbar-badge-width", caption()))
     }
     fn more_id() -> Id {
-        Id::new(("toolbar-more-width", stacked()))
+        Id::new(("toolbar-more-width", caption()))
     }
 
     /// Lays out `tools` after `fixed` points of the bar, up to `end`; `badge` asks for the Local
@@ -914,7 +955,6 @@ impl Shelf {
 fn local_status(ui: &mut Ui) {
     let m = theme::metrics();
     let p = palette(ui.ctx());
-    let stacked = m.tool_layout == theme::ToolLayout::Stacked;
     let glyph = ui.painter().layout_no_wrap(
         icon::CLOUD_SLASH.to_owned(),
         theme::icon_font(m.icon_tool, false),
@@ -925,34 +965,15 @@ fn local_status(ui: &mut Ui) {
         egui::FontId::new(m.tool_caption, theme::medium()),
         p.text_dim,
     );
-    let width = if stacked {
-        glyph.size().x.max(caption.size().x)
-    } else {
-        glyph.size().x + m.tool_gap + caption.size().x
-    } + 2.0 * m.tool_pad;
+    let width = glyph.size().x + m.tool_gap + caption.size().x + 2.0 * m.tool_pad;
     let (rect, response) = ui.allocate_exact_size(vec2(width, m.tool_height), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "Local only"));
-    let (glyph_pos, caption_pos) = if stacked {
-        let top = rect.center().y - (glyph.size().y + m.tool_gap + caption.size().y) / 2.0;
-        (
-            pos2(rect.center().x - glyph.size().x / 2.0, top),
-            pos2(
-                rect.center().x - caption.size().x / 2.0,
-                top + glyph.size().y + m.tool_gap,
-            ),
-        )
-    } else {
-        (
-            pos2(
-                rect.left() + m.tool_pad,
-                rect.center().y - glyph.size().y / 2.0,
-            ),
-            pos2(
-                rect.left() + m.tool_pad + glyph.size().x + m.tool_gap,
-                rect.center().y - caption.size().y / 2.0,
-            ),
-        )
-    };
+    let left = rect.left() + m.tool_pad;
+    let glyph_pos = pos2(left, rect.center().y - glyph.size().y / 2.0);
+    let caption_pos = pos2(
+        left + glyph.size().x + m.tool_gap,
+        rect.center().y - caption.size().y / 2.0,
+    );
     ui.painter().galley(glyph_pos, glyph, p.text_dim);
     ui.painter().galley(caption_pos, caption, p.text_dim);
     response
@@ -1005,6 +1026,22 @@ fn view_tabs(
     }
     if tabs.show(ui).changed() && chosen != view {
         actions.push(Action::SetView(chosen));
+    }
+    if compact {
+        // Only the active view has its name: the room the longest name would take is kept, so the
+        // tools stay where they are from one view to the next.
+        let font = egui::FontId::new(theme::metrics().body_size, theme::medium());
+        let name = |label: &str| {
+            let color = egui::Color32::PLACEHOLDER;
+            let name = ui
+                .painter()
+                .layout_no_wrap(label.to_owned(), font.clone(), color);
+            name.size().x
+        };
+        let longest = options.iter().map(|(_, _, label)| name(label));
+        let shown = options.iter().find(|(v, ..)| *v == view);
+        let spare = longest.fold(0.0, f32::max) - shown.map_or(0.0, |(_, _, label)| name(label));
+        ui.add_space(spare);
     }
 }
 
@@ -2053,10 +2090,12 @@ mod tests {
                     frame(&ctx, Vec::new(), &mut show);
                 }
                 let (shapes, nodes) = frame(&ctx, Vec::new(), &mut show);
-                for (name, expected, zero) in [("Push", push, "↑0"), ("Pull", pull, "↓0")] {
+                for (name, expected, zero) in [("Push", push, "0"), ("Pull", pull, "0")] {
                     let button = node_rect(node(&nodes, Role::Button, name));
                     assert!(slot.contains_rect(button), "{name} is cut at {density:?}");
                     if let Some(expected) = expected {
+                        // The count alone: the tool's own arrow says which way.
+                        let expected = expected.trim_start_matches(['↑', '↓']);
                         let badge = text_rect(&shapes, expected)
                             .unwrap_or_else(|| panic!("missing {name} badge {expected}"));
                         assert!(
@@ -2131,8 +2170,8 @@ mod tests {
     }
 
     /// F15: in a narrow window every action is either shown whole on the bar or listed in the
-    /// More menu at its right end. The view switcher never leaves the bar; remote tools join
-    /// the shelf only at the narrowest widths.
+    /// More menu at its right end, whichever view is active. The view switcher never leaves the
+    /// bar, and the remote tools are the last to.
     #[test]
     fn every_action_is_on_the_bar_or_in_the_more_menu() {
         const MOVABLE: [&str; 7] = [
@@ -2141,7 +2180,12 @@ mod tests {
         const REMOTE: [&str; 3] = ["Fetch", "Pull", "Publish"];
         let screen = Rect::from_min_max(egui::Pos2::ZERO, pos2(1500.0, 700.0));
         for density in [theme::Density::Comfortable, theme::Density::Dense] {
-            for width in [1440.0, 900.0, 760.0, 640.0, 415.0] {
+            for (width, view) in [
+                1440.0, 900.0, 760.0, 640.0, 600.0, 560.0, 520.0, 480.0, 415.0,
+            ]
+            .into_iter()
+            .flat_map(|width| [View::History, View::Requests].map(|view| (width, view)))
+            {
                 let ctx = context();
                 theme::apply(
                     &ctx,
@@ -2153,6 +2197,7 @@ mod tests {
                 );
                 let mut tab = repo_tab("alpha");
                 tab.snap = Some(Arc::new(canopy_core::RepoSnapshot::default()));
+                tab.view = view;
                 let mut show = |ui: &mut Ui| {
                     let slot = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 60.0));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
@@ -2163,7 +2208,7 @@ mod tests {
                 for _ in 0..3 {
                     out = frame_in(&ctx, screen, Vec::new(), &mut show);
                 }
-                let (shapes, nodes) = out;
+                let (_, nodes) = out;
                 // A disabled tool is announced as "Pop, unavailable".
                 let named = |n: &Node, label: &str| {
                     n.label()
@@ -2178,7 +2223,7 @@ mod tests {
                     })
                 };
                 assert!(on_bar("History"), "view switch left the bar at {width}");
-                if width >= REMOTE_OVERFLOW_WIDTH {
+                if width >= 480.0 {
                     for label in REMOTE {
                         assert!(
                             on_bar(label),
@@ -2201,12 +2246,9 @@ mod tests {
                         .filter(|n| n.role() == Role::MenuItem)
                         .collect()
                 });
-                for label in MOVABLE
-                    .into_iter()
-                    .chain(REMOTE.into_iter().filter(|_| width < REMOTE_OVERFLOW_WIDTH))
-                {
-                    let shown = on_bar(label)
-                        && text_rect(&shapes, label).is_some_and(|r| r.right() <= width + 0.5);
+                for label in MOVABLE.into_iter().chain(REMOTE) {
+                    // With its label or as an icon named by its tooltip.
+                    let shown = on_bar(label);
                     let in_menu = listed.iter().any(|n| named(n, label));
                     assert!(
                         shown != in_menu,
@@ -2217,7 +2259,7 @@ mod tests {
                 if width >= 1440.0 {
                     assert!(more.is_none(), "a wide bar has a More menu ({density:?})");
                 }
-                if width <= 640.0 {
+                if width <= 415.0 {
                     assert!(more.is_some(), "no More menu at {width} ({density:?})");
                 }
             }
@@ -2300,7 +2342,8 @@ mod tests {
             }
             shapes.iter().any(|c| find(&c.shape, text))
         };
-        let wide = bar(1240.0);
+        // Everything fits a 1280 point window, a common laptop's.
+        let wide = bar(1280.0);
         assert!(painted(&wide, "Changes") && painted(&wide, "Local only"));
         let narrow = bar(560.0);
         assert!(
@@ -2312,7 +2355,7 @@ mod tests {
             "the other views give up theirs"
         );
         assert!(!painted(&narrow, "Local only"), "the badge goes");
-        let wide = bar(1240.0);
+        let wide = bar(1280.0);
         assert!(painted(&wide, "Changes") && painted(&wide, "Local only"));
     }
     /// F1: with Tooltips at the default Helpful, resting the pointer on the toolbar's Fetch and

@@ -67,7 +67,7 @@ pub(super) fn show(ctx: &egui::Context, doc: &mut Document, footer: Footer<'_>) 
         .initial_focus(InitialFocus::Body)
         .header(|ui| {
             UnderlineTabs::new(doc, &options)
-                .label("Legal documents")
+                .label("Legal documents").seam(false)
                 .id_salt("legal-reader-tabs")
                 .show(ui);
         })

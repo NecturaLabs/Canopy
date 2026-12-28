@@ -26,7 +26,7 @@ use crate::request_view::{
     self, ChecksChoice, DraftChoice, RequestDensity, RequestSort, RequestView, ReviewChoice,
     Standing,
 };
-use crate::tab::{RepoTab, credential_refused, host_failed, host_unreachable};
+use crate::tab::{RepoTab, RequestPane, credential_refused, host_failed, host_unreachable};
 use crate::ui::art;
 use crate::ui::kit::avatar::{Avatar, AvatarSize, Person};
 use crate::ui::kit::button::{LinkButton, icon_button_side};
@@ -39,7 +39,7 @@ use crate::ui::kit::progress::{Skeleton, Spinner};
 use crate::ui::kit::row::{self, Disclosure, ListRow, Roving, RowKind, SectionHeader};
 use crate::ui::kit::select::{self, Select};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
-use crate::ui::kit::surface::{Callout, EmptyAction, EmptyState, InsetBox, NoticeAction};
+use crate::ui::kit::surface::{Callout, EmptyAction, EmptyState, NoticeAction};
 use crate::ui::kit::{self, Button, IconButton, Size, Tone, a11y, paint};
 use crate::ui::motion;
 use crate::ui::theme::{self, Palette, Style, palette};
@@ -57,12 +57,6 @@ const DETAILS_FAILED: &str = "The details could not be loaded";
 const NEEDS_SIGN_IN: &str = "Sign in first: Settings \u{2192} Accounts";
 /// The widest a branch pill in the request header grows before it is cut.
 const BRANCH_PILL_MAX: f32 = 240.0;
-/// The room the merge button and its box's padding need beside the method.
-const MERGE_ROOM: f32 = 130.0;
-/// The padding and edge of the merge controls' box above and below them.
-const INSET_BOX_PAD: i8 = 9;
-/// The room Approve and the gap after it need on that line.
-const APPROVE_ROOM: f32 = 110.0;
 
 /// Shows the requests view. Returns the list panel's rectangle and the id of the handle between
 /// it and the details when they sit side by side, for the content pane's two cards
@@ -75,6 +69,7 @@ pub fn show(
 ) -> Option<(Rect, Id)> {
     state_banner::show(ui, tab, actions);
     let Some((_, forge)) = tab.forge().cloned() else {
+        tab.requests.pane = RequestPane::Split;
         if tab.hosting_remote_unavailable() {
             empty(
                 ui,
@@ -108,6 +103,7 @@ pub fn show(
     };
     let kind = forge.kind;
     if !api_enabled {
+        tab.requests.pane = RequestPane::Split;
         empty(
             ui,
             art::local_only(),
@@ -134,6 +130,44 @@ pub fn show(
     let deeper = theme::style() == Style::Deeper;
     // Standard sets the list on the chrome tone beside the content; Deeper keeps it on the card.
     let list_ground = if deeper { s.pane } else { s.panel };
+    if ui.available_width() < COMPACT_WIDTH || ui.available_height() < COMPACT_HEIGHT {
+        let r = &mut tab.requests;
+        if r.focus_filter || r.selected.is_none() {
+            r.pane = RequestPane::List;
+        } else if r.pane == RequestPane::Split {
+            r.pane = RequestPane::Request;
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(if r.pane.showing_request() {
+                s.pane
+            } else {
+                list_ground
+            }))
+            .show(ui, |ui| {
+                compact_navigation(ui, tab, kind);
+                if tab.requests.pane.showing_request() {
+                    if let Some(wait) = tab.run_search_if_due() {
+                        ui.ctx().request_repaint_after(wait);
+                    }
+                    detail(ui, tab, kind, actions);
+                } else {
+                    // One scroll area for the controls and rows. A banner, filter count or
+                    // retry message otherwise consumes the whole height on small screens.
+                    ui.spacing_mut().scroll = request_list_scroll();
+                    let out = egui::ScrollArea::vertical()
+                        .min_scrolled_height(0.0)
+                        .auto_shrink([false, false])
+                        .id_salt("compact-requests-list")
+                        .show(ui, |ui| {
+                            list(ui, tab, kind, list_ground, actions);
+                            kit::surface::reveal_focus(ui);
+                        });
+                    paint::scroll_fade(ui, &out, list_ground);
+                }
+            });
+        return None;
+    }
+    tab.requests.pane = RequestPane::Split;
     // Deeper: each pane is a card, with half a gutter of ground on its side of the seam.
     let half_gutter = if deeper {
         crate::ui::points_i8(theme::metrics().pane_gutter / 2.0)
@@ -242,6 +276,104 @@ pub fn show(
         ui.ctx().request_repaint();
     }
     Some((rect, handle.id))
+}
+
+/// Below either limit, both panes together leave too little room to read a request.
+const COMPACT_WIDTH: f32 = 640.0;
+const COMPACT_HEIGHT: f32 = 400.0;
+
+/// A compact request starts with the description. Its title stays above the scroller.
+/// Actions reveals the full header, including the branches and review controls.
+fn compact_navigation(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind) {
+    let Some(number) = tab.requests.selected else {
+        return;
+    };
+    let m = theme::metrics();
+    let p = palette(ui.ctx());
+    egui::Frame::NONE
+        .inner_margin(Margin::symmetric(
+            crate::ui::points_i8(theme::SM),
+            crate::ui::points_i8(theme::XS),
+        ))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let mut reading = tab.requests.pane.showing_request();
+                if Segmented::new(&mut reading, &[(false, "List"), (true, "Request")])
+                    .label("Requests pane")
+                    .id_salt("requests-compact-pane")
+                    .size(Size::Sm)
+                    .show(ui)
+                    .changed()
+                {
+                    tab.requests.pane = if reading {
+                        RequestPane::Request
+                    } else {
+                        RequestPane::List
+                    };
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if reading {
+                        let open = tab.requests.pane == RequestPane::Expanded;
+                        if Button::new("Actions")
+                            .icon(if open {
+                                icon::CARET_UP
+                            } else {
+                                icon::CARET_DOWN
+                            })
+                            .size(Size::Sm)
+                            .tooltip("Show or hide branches and review actions")
+                            .show(ui)
+                            .clicked()
+                        {
+                            tab.requests.pane = if open {
+                                RequestPane::Request
+                            } else {
+                                RequestPane::Expanded
+                            };
+                        }
+                    }
+                    if reading && let Some(busy) = &tab.requests.busy {
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), Size::Sm.height()),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                Spinner::new().size(Size::Sm).label(busy.clone()).show(ui);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(busy).size(m.body_size).color(p.accent),
+                                    )
+                                    .truncate(),
+                                )
+                                .kit_tooltip(busy)
+                                .show();
+                            },
+                        );
+                    } else if let Some(r) = selected_summary(tab) {
+                        let (glyph, tone, state) = state_style(r);
+                        let title = format!("{} {}", number_text(kind, number), r.title);
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), Size::Sm.height()),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.label(RichText::new(glyph).size(m.icon_md).color(tone.color(p)))
+                                    .kit_tooltip(state)
+                                    .show();
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&title)
+                                            .font(FontId::new(m.body_size, theme::semibold()))
+                                            .color(p.text),
+                                    )
+                                    .truncate(),
+                                )
+                                .kit_tooltip(format!("{state} · {title}"))
+                                .show();
+                            },
+                        );
+                    }
+                });
+            });
+        });
 }
 
 /// The id of the request list's panel, beside the details (its width is kept under it).
@@ -606,6 +738,10 @@ fn list(
 ) {
     let s = theme::surfaces(ui.ctx());
     controls(ui, tab, kind, actions);
+    if tab.requests.pane == RequestPane::List {
+        // Empty states and short result lists need room even below a tall refresh warning.
+        ui.set_min_height(theme::metrics().control_sm * 3.0);
+    }
     let r = ui.available_rect_before_wrap();
     paint::seam_h(ui.painter(), r.x_range(), r.min.y + 0.5, s.border);
 
@@ -626,6 +762,8 @@ fn list(
         Some(Ok(items)) if !items.is_empty() => rows(ui, tab, kind, &items, ground, actions),
         Some(_) => without_list(ui, tab, kind, actions),
     }
+    // An empty list has no selected row. Never take the caret later as the user types.
+    tab.requests.focus_selected = false;
 }
 
 /// Whether there is no list to show beside a request: it did not load, or the host has nothing.
@@ -882,6 +1020,9 @@ fn filter_bar(ui: &mut Ui, tab: &mut RepoTab, items: &[RequestSummary], actions:
             .show(ui);
         if tab.requests.focus_filter {
             field.request_focus();
+            if tab.requests.pane == RequestPane::List {
+                field.scroll_to_me(Some(Align::Center));
+            }
             tab.requests.focus_filter = false;
         }
         let narrowing = view.menu_filters();
@@ -1113,116 +1254,129 @@ fn rows(
     }
     let now = jiff::Timestamp::now().as_second();
     let selected = tab.requests.selected;
-    let roving = Roving::new(
-        &ctx,
-        ("request-rows", &tab.path),
-        order.len(),
-        selected.and_then(|n| order.iter().position(|&i| items[i].number == n)),
-    );
-    let scroll_to = scroll_target(&ctx, tab, selected);
-    // The bar is always visible and keeps its own lane beside the rows (`solid_scroll`), so the
-    // handle never covers a status glyph or a label chip, as in the notification center.
-    let out = ui
-        .scope(|ui| {
-            ui.spacing_mut().scroll = request_list_scroll();
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .id_salt("requests-rows")
-                .show(ui, |ui| {
-                    egui::Frame::new()
-                        .inner_margin(Margin {
-                            left: crate::ui::points_i8(m.sidebar_pad),
-                            right: crate::ui::points_i8(m.sidebar_pad),
-                            top: crate::ui::points_i8(theme::XS),
-                            // The last row scrolls clear of the edge (design.md, Scroll edges).
-                            bottom: crate::ui::points_i8(theme::SM),
-                        })
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            a11y::group(ui, egui::accesskit::Role::List, "Requests");
-                            let content = ui.available_width() - 2.0 * row::PAD;
-                            let laid: Vec<RowLayout> = order
-                                .iter()
-                                .map(|&i| {
-                                    let r = &items[i];
-                                    let glyphs =
-                                        row_signals(&ctx, tab, r).map_or(1, |s| s.glyphs().len());
-                                    RowLayout::new(
-                                        ui.painter(),
-                                        r,
-                                        kind,
-                                        glyphs,
-                                        content,
-                                        now,
-                                        tab.request_density,
-                                    )
-                                })
-                                .collect();
-                            let heights: Vec<f32> = laid.iter().map(|l| l.height).collect();
-                            let top = ui.cursor().min.y;
-                            if let Some(at) = scroll_to.filter(|&at| at < heights.len()) {
-                                let (y, h) = (heights[..at].iter().sum::<f32>(), heights[at]);
-                                let width = ui.available_width();
-                                ui.scroll_to_rect(
-                                    Rect::from_min_size(pos2(0.0, top + y), vec2(width, h)),
-                                    None,
-                                );
-                            }
-                            let span = visible_span(&heights, top, ui.clip_rect().y_range());
-                            let width = ui.available_width();
-                            if span.before > 0.0 {
-                                ui.allocate_space(vec2(width, span.before));
-                            }
-                            for at in span.range.clone() {
-                                let r = &items[order[at]];
-                                let is_selected = selected == Some(r.number);
-                                if is_selected {
-                                    roving.follow(&ctx, at);
-                                }
-                                let signals = row_signals(&ctx, tab, r);
-                                let response = row(
-                                    ui,
-                                    r,
-                                    RowDraw {
-                                        kind,
-                                        layout: &laid[at],
-                                        signals,
-                                        selected: is_selected,
-                                        ground,
-                                        index: at,
-                                        list: roving,
-                                        now,
-                                    },
-                                );
-                                if response.clicked() {
-                                    tab.select_request(r.number);
-                                }
-                            }
-                            if span.after > 0.0 {
-                                ui.allocate_space(vec2(width, span.after));
-                            }
-                            if tab.requests.more {
-                                // The next page is asked for once the end is half a view away.
-                                let near_end = span.after <= ui.clip_rect().height() * 0.5;
-                                if near_end && wants_more(tab) {
-                                    actions.push(Action::LoadMoreRequests);
-                                }
-                                if !tab.requests.more_failed {
-                                    ui.add_space(theme::SM);
-                                    ui.vertical_centered(|ui| {
-                                        Spinner::new()
-                                            .size(Size::Sm)
-                                            .label(format!("more {}s", kind.request_noun()))
-                                            .show(ui);
-                                    });
-                                    ui.add_space(theme::SM);
-                                }
-                            }
+    let selected_at = selected.and_then(|n| order.iter().position(|&i| items[i].number == n));
+    let roving = Roving::new(&ctx, ("request-rows", &tab.path), order.len(), selected_at);
+    let moved = scroll_target(&ctx, tab, selected);
+    let scroll_to = if tab.requests.focus_selected
+        && !ctx.text_edit_focused()
+        && let Some(at) = selected_at
+    {
+        roving.focus(&ctx, at);
+        Some(at)
+    } else {
+        moved
+    };
+    let compact = tab.requests.pane == RequestPane::List;
+    let mut draw = |ui: &mut Ui| {
+        egui::Frame::new()
+            .inner_margin(Margin {
+                left: crate::ui::points_i8(m.sidebar_pad),
+                right: crate::ui::points_i8(m.sidebar_pad),
+                top: crate::ui::points_i8(theme::XS),
+                // The last row scrolls clear of the edge (design.md, Scroll edges).
+                bottom: crate::ui::points_i8(theme::SM),
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                a11y::group(ui, egui::accesskit::Role::List, "Requests");
+                let content = ui.available_width() - 2.0 * row::PAD;
+                let laid: Vec<RowLayout> = order
+                    .iter()
+                    .map(|&i| {
+                        let r = &items[i];
+                        let glyphs = row_signals(&ctx, tab, r).map_or(1, |s| s.glyphs().len());
+                        RowLayout::new(
+                            ui.painter(),
+                            r,
+                            kind,
+                            glyphs,
+                            content,
+                            now,
+                            tab.request_density,
+                        )
+                    })
+                    .collect();
+                let heights: Vec<f32> = laid.iter().map(|l| l.height).collect();
+                let top = ui.cursor().min.y;
+                if let Some(at) = scroll_to.filter(|&at| at < heights.len()) {
+                    let (y, h) = (heights[..at].iter().sum::<f32>(), heights[at]);
+                    let width = ui.available_width();
+                    ui.scroll_to_rect(
+                        Rect::from_min_size(pos2(0.0, top + y), vec2(width, h)),
+                        None,
+                    );
+                }
+                let span = visible_span(&heights, top, ui.clip_rect().y_range());
+                let width = ui.available_width();
+                if span.before > 0.0 {
+                    ui.allocate_space(vec2(width, span.before));
+                }
+                for at in span.range.clone() {
+                    let r = &items[order[at]];
+                    let is_selected = selected == Some(r.number);
+                    if is_selected {
+                        roving.follow(&ctx, at);
+                    }
+                    let signals = row_signals(&ctx, tab, r);
+                    let response = row(
+                        ui,
+                        r,
+                        RowDraw {
+                            kind,
+                            layout: &laid[at],
+                            signals,
+                            selected: is_selected,
+                            ground,
+                            index: at,
+                            list: roving,
+                            now,
+                        },
+                    );
+                    if response.clicked() {
+                        tab.select_request(r.number);
+                        if compact {
+                            roving.cancel_focus(&ctx);
+                            tab.requests.pane = RequestPane::Request;
+                        }
+                    }
+                }
+                if span.after > 0.0 {
+                    ui.allocate_space(vec2(width, span.after));
+                }
+                if tab.requests.more {
+                    // The next page is asked for once the end is half a view away.
+                    let near_end = span.after <= ui.clip_rect().height() * 0.5;
+                    if near_end && wants_more(tab) {
+                        actions.push(Action::LoadMoreRequests);
+                    }
+                    if !tab.requests.more_failed {
+                        ui.add_space(theme::SM);
+                        ui.vertical_centered(|ui| {
+                            Spinner::new()
+                                .size(Size::Sm)
+                                .label(format!("more {}s", kind.request_noun()))
+                                .show(ui);
                         });
-                })
-        })
-        .inner;
-    paint::scroll_fade(ui, &out, ground);
+                        ui.add_space(theme::SM);
+                    }
+                }
+            });
+    };
+    if compact {
+        draw(ui);
+    } else {
+        // The bar has a lane of its own so it never covers a status glyph or a label chip.
+        let out = ui
+            .scope(|ui| {
+                ui.spacing_mut().scroll = request_list_scroll();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .id_salt("requests-rows")
+                    .show(ui, draw)
+            })
+            .inner;
+        paint::scroll_fade(ui, &out, ground);
+    }
     // An arrow on a focused row moves the selection; focus follows it next frame.
     if let Some((from, to)) = roving.moved(&ctx) {
         let delta = if to >= from {
@@ -1351,7 +1505,7 @@ impl RowLayout {
                 painter.layout_no_wrap(
                     format!("{} {count}", icon::CHATS),
                     small.clone(),
-                    p.fields.comments,
+                    p.text_dim,
                 )
             })
             .filter(|galley| after_checks - comment_badge_width(galley) >= title_least);
@@ -1374,7 +1528,7 @@ impl RowLayout {
         job.wrap.max_width = title_width;
         job.wrap.max_rows = if dense { 1 } else { TITLE_ROWS };
         for (text, color) in [
-            (number_text(kind, r.number), p.fields.number),
+            (number_text(kind, r.number), p.accent),
             (format!(" {}", r.title), Color32::PLACEHOLDER),
         ] {
             job.append(
@@ -1407,9 +1561,9 @@ impl RowLayout {
         meta_job.wrap.max_rows = 1;
         meta_job.wrap.break_anywhere = true;
         for (text, color) in [
-            (r.author.clone(), p.fields.author),
+            (r.author.clone(), p.text_dim),
             ("  ·  ".to_owned(), p.text_faint),
-            (widgets::relative_time(r.updated_at, now), p.fields.time),
+            (widgets::relative_time(r.updated_at, now), p.text_faint),
         ] {
             meta_job.append(
                 &text,
@@ -1583,7 +1737,7 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
                 painter.galley(
                     pos2(right - size.x, title_y - size.y / 2.0),
                     Arc::clone(comments),
-                    p.fields.comments,
+                    p.text_dim,
                 );
             }
             let title_height = layout.title.size().y;
@@ -1643,15 +1797,6 @@ impl LabelTint {
             // A provider can send any RGB. Do not send it into Palette's permanent ink cache.
             Self::Provider(_) => provider_label_colours(p, hue),
             Self::Name(_) | Self::Count => label_chip_colours(p, hue, ground),
-        }
-    }
-
-    /// A provider's colour can be close to the pane's own: a faint edge keeps the chip a chip.
-    fn outline(self, painter: &Painter, rect: Rect, rounding: CornerRadius, ink: Color32) {
-        const STRENGTH: f32 = 0.25;
-        if matches!(self, Self::Provider(_)) {
-            let edge = egui::Stroke::new(1.0, ink.gamma_multiply(STRENGTH));
-            painter.rect_stroke(rect, rounding, edge, egui::StrokeKind::Inside);
         }
     }
 
@@ -1726,7 +1871,6 @@ impl LabelChips {
             let rect = Rect::from_min_size(pos2(x, y - height / 2.0), vec2(*width, height));
             let rounding = CornerRadius::same(theme::metrics().radius_sm);
             painter.rect_filled(rect, rounding, fill);
-            tint.outline(painter, rect, rounding, ink);
             painter.galley(
                 pos2(x + pad, y - galley.size().y / 2.0),
                 Arc::clone(galley),
@@ -1739,9 +1883,42 @@ impl LabelChips {
 
 /// Keep the same opaque provider tint in the list and on the details pane. The row's
 /// selection and hover overlays remain visible around the chip, not behind its text. The tint is
-/// faint enough for the theme's text to be readable on any colour.
+/// faint enough for the theme's text to be readable on any colour, and one close to a ground it
+/// lies on, the selected row's among them, is lifted until the chip shows without an edge around
+/// it: on a light theme by giving it more of a fuller version of its own hue, which sets it apart
+/// by colour (a step towards the text turns a pale yellow to khaki), and only then towards the
+/// text.
 fn provider_label_colours(p: &Palette, hue: Color32) -> (Color32, Color32) {
-    (theme::over(Palette::badge_fill(hue), p.s().pane), p.text)
+    const SHOWS: f64 = 1.2;
+    const READS: f64 = 7.0;
+    let s = p.s();
+    let tint = theme::over(Palette::badge_fill(hue), s.pane);
+    let grounds = [s.pane, s.panel].map(|g| [g, theme::over(p.selected(), g)]);
+    let grounds = grounds.as_flattened();
+    let hued = (0u8..=10).filter(|_| !p.dark).map(|step| {
+        let step = f32::from(step);
+        let share = (0.32 + step * 0.05).min(0.8);
+        theme::mix(s.pane, theme::fuller(hue, 1.0 + step * 0.2), share)
+    });
+    let coloured = hued.filter(|c| theme::contrast(p.text, *c) >= READS);
+    let shaded = |step: u8| theme::mix(tint, p.text, f32::from(step) * 0.02);
+    let shows = |c: &Color32| grounds.iter().all(|g| theme::contrast(*c, *g) >= SHOWS);
+    let fill = coloured
+        .into_iter()
+        .find(|c| grounds.iter().all(|g| apart(*c, *g) >= APART))
+        .or_else(|| (0..=15).map(shaded).find(shows))
+        .unwrap_or(tint);
+    (fill, p.text)
+}
+
+/// The least [`apart`] of a label chip and its ground that shows without an edge between them.
+const APART: f32 = 0.055;
+
+/// How far apart two opaque colours are in Oklab, where equal distances look alike.
+fn apart(a: Color32, b: Color32) -> f32 {
+    let [a, b] = [a, b].map(nectura_ui::contrast::oklab);
+    let squares = a.iter().zip(b).map(|(a, b)| (a - b).powi(2));
+    squares.sum::<f32>().sqrt()
 }
 
 /// Replicate the kit badge's sizing and accessible label without adding external hues to its cache.
@@ -1762,7 +1939,6 @@ fn request_label_badge(ui: &mut Ui, label: &RequestLabel, p: &Palette) {
         // As in the list.
         let rounding = CornerRadius::same(theme::metrics().radius_sm);
         painter.rect_filled(rect, rounding, fill);
-        tint.outline(painter, rect, rounding, ink);
         painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
     }
     chip::label_response(response, &label.name, None);
@@ -1915,9 +2091,11 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
     let m = theme::metrics();
     let ground = theme::surfaces(ui.ctx()).pane;
     let selected = tab.requests.selected;
+    let reading = tab.requests.pane == RequestPane::Request;
     reset_detail_scroll(
         ui,
-        selected.map(|number| detail_scroll_scope(&tab.path, kind, tab.forge(), number)),
+        selected
+            .map(|number| detail_scroll_scope(&tab.path, kind, tab.forge(), number).with(reading)),
     );
     let Some(number) = selected else {
         // Its text wraps clear of the pane's edges.
@@ -1950,77 +2128,82 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
         .show(ui, |ui| {
             egui::Frame::new()
                 .inner_margin(Margin::symmetric(
-                    crate::ui::points_i8(theme::XL),
-                    crate::ui::points_i8(theme::LG),
+                    crate::ui::points_i8(if reading { theme::SM } else { theme::XL }),
+                    crate::ui::points_i8(if reading { theme::XS } else { theme::LG }),
                 ))
                 .show(ui, |ui| {
                     ui.set_max_width(ui.available_width().min(theme::MEASURE));
-                    // Header.
-                    let (glyph, tone, state) = state_style(&summary);
-                    ui.horizontal(|ui| {
-                        Badge::new(format!("{glyph} {state}")).tone(tone).show(ui);
-                        ui.label(
-                            RichText::new(number_text(kind, summary.number))
-                                .size(m.subtitle_size)
-                                .color(p.fields.number),
-                        );
-                        if let Some(d) = &details {
-                            let n = number_format::count(ui, d.comments.len());
+                    if !reading {
+                        let (glyph, tone, state) = state_style(&summary);
+                        ui.horizontal(|ui| {
+                            Badge::new(format!("{glyph} {state}")).tone(tone).show(ui);
                             ui.label(
-                                RichText::new(format!("{} {n}", icon::CHATS))
-                                    .size(m.body_size)
-                                    .color(p.fields.comments),
-                            )
-                            .kit_tooltip(format!(
-                                "{n} comment{}",
-                                if d.comments.len() == 1 { "" } else { "s" }
-                            ))
-                            .show();
-                        }
-                    });
-                    ui.add_space(theme::XS);
-                    ui.label(
-                        RichText::new(&summary.title)
-                            .font(theme::heading(m.headline_size))
-                            .color(p.text),
-                    );
-                    ui.add_space(theme::XS);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(&summary.author)
-                                .font(FontId::new(m.body_size, theme::semibold()))
-                                .color(p.fields.author),
-                        );
-                        ui.label(
-                            RichText::new("wants to merge")
-                                .size(m.body_size)
-                                .color(p.text_dim),
-                        );
-                        branch_pill(ui, &visible_name(&summary.source_branch));
-                        ui.label(RichText::new("into").size(m.body_size).color(p.text_dim));
-                        branch_pill(ui, &visible_name(&summary.target_branch));
-                        widgets::wrapped_fact(
-                            ui,
-                            &format!(
-                                "updated {}",
-                                widgets::relative_time(summary.updated_at, now)
-                            ),
-                            m.meta_size,
-                            p.fields.time,
-                        );
-                    });
-                    if !summary.labels.is_empty() {
-                        ui.add_space(theme::XS);
-                        ui.horizontal_wrapped(|ui| {
-                            for l in &summary.labels {
-                                request_label_badge(ui, l, p);
+                                RichText::new(number_text(kind, summary.number))
+                                    .size(m.subtitle_size)
+                                    .color(p.accent),
+                            );
+                            if let Some(d) = &details {
+                                let n = number_format::count(ui, d.comments.len());
+                                ui.label(
+                                    RichText::new(format!("{} {n}", icon::CHATS))
+                                        .size(m.body_size)
+                                        .color(p.text_dim),
+                                )
+                                .kit_tooltip(format!(
+                                    "{n} comment{}",
+                                    if d.comments.len() == 1 { "" } else { "s" }
+                                ))
+                                .show();
                             }
                         });
+                        ui.add_space(theme::XS);
+                        ui.label(
+                            RichText::new(&summary.title)
+                                .font(theme::heading(m.headline_size))
+                                .color(p.text),
+                        );
+                        ui.add_space(theme::XS);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(&summary.author)
+                                    .font(FontId::new(m.body_size, theme::semibold()))
+                                    .color(p.text_dim),
+                            );
+                            ui.label(
+                                RichText::new(match summary.state {
+                                    RequestState::Open => "wants to merge",
+                                    RequestState::Merged | RequestState::Closed => {
+                                        "proposed merging"
+                                    }
+                                })
+                                .size(m.body_size)
+                                .color(p.text_dim),
+                            );
+                            branch_pill(ui, &visible_name(&summary.source_branch));
+                            ui.label(RichText::new("into").size(m.body_size).color(p.text_dim));
+                            branch_pill(ui, &visible_name(&summary.target_branch));
+                            widgets::wrapped_fact(
+                                ui,
+                                &format!(
+                                    "updated {}",
+                                    widgets::relative_time(summary.updated_at, now)
+                                ),
+                                m.meta_size,
+                                p.text_faint,
+                            );
+                        });
+                        if !summary.labels.is_empty() {
+                            ui.add_space(theme::XS);
+                            ui.horizontal_wrapped(|ui| {
+                                for l in &summary.labels {
+                                    request_label_badge(ui, l, p);
+                                }
+                            });
+                        }
+                        ui.add_space(theme::MD);
+                        action_bar(ui, tab, kind, &summary, details.as_deref(), actions);
+                        ui.add_space(theme::LG);
                     }
-                    ui.add_space(theme::MD);
-                    action_bar(ui, tab, kind, &summary, details.as_deref(), actions);
-                    ui.add_space(theme::LG);
-
                     let error = match &tab.requests.details {
                         Some(Err(e)) => Some(e.clone()),
                         _ => None,
@@ -2040,8 +2223,13 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                             }
                         }
                         (None, Some(d)) => {
+                            if tab.requests.pane.showing_request()
+                                && tab.requests.refresh_error.is_some()
+                            {
+                                refresh_failed(ui, tab);
+                            }
                             details_refresh_failed(ui, tab, number);
-                            body(ui, d, now, actions);
+                            body(ui, d, now, actions, reading);
                             comment_box(ui, tab, number, actions);
                         }
                         (None, None) => {
@@ -2052,6 +2240,7 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                         }
                     }
                 });
+            kit::surface::reveal_focus(ui);
         });
     paint::scroll_fade(ui, &out, ground);
 }
@@ -2392,62 +2581,48 @@ fn action_bar(
         };
         let methods_width =
             select::fit_width(ui, MergeMethod::ALL.into_iter().map(MergeMethod::label));
-        ui.horizontal_wrapped(|ui| {
-            // On one line, Approve is centred on the merge controls' box; else the box is under it.
-            let beside = ui.available_width() >= APPROVE_ROOM + methods_width + MERGE_ROOM;
-            let margin = if beside {
-                Margin::symmetric(0, INSET_BOX_PAD)
-            } else {
-                Margin {
-                    bottom: crate::ui::points_i8(theme::SM),
-                    ..Margin::ZERO
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = m.control;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(theme::SM, theme::SM);
+                if Button::new("Approve")
+                    .icon(icon::CHECK)
+                    .icon_tone(Tone::Success)
+                    .enabled(approve.is_some())
+                    .shortcut(Command::ApproveRequest)
+                    .disabled_reason(approve_reason)
+                    .show(ui)
+                    .clicked()
+                    && let Some(action) = approve
+                {
+                    actions.push(action);
                 }
-            };
-            let clicked = egui::Frame::NONE
-                .outer_margin(margin)
-                .show(ui, |ui| {
-                    Button::new("Approve")
-                        .icon(icon::CHECK)
-                        .icon_tone(Tone::Success)
-                        .enabled(approve.is_some())
-                        .shortcut(Command::ApproveRequest)
-                        .disabled_reason(approve_reason)
-                        .show(ui)
-                        .clicked()
-                })
-                .inner;
-            if clicked && let Some(action) = approve {
-                actions.push(action);
-            }
-            if !beside {
-                ui.end_row();
-            }
-            InsetBox::new().show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let methods = MergeMethod::ALL.map(|method| (method, method.label()));
-                    Select::new(&mut tab.requests.merge_method, &methods)
-                        .name("Merge method")
-                        .width(methods_width.min(ui.available_width().max(80.0)))
-                        .id_salt("merge-method")
-                        .show(ui);
-                    let dialog = merge_confirmation(tab, kind, r, d);
-                    // Merge leads only when nothing speaks against it.
-                    let mut merge = Button::new("Merge…")
-                        .icon(icon::GIT_MERGE)
-                        .enabled(dialog.is_some())
-                        .tooltip("Confirm this merge before it runs")
-                        .disabled_reason(blocker.as_ref().map_or(WAIT, |b| b.reason));
-                    if risks.is_empty() {
-                        merge = merge.primary();
-                    } else {
-                        merge = merge.icon_tone(Tone::Warning);
-                    }
-                    if merge.show(ui).clicked()
-                        && let Some(dialog) = dialog
-                    {
-                        actions.push(Action::OpenDialog(dialog));
-                    }
-                });
+                // Reviewing and merging are two decisions: the merge pair stands apart.
+                ui.add_space(theme::LG);
+                let methods = MergeMethod::ALL.map(|method| (method, method.label()));
+                Select::new(&mut tab.requests.merge_method, &methods)
+                    .name("Merge method")
+                    .size(Size::Md)
+                    .width(methods_width.min(ui.available_width().max(80.0)))
+                    .id_salt("merge-method")
+                    .show(ui);
+                let dialog = merge_confirmation(tab, kind, r, d);
+                // Merge leads only when nothing speaks against it.
+                let mut merge = Button::new("Merge…")
+                    .icon(icon::GIT_MERGE)
+                    .enabled(dialog.is_some())
+                    .tooltip("Confirm this merge before it runs")
+                    .disabled_reason(blocker.as_ref().map_or(WAIT, |b| b.reason));
+                if risks.is_empty() {
+                    merge = merge.primary();
+                } else {
+                    merge = merge.icon_tone(Tone::Warning);
+                }
+                if merge.show(ui).clicked()
+                    && let Some(dialog) = dialog
+                {
+                    actions.push(Action::OpenDialog(dialog));
+                }
             });
         });
         let note = blocker.and_then(|b| b.note).or_else(|| risk_note(&risks));
@@ -2474,7 +2649,9 @@ fn action_bar(
             );
         });
     }
-    if let Some(b) = &tab.requests.busy {
+    if !tab.requests.pane.showing_request()
+        && let Some(b) = &tab.requests.busy
+    {
         ui.horizontal(|ui| {
             Spinner::new().size(Size::Sm).label(b.clone()).show(ui);
             ui.label(RichText::new(b).size(m.meta_size).color(p.accent));
@@ -2670,7 +2847,7 @@ fn summary_stats(d: &RequestDetails, number_format: NumberFormat) -> Vec<Stat> {
     stats
 }
 
-fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
+fn stats(ui: &mut Ui, d: &RequestDetails) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     // Stats: the counts in the dim text, the lines in the added and removed colours.
@@ -2698,9 +2875,20 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
         });
         ui.add_space(theme::MD);
     }
+}
 
-    // Description.
-    InsetBox::new().show(ui, |ui| {
+fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>, reading: bool) {
+    let p = palette(ui.ctx());
+    let m = theme::metrics();
+    if !reading {
+        stats(ui, d);
+    }
+    // The description, on a ground of its own: its headings are the author's, not Canopy's.
+    let ground = egui::Frame::new()
+        .fill(p.hover())
+        .corner_radius(CornerRadius::same(m.radius))
+        .inner_margin(Margin::same(crate::ui::points_i8(theme::MD)));
+    ground.show(ui, |ui| {
         ui.set_width(ui.available_width());
         if d.body.trim().is_empty() {
             ui.label(
@@ -2715,6 +2903,9 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
     });
     ui.add_space(theme::LG);
 
+    if reading {
+        stats(ui, d);
+    }
     let incomplete: Vec<_> = [
         (d.incomplete.checks, "checks"),
         (d.incomplete.reviews, "reviews"),
@@ -3048,6 +3239,18 @@ mod tests {
     }
 
     #[test]
+    fn past_requests_describe_a_proposal_in_the_past() {
+        for state in [RequestState::Closed, RequestState::Merged] {
+            let mut tab = loaded_tab(state);
+            let frame = render(theme::ThemeId::Midnight, SCREEN, |ui| {
+                detail(ui, &mut tab, ForgeKind::GitHub, &mut Vec::new());
+            });
+            assert!(frame.has("proposed merging"), "{:?}", frame.texts);
+            assert!(!frame.has("wants to merge"));
+        }
+    }
+
+    #[test]
     fn changing_requests_resets_detail_scroll_but_a_details_refresh_keeps_it() {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
@@ -3180,7 +3383,7 @@ mod tests {
                 },
                 |ui| {
                     p = Some(palette(ui.ctx()));
-                    body(ui, &d, 0, &mut Vec::new());
+                    body(ui, &d, 0, &mut Vec::new(), false);
                 },
             );
             out.textures_delta.clear();
@@ -3220,7 +3423,7 @@ mod tests {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
                     ..Default::default()
                 },
-                |ui| body(ui, d, 0, &mut Vec::new()),
+                |ui| body(ui, d, 0, &mut Vec::new(), false),
             );
             out.textures_delta.clear();
             let mut texts = Vec::new();
@@ -3285,7 +3488,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 640.0))),
                 ..Default::default()
             },
-            |ui| body(ui, &d, 0, &mut Vec::new()),
+            |ui| body(ui, &d, 0, &mut Vec::new(), false),
         );
         out.textures_delta.clear();
         let (painted, clip) = out
@@ -4332,7 +4535,7 @@ mod tests {
                 .any(|(_, line)| line == "Review required")
         );
         let frame = render(theme::ThemeId::Midnight, SCREEN, |ui| {
-            body(ui, &d, 0, &mut Vec::new());
+            body(ui, &d, 0, &mut Vec::new(), false);
         });
         for words in [
             "Incomplete lists: reviews",
@@ -4369,7 +4572,7 @@ mod tests {
             ]
         );
         for theme in [theme::ThemeId::Midnight, theme::ThemeId::Observatory] {
-            let frame = render(theme, SCREEN, |ui| body(ui, &d, 0, &mut Vec::new()));
+            let frame = render(theme, SCREEN, |ui| body(ui, &d, 0, &mut Vec::new(), false));
             assert!(
                 frame.mentions("Incomplete lists: checks, reviews, comments"),
                 "{:?}",
@@ -5677,6 +5880,164 @@ mod tests {
     }
 
     #[test]
+    fn compact_focus_reveals_review_controls_and_filtered_rows_after_a_failed_refresh() {
+        use crate::ui::kit::testkit;
+        let ctx = testkit::ctx();
+        let mut tab = loaded_tab(RequestState::Open);
+        tab.forges = vec![(
+            "origin".into(),
+            canopy_core::forge::Forge::parse("https://github.com/example/project.git", &[])
+                .unwrap(),
+        )];
+        tab.requests.pane = RequestPane::Expanded;
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(450.0, 166.0));
+        let mut time = 0.0;
+        let mut frame = |tab: &mut RepoTab, events| {
+            time += 1.0;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    show(ui, tab, true, &mut Vec::new());
+                },
+            );
+            output.textures_delta.clear();
+        };
+        let focused = || {
+            ctx.memory(egui::Memory::focused)
+                .and_then(|id| ctx.read_response(id))
+                .map(|r| r.rect)
+        };
+        frame(&mut tab, Vec::new());
+        let mut checked = 0;
+        for _ in 0..8 {
+            frame(&mut tab, testkit::key(egui::Key::Tab));
+            for _ in 0..4 {
+                frame(&mut tab, Vec::new());
+            }
+            if let Some(rect) = focused()
+                && rect.top() >= theme::metrics().control_lg
+            {
+                assert!(screen.contains_rect(rect), "off-screen action {rect:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 2, "Tab did not reach the review controls");
+        tab.request_view.text = "Request".into();
+        tab.requests.refresh_error = Some("Connection timed out".into());
+        tab.requests.pane = RequestPane::List;
+        tab.requests.focus_selected = true;
+        for _ in 0..6 {
+            frame(&mut tab, Vec::new());
+        }
+        let row = focused().unwrap();
+        assert!(
+            row.width() > screen.width() * 0.8 && screen.contains_rect(row),
+            "selected row {row:?}"
+        );
+    }
+
+    #[test]
+    fn a_small_pane_shows_the_description_then_restores_the_split_and_draft() {
+        use crate::ui::kit::testkit;
+        let ctx = testkit::ctx();
+        ctx.enable_accesskit();
+        let mut tab = loaded_tab(RequestState::Open);
+        tab.forges = vec![(
+            "origin".into(),
+            canopy_core::forge::Forge::parse("https://github.com/example/project.git", &[])
+                .unwrap(),
+        )];
+        let mut d = details(RequestState::Open);
+        d.body = "First line\n\nSecond line\n\nThird line\n\nFourth line".into();
+        tab.requests.details = Some(Ok(Arc::new(d)));
+        tab.requests.comment = "Keep me".into();
+        let frame = |tab: &mut RepoTab, size, events| {
+            let mut split = false;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    split = show(ui, tab, true, &mut Vec::new()).is_some();
+                },
+            );
+            out.textures_delta.clear();
+            assert_eq!(split, size.x >= 640.0 && size.y >= 400.0);
+            out
+        };
+        let size = vec2(450.0, 166.0);
+        let out = frame(&mut tab, size, Vec::new());
+        assert_eq!(tab.requests.pane, RequestPane::Request);
+        let fourth = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("Fourth line") => {
+                    Some(t.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(fourth.bottom() <= size.y, "{fourth:?}");
+        let click = |tab: &mut RepoTab, name: &str| {
+            let nodes = frame(tab, size, Vec::new())
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes;
+            let rect = nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    node.label()
+                        .filter(|label| label.starts_with(name))
+                        .and_then(|_| node.bounds())
+                })
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let pos = pos2(
+                nectura_ui::to_f32(rect.x0.midpoint(rect.x1)),
+                nectura_ui::to_f32(rect.y0.midpoint(rect.y1)),
+            );
+            frame(tab, size, testkit::press(pos));
+            frame(tab, size, testkit::release(pos));
+        };
+        click(&mut tab, "Actions");
+        assert_eq!(tab.requests.pane, RequestPane::Expanded);
+        click(&mut tab, "List");
+        assert_eq!(tab.requests.pane, RequestPane::List);
+        click(&mut tab, "Open pull request #7");
+        assert_eq!(tab.requests.pane, RequestPane::Request);
+        tab.requests.focus_filter = true;
+        frame(&mut tab, size, Vec::new());
+        assert_eq!(tab.requests.pane, RequestPane::List);
+        assert!(!tab.requests.focus_filter);
+        frame(&mut tab, size, vec![egui::Event::Text("j".into())]);
+        assert_eq!(
+            tab.request_view.text, "j",
+            "the row must not reclaim focus from the filter"
+        );
+        tab.requests.focus_selected = true;
+        frame(&mut tab, size, Vec::new());
+        assert!(
+            !tab.requests.focus_selected,
+            "no focus transfer to a filtered row"
+        );
+        tab.request_view.text.clear();
+        for size in [vec2(480.0, 700.0), vec2(1000.0, 399.0), SCREEN] {
+            frame(&mut tab, size, Vec::new());
+        }
+        assert_eq!(tab.requests.pane, RequestPane::Split);
+        assert_eq!(tab.requests.selected, Some(7));
+        assert_eq!(tab.requests.comment, "Keep me");
+    }
+
+    #[test]
     fn the_list_follows_the_window_until_the_user_sets_a_width() {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
@@ -5718,7 +6079,7 @@ mod tests {
             );
         }
         // In a quarter-screen tile the details keep the larger part.
-        for room in [480.0, 640.0] {
+        for room in [640.0, 650.0] {
             let (list, _) = frame(room, Vec::new(), &mut tab);
             assert!(
                 (LIST_NARROW_MIN - 1.0..room / 2.0 + 1.0).contains(&list.width()),
@@ -6181,6 +6542,15 @@ mod tests {
                             ratio >= 4.5,
                             "{theme_id:?}/{style:?} hc={high_contrast} {rgb:?}: {ratio}"
                         );
+                        // The chip shows on a plain row and on the selected one: lighter or darker
+                        // than it, or, on a light theme, plainly another colour.
+                        for ground in [p.s().panel, theme::over(p.selected(), p.s().panel)] {
+                            let shows = theme::contrast(fill, ground);
+                            assert!(
+                                shows >= 1.1 || (!p.dark && apart(fill, ground) >= APART),
+                                "{theme_id:?}/{style:?} hc={high_contrast} {rgb:?}: {shows}"
+                            );
+                        }
                     }
                 }
             }
@@ -6188,10 +6558,10 @@ mod tests {
         theme::set_high_contrast(restore_contrast);
     }
 
-    /// Every field of a row is painted in its own token: the number, the author and the age in the
-    /// list, and in the details header those, the labels and the comment count.
+    /// Plain metadata is plain text, in the list and in the details header: only the number has the
+    /// accent and a label its own hue, so the state, the checks and the reviews stand out.
     #[test]
-    fn every_field_of_a_row_and_of_the_header_has_its_own_colour() {
+    fn a_request_keeps_its_colour_for_the_number_its_state_and_its_labels() {
         for theme_id in theme::ThemeId::ALL {
             let ctx =
                 kit::testkit::ctx_with(theme_id, Style::Standard, theme::Density::Comfortable);
@@ -6215,15 +6585,15 @@ mod tests {
             });
             let laid = laid.expect("laid out");
             let title = runs(&laid.title);
-            assert_eq!(title[0], ("#7".to_owned(), p.fields.number), "{theme_id:?}");
+            assert_eq!(title[0], ("#7".to_owned(), p.accent), "{theme_id:?}");
             assert_eq!(
                 title[1].1,
                 Color32::PLACEHOLDER,
                 "the title takes the row's text"
             );
             let meta = runs(laid.meta.as_ref().expect("a meta line"));
-            assert_eq!(meta[0], ("ann".to_owned(), p.fields.author), "{theme_id:?}");
-            assert_eq!(meta[2].1, p.fields.time, "{theme_id:?}");
+            assert_eq!(meta[0], ("ann".to_owned(), p.text_dim), "{theme_id:?}");
+            assert_eq!(meta[1].1, p.text_faint, "{theme_id:?}: the age");
 
             let mut tab = loaded_tab(RequestState::Open);
             tab.requests.details = Some(Ok(Arc::new(RequestDetails {
@@ -6248,15 +6618,11 @@ mod tests {
             let shapes = painted(theme_id, vec2(900.0, 700.0), |ui| {
                 detail(ui, &mut tab, ForgeKind::GitHub, &mut Vec::new());
             });
-            assert_eq!(laid_ink(&shapes, "#7"), p.fields.number, "{theme_id:?}");
-            assert_eq!(
-                laid_ink(&shapes, "Reviewer"),
-                p.fields.author,
-                "{theme_id:?}"
-            );
+            assert_eq!(laid_ink(&shapes, "#7"), p.accent, "{theme_id:?}");
+            assert_eq!(laid_ink(&shapes, "Reviewer"), p.text_dim, "{theme_id:?}");
             assert_eq!(
                 laid_ink(&shapes, &format!("{} 2", icon::CHATS)),
-                p.fields.comments,
+                p.text_dim,
                 "{theme_id:?}"
             );
             let hue = LabelTint::name("bug").hue(p);
