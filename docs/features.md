@@ -124,7 +124,7 @@ In a trusted repository git runs these as in a terminal.
 | Incremental loading ("Load more") | Done | ? | ? | ? |
 | Search the history for changed text (Shift+F in History, or the palette): the commits and files whose change added or removed a string (`git log -S`) or touched lines matching a regular expression (`-G`), newest first, up to 300 commits; a result opens that commit with the file's diff; reads blobs through the git CLI with lazy fetch off and no textconv or external diff, so a partial clone downloads nothing (an object it lacks fails the search with git's message) and a repository's own diff programs never run; the searched text is not logged | Done | Yes | ? | ? |
 | File history: the commits that changed a file, followed back through renames (`git log --follow`), from the Changes file menu, a commit's file menu or the command palette; choosing one opens that commit's diff of the file, leaving the working tree alone; each row keeps its author and date whole (the summary is cut first), a merge commit that lists no change to the file shows a merge glyph instead of a status, and the dialog says when it lists only the commits up to the one it was opened from | Done | Yes | Yes | Yes |
-| Blame: a file's lines with the short id, author and date of the commit that last changed each (follows renames); the Blame button in a file's diff header, or "Blame selected file" in the command palette, shows it in place of the diff, as of the commit being viewed or the working tree; lines in a row from one commit name it once, on the first of them in view, and again on the line under the pointer; clicking a line's commit opens it in History; changes not committed yet are marked | Done | Yes | Yes | Yes |
+| Blame: a file's lines with the short id, author and date of the commit that last changed each (follows renames); the Blame button in a file's diff header, or "Blame selected file" in the command palette, shows it in place of the diff, as of the commit being viewed or the working tree; lines in a row from one commit name it once, on the first of them in view, and again on the line under the pointer, with a rail in one colour down the run; clicking a line's commit opens it in History; changes not committed yet are marked | Done | Yes | Yes | Yes |
 | Reflog view | Planned | ? | ? | ? |
 | Undo last operation | Planned | ? | Yes | No |
 | History minimap: click or drag beside a long, unfiltered graph to scroll through loaded commits without changing the selection | Unreleased (#101) | No | ? | No |
@@ -137,8 +137,8 @@ The minimap is on by default; turn it off in Settings → Appearance → History
 in narrow panes, while searching, or when three screens or fewer are enough to show the loaded history.
 
 Operation state and guarded Continue/Abort actions stay visible in History, Changes and Requests.
-A merge has only Abort there: Commit merge in the composer finishes it, with the message written
-there. The banner names both branches, and turns to the success tone when every conflict is resolved.
+A merge has Abort there and, with no conflict left, Commit merge, which goes to the composer that
+finishes it. The banner names both branches, and turns to the success tone when every conflict is resolved.
 The merge composer names the conclusion and prefills Git's merge message without replacing a draft.
 
 Recovery currently uses explicit actions: History → Revert creates an inverse commit, Reset
@@ -309,7 +309,7 @@ remote its upstream is on. A remote base is compared as last fetched, so fetch f
 | Tags: lightweight and annotated, delete, push | Done | Yes | Yes | Yes |
 | Stash: save (message, untracked), apply, pop, drop; an apply or pop that conflicts stops for you in Changes (a Needs your attention notice) and keeps the stash; not offered while a file is conflicted | Done | Yes | Yes | Yes |
 | Pop and drop act on the stash you picked, by its commit, even if the list changed | Done | ? | ? | ? |
-| Patches: Export as patch… in a commit's menu writes the commit, or it and up to 49 commits before it along first parents (How many commits), as numbered .patch files with their authors, skipping merge commits, which git has no patch for; Apply patch… in the palette applies a file or a folder of them as commits, stopping in "Applying patches" for conflicts | Done | Yes | ? | Yes |
+| Patches: Export commits as patches… in a commit's menu writes the commit, or it and up to 49 commits before it along first parents (How many commits), as numbered .patch files with their authors, skipping merge commits, which git has no patch for; Apply patch… in the palette applies a file or a folder of them as commits, stopping in "Applying patches" for conflicts | Done | Yes | ? | Yes |
 
 Requests supports Ctrl+Shift+A to approve and Ctrl+Shift+M to open the merge confirmation,
 with the same state and busy guards as the buttons.
@@ -468,7 +468,7 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Custom theme: Midnight or Daylight recoloured from an accent (swatches, hue, intensity) and a tint (swatches, hue, strength); text and lines keep their contrast; works with High contrast | Done | No | Yes | No |
 | Confirmation for destructive operations | Done | Yes | Yes | Yes |
 | Toast notifications with git's error output and a viewport-bounded overflow stack | Done | ? | ? | ? |
-| Notification cards that stay as long as their words take to read (5–10 s, errors 8–15 s, decisions 15 s then the center), paused while pointed at, focused or the window is away; decisions as two named buttons, no close button; the stack takes at most 30% of the height, and older cards fold into a "2 more" button that opens the notification center, also while a clone runs, waiting their turn on screen | Done | ? | ? | ? |
+| Notification cards that stay as long as their words take to read (5–10 s, errors 8–15 s, decisions 15 s then the center), paused while pointed at, focused or the window is away; decisions as two named buttons, no close button; the stack takes at most 30% of the height, and the others fold into a row each with their title that opens the notification center, also while a clone runs, waiting their turn on screen | Done | ? | ? | ? |
 | Notification settings (Settings → Notifications): cards on or off, and per type — errors, needs your attention, updates, finished operations, confirmations; by default only the first three show as cards | Done | ? | ? | ? |
 | Tooltip settings (Appearance → Tooltips): Helpful (default; only what the screen does not show), All, or Off (only why a control is unavailable), and a Quick, Normal or Slow delay | Done | ? | ? | ? |
 | Links: a web link shows its address and offers Copy link; links in text are underlined; a cut-off field value shows whole in a tooltip | Done | ? | ? | ? |

@@ -5,7 +5,7 @@
    the commit being replayed. Do not assume **Current** is your original branch.
 2. Choose the intended content in the resolver, or edit the file in your editor and save it.
    Review the full result and remove leftover conflict markers before staging.
-3. Choose **Mark resolved** when shown, or stage the resolved file. A deletion may itself be
+3. Choose **Save as resolved** when shown, or stage the resolved file. A deletion may itself be
    the intended resolution; verify it before staging. Repeat until no conflicted files remain.
 4. Run the checks relevant to your changes, then choose **Continue** in the operation banner.
    A rebase can stop again at a later commit; repeat the steps if it does.

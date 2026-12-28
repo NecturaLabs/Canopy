@@ -1544,25 +1544,30 @@ fn hunk_header(
         }
         let salt = ("hunk", h, label.as_str());
         let resp = if icon_only {
-            IconButton::new(glyph, label.as_str())
+            let mut button = IconButton::new(glyph, label.as_str())
                 .size(Size::Sm)
-                .id_salt(salt)
-                .show(&mut row)
+                .id_salt(salt);
+            if danger {
+                button = button.tone(Tone::Danger);
+            }
+            button.show(&mut row)
         } else {
             let tip = if n == 0 && !danger {
                 format!("{label}. {PICK_HINT}")
             } else {
                 label.clone()
             };
-            // Discard asks first, in red; on the band it is as quiet as the rest, so a page of
-            // hunks is not a page of warnings.
-            Button::new(label.as_str())
+            // Only the glyph is red, so a page of hunks is not a page of warnings.
+            let mut button = Button::new(label.as_str())
                 .ghost()
                 .size(Size::Sm)
                 .icon(glyph)
                 .tooltip(tip)
-                .id_salt(salt)
-                .show(&mut row)
+                .id_salt(salt);
+            if danger {
+                button = button.icon_tone(Tone::Danger);
+            }
+            button.show(&mut row)
         };
         if resp.clicked() {
             match action {

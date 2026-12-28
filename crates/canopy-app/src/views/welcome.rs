@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use egui::{Id, RichText, Ui, vec2};
+use egui::{FontId, Id, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 
 use crate::action::Action;
@@ -10,16 +10,21 @@ use crate::keymap::{Command, hint};
 use crate::settings::{self, Settings};
 use crate::ui::art;
 use crate::ui::kit::chip::KeyChord;
-use crate::ui::kit::row::{ListRow, RowKind, SectionHeader};
-use crate::ui::kit::surface::{Callout, NoticeAction};
-use crate::ui::kit::{IconButton, Size, Tone};
+use crate::ui::kit::row::{ListRow, SectionHeader};
+use crate::ui::kit::surface::{Callout, Card, NoticeAction};
+use crate::ui::kit::{Button, IconButton, Size, Tone};
 use crate::ui::theme::{self, palette};
 use crate::views::dialogs::Dialog;
 
-/// Widest the actions, the first-run keys and the recent list grow.
-const COLUMN_WIDTH: f32 = 520.0;
-/// A narrower column leaves the actions' keys out.
-const KEYS_MIN_WIDTH: f32 = 380.0;
+/// Widest the action cards, the first-run keys and the recent list grow.
+const COLUMN_WIDTH: f32 = 660.0;
+/// Height of an action card.
+const CARD_HEIGHT: f32 = 128.0;
+/// A window shorter than this gives the picture and the gaps less room, so the ways to start end
+/// clear of the status bar.
+const SHORT_WINDOW: f32 = 460.0;
+/// Side of the tinted tile behind an action card's icon.
+const ICON_TILE: f32 = 40.0;
 /// Width of the keys column in the first-run list, so the descriptions line up.
 const KEYS_COLUMN: f32 = 104.0;
 
@@ -36,7 +41,8 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
             // window otherwise leaves everything in its upper half.
             let height_id = Id::new("welcome-content-height");
             let last: f32 = ui.ctx().data(|d| d.get_temp(height_id)).unwrap_or(0.0);
-            let top = if rect.height() < 400.0 {
+            let short = rect.height() < SHORT_WINDOW;
+            let top = if short {
                 theme::XS
             } else {
                 ((rect.height() - last) * 0.5).max((rect.height() * 0.04).max(theme::LG))
@@ -47,14 +53,7 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
                 // The first-run tips take room: the picture gives way so the actions stay in view.
                 let art_share = if settings.seen_intro { 0.46 } else { 0.34 };
                 let art_w = (rect.width() * 0.5)
-                    .min(
-                        rect.height()
-                            * if rect.height() < 400.0 {
-                                0.30
-                            } else {
-                                art_share
-                            },
-                    )
+                    .min(rect.height() * if short { 0.30 } else { art_share })
                     .clamp(120.0, 520.0);
                 art::show(ui, art::welcome(), vec2(art_w, art_w * 25.0 / 64.0));
                 ui.add_space(theme::XS);
@@ -68,49 +67,63 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
                         .size(m.title_size)
                         .color(p.text_dim),
                 );
-                ui.add_space(theme::XL);
+                ui.add_space(if short { theme::MD } else { theme::XL });
 
                 let total = (ui.available_width() - theme::XL * 2.0).min(COLUMN_WIDTH);
+                let card_w = (total - theme::MD * 2.0) / 3.0;
                 ui.allocate_ui_with_layout(
-                    vec2(total, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
+                    vec2(total, CARD_HEIGHT),
+                    egui::Layout::left_to_right(egui::Align::Min),
                     |ui| {
-                        ui.set_width(total);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        let open = Start {
-                            glyph: icon::FOLDER_OPEN,
-                            title: "Open a repository",
-                            command: Some(Command::Open),
-                        };
-                        if open.show(ui).clicked() {
+                        ui.spacing_mut().item_spacing.x = theme::MD;
+                        if card(
+                            ui,
+                            icon::FOLDER_OPEN,
+                            "Open",
+                            "A repository on this computer",
+                            Command::Open,
+                            card_w,
+                        )
+                        .clicked()
+                        {
                             actions.push(Action::OpenDialog(Dialog::open()));
                         }
-                        let clone = Start {
-                            glyph: icon::CLOUD_ARROW_DOWN,
-                            title: "Clone from GitHub, GitLab or a URL",
-                            command: Some(Command::Clone),
-                        };
-                        if clone.show(ui).clicked() {
+                        if card(
+                            ui,
+                            icon::CLOUD_ARROW_DOWN,
+                            "Clone",
+                            "From GitHub, GitLab or any URL",
+                            Command::Clone,
+                            card_w,
+                        )
+                        .clicked()
+                        {
                             actions.push(Action::OpenDialog(Dialog::clone_default(settings)));
                         }
-                        let new = Start {
-                            glyph: icon::PLANT,
-                            title: "Start a new repository",
-                            command: Some(Command::Init),
-                        };
-                        if new.show(ui).clicked() {
+                        if card(
+                            ui,
+                            icon::PLANT,
+                            "New",
+                            "Start a new repository in a folder",
+                            Command::Init,
+                            card_w,
+                        )
+                        .clicked()
+                        {
                             actions.push(Action::OpenDialog(Dialog::new_repository(String::new())));
-                        }
-                        let browse = Start {
-                            glyph: icon::GITHUB_LOGO,
-                            title: "Browse my GitHub repositories",
-                            command: None,
-                        };
-                        if browse.show(ui).clicked() {
-                            actions.push(Action::BrowseAccountRepositories);
                         }
                     },
                 );
+
+                ui.add_space(theme::SM);
+                if Button::new("Browse my GitHub repositories")
+                    .icon(icon::GITHUB_LOGO)
+                    .ghost()
+                    .show(ui)
+                    .clicked()
+                {
+                    actions.push(Action::BrowseAccountRepositories);
+                }
 
                 if !settings.seen_intro {
                     ui.add_space(theme::LG);
@@ -266,7 +279,7 @@ fn intro(ui: &mut Ui, width: f32, actions: &mut Vec<Action>) {
                 .id_salt("welcome-intro")
                 .action(NoticeAction::new("Got it"))
                 .show_with(ui, |ui| {
-                    // The tips span the column, like the actions above them.
+                    // The tips span the column, like the cards above them.
                     ui.set_min_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = theme::XS;
                     for (chord, what) in &keys {
@@ -291,95 +304,152 @@ fn intro(ui: &mut Ui, width: f32, actions: &mut Vec<Action>) {
     );
 }
 
-/// A way to start: a row with its icon, what it does and its keys.
-struct Start<'a> {
-    glyph: &'a str,
-    title: &'a str,
-    command: Option<Command>,
-}
-
-impl Start<'_> {
-    fn show(self, ui: &mut Ui) -> egui::Response {
-        let mut row = ListRow::new(("welcome-start", self.title))
-            .kind(RowKind::Palette)
-            .icon(self.glyph)
-            .label(self.title);
-        if let Some(command) = self.command
-            && ui.available_width() >= KEYS_MIN_WIDTH
-        {
-            let probe = egui::UiBuilder::new().sizing_pass().invisible();
-            let keys = KeyChord::command(command).show(&mut ui.new_child(probe));
-            hide(&keys);
-            row = row.trailing_ui(keys.rect.width(), move |ui| {
-                hide(&KeyChord::command(command).show(ui));
+/// A quick action: its icon on a tinted tile, the command's keys, a title and one line of help.
+/// Returns its response.
+fn card(
+    ui: &mut Ui,
+    glyph: &str,
+    title: &str,
+    sub: &str,
+    command: Command,
+    w: f32,
+) -> egui::Response {
+    let p = palette(ui.ctx());
+    let m = theme::metrics();
+    // The card speaks once: its name, its help as the description and its keys as its shortcut;
+    // the text drawn inside it is not read a second time.
+    let hidden = |r: &egui::Response| {
+        r.ctx
+            .accesskit_node_builder(r.id, egui::accesskit::Node::set_hidden)
+    };
+    let response = Card::new()
+        .interactive(true)
+        .width(w)
+        .label(title)
+        .id_salt(("welcome-card", title))
+        .show(ui, |ui| {
+            ui.set_min_height(CARD_HEIGHT - 2.0 * m.card_pad);
+            ui.spacing_mut().item_spacing.y = theme::XS;
+            ui.horizontal(|ui| {
+                let (tile, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(ICON_TILE), egui::Sense::hover());
+                ui.painter().rect_filled(
+                    tile,
+                    egui::CornerRadius::same(m.radius),
+                    Tone::Accent.tint(p),
+                );
+                ui.painter().text(
+                    tile.center(),
+                    egui::Align2::CENTER_CENTER,
+                    glyph,
+                    FontId::proportional(m.icon_xl),
+                    p.accent,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    // A narrow card leaves them out rather than drawing them over the icon.
+                    let room = ui.available_width();
+                    let probe = egui::UiBuilder::new().sizing_pass().invisible();
+                    let keys = KeyChord::command(command).show(&mut ui.new_child(probe));
+                    hidden(&keys);
+                    if keys.rect.width() <= room {
+                        hidden(&KeyChord::command(command).show(ui));
+                    }
+                });
             });
-        }
-        let response = row.show(ui);
-        // The row speaks once, as a button: its name, and its keys as its shortcut.
-        response.ctx.accesskit_node_builder(response.id, |n| {
-            n.set_role(egui::accesskit::Role::Button);
-            n.clear_selected();
-            n.set_label(self.title);
-            if let Some(command) = self.command {
-                n.set_keyboard_shortcut(hint(command));
-            }
-        });
-        response
-    }
-}
-
-fn hide(r: &egui::Response) {
-    r.ctx
-        .accesskit_node_builder(r.id, egui::accesskit::Node::set_hidden);
+            ui.add_space(theme::SM);
+            hidden(
+                &ui.label(
+                    RichText::new(title)
+                        .font(theme::heading(m.subtitle_size))
+                        .color(p.text),
+                ),
+            );
+            let mut job = egui::text::LayoutJob::simple(
+                sub.to_owned(),
+                FontId::proportional(m.small_size),
+                p.text_dim,
+                ui.available_width(),
+            );
+            job.wrap.max_rows = 2;
+            hidden(&ui.label(job));
+        })
+        .response;
+    response.ctx.accesskit_node_builder(response.id, |n| {
+        n.set_description(sub);
+        n.set_keyboard_shortcut(hint(command));
+    });
+    response
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const CLONE: Start<'static> = Start {
-        glyph: icon::CLOUD_ARROW_DOWN,
-        title: "Clone from GitHub, GitLab or a URL",
-        command: Some(Command::Clone),
-    };
-
-    /// In the narrowest zoomed window a row keeps its text inside, and its keys are drawn whole
-    /// or not at all.
     #[test]
-    fn a_way_to_start_fits_a_narrow_column() {
-        for (width, keys) in [(COLUMN_WIDTH, true), (200.0, false)] {
+    fn quick_action_text_fits_a_minimum_zoomed_window() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut card_rect = egui::Rect::NOTHING;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            card_rect = card(
+                ui,
+                icon::CLOUD_ARROW_DOWN,
+                "Clone",
+                "GitHub, GitLab or any URL",
+                Command::Clone,
+                160.0,
+            )
+            .rect;
+        });
+        output.textures_delta.clear();
+        assert!(card_rect.width() <= 160.5, "card grew to {card_rect:?}");
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                assert!(
+                    card_rect.contains_rect(text.visual_bounding_rect()),
+                    "quick action text overflows: {:?}",
+                    text.visual_bounding_rect()
+                );
+            }
+        }
+    }
+
+    /// The keys of a quick action are drawn beside its icon or not at all.
+    #[test]
+    fn a_narrow_quick_action_leaves_its_keys_out() {
+        for (width, keys) in [(220.0, true), (120.0, false)] {
             let ctx = egui::Context::default();
             crate::ui::fonts::install(&ctx);
             theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
-            let mut row = egui::Rect::NOTHING;
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                ui.set_max_width(width);
-                row = CLONE.show(ui).rect;
+                card(ui, icon::LEAF, "New", "In a folder", Command::Clone, width);
             });
             output.textures_delta.clear();
-            assert!(row.width() <= width + 0.5, "{row:?} at {width}");
-            let mut shown = false;
-            for shape in &output.shapes {
-                if let egui::Shape::Text(text) = &shape.shape {
-                    let at = text.visual_bounding_rect();
-                    assert!(row.contains_rect(at), "{at:?} outside {row:?}");
-                    shown |= text.galley.text().contains("Shift");
-                }
-            }
+            let shown = output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Shift")),
+            );
             assert_eq!(shown, keys, "at {width}");
         }
     }
 
-    /// A11Y-20: a way to start is read once, with its keys as the shortcut and no keys label
-    /// inside it.
+    /// A11Y-20: a quick action is read once: "Clone", its help as the description and its keys
+    /// as the shortcut, with no second "Clone" or keys label inside it.
     #[test]
-    fn a_way_to_start_is_spoken_once() {
+    fn a_quick_action_is_spoken_once() {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
         ctx.enable_accesskit();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            CLONE.show(ui);
+            card(
+                ui,
+                icon::CLOUD_ARROW_DOWN,
+                "Clone",
+                "From GitHub, GitLab or any URL",
+                Command::Clone,
+                220.0,
+            );
         });
         output.textures_delta.clear();
         let nodes: Vec<_> = output
@@ -392,12 +462,16 @@ mod tests {
             .filter(|n| !n.is_hidden())
             .filter_map(|n| n.label().or_else(|| n.value()))
             .collect();
-        assert_eq!(spoken, [CLONE.title], "{spoken:?}");
-        let row = nodes
+        assert_eq!(spoken, ["Clone"], "{spoken:?}");
+        let card = nodes
             .iter()
-            .find(|n| n.label() == Some(CLONE.title))
-            .expect("the row");
-        assert_eq!(row.keyboard_shortcut(), Some(hint(Command::Clone).as_str()));
+            .find(|n| n.label() == Some("Clone"))
+            .expect("the card");
+        assert_eq!(card.description(), Some("From GitHub, GitLab or any URL"));
+        assert_eq!(
+            card.keyboard_shortcut(),
+            Some(hint(Command::Clone).as_str())
+        );
     }
 
     #[test]

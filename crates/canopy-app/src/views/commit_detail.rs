@@ -207,8 +207,8 @@ fn text_row(ui: &Ui, size: f32) -> f32 {
 /// The least width the subject keeps before the author and the ids take a row of their own.
 const SUBJECT_MIN: f32 = 280.0;
 
-/// The subject leads the header, always from its left edge; the author and the ids share its row at
-/// the right when they fit, otherwise they take a second row. Compact windows move these facts into the card.
+/// The subject leads the header, always from its left edge; the author and the ids follow it on its
+/// row when they fit, otherwise they take a second row. Compact windows move these facts into the card.
 fn header(
     ui: &mut Ui,
     tab: &mut RepoTab,
@@ -259,18 +259,33 @@ fn header(
                     top.bottom(),
                 ),
             );
-            // Who and which commit sit at the right, before Expand, so every subject starts at the
-            // same place; with no room for both they take a row of their own under it.
+            // Who and which commit follow the subject, so what identifies a commit reads as one
+            // line; with no room for both they take a row of their own under it.
+            let subject = details.as_ref().map_or("Commit details", |d| {
+                d.message.lines().next().unwrap_or("").trim()
+            });
+            let font = FontId::new(m.headline_size, theme::semibold());
+            let natural = widgets::single_line_galley(
+                ui,
+                subject.to_owned(),
+                font.clone(),
+                p.text,
+                summary.width(),
+            )
+            .size()
+            .x
+            .ceil()
+                + 1.0;
             let mut facts = None;
             if let Some(d) = details.as_deref() {
                 let width = facts_width(ui, d);
                 if facts_fit_inline(width, summary.width(), SUBJECT_MIN) {
-                    let left = summary.right() - width;
+                    let left = (summary.left() + natural + theme::XL).min(summary.right() - width);
                     facts = Some((
                         Rect::from_min_max(pos2(left, summary.top()), summary.max),
                         true,
                     ));
-                    summary.max.x = left - theme::LG;
+                    summary.max.x = left - theme::XL;
                 } else {
                     let below = top.top() + m.pane_header_height;
                     facts = Some((
@@ -289,15 +304,11 @@ fn header(
                     .layout(Layout::left_to_right(Align::Center)),
             );
             summary_ui.set_clip_rect(summary_rect.intersect(ui.clip_rect()));
-            let summary = details.as_ref().map_or("Commit details", |d| {
-                d.message.lines().next().unwrap_or("").trim()
-            });
-            let font = FontId::new(m.headline_size, theme::semibold());
             let (_, label_rect) =
                 summary_ui.allocate_space(vec2(summary_rect.width(), summary_rect.height()));
             let galley = widgets::single_line_galley(
                 &summary_ui,
-                summary.to_owned(),
+                subject.to_owned(),
                 font,
                 p.text,
                 label_rect.width(),
@@ -315,8 +326,8 @@ fn header(
                 summary_ui.id().with("commit-summary"),
                 egui::Sense::hover(),
             );
-            band.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, summary));
-            band.kit_tooltip(summary).show();
+            band.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, subject));
+            band.kit_tooltip(subject).show();
             if let (Some(d), Some((rect, inline))) = (details.as_deref(), facts) {
                 let mut facts_ui = ui.new_child(UiBuilder::new().max_rect(rect).layout(
                     Layout::left_to_right(if inline { Align::Center } else { Align::Min }),
@@ -684,6 +695,7 @@ fn person(
     }
     Popover::new("commit-identity", &name)
         .width(IDENTITY_CARD_WIDTH)
+        .above()
         .show(|ui| identity_card(ui, d, forge.as_ref(), status.as_ref(), note, actions));
 }
 

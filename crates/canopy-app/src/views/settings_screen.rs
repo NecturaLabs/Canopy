@@ -1152,7 +1152,7 @@ fn synonyms(title: &str) -> &'static str {
         "Recurse into submodules" => "submodule.recurse submodule recursive git config",
         "Fetch in the background" => "auto fetch automatic interval minutes",
         "Remove deleted branches" => "prune gone stale merged local branches delete cleanup",
-        "A branch is old after (days)" => "stale cleanup clean up inactive worktree",
+        "Inactive for (days)" => "stale cleanup clean up inactive worktree",
         "Add Signed-off-by" => "signoff sign-off dco trailer",
         "Check commit messages" => {
             "message lint linting summary subject length 72 wrap description"
@@ -1209,7 +1209,7 @@ fn reveal_row(ui: &mut Ui, row: RowSearch<'_>, text: &[&str]) -> bool {
             .as_ref()
             .is_some_and(|target| target.title == title && target.group == f.source_group)
         {
-            let at = Rect::from_min_size(ui.cursor().min, Vec2::ZERO);
+            let at = clear_of_fade(Rect::from_min_size(ui.cursor().min, Vec2::ZERO));
             ui.scroll_to_rect_animation(at, Some(Align::TOP), egui::style::ScrollAnimation::none());
             f.reveal_repo_row = None;
             Filter::set(ui.ctx(), f);
@@ -1404,13 +1404,15 @@ fn navigation(ui: &mut Ui, rect: Rect, radius: u8, screen: &mut SettingsScreen, 
             for (index, section) in sections.into_iter().enumerate() {
                 let (glyph, label) = section.label();
                 if section == Section::Repository(RepositorySection::Overview) {
-                    ui.add_space(theme::LG);
+                    ui.add_space(theme::XL);
                     ui.horizontal(|ui| {
+                        // As tall as its text.
+                        ui.spacing_mut().interact_size.y = 0.0;
                         // In line with the rows' icons.
                         ui.add_space(theme::SM + 2.0);
                         column_label(ui, REPO_SCOPE);
                     });
-                    ui.add_space(theme::XS);
+                    ui.add_space(theme::SM);
                 }
                 let name = section_name(section, label);
                 let found = screen.search.count(section);
@@ -2524,6 +2526,13 @@ fn heading(ui: &mut Ui, text: &str) {
     Filter::set(ui.ctx(), f);
 }
 
+/// `rect` with the room above it that a page's top fade takes, for scrolling it into view.
+fn clear_of_fade(rect: Rect) -> Rect {
+    Rect::from_min_max(rect.min - vec2(0.0, REVEAL_CLEAR), rect.max)
+}
+/// What an automatic scroll keeps free above its target.
+const REVEAL_CLEAR: f32 = 32.0;
+
 fn heading_now(ui: &mut Ui, text: &str) {
     if drop_last_seam(ui) {
         ui.add_space(theme::SM);
@@ -2531,7 +2540,11 @@ fn heading_now(ui: &mut Ui, text: &str) {
     ui.add_space(theme::XS);
     let label = column_label(ui, text);
     if Filter::get(ui.ctx()).reveal == Some(text) {
-        label.scroll_to_me_animation(Some(Align::TOP), egui::style::ScrollAnimation::none());
+        ui.scroll_to_rect_animation(
+            clear_of_fade(label.rect),
+            Some(Align::TOP),
+            egui::style::ScrollAnimation::none(),
+        );
     }
     ui.add_space(theme::MD);
 }
@@ -4201,14 +4214,14 @@ fn git(
     heading(ui, "Cleanup");
     row(
         ui,
-        "A branch is old after (days)",
+        "Inactive for (days)",
         "Clean up old branches and worktrees… lists those idle this long and asks before removing any.",
         |ui| {
             revert(
                 ui,
                 &mut s.stale_inactivity_days,
                 &DEFAULTS.stale_inactivity_days,
-                "A branch is old after (days)",
+                "Inactive for (days)",
             );
             stale_days(ui, s);
         },
@@ -4513,7 +4526,10 @@ fn repository(
         }
         RepositorySection::Git => repo_git_behavior(ui, s, path, facts.as_deref(), actions),
         RepositorySection::Diffs => {
-            heading(ui, "Diffs");
+            // The page has this title already; among search results the group needs it.
+            if Filter::searching(ui.ctx()) {
+                heading(ui, "Diffs");
+            }
             repo_diff_rows(ui, s, path, actions);
         }
         RepositorySection::Configuration => {
@@ -5548,7 +5564,7 @@ fn stale_days(ui: &mut Ui, s: &mut Settings) {
     if fixed_width(ui, COUNT_FIELD_WIDTH, |ui| {
         KitNumber::new(&mut days, STALE_DAYS)
             .step(1.0)
-            .name("A branch is old after (days)")
+            .name("Inactive for (days)")
             .width(COUNT_FIELD_WIDTH)
             .id_salt("stale-inactivity-days")
             .show(ui)
@@ -6566,6 +6582,7 @@ fn trust_off_notice(ui: &mut Ui) -> Option<TrustNotice> {
     .show_with(ui, |ui| {
         ui.horizontal(|ui| {
             if Button::new("Turn on")
+                .primary()
                 .size(Size::Sm)
                 .icon(icon::SHIELD_CHECK)
                 .id_salt("trust-safety-on")
@@ -6575,6 +6592,7 @@ fn trust_off_notice(ui: &mut Ui) -> Option<TrustNotice> {
                 pressed = Some(TrustNotice::TurnOn);
             }
             if Button::new("Dismiss")
+                .ghost()
                 .size(Size::Sm)
                 .icon(icon::X)
                 .id_salt("trust-safety-dismiss")

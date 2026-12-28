@@ -230,7 +230,7 @@ fn theme_items(
             !match_system,
         )));
     }
-    m.submenu(icon::CIRCLE_HALF, "High contrast", |m| {
+    m.submenu_with_value(icon::CIRCLE_HALF, "High contrast", contrast.label(), |m| {
         for pref in crate::settings::ContrastPref::ALL {
             if m.item("", pref.label())
                 .checked(pref == contrast)
@@ -322,8 +322,9 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     let busy_reason = "Wait for the running operation to finish";
     // Too narrow for every tool at full size: the places (Terminal, Files, the host) go down to
     // their icons, then only the active view keeps its name and the Local
-    // only badge goes; past that the tools that still do not fit move, in order, into a More menu
-    // at the right end. The bar never scrolls.
+    // only badge goes, then the work tools and last the remote ones go down to their icons; past
+    // that the tools that still do not fit move, in order, into a More menu at the right end. The
+    // bar never scrolls.
     let full_id = Id::new(("toolbar-full-width", &tab.path));
     let full_w: f32 = ui.data(|d| d.get_temp(full_id)).unwrap_or(0.0);
     let narrow_window = ui.ctx().content_rect().width() < theme::COMPACT_WIDTH;
@@ -365,7 +366,16 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
             tool_divider(ui);
             let fixed = ui.cursor().min.x - bar_start;
             let badge = local_only && !narrow_window && !squeezed;
-            let plan = Shelf::plan(ui.ctx(), &tools, badge, fixed, width - right_pad);
+            let mut plan = Shelf::plan(ui.ctx(), &tools, badge, fixed, width - right_pad);
+            for group in [SpareGroup::Work, SpareGroup::Remote] {
+                if !plan.overflow || !squeezed {
+                    break;
+                }
+                for tool in tools.iter_mut().filter(|t| t.group == group) {
+                    tool.bare = true;
+                }
+                plan = Shelf::plan(ui.ctx(), &tools, badge, fixed, width - right_pad);
+            }
             if !squeezed && let Some(needed) = plan.full {
                 // What the bar needs at full size; measured only then, so it is known while
                 // squeezed too and the bar opens up again once the window has room.
@@ -546,7 +556,8 @@ impl Spare {
             .icon_only(self.bare)
             .disabled_reason(self.reason.clone());
         if let Some(badge) = &self.badge {
-            button = button.badge(badge.clone());
+            // The count alone: the tool's own arrow says which way.
+            button = button.badge(badge.trim_start_matches(['↓', '↑']));
         }
         match self.tool {
             Some(tool) => running.show(ui, button, tool, self.shortcut),
@@ -1015,6 +1026,22 @@ fn view_tabs(
     }
     if tabs.show(ui).changed() && chosen != view {
         actions.push(Action::SetView(chosen));
+    }
+    if compact {
+        // Only the active view has its name: the room the longest name would take is kept, so the
+        // tools stay where they are from one view to the next.
+        let font = egui::FontId::new(theme::metrics().body_size, theme::medium());
+        let name = |label: &str| {
+            let color = egui::Color32::PLACEHOLDER;
+            let name = ui
+                .painter()
+                .layout_no_wrap(label.to_owned(), font.clone(), color);
+            name.size().x
+        };
+        let longest = options.iter().map(|(_, _, label)| name(label));
+        let shown = options.iter().find(|(v, ..)| *v == view);
+        let spare = longest.fold(0.0, f32::max) - shown.map_or(0.0, |(_, _, label)| name(label));
+        ui.add_space(spare);
     }
 }
 
@@ -2063,10 +2090,12 @@ mod tests {
                     frame(&ctx, Vec::new(), &mut show);
                 }
                 let (shapes, nodes) = frame(&ctx, Vec::new(), &mut show);
-                for (name, expected, zero) in [("Push", push, "↑0"), ("Pull", pull, "↓0")] {
+                for (name, expected, zero) in [("Push", push, "0"), ("Pull", pull, "0")] {
                     let button = node_rect(node(&nodes, Role::Button, name));
                     assert!(slot.contains_rect(button), "{name} is cut at {density:?}");
                     if let Some(expected) = expected {
+                        // The count alone: the tool's own arrow says which way.
+                        let expected = expected.trim_start_matches(['↑', '↓']);
                         let badge = text_rect(&shapes, expected)
                             .unwrap_or_else(|| panic!("missing {name} badge {expected}"));
                         assert!(
@@ -2179,7 +2208,7 @@ mod tests {
                 for _ in 0..3 {
                     out = frame_in(&ctx, screen, Vec::new(), &mut show);
                 }
-                let (shapes, nodes) = out;
+                let (_, nodes) = out;
                 // A disabled tool is announced as "Pop, unavailable".
                 let named = |n: &Node, label: &str| {
                     n.label()
@@ -2194,7 +2223,7 @@ mod tests {
                     })
                 };
                 assert!(on_bar("History"), "view switch left the bar at {width}");
-                if width >= 760.0 {
+                if width >= 480.0 {
                     for label in REMOTE {
                         assert!(
                             on_bar(label),
@@ -2218,11 +2247,8 @@ mod tests {
                         .collect()
                 });
                 for label in MOVABLE.into_iter().chain(REMOTE) {
-                    // The places are icons, named by their tooltip.
-                    let icon_only = matches!(label, "Terminal" | "Files");
-                    let shown = on_bar(label)
-                        && (icon_only
-                            || text_rect(&shapes, label).is_some_and(|r| r.right() <= width + 0.5));
+                    // With its label or as an icon named by its tooltip.
+                    let shown = on_bar(label);
                     let in_menu = listed.iter().any(|n| named(n, label));
                     assert!(
                         shown != in_menu,
@@ -2233,7 +2259,7 @@ mod tests {
                 if width >= 1440.0 {
                     assert!(more.is_none(), "a wide bar has a More menu ({density:?})");
                 }
-                if width <= 640.0 {
+                if width <= 415.0 {
                     assert!(more.is_some(), "no More menu at {width} ({density:?})");
                 }
             }

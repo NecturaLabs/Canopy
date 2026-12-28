@@ -115,7 +115,7 @@ const PILL_MIN: f32 = 64.0;
 const AVATAR_GAP: f32 = 8.0;
 /// The shortest the details pane gets below the table; a window without room for it and the
 /// table shows one of them at a time.
-const DETAIL_MIN: f32 = 260.0;
+const DETAIL_MIN: f32 = 290.0;
 /// The shortest the details pane can be dragged: its header and a few lines of the diff.
 const DETAIL_DRAG_MIN: f32 = 160.0;
 
@@ -166,7 +166,9 @@ pub fn show(
     } else {
         compact_table_min
     };
-    let table_required = table_preferred - row_h * 4.0;
+    // Four commits, so the table still reads as a history. Opening the search takes from them:
+    // it never switches the layout.
+    let table_required = compact_table_min - row_h * 2.0;
     let compact = h < DETAIL_MIN + table_required;
     let table_min = table_preferred.min((h - DETAIL_MIN).max(table_required));
     tab.history_layout.compact = compact;
@@ -1379,7 +1381,7 @@ pub fn commit_menu(
             message: String::new(),
         }));
     }
-    if m.item(icon::SIGN_IN, "Check out this commit")
+    if m.item(icon::SIGN_IN, "Check out this commit (detached HEAD)")
         .show(m.ui)
         .clicked()
     {
@@ -1461,7 +1463,7 @@ pub fn commit_menu(
     }
     m.separator();
     // Git writes no patch for a merge commit, so a context menu leaves the item out for one.
-    if m.item(icon::FILE_ARROW_UP, "Export as patch…")
+    if m.item(icon::FILE_ARROW_UP, "Export commits as patches…")
         .enabled(commit.parents.len() < 2)
         .disabled_reason("A merge commit cannot be exported as a patch")
         .show(m.ui)

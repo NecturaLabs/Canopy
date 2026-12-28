@@ -27,6 +27,7 @@ use super::kit::Tone;
 use super::kit::button::IconButton;
 use super::kit::chip::Badge;
 use super::kit::overlay::{self, Popover, TooltipExt};
+use super::kit::row::ListRow;
 use super::kit::toast::{
     ACTIONS_GAP, BODY_LEADING, COLUMN_GAP, Choice, TITLE_GAP, ToastCard, body_text,
 };
@@ -589,10 +590,19 @@ fn card_height(ctx: &egui::Context, width: f32, body: Option<&str>, decision: bo
     m.toast_pad.sum().y + text.max(m.icon_toast)
 }
 
-/// How tall the "N more" button's card is, and the room around the button in it.
-fn fold_height() -> f32 {
-    theme::metrics().control_sm + 2.0 * FOLD_PAD
+/// How tall what stands for `folded` cards is: a row for each in a window tall enough, else the
+/// "N more" button's card. With the room around either in its card.
+fn fold_height(folded: usize, named: bool) -> f32 {
+    let m = theme::metrics();
+    let content = if named {
+        m.row_height * crate::ui::count_f32(folded)
+    } else {
+        m.control_sm
+    };
+    content + 2.0 * FOLD_PAD
 }
+/// A window at least this tall names the cards that do not fit, instead of counting them.
+const NAMED_FOLD_HEIGHT: f32 = 480.0;
 const FOLD_PAD: f32 = 3.0;
 
 /// The first `limit` characters of `text`, back to the last space when that keeps most of
@@ -1404,22 +1414,24 @@ impl Toasts {
                 Some(said(ctx, &text, about, text_width(width)).0.into_owned())
             })
             .collect();
-        let heights = self
-            .items
-            .iter()
-            .zip(&texts)
-            .rev()
-            .map(|(t, text)| card_height(ctx, width, text.as_deref(), asks(t)));
+        // The cards with something to do come first, each part newest first.
+        let mut order: Vec<usize> = (0..self.items.len()).rev().collect();
+        order.sort_by_key(|&index| !asks(&self.items[index]));
+        let heights = order.iter().map(|&index| {
+            let t = &self.items[index];
+            card_height(ctx, width, texts[index].as_deref(), asks(t))
+        });
         let cap = (room_above_status_bar(screen.height()) - lift) * STACK_SHARE;
-        let shown = cards_that_fit(heights, cap);
-        let folded = self.items.len() - shown;
+        let named = screen.height() >= NAMED_FOLD_HEIGHT;
+        let shown = cards_that_fit(heights, cap, named);
+        let (shown, folded) = order.split_at(shown);
         for (index, t) in self.items.iter_mut().enumerate() {
-            t.folded = index < folded;
+            t.folded = folded.contains(&index);
             t.seen |= !t.folded;
         }
-        let failures = self.items[..folded]
+        let failures = folded
             .iter()
-            .any(|t| t.kind == ToastKind::Error);
+            .any(|&index| self.items[index].kind == ToastKind::Error);
         let mut open_center = false;
         egui::Area::new(Id::new("notifications"))
             .order(Order::Tooltip)
@@ -1440,7 +1452,7 @@ impl Toasts {
                     .min_scrolled_height(0.0)
                     .max_height(max_height)
                     .show(ui, |ui| {
-                        for (index, t) in self.items.iter().enumerate().skip(folded).rev() {
+                        for (index, t) in shown.iter().map(|&index| (index, &self.items[index])) {
                             let offer = t.offer.as_ref().filter(|_| asks(t));
                             // Toasts that arrived together enter one after another.
                             let stagger = self.items[..index]
@@ -1484,8 +1496,13 @@ impl Toasts {
                                 taken = Some(t.id);
                             }
                         }
-                        if folded > 0 {
-                            let button = fold_button(ui, folded, failures);
+                        if named && !folded.is_empty() {
+                            let rows = folded.iter().map(|&index| &self.items[index]);
+                            let (clicked, focused) = fold_rows(ui, rows);
+                            open_center = clicked;
+                            self.focus_held |= focused;
+                        } else if !folded.is_empty() {
+                            let button = fold_button(ui, folded.len(), failures);
                             open_center = button.clicked();
                             self.focus_held |= button.has_focus();
                         }
@@ -1573,15 +1590,16 @@ impl Toasts {
     }
 }
 
-/// How many of the cards, `heights` tall from the newest, the stack shows within `cap`: always
-/// the newest, then each that leaves room for the "N more" button while any is left out.
-fn cards_that_fit(heights: impl ExactSizeIterator<Item = f32>, cap: f32) -> usize {
+/// How many of the cards, `heights` tall from the first, the stack shows within `cap`: always
+/// the first, then each that leaves room for what stands for the others ([`fold_height`]) while
+/// any is left out.
+fn cards_that_fit(heights: impl ExactSizeIterator<Item = f32>, cap: f32, named: bool) -> usize {
     let count = heights.len();
     let mut used = 0.0;
     for (index, height) in heights.enumerate() {
         used += height + if index > 0 { theme::SM } else { 0.0 };
         let fold = if index + 1 < count {
-            theme::SM + fold_height()
+            theme::SM + fold_height(count - index - 1, named)
         } else {
             0.0
         };
@@ -1592,8 +1610,40 @@ fn cards_that_fit(heights: impl ExactSizeIterator<Item = f32>, cap: f32) -> usiz
     count
 }
 
-/// What stands for the cards that do not fit, under the ones that do: it opens the notification
-/// center, which has them all. The danger glyph says that a failure is among them.
+/// The cards that do not fit, by name under the ones that do: each opens the notification center,
+/// which has what it says. Returns whether one was clicked and whether one has the focus.
+fn fold_rows<'a>(ui: &mut Ui, folded: impl Iterator<Item = &'a Toast>) -> (bool, bool) {
+    let p = theme::palette(ui.ctx());
+    let m = theme::metrics();
+    let (mut clicked, mut focused) = (false, false);
+    let pad = egui::Margin::same(super::points_i8(FOLD_PAD));
+    overlay::floating(ui, overlay::Layer::Toast, pad, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for t in folded {
+            let (glyph, color) = center_glyph(t.kind, p);
+            let row = ListRow::new(("notification-folded", t.id))
+                .label(t.title.as_str())
+                .tooltip("Open the notification center")
+                .indent(m.icon_md + theme::SM)
+                .show_with(ui, |row, painter| {
+                    painter.text(
+                        egui::pos2(row.content.left(), row.rect.center().y),
+                        Align2::LEFT_CENTER,
+                        glyph,
+                        egui::FontId::proportional(m.icon_md),
+                        color,
+                    );
+                });
+            clicked |= row.clicked();
+            focused |= row.has_focus();
+        }
+    });
+    (clicked, focused)
+}
+
+/// What stands for the cards that do not fit in a window too short to name them: it opens the
+/// notification center, which has them all. The danger glyph says that a failure is among them.
 fn fold_button(ui: &mut Ui, folded: usize, failures: bool) -> egui::Response {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
         let pad = egui::Margin::same(super::points_i8(FOLD_PAD));
@@ -2648,14 +2698,15 @@ mod tests {
         ctx
     }
 
-    /// Three errors covered a third of a small window: the newest shows, the rest are a button
-    /// that opens the notification center, where every one of them is.
+    /// Three errors covered a third of a small window: the newest shows, the rest are a row each,
+    /// with its title, or a button where there is no room for that. Either opens the notification
+    /// center, where every one of them is.
     #[test]
-    fn older_cards_fold_into_a_button_that_opens_the_center() {
+    fn older_cards_fold_into_rows_that_open_the_center() {
         for (size, folded) in [
-            (vec2(900.0, 560.0), "2 more"),
-            (vec2(1440.0, 900.0), "2 more"),
-            (vec2(1440.0, 1100.0), "1 more"),
+            (vec2(900.0, 560.0), "Push failed 1"),
+            (vec2(1440.0, 900.0), "Push failed 1"),
+            (vec2(1440.0, 1100.0), "Push failed 0"),
             (vec2(450.0, 280.0), "2 more"),
         ] {
             let ctx = themed();
@@ -2676,11 +2727,13 @@ mod tests {
                 text_at(&output, "Push failed 2").is_some(),
                 "the newest leads"
             );
-            assert!(
-                text_at(&output, "Push failed 0").is_none(),
-                "the oldest folds first"
+            assert_eq!(
+                text_at(&output, "Push failed 0").is_some(),
+                !small,
+                "the oldest is named where there is room"
             );
-            let button = text_at(&output, folded).expect("the fold's button");
+            assert!(toasts.items[0].folded, "the oldest folds first");
+            let button = text_at(&output, folded).expect("the folded card");
             assert_eq!(toasts.items.len(), 3, "folded is not gone");
             for events in [
                 crate::ui::kit::testkit::press(button),
@@ -2770,7 +2823,8 @@ mod tests {
     fn a_folded_failure_waits_to_be_seen() {
         let ctx = themed();
         let mut toasts = long_errors(&ctx, 3);
-        let size = vec2(900.0, 560.0);
+        // Too short to name the folded cards, so a title on screen is a card's.
+        let size = vec2(900.0, 440.0);
         let mut seen = std::collections::BTreeSet::new();
         for step in 0..500 {
             let time = 1.0 + f64::from(step) * 0.1;
@@ -2895,7 +2949,7 @@ mod tests {
             .expect("the stack")
     }
 
-    /// #253: a row of actions at the bottom of a view (the resolver's Mark resolved) stays
+    /// #253: a row of actions at the bottom of a view (the resolver's Save as resolved) stays
     /// clickable while a card shows: the stack rises above it, only while the row is there and
     /// only when it would cover it.
     #[test]

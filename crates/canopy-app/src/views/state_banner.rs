@@ -1,13 +1,14 @@
 //! What a repository is in the middle of, shown the same way above History, Changes and the
 //! request list: a kit warning [`Banner`], a success one once every conflict is resolved. A rebase,
-//! cherry-pick or revert in progress has Continue and Abort at its right, a merge only Abort: the
-//! composer's Commit merge finishes it. A bisect can reveal the checked-out commit. A repository
+//! cherry-pick or revert in progress has Continue and Abort at its right; a merge has Abort and,
+//! once its conflicts are resolved, Commit merge, which goes to the message in Changes. A bisect can reveal the checked-out commit. A repository
 //! that is not trusted has Trust.
 
 use egui::{Align, Layout, Rect, Ui, UiBuilder, pos2, vec2};
 use egui_phosphor::regular as icon;
 
 use crate::action::Action;
+use crate::keymap::Command;
 use crate::tab::{RepoTab, RepoTrust};
 use crate::ui::kit::surface::{Banner, NoticeAction};
 use crate::ui::kit::{Button, Size, Tone};
@@ -57,6 +58,12 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
         return;
     }
     let conflicts = snap.status.conflicted.len();
+    // The last file with every choice made waits only to be saved.
+    let to_save = conflicts == 1
+        && tab
+            .resolver
+            .as_ref()
+            .is_some_and(crate::tab::Resolver::is_ready);
     let busy = tab.running.is_some();
     egui::Panel::top("repository-operation-state")
         .show_separator_line(false)
@@ -66,7 +73,11 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
                 ui,
                 operation_title(snap),
                 in_progress(state),
-                conflicts_left(ui.ctx(), conflicts, snap.stopped_by_conflicts),
+                if to_save {
+                    "1 file to save".to_owned()
+                } else {
+                    conflicts_left(ui.ctx(), conflicts, snap.stopped_by_conflicts)
+                },
             );
             let tone = if conflicts == 0 && snap.stopped_by_conflicts {
                 Tone::Success
@@ -112,8 +123,22 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
             if crate::views::commit_detail::say_unavailable(abort_button, WAIT).clicked() {
                 actions.push(abort(state, command));
             }
-            // The composer finishes a merge, with the message written there.
+            // The composer finishes a merge, with the message written there: take them to it.
             if state == canopy_core::RepoState::Merge {
+                if conflicts == 0
+                    && Button::new("Commit merge")
+                        .ghost()
+                        .size(Size::Sm)
+                        .icon(icon::ARROW_RIGHT)
+                        .enabled(!busy)
+                        .tooltip("Go to the merge message in Changes")
+                        .disabled_reason(WAIT)
+                        .id_salt("state-commit-merge")
+                        .show(&mut child)
+                        .clicked()
+                {
+                    actions.push(Action::Command(Command::FocusCommit));
+                }
                 remember_buttons(&child);
                 return;
             }
@@ -333,8 +358,7 @@ pub(crate) const BISECT_MARKS: [(canopy_core::BisectMark, &str, &str); 3] = [
     ),
 ];
 
-pub(crate) fn bisect_mark_command(mark: canopy_core::BisectMark) -> crate::keymap::Command {
-    use crate::keymap::Command;
+pub(crate) fn bisect_mark_command(mark: canopy_core::BisectMark) -> Command {
     match mark {
         canopy_core::BisectMark::Good => Command::BisectMarkGood,
         canopy_core::BisectMark::Bad => Command::BisectMarkBad,
@@ -702,12 +726,12 @@ mod tests {
         assert_eq!(title(&patches), "Applying patches to main");
     }
 
-    /// The composer's Commit merge finishes a merge; the other operations have only Continue.
+    /// The composer finishes a merge, so its banner leads there; the others have Continue.
     #[test]
     fn a_merge_has_no_continue_button() {
         use canopy_core::RepoState;
         for (state, buttons) in [
-            (RepoState::Merge, vec!["Abort merge…"]),
+            (RepoState::Merge, vec!["Abort merge…", "Commit merge"]),
             (RepoState::Rebase, vec!["Abort rebase…", "Continue"]),
             (
                 RepoState::CherryPick,

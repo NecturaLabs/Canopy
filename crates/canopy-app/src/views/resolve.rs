@@ -1,7 +1,7 @@
 //! The conflict resolver, shown in Changes for a conflicted file: every conflict as a card with
 //! our and their side next to each other (and the common ancestor for diff3 files), a choice per
 //! conflict (ours, theirs, both in either order, the ancestor, or a hand edit), the resulting text,
-//! and Save progress / Mark resolved. Files Canopy cannot show line by line (binary, deleted on
+//! and Save progress / Save as resolved. Files Canopy cannot show line by line (binary, deleted on
 //! one side) get a whole-file choice instead.
 
 use std::collections::HashMap;
@@ -509,7 +509,7 @@ fn reserve_footer(ui: &mut Ui, r: &Resolver) -> egui::Rect {
         .show_separator_line(false)
         .frame(egui::Frame::new().fill(s.panel).inner_margin(FOOTER_PAD))
         .show(ui, |ui| ui.max_rect());
-    // The conflict notice that brought the user here must not cover Mark resolved (#253).
+    // The conflict notice that brought the user here must not cover Save as resolved (#253).
     crate::ui::toast::keep_clear(ui.ctx(), shown.response.rect);
     shown.inner
 }
@@ -570,7 +570,7 @@ fn footer_buttons(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
         } else {
             "Choose a version for every conflict first"
         };
-        let save = Button::new("Mark resolved")
+        let save = Button::new("Save as resolved")
             .primary()
             .icon(icon::CHECK)
             .enabled(all)
@@ -1906,7 +1906,7 @@ mod tests {
     }
 
     /// #253: a notification card that arrives with the resolver open (the conflict notice that
-    /// took the user there) leaves Mark resolved and Save progress clickable.
+    /// took the user there) leaves Save as resolved and Save progress clickable.
     #[test]
     fn notification_cards_leave_the_resolver_footer_clear() {
         use crate::ui::toast::{ToastKind, Toasts, Topic};
@@ -2935,9 +2935,9 @@ mod tests {
                         && n.disabled
                         && n.label
                             .as_deref()
-                            .is_some_and(|l| l.starts_with("Mark resolved"))
+                            .is_some_and(|l| l.starts_with("Save as resolved"))
                 }),
-                "disabled Mark resolved should be named with its reason at {size:?}"
+                "disabled Save as resolved should be named with its reason at {size:?}"
             );
             assert!(
                 nodes.iter().any(|n| {
@@ -2947,7 +2947,7 @@ mod tests {
                 }),
                 "Ancestor toggle should expose toggled state at {size:?}"
             );
-            // Once all conflicts are resolved, Mark resolved is enabled with its plain name.
+            // Once all conflicts are resolved, Save as resolved is enabled with its plain name.
             if let Some(r) = tab.resolver.as_mut() {
                 r.choices[1] = Some(Choice::Theirs);
             }
@@ -2956,9 +2956,9 @@ mod tests {
                 ready.iter().any(|n| {
                     n.role == Role::Button
                         && !n.disabled
-                        && n.label.as_deref() == Some("Mark resolved")
+                        && n.label.as_deref() == Some("Save as resolved")
                 }),
-                "enabled Mark resolved missing at {size:?}"
+                "enabled Save as resolved missing at {size:?}"
             );
         }
 
@@ -3046,7 +3046,7 @@ mod tests {
                 .shapes
                 .iter()
                 .filter(|shape| match &shape.shape {
-                    egui::Shape::Text(text) => text.galley.text() == "Mark resolved",
+                    egui::Shape::Text(text) => text.galley.text() == "Save as resolved",
                     _ => false,
                 })
                 .map(|shape| shape.clip_rect)
@@ -3151,7 +3151,7 @@ mod tests {
                     (Role::Label, "Ancestor".into()),
                     (Role::Button, "Accept both".into()),
                     (Role::Button, "Edit".into()),
-                    (Role::Button, "Mark resolved".into()),
+                    (Role::Button, "Save as resolved".into()),
                     (Role::Button, "Undo all choices".into()),
                 ],
                 "unexpected Tab order at {size:?}"

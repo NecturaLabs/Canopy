@@ -396,14 +396,14 @@ in the density's metrics:
   instead of at the far window edge. Narrow views omit lower-priority columns; long messages
   elide, and busy graphs compress their lane spacing. Measurements stay bounded to the viewport.
 - History details sit below the graph, initially 40% of its available height, growing with
-  a tall window. The pane starts at 260 points or more and can be dragged down to 160; its maximum leaves
-  history controls and six complete rows. Expand slides the details up over the table (`SLOW`), and
+  a tall window. The pane starts at 290 points or more and can be dragged down to 160; its maximum leaves
+  history controls and four to six complete rows. Expand slides the details up over the table (`SLOW`), and
   Back to history or Esc slides them down to the height they had. Both controls sit beside the commit summary and remain
   available while files load or no file is selected. When that readable split cannot fit, History and Commit details
   share the area through two explicit mode controls; a selected commit initially shows its details.
 - The commit details' header starts with the subject, always at the same place, elided with its full
-  text in a tooltip. The author's picture and name, the copyable commit ID and the parent links stand at
-  its right, before Expand; when they leave the subject less than 280 points they take a second row. Dates
+  text in a tooltip. The author's picture and name, the copyable commit ID and the parent links follow
+  it on the same row, with Expand alone at the right end; when they leave the subject less than 280 points they take a second row. Dates
   remain in the History row's tooltip. A compact window has the subject in the strip beside the History
   and Commit details switch, and the same facts at the top of the card. The name opens the commit identity
   card with the committer (when it differs), signature status, profile link and picture explanation.
@@ -476,10 +476,11 @@ in the density's metrics:
 - The action toolbar is one row of tools, each an icon beside its label, in groups parted by a gap
   instead of a line. Where the labels do not all fit, Terminal, Files and the host at the right end go down to
   their icons first; then everything fits a 1280 point window. The tab strip and the toolbar are one surface: the only seam is the one over the
-  content. The toolbar never scrolls: when the tools are wider than the bar, only the active view keeps its name and the Local
-  only badge goes; the tools that still do not fit move, in order, into a More menu (dots-three icon, "More actions")
-  pinned at the right end, each row with the tool's icon, label, shortcut and disabled reason. The view switcher stays on the bar.
-  At the narrowest widths, Fetch, Pull and Push or Publish move into More. Document tabs scroll horizontally when needed.
+  content. The toolbar never scrolls. When the tools are wider than the bar, only the active view keeps its name and the Local
+  only badge goes, then the work tools and last the remote ones go down to their icons; the tools that still do not fit move, in
+  order, into a More menu (dots-three icon, "More actions") pinned at the right end, each row with the tool's icon, label,
+  shortcut and disabled reason. The view switcher stays on the bar and keeps the room its longest name takes, so the tools
+  stand still from one view to the next. A tool's count has no arrow: its icon points the way. Document tabs scroll horizontally when needed.
   The commit form scrolls independently above its fixed Commit button. Long status paths truncate with a tooltip. Diff
   controls share a row with the filename when space permits and wrap below it, and hunk actions use named icons in narrow panes.
 - When there is no remote, the toolbar says "Local only" as dim status text with an explanatory
@@ -493,8 +494,9 @@ in the density's metrics:
   at most 32% of the bar (320 points at most) and the upstream's name 24% (240 points at most);
   a longer name is cut in its middle with "…", with the full name in its tooltip and accessible name.
   An item that does not fit whole in what is left is left out, never cut.
-- Welcome lists the ways to start (open, clone, new, browse GitHub) as rows with their keys at the
-  right, in one column with the recent repositories under them.
+- Welcome offers Open, Clone and New as three cards, each a flat fill without an outline: the icon
+  on an accent tile, the keys beside it, the verb and one line of help. Browse my GitHub repositories
+  is a ghost button under them, and the recent repositories follow in the same column.
 - The welcome illustration's layout bounds end just below its trunk. The stack uses the height
   saved there to sit nearer the vertical centre at tall window sizes, keeping the title close to
   the art and reducing the empty space below the actions.
@@ -502,7 +504,8 @@ in the density's metrics:
   Host/fingerprint lead; raw SSH text is in Details. Copy and published-fingerprint comparison
   links help users verify the key; parsing never grants trust.
 - Request details separate navigation from review actions. The method picker and primary Merge
-  action stand in one row, without a box around them; Close is in More. The description is plain text on the page. It precedes expanded checks and reviews.
+  action stand in one row, without a box around them; Close is in More. A wider gap parts Approve from the merge pair. The description
+  sits on a faint fill without an outline, so its headings are not read as Canopy's. It precedes expanded checks and reviews.
 - Git identity uses an explicit primary Save action and a danger Clear action in the same row
   grid as other settings; its description explains the save boundary.
 - The view switcher always includes Requests, disabled with an explanation until a GitHub or
@@ -540,16 +543,17 @@ in the density's metrics:
 - A repository that is not trusted leads History, Changes and Requests with the kit warning
   `Banner` "Read-only until you trust this repository" and a Trust… ghost action at its right end
   (`views/state_banner.rs`); it stacks above the operation banner. Settings shows the kit `Callout`
-  in the danger tone, "Trust safety is off" with Turn on, at the top of every page while the
+  in the danger tone, "Trust safety is off" with a primary Turn on and a ghost Dismiss, at the top of every page while the
   switch is off. The Trust prompt is a form-width dialog (shield icon, what a repository can do, what
   Don't trust means, the folders it trusts in monospace); turning the switch off is a danger
   confirmation.
 - The shared operation banner (merge, rebase, cherry-pick) leads History, Changes and Requests,
   drawn the same way in all three (`views/state_banner.rs`): the kit warning `Banner` with
-  Continue and Abort as ghost buttons at its right end. A merge has only Abort: the composer's
-  Commit merge finishes it. The title names the branches ("Merging topic into main"). Once every
+  Continue and Abort as ghost buttons at its right end. A merge has Abort and, with no
+  conflict left, Commit merge, which goes to the message in the composer. The title names the branches ("Merging topic into main"). Once every
   conflict is resolved the banner takes the success tone and says "All conflicts resolved"; an
-  operation that never had conflicts keeps the warning tone and says "No conflicts".
+  operation that never had conflicts keeps the warning tone and says "No conflicts". While the last
+  file has every choice made and is not written yet, it says "1 file to save".
   State and conflict count precede Continue; unresolved conflicts or active work disable it.
   Abort is separated and confirmed. The merge composer says Commit merge and starts with
   Git's pending message when no draft exists.
@@ -590,7 +594,7 @@ in the density's metrics:
 - A chosen version's button has a check and the versions left out are dimmed. A Result strip
   appears only for text that is not already on screen (both, or an edit). The block the keys act
   on has an accent edge when the file has several.
-- "Mark resolved" is the resolver's one Primary; its file row says "Ready to save" in the success
+- "Save as resolved" is the resolver's one Primary; its file row says "Ready to save" in the success
   tone while every conflict has a choice that is not written yet. An accepted version's button says
   so ("Current accepted") and takes the choice back; "Save progress" shows only while some
   conflicts are resolved and others are not.
@@ -612,7 +616,7 @@ in the density's metrics:
   paints and takes clicks past the area's edge.
 - Minimum window size is 900×560 desktop units (`app::update_window_minimum`); interface zoom does not increase it. At 200% interface zoom, a 960×600 window gives the layout 480×300 logical points.
 - Below `COMPACT_WIDTH` the view switcher names only the active view; the others keep their icon
-  and count. In windows under 600 points tall the history inspector starts at 260 points and the
+  and count. In windows under 600 points tall the history inspector starts at 290 points and the
   commit composer stops at 260, so the lists keep their rows. Prose and its fields (pull request
   details) stop at `MEASURE`, 920 points, and the welcome screen centres its content on tall
   windows. Layouts are checked at 900×560, 960×600, 1440×900 and 2560×1440.
@@ -626,9 +630,11 @@ setters (`size`, `icon`, `enabled`, `tooltip`, `disabled_reason`, `shortcut`, `i
 `full_width`, `min_width`), and `show(ui)`; each also implements `egui::Widget`. Components read
 colours, metrics and options themselves and report their AccessKit role and label. Buttons come in
 Primary, Secondary, Ghost and Danger at Sm, Md and Lg, plus icon, tool, link and split buttons.
-Primary and Danger are tonal, never solid (`Palette::tonal`): the raised control ground tinted
-with the saturated fill of the accent (or `danger`), 46% on dark themes and 16% on light ones and
-more when hovered and pressed, and a semibold label in that colour lifted to 4.5:1. A button's
+Primary and Danger are tonal, never solid (`Palette::tonal`): on a dark theme the raised control
+ground with 46% of the saturated fill of the accent (or `danger`) under a nearly white label, on a
+light one white with 24% of it (a tint of the grey ground was a dusty colour) under a label in that
+colour, both more when hovered and pressed; high contrast tints lightly for the strongest label.
+Every label is semibold and reads at 4.5:1. A button's
 shortcut is a step quieter than its label and reads at 4.5:1 too. Disabled controls have the flat
 `disabled_fill` and stay hoverable for their reason; a disabled icon-only button is a faint bare
 icon (`Palette::disabled_icon`, 3:1). Keyboard focus
@@ -874,8 +880,8 @@ on one side of a strip matches no line around it; high contrast tones the seam t
 left, and up to two `Sm` ghost actions right. Each action is a `NoticeAction`: a label, an optional
 glyph and its tone (Abort's `danger` circle), and, when unavailable, disabled with the reason on
 hover ("Resolve the 2 conflicts first"), so History, Changes and Requests share one layout.
-`Callout` is the inline note, as wide as its room, in the same manner: a neutral box with the tone in
-its icon (high contrast outlines it in the tone), icon, optional title, wrapped text and up
+`Callout` is the inline note, as wide as its room, in the same manner: a neutral box, red
+(`removed_bg`) in the danger tone, with the tone in its icon (high contrast outlines it in the tone), icon, optional title, wrapped text and up
 to two actions under it, their labels in line with the text (`Callout::show_actions` reports a click). Screen readers
 hear it as a group named for its tone (Note, Success, Warning, Error) holding the title, text and
 actions once each; the icon is painted, never spoken. `Card::compact`
@@ -964,9 +970,10 @@ the last picture, and an author without a picture keeps initials (never a genera
 
 Overlay cards (glass with Translucent surfaces on) share a bottom-right stack, at most 408 points
 wide and 30% of the height above the status bar tall (`STACK_SHARE`; one card always shows).
-Newest notices lead the stack; the older ones that do not fit fold into a "2 more" button under it,
-with the danger glyph while a failure is among them, that opens the notification center. A view's row of actions at the bottom of the window (the resolver's Save
-resolved file) stays clear: the stack rises `LG` above it while it shows
+Notices with something to do lead the stack, then the newest; those that do not fit become one row
+each under it, with their glyph and title, that opens the notification center (in a window under 480
+points tall one "2 more" button, with the danger glyph while a failure is among them). A view's row
+of actions at the bottom of the window (the resolver's Save as resolved) stays clear: the stack rises `LG` above it while it shows
 (`ui::toast::keep_clear`). Every card has one layout in every theme, padded `toast_pad` (tighter in
 Dense) and shaped like the other floating layers of the style: the kind's glyph (`icon_toast`,
 centred on the title's line), a semibold title that truncates, the body in `text_dim` at
@@ -1216,7 +1223,7 @@ buttons also use a bounded row so successive frames cannot grow the card beyond 
 
 What AccessKit reports is part of each component, checked by tests that read a frame's nodes.
 A control is named by what it does, once: a card or row names itself and hides the text drawn
-inside it (the welcome screen's rows give their keys as the keyboard shortcut). Icon glyphs are never spoken (`commit_detail::without_icons` strips the
+inside it (the welcome screen's cards give their keys as the keyboard shortcut). Icon glyphs are never spoken (`commit_detail::without_icons` strips the
 private-use characters and hides a label that is only a glyph); counts read as words ("2 ahead,
 1 behind origin/main"). A disabled button adds ", unavailable" to its name and its reason as the
 description (`commit_detail::say_unavailable`), because the Linux AT-SPI adapter reports every

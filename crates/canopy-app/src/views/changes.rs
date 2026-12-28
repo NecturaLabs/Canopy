@@ -113,11 +113,6 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
         .exact_size(width)
         .frame(egui::Frame::new().fill(s.pane))
         .show(ui, |ui| {
-            // The seam to the diff; the pane's other edges are the card's or the window's.
-            let edge = ui.max_rect();
-            let seam = paint::pane_seam(palette(ui.ctx()), s.border);
-            let w = seam.width;
-            paint::seam_line_v(ui.painter(), edge.right() - w * 0.5, edge.y_range(), seam);
             let list_frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 8));
             let column = ui.available_height();
             let notice = identity_notice(tab.identity.as_ref(), tab.identity_error.is_some());
@@ -191,8 +186,16 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
                 diff::show(ui, tab, actions);
             }
         });
-    // Shown over both panes, so their scrolling cannot take the drag from it.
+    // Shown over both panes, so their scrolling cannot take the drag from it. The seam to the diff
+    // runs beside the composer too, whose panel has a ground of its own.
     let rect = list.response.rect;
+    let seam = paint::pane_seam(palette(ui.ctx()), s.border);
+    paint::seam_line_v(
+        ui.painter(),
+        rect.right() - seam.width * 0.5,
+        rect.y_range(),
+        seam,
+    );
     let handle = SplitHandle::new(LIST_SPLIT, &mut width, SplitAxis::Columns)
         .range(lo..=hi)
         .default_size(default_width)
@@ -3463,7 +3466,7 @@ mod tests {
             "Accept current",
             "Accept incoming",
             "Accept both",
-            "Mark resolved",
+            "Save as resolved",
         ];
         let sides: &[&str] = &["Keep current version", "Keep incoming version"];
         let deleted: &[&str] = &["Keep current version", "Delete the file"];
@@ -3514,7 +3517,7 @@ mod tests {
                 seen.extend(texts.iter().map(|(text, _)| text.trim().to_owned()));
                 None
             });
-            for button in ["Save progress", "Mark resolved", "Undo all choices"] {
+            for button in ["Save progress", "Save as resolved", "Undo all choices"] {
                 assert!(seen.contains(button), "{button:?} at {size:?}: {seen:?}");
             }
             // Its icon alone where the header is narrow.
@@ -3574,7 +3577,7 @@ mod tests {
                 "retry.rs",
                 "Continue",
                 "0 of 1 resolved",
-                "Mark resolved",
+                "Save as resolved",
                 "Accept current",
                 "Accept incoming",
                 "Accept both",

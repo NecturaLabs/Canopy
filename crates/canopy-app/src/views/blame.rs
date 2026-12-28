@@ -195,6 +195,11 @@ fn tooltip(commit: &BlameCommit, iso: bool) -> String {
     )
 }
 
+/// The rail beside a run of lines from one commit: its inset, width, and gap to the next run's.
+const RAIL_INSET: f32 = 2.0;
+const RAIL_W: f32 = 2.0;
+const RAIL_GAP: f32 = 2.0;
+
 fn lines(
     ui: &mut Ui,
     path: &str,
@@ -281,6 +286,28 @@ fn lines(
                     paint::seam_h(painter, rect.x_range(), rect.top(), p.s().border);
                 }
                 let cy = rect.center().y;
+                // A rail down the run in its commit's colour: a line far below the name still
+                // leads back to it.
+                let ends = blame
+                    .lines
+                    .get(i + 1)
+                    .is_none_or(|next| next.commit != line.commit);
+                let rail = Rect::from_min_max(
+                    pos2(
+                        rect.min.x + RAIL_INSET,
+                        rect.top() + if starts { RAIL_GAP } else { 0.0 },
+                    ),
+                    pos2(
+                        rect.min.x + RAIL_INSET + RAIL_W,
+                        rect.bottom() - if ends { RAIL_GAP } else { 0.0 },
+                    ),
+                );
+                let color = if commit.is_uncommitted() {
+                    p.warning
+                } else {
+                    p.lane(u16::try_from(line.commit % p.lanes.len()).unwrap_or(0))
+                };
+                painter.rect_filled(rail, egui::CornerRadius::ZERO, color);
                 let mut x = rect.min.x + theme::SM;
                 if named && commit.is_uncommitted() {
                     painter.text(

@@ -64,7 +64,7 @@ current and incoming branch text.
    the first region, then **Save progress**. Compare the complete file against the expected
    partial result: the first choice is written and the second conflict block remains intact.
    Run `git ls-files -u -- <file>` again; all three entries should match the saved output.
-2. Choose **Accept incoming** in the remaining region, then **Mark resolved**.
+2. Choose **Accept incoming** in the remaining region, then **Save as resolved**.
    Compare the file and `git show :<file>` against the expected result. `git ls-files -u`
    should be empty. Choose **Commit merge** and confirm it has two parents and leaves a clean tree.
 

@@ -20,6 +20,7 @@ use egui::{TextBuffer, Ui};
 use super::{DialogWidth, KitDialog, Outcome, note, working};
 use crate::action::Action;
 use crate::tab::RepoTab;
+use crate::ui::kit::button::icon_button_side;
 use crate::ui::kit::chip::Badge;
 use crate::ui::kit::overlay::DialogResult;
 use crate::ui::kit::row::{Disclosure, ListRow, RowKind};
@@ -525,15 +526,18 @@ fn plan_row(
                 (icon::ARROW_UP, "earlier", at.checked_sub(1)),
                 (icon::ARROW_DOWN, "later", (at + 1 < len).then_some(at + 1)),
             ] {
+                // The ends of the list keep the slot and leave out the arrow that leads nowhere.
+                let Some(to) = to else {
+                    ui.allocate_space(egui::Vec2::splat(icon_button_side(Size::Sm)));
+                    continue;
+                };
                 if IconButton::new(glyph, format!("Move {id} {word}"))
                     .size(Size::Sm)
                     .id_salt(word)
-                    .enabled(to.is_some())
-                    .disabled_reason("There is no commit in that direction.")
                     .show(ui)
                     .clicked()
                 {
-                    target = to;
+                    target = Some(to);
                 }
             }
         });
@@ -2245,21 +2249,38 @@ mod tests {
         for &oid in &ids {
             let id = short_id(oid);
             let action = bounds(format!("Action for {id}"));
-            let up = bounds(format!("Move {id} earlier"));
-            let down = bounds(format!("Move {id} later"));
-            assert!(action.x1 <= up.x0 && up.x1 <= down.x0, "{id} overlaps");
-            assert!(down.x1 <= f64::from(width) + 16.0, "{id} leaves the dialog");
+            // The first has no way up and the last none down: those arrows are left out, and the
+            // other keeps its column.
+            let arrow = |word: &str, there: bool| {
+                let name = format!("Move {id} {word}");
+                let shown = nodes.iter().any(|(_, n)| named(n, &name));
+                assert_eq!(shown, there, "{name}");
+                there.then(|| bounds(name))
+            };
+            let up = arrow("earlier", oid != ids[0]);
+            let down = arrow("later", oid != ids[4]);
+            if let (Some(up), Some(down)) = (up, down) {
+                assert!(up.x1 <= down.x0, "{id} overlaps");
+            }
+            for arrow in [up, down].into_iter().flatten() {
+                assert!(action.x1 <= arrow.x0, "{id} overlaps");
+                assert!(
+                    arrow.x1 <= f64::from(width) + 16.0,
+                    "{id} leaves the dialog"
+                );
+            }
             let middle = |b: egui::accesskit::Rect| f64::midpoint(b.y0, b.y1);
             assert!(
-                (middle(action) - middle(up)).abs() < 1.0,
+                (middle(action) - middle(up.or(down).expect("one of them"))).abs() < 1.0,
                 "{id} is on two lines"
             );
-            columns.push((action.x0, up.x0, down.x0));
+            columns.push([Some(action.x0), up.map(|b| b.x0), down.map(|b| b.x0)]);
         }
-        assert!(
-            columns.windows(2).all(|pair| pair[0] == pair[1]),
-            "{columns:?}"
-        );
+        for column in 0..3 {
+            let mut at: Vec<_> = columns.iter().filter_map(|row| row[column]).collect();
+            at.dedup();
+            assert_eq!(at.len(), 1, "column {column}: {columns:?}");
+        }
         let pencil = bounds(format!("Edit message for {}", short_id(ids[1])));
         assert!(pencil.x1 <= bounds(format!("Action for {}", short_id(ids[1]))).x0);
     }
