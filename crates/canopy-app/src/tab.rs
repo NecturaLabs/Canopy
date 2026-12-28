@@ -1365,6 +1365,9 @@ pub struct RepoTab {
     pub blur_composer: bool,
     pub running: Option<String>,
     pub running_kind: Option<OpKind>,
+    /// The commit just made, by its short ID, and when: the commit button is its receipt for a
+    /// moment.
+    pub committed: Option<(String, Instant)>,
     pub finished: Option<Finished>,
     /// The sole Finish in flight, or its answer until the next Finish is sent.
     flow_finish: Option<FlowFinishRun>,
@@ -1612,6 +1615,7 @@ impl RepoTab {
             running: None,
             running_kind: None,
             finished: None,
+            committed: None,
             flow_finish: None,
             pull: PullChoice::default(),
             git_options: None,
@@ -3715,6 +3719,7 @@ impl RepoTab {
                             let branch =
                                 self.snap.as_ref().and_then(|snap| snap.head.branch.clone());
                             if kind == OpKind::Commit {
+                                self.committed = Some((out.clone(), Instant::now()));
                                 self.commit_summary.clear();
                                 self.commit_body.clear();
                                 self.blur_composer = true;
@@ -4714,7 +4719,7 @@ mod tests {
             tab.reconcile_file_selection();
             tab.file
                 .as_ref()
-                .map(|f| (f.source.clone(), f.entry.path.clone()))
+                .map(|f| (f.source, f.entry.path.clone()))
         };
         tab.file = Some(FileSelection {
             source: DiffSource::Unstaged,

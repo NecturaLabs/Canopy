@@ -1,6 +1,8 @@
 //! The staging area: conflicted, unstaged and staged files, the commit composer and the diff.
 
-use egui::{Align, FontId, Layout, Rect, Response, RichText, Ui, UiBuilder, pos2, vec2};
+use egui::{
+    Align, CornerRadius, FontId, Layout, Rect, Response, RichText, Ui, UiBuilder, pos2, vec2,
+};
 use egui_phosphor::regular as icon;
 
 use canopy_core::identity::Identity;
@@ -11,6 +13,7 @@ use crate::keymap::Command;
 use crate::tab::{FileSelection, RepoTab};
 use crate::ui::art;
 use crate::ui::kit::anim::Flip;
+use crate::ui::kit::button::Operation;
 use crate::ui::kit::chip::CountBadge;
 use crate::ui::kit::field::{TextArea, TextField};
 use crate::ui::kit::progress::Spinner;
@@ -19,6 +22,7 @@ use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{EmptyAction, EmptyState};
 use crate::ui::kit::toggle::Checkbox;
 use crate::ui::kit::{Button, IconButton, Size, Tone, menu, paint};
+use crate::ui::motion;
 use crate::ui::theme::{self, palette};
 use crate::views::{commit_detail, diff, resolve, state_banner};
 use crate::worker::Op;
@@ -1343,6 +1347,12 @@ fn composer(
     } else {
         vec!["Stage files to commit".to_owned(), "Stage files".to_owned()]
     };
+    // Until the next message is begun or a file is staged for it.
+    let receipt = tab
+        .committed
+        .clone()
+        .filter(|(_, at)| at.elapsed().as_secs_f32() < motion::OUTCOME_HOLD)
+        .filter(|_| staged == 0 && tab.commit_summary.is_empty() && !tab.amend);
     let warning = identity_notice(tab.identity.as_ref(), tab.identity_error.is_some());
     let tip = warning.map(|w| format!("{w} Open Settings → Git to correct it. Git's own error will appear if you commit without a usable identity."));
     let footer = |ui: &mut Ui, actions: &mut Vec<Action>| {
@@ -1368,13 +1378,20 @@ fn composer(
             });
             ui.add_space(theme::XS);
         }
+        if let Some((id, at)) = &receipt {
+            commit_receipt(ui, id, at.elapsed().as_secs_f32());
+            return;
+        }
         let label = fitting_label(ui, &labels, ui.available_width());
         let mut commit = Button::new(label)
             .primary()
-            .icon(icon::CHECK)
             .full_width()
             .enabled(can)
             .shortcut(Command::Commit);
+        // A tick on a button that waits would say it is done.
+        if can {
+            commit = commit.icon(icon::CHECK);
+        }
         if let Some(tip) = &tip {
             commit = commit.tooltip(tip.as_str());
         }
@@ -1456,6 +1473,38 @@ fn composer(
         ui.ctx().data_mut(|d| d.insert_temp(footer_id, used));
         ui.ctx().request_discard("commit footer changed height");
     }
+}
+
+/// The commit button for the moment after a commit: a tick drawn on green with the new commit's ID,
+/// `since` seconds after it was made. It fades in and out; with reduced motion it only shows.
+fn commit_receipt(ui: &mut Ui, id: &str, since: f32) {
+    const FADE_IN: f32 = 0.12;
+    const FADE_OUT: f32 = 0.18;
+    let now = ui.input(|i| i.time);
+    let shown = Button::new(format!("Committed {id}"))
+        .secondary()
+        .icon(icon::CHECK)
+        .icon_tone(Tone::Success)
+        .operation(Operation::Succeeded {
+            at: now - f64::from(since),
+        })
+        .full_width()
+        .id_salt("commit-receipt")
+        .show(ui);
+    let light = if motion::reduced() {
+        1.0
+    } else {
+        (since / FADE_IN)
+            .min((motion::OUTCOME_HOLD - since) / FADE_OUT)
+            .clamp(0.0, 1.0)
+    };
+    let radius = CornerRadius::same(theme::metrics().radius);
+    ui.painter().rect_filled(
+        shown.rect,
+        radius,
+        palette(ui.ctx()).success_tint().gamma_multiply(light),
+    );
+    ui.ctx().request_repaint();
 }
 
 /// The commit button's label for a column `room` points wide: the first of `labels` that fits,
@@ -3798,5 +3847,45 @@ mod tests {
                 "{clip:?} cuts the ring at {left}"
             );
         }
+    }
+
+    /// A commit is answered on its button, until the next one is begun.
+    #[test]
+    fn the_commit_button_is_the_receipt_of_a_commit() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "receipt-fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        tab.snap = Some(std::sync::Arc::new(unstaged_snapshot()));
+        let says = |tab: &mut RepoTab| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                show(ui, tab, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.expect("a tree");
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(|l| l.contains("Committed 4493e18")))
+        };
+        assert!(!says(&mut tab));
+        tab.committed = Some(("4493e18".into(), std::time::Instant::now()));
+        assert!(says(&mut tab));
+        tab.commit_summary = "fix: the next one".into();
+        assert!(!says(&mut tab), "a new message takes the button back");
+        tab.commit_summary.clear();
+        let past = std::time::Duration::from_secs_f32(motion::OUTCOME_HOLD + 0.1);
+        tab.committed = std::time::Instant::now()
+            .checked_sub(past)
+            .map(|at| ("4493e18".into(), at));
+        assert!(!says(&mut tab), "it is over after a moment");
     }
 }
