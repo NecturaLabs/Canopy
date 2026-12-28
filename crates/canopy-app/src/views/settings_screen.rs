@@ -2525,10 +2525,10 @@ fn heading(ui: &mut Ui, text: &str) {
 }
 
 fn heading_now(ui: &mut Ui, text: &str) {
-    ui.add_space(theme::XS);
     if drop_last_seam(ui) {
         ui.add_space(theme::SM);
     }
+    ui.add_space(theme::XS);
     let label = column_label(ui, text);
     if Filter::get(ui.ctx()).reveal == Some(text) {
         label.scroll_to_me_animation(Some(Align::TOP), egui::style::ScrollAnimation::none());

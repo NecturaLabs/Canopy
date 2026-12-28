@@ -1719,15 +1719,22 @@ impl LabelChips {
 
 /// Keep the same opaque provider tint in the list and on the details pane. The row's
 /// selection and hover overlays remain visible around the chip, not behind its text. The tint is
-/// faint enough for the theme's text to be readable on any colour, and one close to the pane's own
-/// is lifted towards the text until the chip shows without an edge around it.
+/// faint enough for the theme's text to be readable on any colour, and one close to a ground it
+/// lies on, the selected row's among them, is lifted towards the text until the chip shows without
+/// an edge around it.
 fn provider_label_colours(p: &Palette, hue: Color32) -> (Color32, Color32) {
-    const SHOWS: f64 = 1.3;
-    let pane = p.s().pane;
-    let tint = theme::over(Palette::badge_fill(hue), pane);
-    let fill = (0u8..=10)
+    const SHOWS: f64 = 1.2;
+    let s = p.s();
+    let tint = theme::over(Palette::badge_fill(hue), s.pane);
+    let grounds = [s.pane, s.panel].map(|g| [g, theme::over(p.selected(), g)]);
+    let fill = (0u8..=15)
         .map(|step| theme::mix(tint, p.text, f32::from(step) * 0.02))
-        .find(|c| theme::contrast(*c, pane) >= SHOWS)
+        .find(|c| {
+            grounds
+                .iter()
+                .flatten()
+                .all(|g| theme::contrast(*c, *g) >= SHOWS)
+        })
         .unwrap_or(tint);
     (fill, p.text)
 }
@@ -6064,6 +6071,14 @@ mod tests {
                             ratio >= 4.5,
                             "{theme_id:?}/{style:?} hc={high_contrast} {rgb:?}: {ratio}"
                         );
+                        // The chip shows on a plain row and on the selected one.
+                        for ground in [p.s().panel, theme::over(p.selected(), p.s().panel)] {
+                            let shows = theme::contrast(fill, ground);
+                            assert!(
+                                shows >= 1.1,
+                                "{theme_id:?}/{style:?} hc={high_contrast} {rgb:?}: {shows}"
+                            );
+                        }
                     }
                 }
             }
