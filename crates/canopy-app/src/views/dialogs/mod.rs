@@ -31,7 +31,7 @@ use crate::worker::Op;
 
 mod commit_range;
 mod common;
-pub(crate) use common::{tilde_in, valid_ref_name};
+pub(crate) use common::{tilde_in, valid_ref_name, working};
 mod credential;
 mod file_history;
 mod flow;
@@ -54,7 +54,7 @@ pub use commit_range::ReviewRangeForm;
 use common::{
     FolderField, alternatives, answer, beside, branch_name_problem, bullet, confirm, document,
     field, field_with_error, file_row, folder_row, home, identity_in_scope, inset_scroll, note,
-    recent_rows, remote_name_problem, swallow_enter, tilde, working,
+    recent_rows, remote_name_problem, swallow_enter, tilde,
 };
 use credential::credential;
 pub use flow::{FlowFinishForm, FlowInitForm, FlowStartForm};

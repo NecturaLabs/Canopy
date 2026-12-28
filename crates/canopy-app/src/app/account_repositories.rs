@@ -13,13 +13,12 @@ use crate::ui::kit::chip::Badge;
 use crate::ui::kit::choice::Segmented;
 use crate::ui::kit::field::SearchField;
 use crate::ui::kit::overlay::{Dialog as KitDialog, DialogResult, DialogWidth, InitialFocus};
-use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::{ListRow, RowKind};
 use crate::ui::kit::select::Select;
 use crate::ui::kit::surface::Callout;
 use crate::ui::kit::{Button, IconButton, Size, Tone};
 use crate::ui::theme;
-use crate::views::dialogs::{Dialog, Outcome};
+use crate::views::dialogs::{Dialog, Outcome, working};
 use crate::views::settings_screen::{Section, SettingsScreen};
 use egui_phosphor::regular as icon;
 
@@ -325,7 +324,7 @@ impl Browser {
             .body(|ui| {
                 self.choose(ui, &mut host, &mut source);
                 if active {
-                    Spinner::new().label("Loading repositories…").show(ui);
+                    working(ui, "Loading repositories…");
                 } else if let Some(problem) = &self.problem {
                     failed(ui, problem, &mut action);
                 } else {

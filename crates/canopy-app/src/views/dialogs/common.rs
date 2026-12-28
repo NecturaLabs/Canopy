@@ -268,7 +268,7 @@ fn path_row(
 }
 
 /// A spinner and what is running, while a dialog waits for its work.
-pub(super) fn working(ui: &mut Ui, text: &str) {
+pub(crate) fn working(ui: &mut Ui, text: &str) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     ui.horizontal(|ui| {

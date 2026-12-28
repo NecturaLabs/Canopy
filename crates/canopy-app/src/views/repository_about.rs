@@ -36,7 +36,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
     let forge = tab.forge().map(|(_, forge)| forge.clone())?;
     let mut open = tab.about_is_open();
     let can_refresh = open && !tab.about.loading;
-    let mut header = SectionHeader::new("About").icon(icon::INFO).open(&mut open);
+    let mut header = SectionHeader::new("About").open(&mut open);
     if can_refresh {
         header = header.action(
             icon::ARROWS_CLOCKWISE,
