@@ -50,7 +50,8 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-        run: test "$(rustc -Vv | sed -n 's/^host: //p')" = "$TARGET"
+        run: |
+          test "$(rustc -Vv | sed -n 's/^host: //p')" = "$TARGET"
       - name: Configure Git for tests
         shell: bash
         run: |
