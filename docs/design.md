@@ -77,24 +77,26 @@ pair is also apart in lightness, green lighter than red in dark themes, so it re
 | Daylight | `#DDF6E7` / `#BDEDD2` | `#FFE9E7` / `#FFD1CE` | `#016B3B` | `#AF001A` |
 | Observatory | `#022C1D` / `#003D2A` | `#41141C` / `#5A1A27` | `#3FE0A2` | `#FF787C` |
 
-Three themes. Midnight and Daylight are round-2 concept 1, the look the owner locked: one design
-in dark and in light (`CONCEPT_ONE` in `theme.rs`, `the_default_themes_are_concept_one`).
+Three themes. Midnight and Daylight are round-2 concept 1, one design in dark and in light
+(`CONCEPT_ONE` in `theme.rs`, `the_default_themes_are_concept_one`), in Canopy's own colours: one blue
+and neutral greys instead of the concept's indigo on blue-black, which was another product's and read
+as a default nobody chose (owner, 2026-12-28).
 Observatory is the Midnight that build 690 shipped, kept as a theme of its own with its navy
 ground, periwinkle signature, selection bar, zenith lift and constellation art
 (`observatory_is_the_released_midnight`).
 
 | Theme | Idea | Ground and signature |
 |---|---|---|
-| Midnight (default) | Concept 1 | neutral blue-black `#0F1012` under `#151619` chrome, `#2A2C31` seams, an indigo `#5E6AD2` primary and `#7C86FF` focus |
-| Daylight | Concept 1 by day | white canvas `#FFFFFF` under `#F7F7F8` chrome, `#DCDCE0` seams, the same indigo primary |
+| Midnight (default) | Concept 1 | neutral near-black `#101010` under `#161616` chrome, `#2C2C2C` seams, a blue `#2A75D3` primary and `#4295FE` focus |
+| Daylight | Concept 1 by day | white canvas `#FFFFFF` under `#F7F7F7` chrome, `#DCDCDC` seams, the same blue primary |
 | Observatory | Build 690's Midnight | navy-ink `#0B0F19` under `#111723` chrome, a periwinkle `#646CD6` primary, starlight links |
 
 Custom is a fourth choice, not a palette in the table: Midnight or Daylight recoloured from the
 user's choices (`nectura-ui/src/custom_theme.rs`, saved as `custom_theme`). Settings, Appearance shows a
 "Custom theme" group when it is chosen: Based on (Midnight or Daylight), Accent (nine hue swatches),
 Accent hue (0 to 359), Accent intensity (20 to 140%), Tint (the same swatches), Tint hue and Tint
-strength (0 to 100%). The defaults are Midnight's own colours. The accent recolours the indigo
-family (accent, focus, selection, the primary button and its tones) and the tint gives the grounds,
+strength (0 to 100%). The defaults are Midnight's own colours. The accent recolours the blue
+family (accent, focus, the primary button and its tones; selection is neutral) and the tint gives the grounds,
 lines and text a hue. Every colour keeps its luminance; the grounds are then kept as far apart as
 the base keeps them (Standard's panel 2.5 L* from its panes, Deeper's cards 4 L* from the window),
 `contrast::lift` moves each foreground to at least the base theme's contrast ratios times 1.04, and
@@ -175,7 +177,7 @@ panel colour. Midnight's set:
 
 | Index | Hex | | Index | Hex |
 |---|---|---|---|---|
-| 0 | `#7C86FF` indigo | | 5 | `#EE8266` coral |
+| 0 | `#4295FE` blue | | 5 | `#EE8266` coral |
 | 1 | `#4CC38A` green | | 6 | `#CB81E4` orchid |
 | 2 | `#E5739F` rose | | 7 | `#43C3C3` teal |
 | 3 | `#D9A54A` gold | | 8 | `#9EBF5F` leaf |
@@ -184,7 +186,27 @@ panel colour. Midnight's set:
 Lanes 0 to 3 are concept 1's; 4 to 8 are derived at the same lightness and 9 is a near-neutral, with 6 moved the
 smallest step that keeps every pair dE 25 apart.
 
-Avatar backgrounds are picked from the same ten colours by a stable hash of the author's email.
+A ref is a tag (`radius_sm` corners) with a trace of its lane under a label in it (`Palette::pill`); only
+the checked-out branch has a full ground. Twenty solid pills were louder than the commits.
+
+### Only what earns its place
+
+What the window leaves out, and why (owner, 2026-12-28; after Linear's "don't compete for attention you
+haven't earned" and "structure should be felt, not seen"):
+
+- **Icons** stand where they say something a word beside them does not: a state (merged, gone, missing),
+  a warning, a tool without a label. Views, branches, tags, stashes, settings pages and the titles of
+  dialogs are words. Fetch, Pull and Push keep their arrows; Branch to Pop are names; Terminal,
+  Files and the host are icons with tooltips.
+- **Counts** are plain numbers. What the branch in front of you has to push and pull stands on the
+  tools that do it, on its row in the sidebar and in the status bar; its tab only keeps their room, and
+  a tab in the background shows its own. The number of changed files is on Changes alone.
+- **Lines**: one runs round the content, with 10-point corners where it meets the sidebar
+  (`content_frame`); the bars and the sidebar are one quiet frame. A header is told apart by its
+  title, a settings row by space. High contrast draws them all.
+- **Fills** are for the one or two actions a view is for (Commit, Merge…, Approve). Other header
+  actions are words until the pointer is on them.
+- **Selection** is neutral; the accent marks what can be pressed, where you are and what is new.
 
 ## Typography
 
@@ -197,8 +219,9 @@ subset of Noto Sans CJK (everyday Han, kana and Hangul, 5.7 MB), so CJK file nam
 messages draw in a matching sans instead of missing-glyph boxes. No system font is read, so every
 symbol in Canopy's own text has to be in a bundled face; `crates/canopy-app/tests/ui_symbols.rs`
 fails on one that is not.
-Inter Regular, Medium and SemiBold distinguish body text, controls and headings; monospace is
-reserved for code and identifiers. Sizes scale with the interface zoom and display density.
+Regular is what is read, Medium what is pressed, SemiBold only a title; monospace is reserved for
+code and identifiers. Light text on a dark theme is drawn with a coverage curve of 0.78: egui's own
+thickens it by a weight, which made every dark screen look bold. Sizes scale with the interface zoom and display density.
 
 One scale, as fields of the density's metrics (`theme::metrics()`); views never write a size of
 their own. Dense shrinks the scale where noted. Icon glyphs are sized for their optical weight and
@@ -206,17 +229,17 @@ are not part of the scale.
 
 | Token | Font | Size (pt), Comfortable / Dense | Use |
 |---|---|---|---|
-| `hero_size` | Inter SemiBold | 38 | Welcome screen title |
-| `display_size` | Inter SemiBold | 24 | The About dialog's name |
-| `headline_size` | Inter SemiBold | 15.5 / 14 | The detail pane's commit subject, first-run dialog headings |
+| `hero_size` | Inter SemiBold | 38 | Unused in Canopy |
+| `display_size` | Inter SemiBold | 24 | Canopy's name in Welcome and About |
+| `headline_size` | Inter SemiBold | 15 / 14 | The detail pane's commit subject, first-run dialog headings |
 | `title_size` | Inter SemiBold | 15 | View and dialog titles, the palette query |
-| `subtitle_size` | Inter SemiBold | 14 / 13.5 | Card and group titles, the repository name |
+| `subtitle_size` | Inter SemiBold | 13 / 12 | Card and group titles, the repository name |
 | `lead_size` | Inter Medium or SemiBold | 13 / 12 | The text that leads a row, field labels, primary buttons |
 | `body_size` | Inter Regular or Medium | 13 / 12 | Default text, table rows, buttons |
-| `meta_size` | Inter Regular | 12.5 / 12 | Metadata beside a row's main text, toast bodies, setting descriptions |
-| `small_size` | Inter Regular or Medium | 11.5 / 11 | Hints, ref pills, status bar, section labels and table headers (`theme::section_label`) |
-| `micro_size` | JetBrains Mono Regular | 10.5 | Counts at the end of a row or a section label |
-| `mono_size` | JetBrains Mono Regular | 12.5 / 12 | Diffs, commit message editor, error output |
+| `meta_size` | Inter Regular | 12 | Metadata beside a row's main text, toast bodies, setting descriptions |
+| `small_size` | Inter Regular or Medium | 12 / 11 | Hints, ref pills, status bar, section labels and table headers (`theme::section_label`) |
+| `micro_size` | JetBrains Mono Regular | 11 | Counts at the end of a row or a section label |
+| `mono_size` | JetBrains Mono Regular | 12 | Diffs, commit message editor, error output |
 | `sha_size` | JetBrains Mono Regular | 12 | Short SHAs and History dates |
 | `chord_size` | JetBrains Mono Regular | 11 / 10.5 | Keycaps |
 
@@ -269,7 +292,7 @@ Deeper overrides the geometry only: controls 30 (26 Dense), panes as cards with 
 | `radius_sm` | 5 | 3 | 6 / 4 |
 | `radius` | 7 | 5 | 10 / 7 |
 | `radius_lg` | 12 | 6 | 14 / 8 |
-| `pill_radius` | full | 3 | 6 / 4 |
+| `pill_radius` | 5 | 3 | 6 / 4 |
 
 ## Elevation
 
@@ -342,14 +365,14 @@ to 0.97 while pressed. Settings → Appearance → Motion offers Match system (t
 and Full; the system answer comes from `platform::prefers_reduced_motion` on a background thread.
 Reduced makes every duration zero, lands every spring at once, turns the press scale off,
 stops egui's scroll glide (`motion::scroll_animation`: a wheel step or a scroll-to jumps) and
-stills the welcome screen. Only spinners and skeletons repaint continuously, and only while shown.
+stills the illustrations. Only spinners and skeletons repaint continuously, and only while shown.
 
 ## Iconography
 
 Phosphor icons (`egui-phosphor`), regular weight at 16px for toolbar and list icons, fill weight
 for state markers (HEAD, conflict, current branch). Icons inherit `text-dim` and take `text` on
-hover and `accent` when active. Toolbar buttons pair an icon with a short label; icon-only buttons
-always have a tooltip naming the action and its shortcut.
+hover and `accent` when active. Icon-only buttons always have a tooltip naming the
+action and its shortcut. Which controls have an icon at all: "Only what earns its place" above.
 
 Settings → Appearance → Tooltips sets which tooltips show (`overlay::TooltipLevel`). Helpful, the
 default, shows what the screen does not: an icon-only control's name, why a control is
@@ -371,7 +394,7 @@ in the density's metrics:
 | `icon_lg` | 16 / 15 | Beside a dialog's title |
 | `icon_tool` | 16 / 15 | Toolbar tools |
 | `icon_toast` | 18 / 15 | A notification's leading glyph |
-| `icon_xl` | 24 / 22 | The logo in the tab strip |
+| `icon_xl` | 24 / 22 | The logo in Welcome's and About's larger sizes |
 | `icon_hero` | 32 / 28 | The centre of an empty or finished state |
 
 ## Layout
@@ -387,7 +410,7 @@ in the density's metrics:
 │ REMOTES      │ Commit metadata   │ Selected file diff                    │
 │ TAGS/STASHES │ and changed files │                                       │
 ├──────────────┴───────────────────┴───────────────────────────────────────┤
-│ Status: branch  ↑2 ↓0  changed files                    path / Git       │
+│ Status: branch  ↑2 ↓0  what is under way                path / Git       │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -396,8 +419,9 @@ in the density's metrics:
   its content, or, past 70% of the window, ends under its last whole row. It stays open for
   section toggles, double-click checkout and context menus. A section's items sit one
   `tree_indent` right of its header's icon (the header reads as their parent; a remote's branches
-  one level further). At each level of a tree a folder and a branch share one glyph column (the
-  folder's chevron where a branch's icon is) and one label column. Selection and hover fills
+  one level further). At each level of a tree a folder and a branch share one label column. Only
+  the checked-out branch has a mark before its name; merged, squashed and gone upstreams have theirs
+  at the right end. Selection and hover fills
   span the full width; a new tab opens only Branches, and a section the user opened or closed
   keeps its state. The Remotes header carries no button and no menu.
 - History column widths follow the currently visible rows: graph lane spans, ref pills and
@@ -496,9 +520,10 @@ in the density's metrics:
   ("2 of 29 commits"). The commit count does not occupy the table header; an in-progress
   operation banner remains visible without search. With no result, one `EmptyState` takes the
   place of the table and the details, and the field keeps its place and the focus.
-- The action toolbar is one row of tools, each an icon beside its label, in groups parted by a gap
-  instead of a line. Where the labels do not all fit, Terminal, Files and the host at the right end go down to
-  their icons first; then everything fits a 1280 point window. The tab strip and the toolbar are one surface: the only seam is the one over the
+- The action toolbar is one row of tools in groups parted by a gap instead of a line: Fetch, Pull
+  and Push with their arrows, Branch to Pop as names (the spinner stands on the name, so nothing
+  moves while one runs), and Terminal, Files and the host as icons at the right end. Everything fits a
+  1280 point window. The tab strip and the toolbar are one surface: the only seam is the one over the
   content. The toolbar never scrolls. When the tools are wider than the bar, only the active view keeps its name and the Local
   only badge goes, then the work tools and last the remote ones go down to their icons; the tools that still do not fit move, in
   order, into a More menu (dots-three icon, "More actions") pinned at the right end, each row with the tool's icon, label,
@@ -517,13 +542,9 @@ in the density's metrics:
   at most 32% of the bar (320 points at most) and the upstream's name 24% (240 points at most);
   a longer name is cut in its middle with "…", with the full name in its tooltip and accessible name.
   An item that does not fit whole in what is left is left out, never cut.
-- Welcome offers Open, Clone and New as three cards. Each shows a plain icon aligned with
-  its shortcut, the verb and a short hint. Below 300 points of available height the actions
-  take the place of the illustration and title. Browse my GitHub repositories follows the
-  cards, with recent repositories in the same column.
-- The welcome illustration's layout bounds end just below its trunk. The stack uses the height
-  saved there to sit nearer the vertical centre at tall window sizes, keeping the title close to
-  the art and reducing the empty space below the actions.
+- Welcome is one left-aligned column of 440 points: the mark and the name, then Open, Clone, New
+  and Browse my repositories as rows with their keys, then the recent repositories. No
+  illustration, cards or keycaps: it is a list of what you can open.
 - SSH host trust uses equal outlined choices, with refusal focused when nothing else has focus.
   Host/fingerprint lead; raw SSH text is in Details. Copy and published-fingerprint comparison
   links help users verify the key; parsing never grants trust.
@@ -861,13 +882,11 @@ whole in a tooltip at the Helpful level (up to 600 characters), never for a secr
 
 ### Ref pill
 
-Rounded rectangle (10-point radius, height 19px, horizontal padding 7px) with a Small Medium label and a
-leading icon. One tonal design for every ref in its commit's lane colour (`Palette::pill`): on a
-dark theme the lane's own hue at a set depth (`OKLab` lightness 0.44, 0.51 for the checked-out branch), on
-a light one 24% of it over white (36%), never mixed into a grey, which made gold brown and green
-khaki; and a white label and glyph wherever white reads at 4.5:1 on the pill over every component
-surface; where it does not (the light themes), label and glyph are the lane colour lifted only as
-far as 4.5:1 needs (`Palette::ink`). The kind shows only in the glyph (branch, dot for the checked-out branch, cloud
+A tag (5-point corners, height 19, horizontal padding 7) with a Small Medium label and a leading
+icon, in its commit's lane colour (`Palette::pill`): 17% of it over the pane on a dark theme, 13% on a
+light one, under a label and glyph in the lane colour, moved a quarter of the way to the text colour
+and then as far as 4.5:1 needs (`Palette::ink`). The checked-out branch has a full ground (`OKLab`
+lightness 0.5; 26% on a light theme) and a white label where white reads. The kind shows only in the glyph (branch, dot for the checked-out branch, cloud
 for a remote branch, tag, archive for a stash); the checked-out branch's label is semibold.
 When a local branch and its upstream point to the same commit they merge into one pill showing
 both icons. Pills that do not fit collapse to a `+N` badge with a tooltip.
@@ -888,7 +907,7 @@ theme's Accent and Tint.
 `kit::choice::Segmented` (text, icons with tooltips, or both) for a choice
 between a few exclusive options: settings choices, the merge dialog's merge or rebase, the clone
 source and protocol, the request state filter and the diff layout. A `track` a step off its
-ground; the chosen segment is the `thumb` fill (white with a soft shadow on light themes) with `text`,
+ground (none for places, `Segmented::bare`: the view switcher); the chosen segment is the `thumb` fill (white with a soft shadow on light themes) with `text`,
 the others `text-dim` brightening on hover. Each segment is a radio button inside the control's
 radio group for assistive technology and shows the focus ring. A segment with a count badge can
 keep room for a two-digit count (`Segmented::badge_room`), so the view switcher and the toolbar
@@ -994,8 +1013,8 @@ and a middle click closes a tab too.
 
 ### Illustrations
 
-Drawn in code in the theme's colours (`nectura-ui/src/art.rs`, `docs/art-prompts.md`): the logo mark, the
-welcome canopy and four empty-state spots. Each grows in once when it appears and then stays
+Drawn in code in the theme's colours (`nectura-ui/src/art.rs`, `docs/art-prompts.md`): the logo mark and
+four empty-state spots (the kit also has a welcome canopy, which Canopy no longer shows). Each grows in once when it appears and then stays
 still; reduce motion shows it finished. Midnight and Daylight show them as drawn over a plain
 ground (`ArtMotif::Plain`); Observatory joins them into constellations (`Constellation`) and high
 contrast draws bold line art without glows (`Signal`).
@@ -1014,9 +1033,8 @@ Hard reset marked in danger colour and confirmed before it runs.
 ### Avatar
 
 A circle, 18/16 points in rows and lists, 24 in details, 30 in the large size and 48 on the
-author card, filled with a lane colour chosen by hashing the displayed identity after case and
-punctuation are removed. A Git author name and matching host handle therefore get the same colour
-without needing an account lookup. It always shows one initial; account pictures fill the same
+author card, on the neutral `badge` ground: a colour nobody chose says nothing about a person, and a
+column of coloured discs drew the eye to the least important part of a row. It always shows one initial; account pictures fill the same
 circle, with initials while unavailable or downloads are disabled. History and commit details share a twelve-hour local cache; a failed refresh retains
 the last picture, and an author without a picture keeps initials (never a generated pattern).
 
@@ -1264,8 +1282,8 @@ for a problem, announced as "Note on …" or "Warning on …". Beside a help mar
 set apart (`HelpMark::apart`): drawn in `accent`, a further `XS` from the "?", so the two never look
 alike; it never adds a line under the help, and
 an action it suggests is a ghost button among the row's controls. Settings → Keyboard shows one key column of the cheatsheet's
-keycaps with the descriptions on a shared edge. A selected theme card has an accent ring, a tinted
-fill and a tick; hover is a neutral hairline. Cards fill the row in whole columns and reflow with the
+keycaps with the descriptions on a shared edge. A selected theme card has an accent ring and
+a tick; hover is a neutral hairline. Cards fill the row in whole columns and reflow with the
 width, using a 180-point minimum so the theme name and Recommended/Dark/Light caption stay apart. Text-field placeholders are italic and faint, and fields in a section share one width.
 Long paths in settings are cut in the middle with the whole path in a tooltip.
 
@@ -1289,7 +1307,7 @@ buttons also use a bounded row so successive frames cannot grow the card beyond 
 
 What AccessKit reports is part of each component, checked by tests that read a frame's nodes.
 A control is named by what it does, once: a card or row names itself and hides the text drawn
-inside it (the welcome screen's cards give their keys as the keyboard shortcut). Icon glyphs are never spoken (`commit_detail::without_icons` strips the
+inside it (the welcome screen's rows give their keys as the keyboard shortcut). Icon glyphs are never spoken (`commit_detail::without_icons` strips the
 private-use characters and hides a label that is only a glyph); counts read as words ("2 ahead,
 1 behind origin/main"). A disabled button adds ", unavailable" to its name and its reason as the
 description (`commit_detail::say_unavailable`), because the Linux AT-SPI adapter reports every

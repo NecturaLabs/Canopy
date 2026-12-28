@@ -493,8 +493,8 @@ mod tests {
         nectura_ui::kit::testkit::frame(ctx, events, |ui| f(ui));
     }
 
-    /// Every ref pill shares one tonal design in its lane's colour: a ground in its hue, label and
-    /// glyph white where white reads and in the lane colour otherwise; the checked-out branch is tinted more. Label and glyph read at 4.5:1 on the pill
+    /// Every ref tag shares one design in its lane's colour: a trace of it under a label and glyph in
+    /// it, and a full ground for the checked-out branch. Label and glyph read at 4.5:1 on the tag
     /// wherever it sits, in either style, and two lanes tell apart.
     #[test]
     fn every_ref_pill_is_tinted_in_its_lane() {
@@ -528,10 +528,10 @@ mod tests {
                         assert_eq!(fill, branch.colors(p).0, "{} {kind:?}", p.name);
                     }
                     assert_eq!(pill.glyph_color(p), ink, "{} {kind:?}", p.name);
-                    // In the lane's own hue: gold must not turn brown, nor green grey.
+                    // A trace of the lane, in its own hue; the label carries the colour.
                     let [_, a, b] = nectura_ui::contrast::oklab(p.lane(lane));
                     let [_, x, y] = nectura_ui::contrast::oklab(fill);
-                    let share = if p.dark { 0.45 } else { 0.1 };
+                    let share = if p.dark { 0.12 } else { 0.06 };
                     assert!(
                         x.hypot(y) >= a.hypot(b) * share && a * x + b * y >= 0.0,
                         "{} lane {lane}: the pill lost its colour ({fill:?})",

@@ -2456,26 +2456,31 @@ fn action_bar(
     } else {
         (false, WAIT)
     };
-    // One primary per task: while the request is open it is Merge… (in the merge box below), so
-    // these are all secondary; otherwise Open on the host leads. The rest follow as one group of
-    // secondary buttons of the same size and spacing.
+    // Approve and Merge… (in the merge box below) are what an open request is for, so these are only
+    // words; on a finished one Open on the host leads.
     let open = r.state == RequestState::Open;
-    ui.horizontal_wrapped(|ui| {
+    // Words without a ground start where the title does: their padding hangs out.
+    let hang = if open { m.button_pad_x } else { 0.0 };
+    let place = ui.available_rect_before_wrap();
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(place.with_min_x(place.left() - hang))
+            .layout(Layout::top_down(Align::Min)),
+    );
+    row.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(theme::SM, theme::SM);
         let check_out = |ui: &mut Ui, actions: &mut Vec<Action>| {
             let button = Button::new("Check out")
-                .icon(icon::DOWNLOAD_SIMPLE)
                 .enabled(!checkout_off)
                 .tooltip("Fetch its branch and check it out here")
                 .disabled_reason(checkout_reason)
-                .secondary();
+                .ghost();
             if button.show(ui).clicked() {
                 actions.push(Action::CheckoutRequest(r.clone()));
             }
         };
         let open_on_host = |ui: &mut Ui, actions: &mut Vec<Action>| {
             let button = Button::new(format!("Open on {}", kind.name()))
-                .icon(forge_icon(kind))
                 .shortcut(Command::OpenOnForge)
                 .tooltip(format!(
                     "Open this {} on {}",
@@ -2483,7 +2488,7 @@ fn action_bar(
                     kind.name()
                 ));
             let button = if open {
-                button.secondary()
+                button.ghost()
             } else {
                 button.primary()
             };
@@ -2499,14 +2504,14 @@ fn action_bar(
             check_out(ui, actions);
         }
         if Button::new("Copy link")
-            .icon(icon::LINK)
+            .ghost()
             .tooltip(format!("Copy the address of this {}", kind.request_noun()))
             .show(ui)
             .clicked()
         {
             actions.push(Action::Copy(r.web_url.clone()));
         }
-        let more = Button::new("More").caret().show(ui);
+        let more = Button::new("More").ghost().caret().show(ui);
         kit::menu::menu(&more, |menu| match r.state {
             RequestState::Open => {
                 if menu
@@ -2559,6 +2564,8 @@ fn action_bar(
             }
         });
     });
+    let used = row.min_rect();
+    ui.advance_cursor_after_rect(used.with_min_x(place.left()));
     if r.state == RequestState::Open {
         ui.add_space(theme::SM);
         let blocker = merge_blocker(tab, r, d);

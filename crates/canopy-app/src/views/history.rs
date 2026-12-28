@@ -4606,14 +4606,12 @@ mod tests {
                     let white_reads = p.component_surfaces(p.s()).iter().all(|s| {
                         theme::contrast(egui::Color32::WHITE, theme::over(fill, *s)) >= 4.5
                     });
-                    let expected = if white_reads {
-                        egui::Color32::WHITE
-                    } else {
-                        p.ink(p.lane(lane), fill)
-                    };
+                    // Only where you are is solid, with a white label where white reads.
+                    let solid = kind == RefKind::CurrentBranch && white_reads;
                     assert_eq!(
-                        actual, expected,
-                        "{} {kind:?} lane {lane}: white where it reads, else the lane's colour",
+                        actual == egui::Color32::WHITE,
+                        solid,
+                        "{} {kind:?} lane {lane}: {actual:?}",
                         p.name
                     );
                 }

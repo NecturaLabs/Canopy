@@ -8,9 +8,7 @@ use std::sync::Arc;
 use canopy_core::RemoteInfo;
 use canopy_core::forge::ForgeKind;
 use canopy_hosting::{RequestState, RequestSummary, StateFilter};
-use egui::{
-    Align, Id, Layout, RichText, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
-};
+use egui::{Align, Id, Layout, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 use egui_phosphor::regular as icon;
 
 use crate::action::{Action, AppearanceChoice};
@@ -38,26 +36,21 @@ pub fn tabs(
     contrast: crate::settings::ContrastPref,
     actions: &mut Vec<Action>,
 ) {
-    let p = palette(ui.ctx());
     let m = theme::metrics();
     let compact = ui.ctx().content_rect().width() < theme::COMPACT_WIDTH;
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = theme::XS;
         ui.add_space(theme::MD);
-        art::show(ui, art::logo(), Vec2::splat(m.icon_xl));
-        ui.label(
-            RichText::new("Canopy")
-                .font(theme::heading(m.subtitle_size))
-                .color(p.text),
-        );
-        ui.add_space(theme::MD);
+        // The mark alone: the window's title already says the name.
+        art::show(ui, art::logo(), Vec2::splat(m.icon_tool + 2.0));
+        ui.add_space(theme::SM);
         // The tools on the right keep their room; the tabs scroll in the rest, and the "+" after
         // them stays in sight.
         let tools_id = ui.id().with("tab-strip-tools");
         let tools_w: f32 = ui.data(|d| d.get_temp(tools_id)).unwrap_or(0.0);
         let open_w = Size::Sm.height() + theme::XS;
         let room = (ui.available_width() - tools_w - theme::LG - open_w).max(m.control * 2.0);
-        let docs = doc_tabs(tabs);
+        let docs = doc_tabs(tabs, active);
         let shown = DocTabs::new(&docs, active)
             .max_width(room)
             .id_salt("repository-tabs")
@@ -150,11 +143,11 @@ fn tab_detail(tab: &RepoTab, index: usize) -> String {
 
 /// The kit's document tabs for the open repositories: keyed by path, with each one's sync state,
 /// whether it is working, and its path and switch shortcut in the tooltip.
-fn doc_tabs(tabs: &[RepoTab]) -> Vec<DocTab<'_>> {
+fn doc_tabs(tabs: &[RepoTab], active: usize) -> Vec<DocTab<'_>> {
     tabs.iter()
         .enumerate()
         .map(|(i, tab)| {
-            // Commits to push and pull, like the status bar, so every tab shows its sync state.
+            // Commits to push and pull, so a tab in the background shows its sync state.
             let (ahead, behind) = tab
                 .snap
                 .as_ref()
@@ -165,6 +158,8 @@ fn doc_tabs(tabs: &[RepoTab]) -> Vec<DocTab<'_>> {
             let doc = DocTab::new(&tab.path, &tab.name)
                 .icon(tab.icon)
                 .sync(ahead, behind)
+                // The one on screen has its counts on Push and Pull.
+                .counts_hidden(i == active)
                 .busy(tab.running.is_some())
                 .detail(detail);
             match &tab.running {
@@ -320,23 +315,19 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     let left_pad = theme::SM + if at_left_edge { card_inset } else { 0.0 };
     let right_pad = theme::SM + card_inset;
     let busy_reason = "Wait for the running operation to finish";
-    // Too narrow for every tool at full size: the places (Terminal, Files, the host) go down to
-    // their icons, then only the active view keeps its name and the Local
+    // Too narrow for every tool at full size: only the active view keeps its name and the Local
     // only badge goes, then the work tools and last the remote ones go down to their icons; past
     // that the tools that still do not fit move, in order, into a More menu at the right end. The
-    // bar never scrolls.
+    // bar never scrolls. Terminal, Files and the host are icons at every width.
     let full_id = Id::new(("toolbar-full-width", &tab.path));
     let full_w: f32 = ui.data(|d| d.get_temp(full_id)).unwrap_or(0.0);
     let narrow_window = ui.ctx().content_rect().width() < theme::COMPACT_WIDTH;
     // In the order they give way: the places first, the remote tools last.
     let mut tools = remote_tools(ui, tab, busy, busy_reason);
     tools.append(&mut spare_tools(tab, busy, busy_reason));
-    // The places give up their labels before anything else gives way.
-    let labels = place_labels(ui, &tools);
-    let bare = full_w > width + 0.5;
-    let squeezed = full_w - labels > width + 0.5;
+    let squeezed = full_w > width + 0.5;
     for tool in &mut tools {
-        tool.bare = bare && tool.group == SpareGroup::Places;
+        tool.bare = tool.group == SpareGroup::Places;
     }
     let bar = ui.max_rect();
     ui.scope(|ui| {
@@ -379,7 +370,7 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
             if !squeezed && let Some(needed) = plan.full {
                 // What the bar needs at full size; measured only then, so it is known while
                 // squeezed too and the bar opens up again once the window has room.
-                let needed = needed + right_pad + if bare { labels } else { 0.0 };
+                let needed = needed + right_pad;
                 if (needed - full_w).abs() > 0.5 {
                     ui.data_mut(|d| d.insert_temp(full_id, needed));
                     ui.ctx().request_repaint();
@@ -442,24 +433,6 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
             }
         });
     });
-}
-
-/// What the labels of the places (Terminal, Files, the host) take on the bar.
-fn place_labels(ui: &Ui, tools: &[Spare]) -> f32 {
-    let m = theme::metrics();
-    let font = egui::FontId::new(m.tool_caption, theme::medium());
-    tools
-        .iter()
-        .filter(|t| t.group == SpareGroup::Places)
-        .map(|t| {
-            let label = ui.painter().layout_no_wrap(
-                t.label.clone(),
-                font.clone(),
-                egui::Color32::PLACEHOLDER,
-            );
-            label.size().x + m.tool_gap
-        })
-        .sum()
 }
 
 /// Paints `add` and remembers how far it moved the cursor under `id`; returns whether that
@@ -554,6 +527,8 @@ impl Spare {
             .tooltip(self.tooltip.clone())
             .enabled(self.enabled)
             .icon_only(self.bare)
+            // Fetch, Pull and Push are found by their arrows; the others by their names.
+            .label_only(self.group == SpareGroup::Work)
             .disabled_reason(self.reason.clone());
         if let Some(badge) = &self.badge {
             // The count alone: the tool's own arrow says which way.
@@ -1009,7 +984,7 @@ fn view_tabs(
     let mut chosen = view;
     let mut tabs = ViewTabs::with_icons(&mut chosen, &options)
         .compact(compact)
-        .strong_badges(true)
+        .bare(true)
         .badge(1, changes)
         .badge(2, n)
         // The tools after the switcher keep their place as the counts come and go (a commit
@@ -1022,7 +997,13 @@ fn view_tabs(
         tabs = tabs.badge_room(2);
     }
     for (i, ((_, _, label), command)) in options.iter().zip(commands).enumerate() {
-        tabs = tabs.option_tooltip(i, *label).option_shortcut(i, command);
+        // The tab stops counting at 99.
+        let tip = match i {
+            1 if changes > 0 => format!("{label}: {}", crate::number_format::count(ui, changes)),
+            2 if n > 0 => format!("{label}: {} open", crate::number_format::count(ui, n)),
+            _ => (*label).to_owned(),
+        };
+        tabs = tabs.option_tooltip(i, tip).option_shortcut(i, command);
     }
     if tabs.show(ui).changed() && chosen != view {
         actions.push(Action::SetView(chosen));
@@ -2439,6 +2420,6 @@ mod tests {
         );
         assert!(tab_detail(&tabs[0], 0).starts_with("alpha"));
         assert!(!tab_detail(&tabs[1], 1).contains(note));
-        assert_eq!(doc_tabs(&tabs).len(), 2);
+        assert_eq!(doc_tabs(&tabs, 0).len(), 2);
     }
 }

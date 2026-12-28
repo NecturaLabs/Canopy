@@ -2101,12 +2101,20 @@ fn repository_panes(
             .and_then(|(list, handle)| PaneSplit::beside(list, handle)),
     });
     if let Some(rect) = sidebar_rect {
+        if !deeper && !p.strict {
+            content_frame(ui, rect);
+        }
         // Draw over both panes so the edge of either pane cannot take the drag.
         let handle = SplitHandle::new(SIDEBAR_SPLIT, &mut width, SplitAxis::Columns)
             .range(SIDEBAR_MIN..=SIDEBAR_MAX)
             .default_size(m.sidebar_width)
             .label("Resize the sidebar")
             .seam(false)
+            .line_inset(if deeper || p.strict {
+                0.0
+            } else {
+                FRAME_RADIUS
+            })
             .show(ui, rect.right(), rect.y_range());
         if handle.changed()
             && let Some(mut state) = PanelState::load(ui.ctx(), panel_id)
@@ -2285,6 +2293,48 @@ fn split_gutter(
             Split::Vertical(x) => painter.vline(x, band.y_range().shrink(r), stroke),
         };
     }
+}
+
+/// The corners of the content where it meets the sidebar.
+const FRAME_RADIUS: f32 = 10.0;
+
+/// The one line of the window: it runs along the top of the content, turns down beside the
+/// `sidebar` and runs out along the bottom, so the bars and the sidebar are one quiet frame around
+/// the work instead of boxes with a line each.
+fn content_frame(ui: &egui::Ui, sidebar: egui::Rect) {
+    use egui::{Rect, pos2, vec2};
+    let p = palette(ui.ctx());
+    let s = p.s();
+    let screen = ui.ctx().content_rect();
+    let painter = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(screen);
+    let seam = crate::ui::kit::paint::edge_seam(p, s.border);
+    let (w, r) = (seam.width, FRAME_RADIUS);
+    let area = Rect::from_min_max(sidebar.right_top(), pos2(screen.right(), sidebar.bottom()));
+    // The bars' seams end where the frame turns, and the sidebar has none of its own.
+    for (y, ground) in [(area.top() - w, s.deck.bottom), (area.bottom(), s.panel)] {
+        // On whole pixels, or a trace of the seam stays beside it at a fractional zoom.
+        let ppp = painter.pixels_per_point();
+        let (from, to) = ((y * ppp).floor() / ppp, ((y + w) * ppp).ceil() / ppp);
+        let right = sidebar.right() + r;
+        let over_sidebar = Rect::from_min_max(pos2(sidebar.left(), from), pos2(right, to));
+        painter.rect_filled(over_sidebar, 0.0, ground);
+    }
+    let side = Rect::from_min_max(pos2(area.left() - w, area.top()), area.left_bottom());
+    painter.rect_filled(side, 0.0, s.panel);
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let (top, bottom) = (area.left_top(), area.left_bottom());
+    corner_mask(&painter, top, top + vec2(r, r), r, 2.0 * quarter, s.panel);
+    corner_mask(&painter, bottom, bottom + vec2(r, -r), r, quarter, s.panel);
+    let half = w * 0.5;
+    let arc = |centre: egui::Pos2, from: f32| {
+        (0..=8u8).map(move |i| {
+            let a = from + quarter * f32::from(i) / 8.0;
+            centre + (r + half) * vec2(a.cos(), a.sin())
+        })
+    };
+    let mut line: Vec<egui::Pos2> = arc(bottom + vec2(r, -r), quarter).collect();
+    line.extend(arc(top + vec2(r, r), 2.0 * quarter));
+    painter.add(egui::Shape::line(line, seam));
 }
 
 /// Rounds the four corners of `area`, which holds `cards`: the panes' fills are square and reached

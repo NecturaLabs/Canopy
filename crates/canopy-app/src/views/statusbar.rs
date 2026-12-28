@@ -211,16 +211,6 @@ fn left(ui: &mut Ui, tab: Option<&RepoTab>, bar_width: f32, actions: &mut Vec<Ac
                     )));
                 });
             }
-            let n = s.status.changed();
-            if n > 0 {
-                whole(ui, "changed", |ui| {
-                    let changed = crate::number_format::count(ui, n);
-                    without_icons(ui.label(small(
-                        format!("{}  {changed} changed", icon::PENCIL_SIMPLE_LINE),
-                        p.text_faint,
-                    )));
-                });
-            }
         }
         whole(ui, "job", |ui| {
             if let Some(job) = &tab.running {
@@ -896,7 +886,6 @@ mod tests {
             }
             if width >= 900.0 {
                 find("Not published");
-                find("3 changed");
             }
         }
     }
