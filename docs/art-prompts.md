@@ -30,7 +30,7 @@ The scenes' geometry and the icon follow the briefs below and were checked on ev
 | Function | Scene box | Shown in | Brief |
 |---|---|---|---|
 | `logo` | 24×24 | Tab bar (22 px), About dialog | A trunk with two branches curving outwards to round nodes, nodes at the base and top. Never animated. |
-| `welcome` | 640×360 | Welcome screen, above the title | An airy, symmetric canopy of branches that split and merge, accent at the trunk to accent-2 at the tips, a few halos; the lower centre stays quiet. |
+| `welcome` | 640×360 | The kit's gallery; Canopy's Welcome shows only the logo | An airy, symmetric canopy of branches that split and merge, accent at the trunk to accent-2 at the tips, a few halos; the lower centre stays quiet. |
 | `empty_clean` | 160×120 | Changes, working tree clean | A tidy sapling in a minimal pot with three sparkles. |
 | `empty_history` | 160×120 | History, no commits yet | A seed in soil with one sprout, a node at its tip and a dashed line hinting at the trunk to come. |
 | `local_only` | 160×120 | Requests without a GitHub or GitLab remote | A small commit-graph tree under a glass dome on a base. |
