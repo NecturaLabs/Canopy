@@ -1913,6 +1913,13 @@ impl RepoTab {
         }
     }
 
+    /// The commit the commit keys act on: the selected one, unless a search with no result has
+    /// put it out of sight.
+    pub fn commit_in_reach(&self) -> Option<Oid> {
+        self.selected_commit
+            .filter(|_| !crate::views::history_search::found_nothing(self))
+    }
+
     /// Shows `oid` in the whole history: a search in progress ends there, with nothing to go back
     /// to.
     pub fn reveal_commit(&mut self, oid: Oid) {
