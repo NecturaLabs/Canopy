@@ -40,10 +40,14 @@ DEB_DEPENDS = (
     "libwayland-egl1", "libx11-6", "libx11-xcb1", "libxcursor1", "libxi6", "libxkbcommon0",
     "libxkbcommon-x11-0", "xdg-desktop-portal",
 )
+# Fedora and openSUSE name the libraries' packages differently; both answer to the file.
 RPM_REQUIRES = (
-    "glibc >= 2.35", "libgcc", "git-core >= 2.30", "libglvnd-egl", "libglvnd-glx",
-    "libwayland-client", "libwayland-egl", "libX11", "libX11-xcb", "libXcursor", "libXi",
-    "libxkbcommon", "libxkbcommon-x11", "xdg-desktop-portal",
+    "glibc >= 2.35", "git-core >= 2.30", "xdg-desktop-portal",
+    *(f"{library}()(64bit)" for library in (
+        "libgcc_s.so.1", "libEGL.so.1", "libGL.so.1", "libwayland-client.so.0",
+        "libwayland-egl.so.1", "libX11.so.6", "libX11-xcb.so.1", "libXcursor.so.1", "libXi.so.6",
+        "libxkbcommon.so.0", "libxkbcommon-x11.so.0",
+    )),
 )
 AUR_DEPENDS = (
     "glibc", "gcc-libs", "git", "libglvnd", "wayland", "libx11", "libxcursor", "libxi",
