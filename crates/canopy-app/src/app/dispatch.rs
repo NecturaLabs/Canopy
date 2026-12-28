@@ -332,8 +332,7 @@ impl CanopyApp {
                 Action::LoadMore => {
                     let page = self.settings.commit_page;
                     if let Some(t) = self.tab() {
-                        t.commit_limit += page;
-                        t.refresh();
+                        t.load_more_commits(page);
                     }
                 }
                 Action::Fetch => {

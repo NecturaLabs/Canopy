@@ -3222,6 +3222,131 @@ mod tests {
         assert!(some.iter().any(|t| t == "Commit 28"), "{some:?}");
     }
 
+    /// When reading more commits fails, the button that asked for them works again, with a search
+    /// or without, and nothing is still said to be on its way.
+    #[test]
+    fn loading_more_commits_can_be_tried_again_after_a_failure() {
+        use crate::ui::kit::testkit;
+
+        for words in ["", "commit 2", "zxxyzz"] {
+            for by_operation in [false, true] {
+                let (ctx, mut tab, _dir) = searching(10);
+                std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot")).truncated = true;
+                search(&ctx, &mut tab, words);
+                tab.load_more_commits(100);
+                visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+                assert!(search::reading_more(&tab));
+                // The repository could not be opened: an operation in the same batch carries the
+                // error for both.
+                tab.take_event(if by_operation {
+                    crate::worker::Event::OpFinished {
+                        label: "Fetch".into(),
+                        kind: crate::worker::OpKind::Fetch,
+                        announce: true,
+                        result: Err("object not found".into()),
+                    }
+                } else {
+                    crate::worker::Event::Failed("object not found".into())
+                });
+                let mut asked = 0;
+                let mut button = None;
+                for step in 0..4 {
+                    let events = match (step, button) {
+                        (2, Some(at)) => testkit::press(at),
+                        (3, Some(at)) => testkit::release(at),
+                        _ => Vec::new(),
+                    };
+                    let mut actions = Vec::new();
+                    let mut out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            show(ui, &mut tab, &Settings::default(), &mut actions);
+                        },
+                    );
+                    out.textures_delta.clear();
+                    let at = |what: &str| {
+                        out.shapes.iter().find_map(|c| match &c.shape {
+                            egui::Shape::Text(t) if t.galley.text() == what => {
+                                Some(t.visual_bounding_rect().center())
+                            }
+                            _ => None,
+                        })
+                    };
+                    assert!(at("Searching more commits…").is_none(), "{words:?}");
+                    button = at("Load more commits");
+                    asked += actions
+                        .iter()
+                        .filter(|a| matches!(a, Action::LoadMore))
+                        .count();
+                }
+                assert_eq!(asked, 1, "{words:?}, by an operation: {by_operation}");
+                // It asks for the same commits again, not for a page after them.
+                tab.load_more_commits(100);
+                assert_eq!(tab.commit_limit, 110);
+                assert!(search::reading_more(&tab));
+            }
+        }
+    }
+
+    /// An operation that fails while everything asked for is loaded holds no page back.
+    #[test]
+    fn a_failed_operation_does_not_hold_back_the_next_page() {
+        let (_ctx, mut tab, _dir) = searching(10);
+        std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot")).truncated = true;
+        tab.take_event(crate::worker::Event::OpFinished {
+            label: "Push".into(),
+            kind: crate::worker::OpKind::Push,
+            announce: true,
+            result: Err("rejected".into()),
+        });
+        tab.load_more_commits(100);
+        assert_eq!(tab.commit_limit, 110);
+    }
+
+    /// A commit is what the user turned to since the search began: the search ends there, whether
+    /// History was drawn before the new commit arrived or after.
+    #[test]
+    fn a_search_ends_on_a_commit_made_meanwhile() {
+        for drawn_before in [false, true] {
+            let (ctx, mut tab, _dir) = searching_from_ten();
+            tab.take_event(crate::worker::Event::OpFinished {
+                label: "Commit".into(),
+                kind: crate::worker::OpKind::Commit,
+                announce: false,
+                result: Ok(String::new()),
+            });
+            if drawn_before {
+                visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+            }
+            let mut snap = (**tab.snap.as_ref().expect("snapshot")).clone();
+            let mut made = snap.commits[0].clone();
+            made.oid = Oid::from_bytes(&[200; 20]).expect("fixture oid");
+            made.summary = "Brand new".into();
+            snap.head.oid = Some(made.oid);
+            snap.commits.insert(0, made);
+            let head = snap.head.oid;
+            tab.take_snapshot(snap);
+            visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+            let visible = search(&ctx, &mut tab, "");
+            assert_eq!(tab.selected_commit, head, "drawn before: {drawn_before}");
+            assert!(visible.iter().any(|t| t == "Brand new"), "{visible:?}");
+        }
+    }
+
+    /// Moving through the results is choosing the one it ends on, the first one too.
+    #[test]
+    fn moving_back_to_the_first_result_is_choosing_it() {
+        let (ctx, mut tab, _dir) = searching_from_ten();
+        tab.move_commit(1);
+        tab.move_commit(-1);
+        search(&ctx, &mut tab, "");
+        assert_eq!(tab.selected_commit, Some(commit_id(&tab, 2)));
+    }
+
     /// Two crosses stood 38 points apart, one to clear and one to close.
     #[test]
     fn the_search_shows_one_cross() {
