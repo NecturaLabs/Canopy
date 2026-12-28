@@ -22,5 +22,8 @@ only the current build keeps a release, and the notes of every build stay in
   interface zoom, reduced motion, and settings that show your git configuration beside Canopy's
   recommendations.
 - In-app updates, opt-in crash reports, and no telemetry.
+- Edit commits from History: reorder, reword, edit, squash, fix up or drop the commits after one you
+  choose. Canopy checks the plan first, warns about commits already on the upstream, and keeps
+  the branch's old tip.
 
 [Unreleased]: https://github.com/NecturaLabs/Canopy/commits/main
