@@ -1439,6 +1439,8 @@ pub struct RepoTab {
     pub pull_decision: Option<crate::worker::PullDecision>,
     pub progress: Option<String>,
     pub commit_limit: usize,
+    /// The newest read of the repository failed, so no more commits are on their way.
+    pub read_failed: bool,
     /// Centre the selected commit next frame.
     pub scroll_to_selected: bool,
     /// Scroll just enough to show the selected commit next frame.
@@ -1672,6 +1674,7 @@ impl RepoTab {
             pull_decision: None,
             progress: None,
             commit_limit,
+            read_failed: false,
             scroll_to_selected: false,
             reveal_selected: false,
             last_bisect_candidate: None,
@@ -1899,13 +1902,32 @@ impl RepoTab {
         self.choose_search_result();
     }
 
+    /// Reads `page` more commits, or those that could not be read the last time.
+    pub fn load_more_commits(&mut self, page: usize) {
+        let failed = std::mem::take(&mut self.read_failed);
+        let missing = self
+            .snap
+            .as_ref()
+            .is_some_and(|snap| snap.commits.len() < self.commit_limit);
+        if !(failed && missing) {
+            self.commit_limit += page;
+        }
+        self.refresh();
+    }
+
+    /// Hands the tab `event` as the worker does.
+    #[cfg(test)]
+    pub fn take_event(&mut self, event: Event) {
+        let (worker, events, _jobs) = Worker::detached();
+        self.worker = worker;
+        let _ = events.send(event);
+        self.poll(&[]);
+    }
+
     /// Hands the tab `snap` as the worker does.
     #[cfg(test)]
     pub fn take_snapshot(&mut self, snap: RepoSnapshot) {
-        let (worker, events, _jobs) = Worker::detached();
-        self.worker = worker;
-        let _ = events.send(Event::Snapshot(Arc::new(snap)));
-        self.poll(&[]);
+        self.take_event(Event::Snapshot(Arc::new(snap)));
     }
 
     /// The user works with the commit a history search selected by itself: it is their choice, so
@@ -3375,6 +3397,7 @@ impl RepoTab {
                     self.generation += 1;
                     self.update_forges(gitlab_hosts);
                     self.load_error = None;
+                    self.read_failed = false;
                     self.filter_for = String::from("\u{0}");
                     // A search selects by itself among what it finds, and gives back a commit
                     // when it ends.
@@ -3831,6 +3854,9 @@ impl RepoTab {
                     if let Some(r) = &self.resolver {
                         self.worker.send(Job::Conflict(r.path.clone()));
                     }
+                    // An operation that failed can carry the failure of the read asked for with
+                    // it; one that comes after all says so with its snapshot.
+                    self.read_failed |= result.is_err();
                     match result {
                         Ok(out) => {
                             let subject = self.commit_summary.trim().to_owned();
@@ -4000,6 +4026,7 @@ impl RepoTab {
                     if self.snap.is_none() {
                         self.load_error = Some(e.clone());
                     }
+                    self.read_failed = true;
                     self.clear_obsolete_refusal();
                     notices.push(Notice {
                         ok: false,

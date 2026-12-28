@@ -176,7 +176,7 @@ pub fn found_nothing(tab: &RepoTab) -> bool {
 
 /// Whether more commits were asked for and have not arrived.
 pub(super) fn reading_more(tab: &RepoTab) -> bool {
-    tab.load_error.is_none()
+    !tab.read_failed
         && tab
             .snap
             .as_ref()
