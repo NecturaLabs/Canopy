@@ -34,35 +34,28 @@ fn section(
     tab: &mut RepoTab,
     key: &str,
     title: &str,
-    glyph: &str,
     count: usize,
     first: bool,
 ) -> bool {
-    section_with_action(ui, tab, key, title, glyph, count, first, None).0
+    section_with_action(ui, tab, key, title, count, first, None).0
 }
 
 /// [`section`] with an icon button (glyph, tooltip) that shows on hover and focus; also returns
 /// the header's response (for its context menu) and whether the button was clicked.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a section header needs its tab, key, title, glyph, count, place and action"
-)]
 fn section_with_action(
     ui: &mut Ui,
     tab: &mut RepoTab,
     key: &str,
     title: &str,
-    glyph: &str,
     count: usize,
     first: bool,
     action: Option<(&str, &str)>,
 ) -> (bool, KitResponse<bool>) {
     let mut open = !tab.collapsed.contains(key);
-    let mut header = SectionHeader::new(title)
-        .icon(glyph)
-        .count(count)
-        .open(&mut open)
-        .first(first);
+    let mut header = SectionHeader::new(title).open(&mut open).first(first);
+    if count > 0 {
+        header = header.count(count);
+    }
     if let Some((glyph, label)) = action {
         header = header.action(glyph, label);
     }
@@ -551,7 +544,6 @@ pub fn show_on(
             tab,
             "branches",
             "Branches",
-            icon::GIT_BRANCH,
             snap.branches.len() + usize::from(unborn.is_some()),
             true,
             None,
@@ -654,13 +646,15 @@ pub fn show_on(
                 if let Some(r) = reason {
                     hint = format!("{} · {hint}", r.label());
                 }
+                // Only the checked-out branch is in colour: a list of green and amber glyphs
+                // beside the work asked for attention it had not earned.
                 let (glyph, tone) = if b.is_head {
                     (icon::CHECK_CIRCLE, Tone::Accent)
                 } else {
                     match reason {
-                        Some(canopy_core::MergedReason::Reachable) => (icon::GIT_MERGE, Tone::Success),
-                        Some(canopy_core::MergedReason::SquashMerged) => (icon::ARROWS_MERGE, Tone::Warning),
-                        Some(canopy_core::MergedReason::UpstreamGone) => (icon::CLOUD_SLASH, Tone::Warning),
+                        Some(canopy_core::MergedReason::Reachable) => (icon::GIT_MERGE, Tone::Neutral),
+                        Some(canopy_core::MergedReason::SquashMerged) => (icon::ARROWS_MERGE, Tone::Neutral),
+                        Some(canopy_core::MergedReason::UpstreamGone) => (icon::CLOUD_SLASH, Tone::Neutral),
                         None => (icon::GIT_BRANCH, Tone::Neutral),
                     }
                 };
@@ -790,7 +784,7 @@ pub fn show_on(
 
         // Worktrees: the repository's working folders, once `git worktree add` made a second.
         if snap.worktrees.len() > 1
-            && section(ui, tab, "worktrees", "Worktrees", icon::FOLDERS, snap.worktrees.len(), true)
+            && section(ui, tab, "worktrees", "Worktrees", snap.worktrees.len(), true)
         {
             let here = snap.worktrees.iter().position(|w| w.current);
             let list = Roving::new(ui.ctx(), ("sidebar-worktrees", &tab.path), snap.worktrees.len(), here.or(Some(0)));
@@ -891,7 +885,7 @@ pub fn show_on(
         // Remotes: a repository with none says so and offers Publish and Add remote…; the header
         // has no action or menu of its own (Add remote… is in the palette too).
         let local_only = snap.remotes.is_empty();
-        let open = section(ui, tab, "remotes", "Remotes", icon::CLOUD, snap.remotes.len(), false);
+        let open = section(ui, tab, "remotes", "Remotes", snap.remotes.len(), false);
         if open {
             if local_only {
                 no_remotes(ui, actions);
@@ -1014,7 +1008,7 @@ pub fn show_on(
         }
 
         // Tags.
-        if section(ui, tab, "tags", "Tags", icon::TAG, snap.tags.len(), false) {
+        if section(ui, tab, "tags", "Tags", snap.tags.len(), false) {
             let remote = snap.remotes.first().map(|r| r.name.clone());
             let tag_forge = tab.forge().map(|(_, f)| f.clone());
             let list = Roving::new(ui.ctx(), ("sidebar-tags", &tab.path), snap.tags.len(), Some(0));
@@ -1061,7 +1055,7 @@ pub fn show_on(
         }
 
         // Stashes.
-        if section(ui, tab, "stashes", "Stashes", icon::ARCHIVE, snap.stashes.len(), false) {
+        if section(ui, tab, "stashes", "Stashes", snap.stashes.len(), false) {
             let list = Roving::new(ui.ctx(), ("sidebar-stashes", &tab.path), snap.stashes.len(), Some(0));
             ui.scope(|ui| {
             if !snap.stashes.is_empty() { a11y::group(ui, Role::List, "Stashes"); }
@@ -1101,7 +1095,7 @@ pub fn show_on(
         // A removal that is staged but not committed is no longer a submodule to act on.
         let submodules = tab.snap_index.submodules.len();
         if submodules > 0 {
-            let (open, header) = section_with_action(ui, tab, "submodules", "Submodules", icon::PACKAGE, submodules, false, Some((icon::PLUS, "Add submodule…")));
+            let (open, header) = section_with_action(ui, tab, "submodules", "Submodules", submodules, false, Some((icon::PLUS, "Add submodule…")));
             if header.value {
                 actions.push(Action::OpenDialog(Dialog::AddSubmodule { url: String::new(), path: String::new(), branch: String::new() }));
             }
@@ -2219,7 +2213,7 @@ mod tests {
         );
     }
 
-    /// #139: the rows of a section sit right of its header's icon in every section, and a
+    /// #139: the rows of a section sit right of its header's title in every section, and a
     /// remote's branches one level right of the remote.
     #[test]
     fn items_sit_right_of_their_section_headers() {
@@ -2283,25 +2277,26 @@ mod tests {
                 .y_range()
         };
         let step = theme::metrics().tree_indent / 2.0;
-        // Branches: the header's glyph first, then the rows' (branch and remote branch).
-        let branch = lefts(icon::GIT_BRANCH);
-        assert!(branch.len() >= 3, "{branch:?}");
-        let (header, rows) = branch.split_first().expect("glyphs");
+        // Branches: a branch's glyph, then a remote branch's.
+        let rows = lefts(icon::GIT_BRANCH);
+        assert!(rows.len() >= 2, "{rows:?}");
+        let header = left_of("BRANCHES");
         assert!(rows[0] > header + step, "branches {header} {rows:?}");
-        let worktrees = lefts(icon::FOLDERS)[0];
+        let worktrees = left_of("WORKTREES");
         assert!(
             lefts(icon::FOLDER_SIMPLE)[0] > worktrees + step,
             "worktrees"
         );
-        let tags = lefts(icon::TAG);
-        assert!(tags[1] > tags[0] + step, "tags {tags:?}");
-        let stashes = lefts(icon::ARCHIVE);
-        assert!(stashes[1] > stashes[0] + step, "stashes {stashes:?}");
+        assert!(lefts(icon::TAG)[0] > left_of("TAGS") + step, "tags");
+        assert!(
+            lefts(icon::ARCHIVE)[0] > left_of("STASHES") + step,
+            "stashes"
+        );
         // Remotes: the remote sits right of the header, its branch one level further in than the
         // remote's chevron (F10: a folder's chevron is in the glyph column of its level).
-        let cloud = lefts(icon::CLOUD)[0];
+        let remotes = left_of("REMOTES");
         let origin = left_of("origin");
-        assert!(origin > cloud + step, "remote {cloud} {origin}");
+        assert!(origin > remotes + step, "remote {remotes} {origin}");
         let chevron = texts
             .iter()
             .find(|(t, r)| t == icon::CARET_RIGHT && r.y_range().intersects(rows_of("origin")))

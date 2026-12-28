@@ -86,8 +86,8 @@ ground, periwinkle signature, selection bar, zenith lift and constellation art
 
 | Theme | Idea | Ground and signature |
 |---|---|---|
-| Midnight (default) | Concept 1 | neutral blue-black `#0F1012` under `#151619` chrome, `#303338` seams, an indigo `#5E6AD2` primary and `#7C86FF` focus |
-| Daylight | Concept 1 by day | white canvas `#FFFFFF` under `#F7F7F8` chrome, `#D1D1D5` seams, the same indigo primary |
+| Midnight (default) | Concept 1 | neutral blue-black `#0F1012` under `#151619` chrome, `#2A2C31` seams, an indigo `#5E6AD2` primary and `#7C86FF` focus |
+| Daylight | Concept 1 by day | white canvas `#FFFFFF` under `#F7F7F8` chrome, `#DCDCE0` seams, the same indigo primary |
 | Observatory | Build 690's Midnight | navy-ink `#0B0F19` under `#111723` chrome, a periwinkle `#646CD6` primary, starlight links |
 
 Custom is a fourth choice, not a palette in the table: Midnight or Daylight recoloured from the
@@ -778,7 +778,7 @@ The rest of the kit, each with the states `--overlay gallery` shows:
   folders, each by name; a folder row has its chevron and no icon (`TreeRow::glyph_chevron` puts
   the chevron in the icon column), the chevron in the accent when the checked-out branch is
   inside, and shows the number of branches in it), leaf rows with the last segment of the name
-  (shown whole on hover when cut), a merge icon in the success tone (merged), merging arrows in the warning tone (squash-merged) or a
+  (shown whole on hover when cut), a merge icon (merged), merging arrows (squash-merged) or a
   crossed-out cloud (upstream gone) for a merged branch, with the deciding check in its tooltip,
   and the ahead and behind counts as mono text. Screen readers hear the whole name, "current
   branch" and the marker. Each level is one `tree_indent` (14).
