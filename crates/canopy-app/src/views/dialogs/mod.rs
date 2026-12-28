@@ -1796,6 +1796,7 @@ pub fn show(
             let result = KitDialog::new(salt)
                 .title(title)
                 .icon(icon::WARNING)
+                .icon_tone(Tone::Warning)
                 .width(DialogWidth::Form)
                 .description(description)
                 .body(|ui| predicted_conflicts(ui, preview))
@@ -2006,6 +2007,7 @@ pub fn show(
             let result = KitDialog::new(salt)
                 .title("Git is not installed")
                 .icon(icon::WARNING)
+                .icon_tone(Tone::Warning)
                 .width(DialogWidth::Form)
                 .description("Canopy runs the git program for every change and network operation.")
                 .body(|ui| {

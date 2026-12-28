@@ -1616,7 +1616,7 @@ fn request_label_badge(ui: &mut Ui, label: &RequestLabel, p: &Palette) {
 /// The usual badge colours, adjusted only if their ink cannot read on the actual row.
 fn label_chip_colours(p: &Palette, hue: Color32, ground: Color32) -> (Color32, Color32) {
     const MIN_CONTRAST: f64 = 4.5;
-    let fill = Palette::badge_fill(hue);
+    let fill = Palette::badge_fill(p.wash(hue));
     let ink = p.ink(hue, fill);
     let behind = theme::over(fill, ground);
     if theme::contrast(ink, behind) >= MIN_CONTRAST {
@@ -5637,7 +5637,7 @@ mod tests {
             let count_shapes = painted(theme_id, SCREEN, |ui| {
                 let p = palette(ui.ctx());
                 let hue = Tone::Neutral.color(p);
-                let fill = Palette::badge_fill(hue);
+                let fill = Palette::badge_fill(p.wash(hue));
                 neutral = Some((fill, p.ink(hue, fill)));
                 let font = FontId::new(theme::metrics().micro_size, theme::semibold());
                 let long_name = "long-label-".repeat(10);
@@ -5820,7 +5820,7 @@ mod tests {
                 "{theme_id:?}"
             );
             let hue = LabelTint::name("bug").hue(p);
-            let fill = Palette::badge_fill(hue);
+            let fill = Palette::badge_fill(p.wash(hue));
             assert_eq!(
                 ink(&shapes, "bug").0,
                 p.ink(hue, fill),

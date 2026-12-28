@@ -6255,7 +6255,7 @@ fn accounts(
         }
     }
 
-    let width = ui.available_width() - theme::SM;
+    let width = ui.available_width();
     for forge in &page.hosts {
         let kind = forge.kind;
         let host = forge.authority();
