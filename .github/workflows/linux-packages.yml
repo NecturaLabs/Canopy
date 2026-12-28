@@ -1,0 +1,130 @@
+# The Linux packages, made from the published archives and tried on the systems they are for:
+# installed with the system's own tool, started, and removed again.
+name: Linux packages
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - packaging/linux/**
+      - .github/workflows/linux-packages.yml
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  make:
+    name: Make the packages
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the packaging tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends rpm squashfs-tools
+      - name: Make them from the published archives, twice
+        run: |
+          feed=https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy
+          build=$(curl -fsSL "$feed/latest.json" | jq -r .version)
+          downloads=https://github.com/NecturaLabs/app-updates/releases/download/canopy-build-$build
+          mkdir archives packages again
+          cd archives
+          for arch in x86_64 aarch64; do curl -fsSLO "$downloads/canopy-build-$build-$arch-unknown-linux-gnu.tar.gz"; done
+          curl -fsSLO "$downloads/SHA256SUMS"
+          sha256sum --check --ignore-missing SHA256SUMS
+          cd ..
+          for out in packages again; do python3 packaging/linux/package.py archives/*.tar.gz --date 2026-12-28 --output "$out"; done
+          ls -l packages
+          diff -r packages again && echo "The same packages both times."
+          rpm -qip packages/*x86_64.rpm
+          rpm -qlp packages/*x86_64.rpm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: packages/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  try:
+    name: ${{ matrix.name }}
+    needs: make
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 22.04
+            image: ubuntu:22.04
+            before: apt-get update -q && apt-get install -y -q xvfb xauth libgl1-mesa-dri
+            install: apt-get install -y -q ./packages/*-amd64.deb
+            remove: apt-get remove -y -q canopy
+          - name: Debian 12
+            image: debian:12
+            before: apt-get update -q && apt-get install -y -q xvfb xauth libgl1-mesa-dri
+            install: apt-get install -y -q ./packages/*-amd64.deb
+            remove: apt-get remove -y -q canopy
+          - name: Fedora
+            image: fedora:latest
+            before: dnf install -y -q xorg-x11-server-Xvfb xorg-x11-xauth mesa-dri-drivers which
+            install: dnf install -y -q ./packages/*-x86_64.rpm
+            remove: dnf remove -y -q canopy
+          - name: openSUSE Tumbleweed
+            image: opensuse/tumbleweed:latest
+            before: zypper -q -n install xvfb-run xauth Mesa-dri which
+            install: zypper -q -n install --allow-unsigned-rpm ./packages/*-x86_64.rpm
+            remove: zypper -q -n remove canopy
+          - name: Arch Linux
+            image: archlinux:latest
+            before: pacman -Syu --noconfirm --needed base-devel xorg-server-xvfb xorg-xauth mesa git
+            install: >
+              useradd -m build && cp -r packages/aur /home/build/aur && chown -R build /home/build/aur &&
+              pacman -S --noconfirm --needed glibc gcc-libs git libglvnd wayland libx11 libxcursor libxi libxkbcommon libxkbcommon-x11 xdg-desktop-portal &&
+              su build -c 'cd ~/aur && makepkg --noconfirm' &&
+              su build -c 'cd ~/aur && makepkg --printsrcinfo' | diff -Bw - packages/aur/.SRCINFO &&
+              pacman -U --noconfirm /home/build/aur/*.pkg.tar.zst
+            remove: pacman -R --noconfirm canopy-bin
+          - name: AppImage on Debian 12
+            image: debian:12
+            before: apt-get update -q && apt-get install -y -q xvfb xauth libgl1-mesa-dri libegl1 libgl1 libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0 libwayland-egl1 git
+            install: >
+              chmod +x packages/*-x86_64.AppImage && ./packages/*-x86_64.AppImage --appimage-extract > /dev/null &&
+              mv squashfs-root /opt/canopy && chmod -R a+rX /opt/canopy &&
+              printf '#!/bin/sh\nAPPDIR=/opt/canopy exec /opt/canopy/AppRun "$@"\n' > /usr/bin/canopy && chmod 755 /usr/bin/canopy
+            remove: rm -r /opt/canopy /usr/bin/canopy
+    steps:
+      - name: Prepare the system
+        run: ${{ matrix.before }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+      - name: Install
+        run: ${{ matrix.install }}
+      - name: Start it on a repository
+        env:
+          CANOPY_SCREENSHOT_ISOLATED: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          canopy --version
+          export HOME=/tmp/home && mkdir -p "$HOME" /tmp/demo && cd /tmp/demo
+          git init -q -b main . && git config user.name Ada && git config user.email ada@example.com
+          echo one > a.txt && git add a.txt && git commit -qm "feat: add a"
+          xvfb-run -a -s "-screen 0 1600x1000x24" canopy --screenshot /tmp/history.png /tmp/demo
+          test "$(wc -c < /tmp/history.png)" -gt 20000
+          mkdir -p "$HOME/.config/canopy" && touch "$HOME/.config/canopy/mine"
+      - name: Remove it, and keep what is the user's
+        run: |
+          ${{ matrix.remove }}
+          if [ -e /usr/bin/canopy ] || [ -e /usr/lib/canopy ]; then exit 1; fi
+          test -e /tmp/home/.config/canopy/mine

@@ -38,3 +38,4 @@ on, use the template's context, options, decision and consequences headings.
 | [0024](0024-follow-git-configuration-and-guard-pulls.md) | Follow existing Git choices by default, preview pulls, and make Git config writes opt-in; records the defaults audits | accepted |
 | [0025](0025-browse-owned-github-repositories-on-demand.md) | List the signed-in GitHub account’s own repositories only when asked, behind a separate off switch | accepted |
 | [0026](0026-hand-git-the-commit-plan-as-its-editor.md) | For an interactive rebase only, git's editors are Canopy's own executable, which copies the checked plan and messages | accepted |
+| [0030](0030-linux-packages-from-the-release-archives.md) | `.deb`, `.rpm`, AppImage and an AUR recipe are made from the release archives; a marker in the package leaves updating to its manager | accepted |

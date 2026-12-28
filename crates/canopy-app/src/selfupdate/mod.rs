@@ -15,6 +15,8 @@
 //! Nothing here touches settings, tokens, logs or caches, and no file is written outside the
 //! install folder except the desktop entry and icon copies the receipt already lists.
 
+pub mod package;
+
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};

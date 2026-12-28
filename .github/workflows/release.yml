@@ -467,6 +467,21 @@ jobs:
           path: notes
       - name: Add the installers
         run: cp packaging/install.sh packaging/install.ps1 dist/
+      # .deb, .rpm, AppImage and the AUR recipe, from the archives above.
+      - name: Make the Linux packages
+        if: steps.state.outputs.published != 'true'
+        env:
+          BUILD: ${{ needs.identity.outputs.build }}
+        run: |
+          shopt -s nullglob
+          archives=(dist/canopy-build-*-unknown-linux-gnu.tar.gz)
+          if (( ${#archives[@]} == 0 )); then exit 0; fi
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends rpm squashfs-tools
+          made=$(mktemp -d)
+          python3 packaging/linux/package.py "${archives[@]}" --date "$(git show -s --format=%cs HEAD)" --output "$made"
+          tar -czf "$made/canopy-build-$BUILD-aur.tar.gz" -C "$made" aur
+          cp "$made"/canopy-build-* dist/
       - name: Checksums
         run: cd dist && sha256sum -- * > SHA256SUMS
       # The published files and installers must be exactly the ones the release lists.
