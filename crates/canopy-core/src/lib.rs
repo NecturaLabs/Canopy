@@ -23,6 +23,7 @@ pub mod flow;
 pub mod forge;
 mod gone;
 pub mod graph;
+mod history;
 pub mod identity;
 pub mod ignore;
 mod ignore_overlay;

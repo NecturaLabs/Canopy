@@ -26,7 +26,8 @@ use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::{ListRow, Roving, RowKind, label_galley};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{EmptyState, HeaderKind, PaneHeader};
-use crate::ui::kit::{Button, IconButton, Size, Tone, paint};
+use crate::ui::kit::{Button, IconButton, Size, paint};
+use crate::ui::meaning::Meaning;
 use crate::ui::motion;
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets::{forge_icon, head_name, menu_name};
@@ -452,7 +453,7 @@ fn place_pills(
     let column = (right - left).max(0.0);
     let budget = (column * PILLS_SHARE).min((column - SUMMARY_MIN).max(0.0));
     let end = left + budget;
-    let badge = |n: usize| Badge::new(format!("+{n}"));
+    let badge = |n: usize| Meaning::Count.badge(format!("+{n}"));
     let mut shown = Vec::new();
     let mut overflow = None;
     let mut x = left;
@@ -964,6 +965,13 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                             ),
                     );
                     slot.add_space(CELL_PAD);
+                    // The end of the list is on screen: the next page comes by itself, once. After a
+                    // read that failed the button asks again, and a search, whose end is often in sight, waits
+                    // to be asked.
+                    let asked = actions.iter().any(|a| matches!(a, Action::LoadMore));
+                    if !tab.read_failed && !search::reading_more(tab) && show_graph && !asked {
+                        actions.push(Action::LoadMore);
+                    }
                     if Button::new("Load more commits")
                         .secondary()
                         .icon(icon::ARROW_DOWN)
@@ -1000,8 +1008,8 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
             let desc_left = desc_x + CELL_PAD;
             let bisect_mark = snap.bisect_marks.get(&c.oid).copied();
             let bisect_badge = bisect_mark.and_then(|mark| {
-                let (label, tone) = bisect_mark_style(mark);
-                let badge = Badge::new(label).tone(tone);
+                let (label, meaning) = bisect_mark_style(mark);
+                let badge = meaning.badge(label);
                 let size = badge.measure(ui);
                 (desc_left + size.x + PILL_GAP + SUMMARY_MIN <= desc_right).then_some((badge, size))
             });
@@ -1297,11 +1305,11 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     false
 }
 
-fn bisect_mark_style(mark: canopy_core::BisectMark) -> (&'static str, Tone) {
+fn bisect_mark_style(mark: canopy_core::BisectMark) -> (&'static str, Meaning) {
     match mark {
-        canopy_core::BisectMark::Good => ("Good", Tone::Success),
-        canopy_core::BisectMark::Bad => ("Bad", Tone::Danger),
-        canopy_core::BisectMark::Skip => ("Skipped", Tone::Neutral),
+        canopy_core::BisectMark::Good => ("Good", Meaning::BisectGood),
+        canopy_core::BisectMark::Bad => ("Bad", Meaning::BisectBad),
+        canopy_core::BisectMark::Skip => ("Skipped", Meaning::BisectSkipped),
     }
 }
 
@@ -3457,6 +3465,51 @@ mod tests {
                 assert_eq!(tab.commit_limit, 110);
                 assert!(search::reading_more(&tab));
             }
+        }
+    }
+
+    /// Scrolling to the end asks for the next page once; a search and a failed read wait for the
+    /// button.
+    #[test]
+    fn the_end_of_the_list_asks_for_the_next_page() {
+        let asked = |tab: &mut RepoTab, ctx: &egui::Context| {
+            let mut asked = 0;
+            for _ in 0..3 {
+                let mut actions = Vec::new();
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    show(ui, tab, &Settings::default(), &mut actions);
+                });
+                out.textures_delta.clear();
+                for _ in actions.iter().filter(|a| matches!(a, Action::LoadMore)) {
+                    asked += 1;
+                    tab.load_more_commits(100);
+                }
+            }
+            asked
+        };
+        for (truncated, failed, words, wanted) in [
+            (true, false, "", 1),
+            (false, false, "", 0),
+            (true, true, "", 0),
+            (true, false, "commit", 0),
+        ] {
+            let (ctx, mut tab, _dir) = searching(10);
+            std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot")).truncated = truncated;
+            if words.is_empty() {
+                tab.close_history_filter(&ctx);
+            } else {
+                search(&ctx, &mut tab, words);
+            }
+            tab.read_failed = failed;
+            assert_eq!(
+                asked(&mut tab, &ctx),
+                wanted,
+                "more {truncated}, failed {failed}, search {words:?}"
+            );
         }
     }
 

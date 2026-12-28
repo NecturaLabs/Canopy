@@ -21,6 +21,7 @@ use crate::ui::kit::field::SearchField;
 use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::tabs::{DocTab, DocTabs, DocTabsEvent};
 use crate::ui::kit::{IconButton, Size, ToolButton, focus_visible, menu, paint};
+use crate::ui::meaning::Meaning;
 use crate::ui::motion;
 use crate::ui::theme::{self, ThemeId, palette};
 use crate::ui::widgets::forge_icon;
@@ -532,7 +533,14 @@ impl Spare {
             .disabled_reason(self.reason.clone());
         if let Some(badge) = &self.badge {
             // The count alone: the tool's own arrow says which way.
-            button = button.badge(badge.trim_start_matches(['↓', '↑']));
+            let waits = if badge.starts_with('↓') {
+                Meaning::Behind
+            } else {
+                Meaning::Ahead
+            };
+            button = button
+                .badge(badge.trim_start_matches(['↓', '↑']))
+                .badge_tone(waits.tone());
         }
         match self.tool {
             Some(tool) => running.show(ui, button, tool, self.shortcut),

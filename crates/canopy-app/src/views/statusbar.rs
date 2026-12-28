@@ -8,7 +8,8 @@ use crate::tab::RepoTab;
 use crate::ui::kit::chip::Chip;
 use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::progress::Spinner;
-use crate::ui::kit::{Size, Tone, menu};
+use crate::ui::kit::{Size, menu};
+use crate::ui::meaning::Meaning;
 use crate::ui::theme::{self, palette};
 use crate::ui::toast::Toasts;
 use crate::ui::widgets::{elide_middle, text_width};
@@ -162,11 +163,18 @@ fn left(ui: &mut Ui, tab: Option<&RepoTab>, bar_width: f32, actions: &mut Vec<Ac
                         };
                         let before = format!("{up}{gap}{down}  ");
                         let (shown, cut) = fit(ui, &font, upstream_max, &before, u, "");
-                        // What waits to be pushed has the accent, as in the tab and on Push; the rest
-                        // is no link and does not look like one.
-                        let rest = shown.strip_prefix(&up).unwrap_or(&shown).to_owned();
+                        // The counts have the colours they have on Push and Pull; the upstream is
+                        // no link and does not look like one.
+                        let rest = shown
+                            .strip_prefix(&format!("{up}{gap}{down}"))
+                            .unwrap_or(&shown)
+                            .to_owned();
                         let mut text = egui::text::LayoutJob::default();
-                        for (part, color) in [(up, p.accent), (rest, p.text_dim)] {
+                        for (part, color) in [
+                            (up, Meaning::Ahead.color(p)),
+                            (format!("{gap}{down}"), Meaning::Behind.color(p)),
+                            (rest, p.text_dim),
+                        ] {
                             text.append(&part, 0.0, egui::TextFormat::simple(font.clone(), color));
                         }
                         let label = spoken_label(ui, text, &spoken);
@@ -237,9 +245,9 @@ fn left(ui: &mut Ui, tab: Option<&RepoTab>, bar_width: f32, actions: &mut Vec<Ac
                 let reason = tab.lfs.unavailable();
                 let resp = chip(
                     ui,
-                    Chip::new(label.clone())
+                    Meaning::NeedsAttention
+                        .chip(label.clone())
                         .icon(icon::CLOUD_SLASH)
-                        .tone(Tone::Warning)
                         .id_salt("status-lfs")
                         .tooltip(reason.clone().unwrap_or_else(|| {
                             "These files hold only a pointer. Click to download their content \
@@ -262,9 +270,9 @@ fn left(ui: &mut Ui, tab: Option<&RepoTab>, bar_width: f32, actions: &mut Vec<Ac
             whole(ui, "trust", |ui| {
                 let resp = chip(
                     ui,
-                    Chip::new("Downloads off  ·  Trust…")
+                    Meaning::NeedsAttention
+                        .chip("Downloads off  ·  Trust…")
                         .icon(icon::SHIELD_WARNING)
-                        .tone(Tone::Warning)
                         .id_salt("status-trust")
                         .tooltip(format!(
                             "This partial clone needs files from {remote}. Canopy downloads them \
@@ -345,9 +353,9 @@ fn right_cluster(
     {
         let resp = chip(
             ui,
-            Chip::new("Restart to finish updating")
+            Meaning::Update
+                .chip("Restart to finish updating")
                 .icon(icon::ARROW_CLOCKWISE)
-                .tone(Tone::Accent)
                 .id_salt("status-restart")
                 .tooltip("Close Canopy and start the new build"),
             "Restart to finish updating",
@@ -360,9 +368,9 @@ fn right_cluster(
         let label = format!("Canopy {v} is available");
         let resp = chip(
             ui,
-            Chip::new(label.clone())
+            Meaning::Update
+                .chip(label.clone())
                 .icon(icon::ARROW_CIRCLE_UP)
-                .tone(Tone::Accent)
                 .id_salt("status-update")
                 .tooltip("See what's new and download it"),
             &label,
