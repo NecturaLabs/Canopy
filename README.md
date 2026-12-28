@@ -124,6 +124,10 @@ for the archives available in the current build. The macOS builds are signed ad 
 command is not affected, but an archive downloaded in a browser is blocked the first time it opens,
 until you choose Open Anyway in System Settings → Privacy & Security.
 
+Prefer a package? Each [release](https://github.com/NecturaLabs/app-updates/releases/latest) also has a
+`.deb`, an `.rpm`, an AppImage and an Arch recipe for x86_64 and arm64. Your package manager updates
+those copies ([how to install each](packaging/README.md#linux-packages)).
+
 The installer reads Canopy's update manifest, downloads the build for your system over HTTPS,
 checks its SHA-256 against the manifest and refuses anything that does not match. It never asks
 for elevated rights and never installs git; it tells you whether `git` and `git-lfs` are present
