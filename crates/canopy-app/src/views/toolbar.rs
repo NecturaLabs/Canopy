@@ -175,7 +175,10 @@ fn doc_tabs(tabs: &[RepoTab]) -> Vec<DocTab<'_>> {
         .collect()
 }
 
-/// The theme menu: every theme with its swatch (ground and accent), the active one checked, then
+/// What a theme swatch keeps clear above and below its lines.
+const SWATCH_INSET: f32 = 3.0;
+
+/// The theme menu: every theme with its swatch (ground and two lanes), the active one checked, then
 /// the Match system switch and the high contrast choices.
 fn theme_items(
     m: &mut menu::Menu<'_>,
@@ -189,18 +192,29 @@ fn theme_items(
     for t in ThemeId::ALL {
         // A blank glyph keeps the icon column, where the swatch is painted.
         let r = m.item(" ", t.name()).checked(t == current).show(m.ui);
-        // A theme circle, like Settings' theme cards: the theme's pane with its accent at the
-        // centre, as a graph node sits on it.
+        // The theme's pane with its first two graph lanes on it: two dark themes with one accent
+        // differ in the second.
         let tp = t.palette();
-        let radius = metrics.icon_md / 2.0;
-        let center = pos2(r.rect.left() + theme::SM + radius, r.rect.center().y);
+        let side = metrics.icon_md;
+        let swatch = egui::Rect::from_min_size(
+            pos2(r.rect.left() + theme::SM, r.rect.center().y - side / 2.0),
+            Vec2::splat(side),
+        );
+        let radius = egui::CornerRadius::same(metrics.radius_sm);
         let painter = m.ui.painter();
-        painter.circle_filled(center, radius, tp.s().pane);
-        painter.circle_filled(center, radius * 0.45, tp.accent);
-        painter.circle_stroke(
-            center,
-            radius - paint::SEAM / 2.0,
+        painter.rect_filled(swatch, radius, tp.s().pane);
+        for (share, lane) in [(0.34, 0), (0.66, 1)] {
+            painter.vline(
+                swatch.left() + side * share,
+                (swatch.top() + SWATCH_INSET)..=(swatch.bottom() - SWATCH_INSET),
+                Stroke::new(metrics.graph_edge, tp.lane(lane)),
+            );
+        }
+        painter.rect_stroke(
+            swatch,
+            radius,
             Stroke::new(paint::SEAM, s.edge),
+            egui::StrokeKind::Inside,
         );
         if r.clicked() {
             picked = Some(Action::SetTheme(t));
@@ -216,16 +230,17 @@ fn theme_items(
             !match_system,
         )));
     }
-    for pref in crate::settings::ContrastPref::ALL {
-        let label = format!("High contrast: {}", pref.label());
-        if m.item(icon::CIRCLE_HALF, &label)
-            .checked(pref == contrast)
-            .show(m.ui)
-            .clicked()
-        {
-            picked = Some(Action::SetAppearance(AppearanceChoice::HighContrast(pref)));
+    m.submenu(icon::CIRCLE_HALF, "High contrast", |m| {
+        for pref in crate::settings::ContrastPref::ALL {
+            if m.item("", pref.label())
+                .checked(pref == contrast)
+                .show(m.ui)
+                .clicked()
+            {
+                picked = Some(Action::SetAppearance(AppearanceChoice::HighContrast(pref)));
+            }
         }
-    }
+    });
     picked
 }
 

@@ -1174,21 +1174,13 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                 }
                 let oid = c.oid;
                 menu::context(&response, |m| {
-                    if tab.trust == RepoTrust::Trusted
+                    // The marks of a bisect under way come first; starting one comes last.
+                    let bisect = (tab.trust == RepoTrust::Trusted
                         && tab.running.is_none()
                         && snap.state == canopy_core::RepoState::Clean
-                        && snap.head.oid != Some(oid)
-                        && let Some(start) = start_bisect(&tab.path, &snap.head, Some(oid))
-                    {
-                        if m.item(icon::GIT_BRANCH, "Bisect: this commit works…")
-                            .shortcut(Command::BisectStartFromGood)
-                            .show(m.ui)
-                            .clicked()
-                        {
-                            actions.push(start);
-                        }
-                        m.separator();
-                    }
+                        && snap.head.oid != Some(oid))
+                    .then(|| start_bisect(&tab.path, &snap.head, Some(oid)))
+                    .flatten();
                     if let Some(good) = tab.bisect_first_good_action(oid) {
                         if m.item(icon::GIT_BRANCH, FIRST_GOOD_ACTION)
                             .shortcut(Command::BisectFirstGood)
@@ -1222,7 +1214,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                         head: snap.head.clone(),
                         base: oid,
                     });
-                    commit_menu(m, &snap.head, c, forge.as_ref(), edit, actions);
+                    commit_menu(m, &snap.head, c, forge.as_ref(), (edit, bisect), actions);
                 });
             };
             if let Some(flip) = &mut flip {
@@ -1392,29 +1384,10 @@ pub fn commit_menu(
     head: &canopy_core::HeadInfo,
     commit: &canopy_core::CommitSummary,
     forge: Option<&Forge>,
-    edit: Option<Action>,
+    (edit, bisect): (Option<Action>, Option<Action>),
     actions: &mut Vec<Action>,
 ) {
     let oid = commit.oid;
-    if let Some(f) = forge {
-        if m.item(
-            forge_icon(f.kind),
-            format!("Open commit on {}", f.kind.name()),
-        )
-        .shortcut(Command::OpenOnForge)
-        .show(m.ui)
-        .clicked()
-        {
-            actions.push(Action::OpenUrl(f.commit_url(&oid.to_string())));
-        }
-        m.separator();
-    }
-    if m.item(icon::SIGN_IN, "Check out this commit")
-        .show(m.ui)
-        .clicked()
-    {
-        actions.push(Action::Op(Op::CheckoutDetached(oid)));
-    }
     if m.item(icon::GIT_BRANCH, "New branch here…")
         .shortcut(Command::NewBranch)
         .show(m.ui)
@@ -1434,6 +1407,12 @@ pub fn commit_menu(
             target: oid,
             message: String::new(),
         }));
+    }
+    if m.item(icon::SIGN_IN, "Check out this commit")
+        .show(m.ui)
+        .clicked()
+    {
+        actions.push(Action::Op(Op::CheckoutDetached(oid)));
     }
     m.separator();
     if m.item(icon::CHERRIES, "Cherry-pick").show(m.ui).clicked() {
@@ -1485,6 +1464,31 @@ pub fn commit_menu(
         actions.push(edit);
     }
     m.separator();
+    if m.item(icon::COPY, "Copy commit ID")
+        .shortcut(Command::CopySha)
+        .show(m.ui)
+        .clicked()
+    {
+        actions.push(Action::Copy(oid.to_string()));
+    }
+    if m.item(icon::TEXT_ALIGN_LEFT, "Copy message")
+        .show(m.ui)
+        .clicked()
+    {
+        actions.push(Action::Copy(commit.summary.clone()));
+    }
+    if let Some(f) = forge
+        && m.item(
+            forge_icon(f.kind),
+            format!("Open commit on {}", f.kind.name()),
+        )
+        .shortcut(Command::OpenOnForge)
+        .show(m.ui)
+        .clicked()
+    {
+        actions.push(Action::OpenUrl(f.commit_url(&oid.to_string())));
+    }
+    m.separator();
     // Git writes no patch for a merge commit, so a context menu leaves the item out for one.
     if m.item(icon::FILE_ARROW_UP, "Export as patch…")
         .enabled(commit.parents.len() < 2)
@@ -1498,18 +1502,13 @@ pub fn commit_menu(
             count: 1,
         }));
     }
-    if m.item(icon::COPY, "Copy commit ID")
-        .shortcut(Command::CopySha)
-        .show(m.ui)
-        .clicked()
+    if let Some(bisect) = bisect
+        && m.item(icon::GIT_BRANCH, "Bisect: this commit works…")
+            .shortcut(Command::BisectStartFromGood)
+            .show(m.ui)
+            .clicked()
     {
-        actions.push(Action::Copy(oid.to_string()));
-    }
-    if m.item(icon::TEXT_ALIGN_LEFT, "Copy message")
-        .show(m.ui)
-        .clicked()
-    {
-        actions.push(Action::Copy(commit.summary.clone()));
+        actions.push(bisect);
     }
 }
 
