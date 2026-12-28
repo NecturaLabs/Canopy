@@ -10,6 +10,8 @@
     reason = "helpers outside #[test] functions may panic too: that is a failed test"
 )]
 
+#[path = "support/prepared.rs"]
+mod prepared;
 mod support;
 
 use std::collections::BTreeMap;
@@ -504,6 +506,17 @@ fn the_three_autostash_keys_let_git_run_a_rebase_a_merge_and_a_pull_over_local_c
 #[test]
 fn canopys_merge_stashes_what_its_choice_and_the_configuration_say_as_git_does() {
     isolate_git!(canopys_merge_stashes_what_its_choice_and_the_configuration_say_as_git_does);
+    // A merge leaves the upstream alone, so the cases copy one clone for each state and share it.
+    prepared::finish_housekeeping_first();
+    let [behind, diverged_clone] = [false, true].map(|diverged| {
+        let world = World::new();
+        let clone = world.clone_to("clone");
+        if diverged {
+            commit_file(&clone, "b.txt", "b\n", "feat: local");
+        }
+        upstream_edits_line_one(&world, &clone);
+        (world, clone)
+    });
     // (merge.autoStash in the repository, Canopy's autostash choice) -> does the merge run?
     for (configured, canopy, runs) in [
         (None, true, true),
@@ -517,15 +530,13 @@ fn canopys_merge_stashes_what_its_choice_and_the_configuration_say_as_git_does()
             (MergeMode::NoFastForward, false),
             (MergeMode::FastForwardOnly, false),
         ] {
-            let world = World::new();
-            let clone = world.clone_to("clone");
-            if diverged {
-                commit_file(&clone, "b.txt", "b\n", "feat: local");
-            }
-            upstream_edits_line_one(&world, &clone);
+            let (_, template) = if diverged { &diverged_clone } else { &behind };
+            let dir = tempfile::tempdir().expect("tempdir");
+            let clone = dir.path().join("clone");
+            prepared::copy_dir(template, &clone);
             dirty_line_nine(&clone);
             if let Some(value) = configured {
-                git(&clone, &["config", "merge.autoStash", value]);
+                prepared::configure(&clone, &[("merge.autoStash", value)]);
             }
             let repo = Repo::open(&clone).expect("open");
             repo.set_options(GitOptions {
@@ -1092,11 +1103,11 @@ fn git_recursing_into_submodules_drops_edits_and_makes_a_push_on_demand() {
     assert!(git(&sub_url, &["branch", "--list", "other"]).contains("other"));
 }
 
-/// A superproject whose branch `other` records a commit of submodule `m` that is on no remote.
-/// The submodule is on branch `work` (`how` = "branch"), detached ("detached") or on a branch
-/// named like the superproject's ("same name"). Returns the superproject and the submodule's
-/// remote.
-fn superproject_with_unpushed_submodule(world: &World, how: &str) -> (PathBuf, PathBuf) {
+/// A world with a superproject `super`, its branch `other` checked out and pushed, whose
+/// submodule `m` has the remote `sub.git`: what [`superproject_with_unpushed_submodule`] copies.
+fn superproject() -> World {
+    prepared::finish_housekeeping_first();
+    let world = World::new();
     let root = world.root.path();
     let sub_url = root.join("sub.git");
     git(root, &["init", "-q", "--bare", "-b", "main", "sub.git"]);
@@ -1115,7 +1126,34 @@ fn superproject_with_unpushed_submodule(world: &World, how: &str) -> (PathBuf, P
     git(&work, &["push", "-q", "origin", "main"]);
     git(&work, &["switch", "-q", "-c", "other"]);
     git(&work, &["push", "-q", "-u", "origin", "other"]);
+    world
+}
+
+/// A copy in `root` of the [`superproject`] in `template`, whose branch `other` records a commit
+/// of submodule `m` that is on no remote. The submodule is on branch `work` (`how` = "branch"),
+/// detached ("detached") or on a branch named like the superproject's ("same name"). Returns the
+/// superproject and the submodule's remote. The committed `.gitmodules` still names the template's
+/// remote, so a test must not run `submodule sync` or `submodule update --init` here.
+fn superproject_with_unpushed_submodule(
+    template: &World,
+    root: &Path,
+    how: &str,
+) -> (PathBuf, PathBuf) {
+    prepared::copy_dir(template.root.path(), root);
+    let (up, sub_url) = (root.join("up.git"), root.join("sub.git"));
+    let work = root.join("super");
     let m = work.join("m");
+    for (repo, args, url) in [
+        (&work, ["remote", "set-url", "origin"], &up),
+        (
+            &work,
+            ["config", "--replace-all", "submodule.m.url"],
+            &sub_url,
+        ),
+        (&m, ["remote", "set-url", "origin"], &sub_url),
+    ] {
+        git(repo, &[args.as_slice(), &[&url.to_string_lossy()]].concat());
+    }
     match how {
         "detached" => git(&m, &["switch", "-q", "--detach"]),
         "same name" => git(&m, &["switch", "-q", "-c", "other"]),
@@ -1135,11 +1173,12 @@ fn superproject_with_unpushed_submodule(world: &World, how: &str) -> (PathBuf, P
 #[test]
 fn a_push_stops_for_a_submodule_commit_no_remote_has() {
     isolate_git!(a_push_stops_for_a_submodule_commit_no_remote_has);
+    let template = superproject();
     for recurse in ["true", "false"] {
         for how in ["branch", "detached", "same name"] {
-            let world = World::new();
-            let (work, sub_url) = superproject_with_unpushed_submodule(&world, how);
-            git(&work, &["config", "submodule.recurse", recurse]);
+            let root = tempfile::tempdir().expect("tempdir");
+            let (work, sub_url) = superproject_with_unpushed_submodule(&template, root.path(), how);
+            prepared::configure(&work, &[("submodule.recurse", recurse)]);
             let remote_before = git(&work, &["ls-remote", "origin", "other"]);
             let oracle = refused(&work, &["push", "--recurse-submodules=check"]);
             assert_eq!(git(&work, &["ls-remote", "origin", "other"]), remote_before);
@@ -1192,16 +1231,22 @@ fn a_push_stops_for_a_submodule_commit_no_remote_has() {
 #[test]
 fn push_recurse_submodules_in_the_configuration_decides_while_followed() {
     isolate_git!(push_recurse_submodules_in_the_configuration_decides_while_followed);
+    let template = superproject();
     for (value, follow, pushes) in [
         ("no", true, true),
         ("no", false, false),
         ("check", true, false),
         ("on-demand", true, false),
     ] {
-        let world = World::new();
-        let (work, _) = superproject_with_unpushed_submodule(&world, "branch");
-        git(&work, &["config", "submodule.recurse", "true"]);
-        git(&work, &["config", "push.recurseSubmodules", value]);
+        let root = tempfile::tempdir().expect("tempdir");
+        let (work, _) = superproject_with_unpushed_submodule(&template, root.path(), "branch");
+        prepared::configure(
+            &work,
+            &[
+                ("submodule.recurse", "true"),
+                ("push.recurseSubmodules", value),
+            ],
+        );
         let repo = Repo::open(&work).expect("open");
         repo.set_options(GitOptions {
             follow_config: follow,

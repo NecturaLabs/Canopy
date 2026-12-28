@@ -412,8 +412,8 @@ in the density's metrics:
   follows the header and card contents; a manual resize takes precedence.
 - Commit metadata and the Changes file list take at most 40% of their available width, leaving
   the rest for the diff or request details. The request list starts at 45% of the pane (320 to
-  560 points, following the window; down to 240 in a pane under 660 points) and goes to 60% or 800 points. The Changes file list and the
-  request list are resized with `kit::split::SplitHandle` (drag, the arrow keys while it has focus,
+  560 points, following the window; down to 240 in a pane under 660 points) and goes to 60% or 800 points. The Changes file list, the
+  request list and History's commit info are resized with `kit::split::SplitHandle` (drag, the arrow keys while it has focus,
   a double-click resets it) and keep their width across restarts; the request list keeps only a
   width the user set, else it follows the window. Pane limits follow the current viewport.
   Read-only diff headers share a wrapping row at short heights to keep more changed lines

@@ -18,6 +18,7 @@ use crate::ui::kit::git::{ChangeBadge, diff_counts_galley};
 use crate::ui::kit::overlay::{Popover, TooltipExt};
 use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::{ListRow, RowKind, caps_galley};
+use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::{Button, IconButton, Size, menu, paint};
 use crate::ui::theme::{self, Style, palette};
 use crate::ui::{art, widgets};
@@ -55,6 +56,11 @@ pub fn show(
         return;
     };
     let pane_max = (ui.available_width() * 0.4).max(160.0);
+    let (lo, hi, default_width) = (
+        pane_max.min(220.0),
+        pane_max.min(640.0),
+        pane_max.min(m.detail_info_width),
+    );
     // A compact window keeps the changed files in view: the tighter inset of its controls.
     let pad = if tab.history_layout.compact {
         egui::Margin::same(crate::ui::points_i8(theme::SM))
@@ -64,11 +70,17 @@ pub fn show(
             crate::ui::points_i8(m.detail_pad.y),
         )
     };
-    egui::Panel::left("detail-meta")
-        .resizable(true)
-        .default_size(pane_max.min(m.detail_info_width))
-        .min_size(pane_max.min(220.0))
-        .max_size(pane_max.min(640.0))
+    let panel_id = egui::Id::new("detail-meta");
+    let handle_id = SplitHandle::id_in(ui, "detail-meta");
+    let stored = egui::containers::panel::PanelState::load(ui.ctx(), panel_id)
+        .map_or(default_width, |state| state.size().x);
+    let mut width = split::dragged_size(ui.ctx(), handle_id, SplitAxis::Columns, false, lo..=hi)
+        .unwrap_or(stored)
+        .clamp(lo, hi);
+    let meta = egui::Panel::left(panel_id)
+        .resizable(false)
+        .exact_size(width)
+        .show_separator_line(false)
         .frame(egui::Frame::new().fill(s.pane).inner_margin(pad))
         .show(ui, |ui| {
             ui.spacing_mut().scroll = theme::solid_scroll();
@@ -119,6 +131,20 @@ pub fn show(
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(s.pane))
         .show(ui, |ui| diff::show(ui, tab, actions));
+    let rect = meta.response.rect;
+    let handle = SplitHandle::new("detail-meta", &mut width, SplitAxis::Columns)
+        .range(lo..=hi)
+        .default_size(default_width)
+        .label("Resize the commit info")
+        .show(ui, rect.right(), rect.y_range());
+    if handle.changed()
+        && let Some(mut state) = egui::containers::panel::PanelState::load(ui.ctx(), panel_id)
+    {
+        state.outer_rect.max.x = state.outer_rect.min.x + width;
+        ui.ctx()
+            .data_mut(|data| data.insert_persisted(panel_id, state));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// Lines of a commit message's body a details pane that sizes itself keeps room for; a longer
@@ -208,28 +234,24 @@ fn header(
                     row.top() + m.pane_header_height,
                 ),
             );
-            let mut buttons = ui.new_child(
-                UiBuilder::new()
-                    .max_rect(top)
-                    .layout(Layout::right_to_left(Align::Center)),
-            );
             let (glyph, label) = if tab.history_layout.expanded {
                 (icon::ARROWS_IN_SIMPLE, "Back to history")
             } else {
                 (icon::ARROWS_OUT_SIMPLE, "Expand")
             };
-            let toggle = Button::new(label)
-                .secondary()
-                .size(Size::Sm)
-                .icon(glyph)
-                .id_salt("commit-pane-expand")
-                .enabled(tab.selected_commit.is_some())
-                .disabled_reason("Select a commit first.")
-                .show(&mut buttons);
+            // Measure the right-aligned Expand toggle from the last frame so facts and summary
+            // are drawn first and Tab runs left to right across the header.
+            let toggle_width_id = ui
+                .id()
+                .with(("commit-pane-expand-width", tab.history_layout.expanded));
+            let toggle_w: f32 = ui
+                .ctx()
+                .data(|d| d.get_temp(toggle_width_id))
+                .unwrap_or(96.0);
             let mut summary = Rect::from_min_max(
                 top.min,
                 pos2(
-                    (toggle.rect.left() - theme::SM).max(top.left()),
+                    (top.right() - toggle_w - theme::SM).max(top.left()),
                     top.bottom(),
                 ),
             );
@@ -281,27 +303,49 @@ fn header(
                 d.message.lines().next().unwrap_or("").trim()
             });
             let font = FontId::new(m.body_size, theme::semibold());
-            let (_, label) =
+            let (_, label_rect) =
                 summary_ui.allocate_space(vec2(summary_rect.width(), summary_rect.height()));
             let galley = widgets::single_line_galley(
                 &summary_ui,
                 summary.to_owned(),
                 font,
                 p.text,
-                label.width(),
+                label_rect.width(),
             );
             summary_ui.painter().galley(
-                pos2(label.left(), label.center().y - galley.size().y / 2.0),
+                pos2(
+                    label_rect.left(),
+                    label_rect.center().y - galley.size().y / 2.0,
+                ),
                 galley,
                 p.text,
             );
             let band = summary_ui.interact(
-                label,
+                label_rect,
                 summary_ui.id().with("commit-summary"),
                 egui::Sense::hover(),
             );
             band.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, summary));
             band.kit_tooltip(summary).show();
+            let mut buttons = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(top)
+                    .layout(Layout::right_to_left(Align::Center)),
+            );
+            let toggle = Button::new(label)
+                .secondary()
+                .size(Size::Sm)
+                .icon(glyph)
+                .id_salt("commit-pane-expand")
+                .enabled(tab.selected_commit.is_some())
+                .disabled_reason("Select a commit first.")
+                .show(&mut buttons);
+            let used_toggle = toggle.rect.width();
+            if (used_toggle - toggle_w).abs() > 0.5 {
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(toggle_width_id, used_toggle));
+                ui.ctx().request_discard("commit expand button width");
+            }
             if toggle.clicked() {
                 tab.history_layout.expanded = !tab.history_layout.expanded;
                 tab.history_layout.compact_details = true;

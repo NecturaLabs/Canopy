@@ -132,26 +132,25 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
                 return;
             }
             // The composer is pinned to the bottom of the column, as tall as it needs; the lists
-            // scroll above it.
+            // scroll above it. The panel reserves its place first, then its content is drawn after
+            // the lists so Tab and screen readers meet Unstaged and Staged before the composer.
             let (default, min, max) = pinned_composer_sizes(
                 ui.available_height(),
                 lists_height(&snap.status),
                 composer_height(ui, tab),
             );
             let margin = composer_margin(column);
-            egui::Panel::bottom("composer")
-                .default_size(default)
-                .min_size(min)
-                .max_size(max)
+            let composer_id = egui::Id::new("composer");
+            let composer_rect = egui::Panel::bottom(composer_id)
+                .exact_size(default.clamp(min, max))
+                .resizable(false)
                 .frame(
                     egui::Frame::new()
                         .fill(s.pane)
                         .inner_margin(egui::Margin::same(crate::ui::points_i8(margin))),
                 )
-                .show(ui, |ui| {
-                    let place = ComposerPlace::Pinned { margin };
-                    composer(ui, tab, &snap, place, actions);
-                });
+                .show(ui, |ui| ui.max_rect())
+                .inner;
             egui::CentralPanel::default()
                 .frame(list_frame)
                 .show(ui, |ui| {
@@ -163,6 +162,16 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
                             flip.end(ui, |key| listed(&snap.status, key));
                         });
                 });
+            let mut composer_ui = ui.new_child(
+                UiBuilder::new()
+                    .id_salt(composer_id.with("content"))
+                    .max_rect(composer_rect)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            // Focus rings are drawn in the padding.
+            composer_ui.set_clip_rect(composer_rect.expand(margin).intersect(ui.clip_rect()));
+            let place = ComposerPlace::Pinned { margin };
+            composer(&mut composer_ui, tab, &snap, place, actions);
         });
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(s.pane))
@@ -309,7 +318,7 @@ fn message_hints(tab: &RepoTab) -> Vec<String> {
 }
 
 /// A list's header: the uppercase title, its count in a badge beside it, and `trailing`
-/// controls laid out right to left at its end.
+/// controls laid out left to right at its right edge so Tab visits them in reading order.
 fn list_header(ui: &mut Ui, title: &str, count: usize, tone: Tone, trailing: impl FnOnce(&mut Ui)) {
     let p = palette(ui.ctx());
     let rect = SectionHeader::new(title).first(true).show(ui).response.rect;
@@ -324,13 +333,25 @@ fn list_header(ui: &mut Ui, title: &str, count: usize, tone: Tone, trailing: imp
             .layout(Layout::left_to_right(Align::Center)),
     );
     CountBadge::new(count).tone(tone).show(&mut badge);
+    let width_id = ui.id().with(("list-header-trailing-width", title));
+    let known: f32 = ui.ctx().data(|d| d.get_temp(width_id)).unwrap_or(0.0);
+    let place = Rect::from_min_max(
+        pos2((rect.right() - known).max(rect.left()), rect.top()),
+        rect.max,
+    );
     let mut end = ui.new_child(
         UiBuilder::new()
-            .max_rect(rect)
-            .layout(Layout::right_to_left(Align::Center)),
+            .id_salt(("list-header-trailing", title))
+            .max_rect(place)
+            .layout(Layout::left_to_right(Align::Center)),
     );
     end.spacing_mut().item_spacing.x = theme::XS;
     trailing(&mut end);
+    let used = end.min_rect().width();
+    if (used - known).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(width_id, used));
+        ui.ctx().request_discard("list header controls width");
+    }
 }
 
 /// The sections of the file column: the not-available notice, the clean placeholder, or the
@@ -795,8 +816,46 @@ fn list(
     flip.item(ui, header_key(which), None, |ui| {
         list_header(ui, title, files.len(), tone, |ui| match which {
             List::Unstaged if !files.is_empty() => {
-                // The header lays out right to left: the picked files' button is added first, so
-                // it sits to the right of Stage all.
+                // Laid out left to right at the header's right edge: More actions, a gap, Stage
+                // all, and (when several files are picked) Stage N files at the far right.
+                let more = IconButton::new(icon::DOTS_THREE, "More actions")
+                    .size(Size::Sm)
+                    .show(ui);
+                menu::menu(&more, |m| {
+                    if m.item(icon::EYE_SLASH, "Ignore rules…")
+                        .show(m.ui)
+                        .clicked()
+                    {
+                        actions.push(ignore_rules(tab));
+                    }
+                    m.separator();
+                    if m.item(icon::ARROW_COUNTER_CLOCKWISE, "Discard all changes…")
+                        .danger()
+                        .show(m.ui)
+                        .clicked()
+                    {
+                        actions.push(discard_all(ui, files, delete_untracked(tab)));
+                    }
+                });
+                // Discarding everything lives in an overflow menu, a gap away from Stage.
+                ui.add_space(theme::MD);
+                let stage = if compact || picked {
+                    IconButton::new(icon::PLUS, "Stage all files")
+                        .size(Size::Sm)
+                        .shortcut(Command::StageAll)
+                        .show(ui)
+                } else {
+                    Button::new("Stage all")
+                        .ghost()
+                        .icon(icon::PLUS)
+                        .size(Size::Sm)
+                        .tooltip("Stage all files")
+                        .shortcut(Command::StageAll)
+                        .show(ui)
+                };
+                if stage.clicked() {
+                    actions.push(Action::Op(Op::StageAll));
+                }
                 if picked {
                     let label = format!(
                         "Stage {} files",
@@ -821,44 +880,6 @@ fn list(
                         actions.push(Action::Op(Op::Stage(staging.clone())));
                     }
                 }
-                let stage = if compact || picked {
-                    IconButton::new(icon::PLUS, "Stage all files")
-                        .size(Size::Sm)
-                        .shortcut(Command::StageAll)
-                        .show(ui)
-                } else {
-                    Button::new("Stage all")
-                        .ghost()
-                        .icon(icon::PLUS)
-                        .size(Size::Sm)
-                        .tooltip("Stage all files")
-                        .shortcut(Command::StageAll)
-                        .show(ui)
-                };
-                if stage.clicked() {
-                    actions.push(Action::Op(Op::StageAll));
-                }
-                // Discarding everything lives in an overflow menu, a gap away from Stage.
-                ui.add_space(theme::MD);
-                let more = IconButton::new(icon::DOTS_THREE, "More actions")
-                    .size(Size::Sm)
-                    .show(ui);
-                menu::menu(&more, |m| {
-                    if m.item(icon::EYE_SLASH, "Ignore rules…")
-                        .show(m.ui)
-                        .clicked()
-                    {
-                        actions.push(ignore_rules(tab));
-                    }
-                    m.separator();
-                    if m.item(icon::ARROW_COUNTER_CLOCKWISE, "Discard all changes…")
-                        .danger()
-                        .show(m.ui)
-                        .clicked()
-                    {
-                        actions.push(discard_all(ui, files, delete_untracked(tab)));
-                    }
-                });
             }
             List::Staged if !files.is_empty() => {
                 let unstage = if compact {
@@ -1382,11 +1403,24 @@ fn composer(
         }
     };
     // The button and the identity warning sit at the bottom; the fields take the rest, so a
-    // warning that wraps never pushes the button out of the panel.
-    egui::Panel::bottom("commit-footer")
+    // warning that wraps never pushes the button out of the panel. The footer reserves its height
+    // first and is drawn after the fields so Tab moves Subject -> Body -> Amend -> Commit.
+    let footer_id = ui.id().with("commit-footer-height");
+    let default_footer = if warning.is_some() {
+        m.control + IDENTITY_NOTICE_HEIGHT
+    } else {
+        m.control
+    };
+    let footer_height = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(footer_id))
+        .unwrap_or(default_footer);
+    let footer_rect = egui::Panel::bottom("commit-footer")
+        .exact_size(footer_height)
         .frame(egui::Frame::new())
         .show_separator_line(false)
-        .show(ui, |ui| footer(ui, actions));
+        .show(ui, |ui| ui.max_rect())
+        .inner;
     egui::ScrollArea::vertical()
         .id_salt("commit-fields")
         .min_scrolled_height(0.0)
@@ -1400,6 +1434,22 @@ fn composer(
             );
             composer_fields(ui, tab, actions);
         });
+    let mut footer_ui = ui.new_child(
+        UiBuilder::new()
+            .id_salt("commit-footer-content")
+            .max_rect(footer_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    footer_ui.set_clip_rect(footer_rect.intersect(ui.clip_rect()));
+    let used = footer_ui
+        .vertical(|ui| footer(ui, actions))
+        .response
+        .rect
+        .height();
+    if (used - footer_height).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(footer_id, used));
+        ui.ctx().request_discard("commit footer changed height");
+    }
 }
 
 /// The commit button's label for a column `room` points wide: the first of `labels` that fits,
@@ -2645,9 +2695,12 @@ mod tests {
         let controls = [
             Role::Button,
             Role::CheckBox,
+            Role::ComboBox,
             Role::Link,
+            Role::ListItem,
             Role::MenuItem,
             Role::RadioButton,
+            Role::Splitter,
             Role::Switch,
             Role::Tab,
             Role::TextInput,
@@ -3561,5 +3614,183 @@ mod tests {
             composer_focus(&ctx, &mut tab, Vec::new());
         }
         assert_eq!(composer_focus(&ctx, &mut tab, Vec::new()), None);
+    }
+
+    /// #63: Tab walks Changes in reading order: file lists (top of left column), commit composer
+    /// (Subject -> Body -> Amend -> Commit), diff pane (right column), then the split handle.
+    #[test]
+    fn changes_and_composer_focus_order_follows_reading_order() {
+        use egui::accesskit::Role;
+
+        let ctx = crate::ui::kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "changes-focus-fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let configured = Source::Config {
+            scope: "global".into(),
+            origin: "file:/home/ada/.gitconfig".into(),
+        };
+        tab.identity = Some(identity("Ada", "ada@example.com", Some(&configured), true));
+        tab.commit_summary = "feat: stage and commit".into();
+        let mut snap = unstaged_snapshot();
+        snap.head.branch = Some("main".into());
+        snap.status.staged = vec![entry("README.md")];
+        tab.snap = Some(std::sync::Arc::new(snap));
+        tab.file = Some(FileSelection {
+            source: DiffSource::Unstaged,
+            entry: entry("src/main.rs"),
+            conflicted: false,
+        });
+        tab.diff = Some(std::sync::Arc::new(canopy_core::FileDiff {
+            path: "src/main.rs".into(),
+            kind: Some(canopy_core::ChangeKind::Modified),
+            additions: 1,
+            deletions: 1,
+            hunks: vec![canopy_core::Hunk {
+                header: "@@ -1,2 +1,2 @@".into(),
+                old_start: 1,
+                old_lines: 2,
+                new_start: 1,
+                new_lines: 2,
+                lines: vec![
+                    canopy_core::DiffLine {
+                        kind: canopy_core::LineKind::Context,
+                        old_no: Some(1),
+                        new_no: Some(1),
+                        text: "fn main() {".into(),
+                    },
+                    canopy_core::DiffLine {
+                        kind: canopy_core::LineKind::Removed,
+                        old_no: Some(2),
+                        new_no: None,
+                        text: "    old();".into(),
+                    },
+                    canopy_core::DiffLine {
+                        kind: canopy_core::LineKind::Added,
+                        old_no: None,
+                        new_no: Some(2),
+                        text: "    new();".into(),
+                    },
+                ],
+            }],
+            ..Default::default()
+        }));
+        let mut step = |events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show(ui, &mut tab, &mut Vec::new());
+                },
+            );
+            out.textures_delta.clear();
+            let update = out.platform_output.accesskit_update.expect("accesskit");
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .map(|(id, n)| (*id, n.role(), n.label().unwrap_or("").to_owned()))
+        };
+        for _ in 0..3 {
+            step(Vec::new());
+        }
+        let mut stops = Vec::new();
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            step(crate::ui::kit::testkit::key(egui::Key::Tab));
+            let Some((id, role, label)) = step(Vec::new()) else {
+                break;
+            };
+            if seen.contains(&id) {
+                break;
+            }
+            seen.push(id);
+            stops.push((role, label));
+        }
+        assert_eq!(
+            stops,
+            vec![
+                (Role::Button, "More actions".into()),
+                (Role::Button, "Stage all".into()),
+                (Role::ListItem, "src/main.rs".into()),
+                (Role::Button, "Stage src/main.rs".into()),
+                (Role::Button, "Unstage all".into()),
+                (Role::ListItem, "README.md".into()),
+                (Role::TextInput, "Commit subject".into()),
+                (Role::MultilineTextInput, "Commit body".into()),
+                (Role::CheckBox, "Amend last commit".into()),
+                (Role::Button, "Commit 1 file to main".into()),
+                (Role::Button, "3 lines".into()),
+                (Role::RadioButton, "Unified".into()),
+                (Role::Button, "Blame".into()),
+                (Role::Button, "Stage file".into()),
+                (Role::Button, "Stage hunk".into()),
+                (Role::Button, "Discard hunk…".into()),
+                (Role::Button, "Removed line 2:     old();".into()),
+                (Role::Button, "Added line 2:     new();".into()),
+                (Role::Splitter, "Resize the file lists".into()),
+            ],
+            "unexpected Changes & composer Tab order"
+        );
+    }
+
+    /// The focus ring is drawn around its control, in the padding of the composer.
+    #[test]
+    fn the_composer_leaves_room_for_the_focus_ring() {
+        const RING: f32 = 4.0;
+        const NAME: &str = "Amend last commit";
+        let ctx = crate::ui::kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "composer-ring-fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        tab.snap = Some(std::sync::Arc::new(unstaged_snapshot()));
+        let mut left = None;
+        let mut clips = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                show(ui, &mut tab, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.expect("a tree");
+            left = tree
+                .nodes
+                .iter()
+                .find_map(|(_, n)| (n.label() == Some(NAME)).then(|| n.bounds()).flatten())
+                .map(|bounds| crate::ui::to_f32(bounds.x0));
+            clips = out
+                .shapes
+                .iter()
+                .filter(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => text.galley.text() == NAME,
+                    _ => false,
+                })
+                .map(|shape| shape.clip_rect)
+                .collect();
+        }
+        let left = left.expect("the checkbox");
+        assert!(!clips.is_empty(), "its label is drawn");
+        for clip in clips {
+            assert!(
+                clip.left() <= left - RING,
+                "{clip:?} cuts the ring at {left}"
+            );
+        }
     }
 }

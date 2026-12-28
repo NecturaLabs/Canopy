@@ -836,41 +836,52 @@ mod tests {
     /// A setting that takes a boolean or a word reads as git reads it: `yes` and `1` are `true`,
     /// so the editor can show its row (#230).
     #[test]
-    fn a_boolean_spelled_out_is_read_as_the_value_git_uses() -> std::io::Result<()> {
+    fn a_boolean_spelled_out_is_read_as_the_value_git_uses() {
         // Git converts every value of a key, so another layer's word (`pull.ff = only`) would
         // make the conversion fail.
         if !in_isolated_git_env(
             "repo_config::tests::a_boolean_spelled_out_is_read_as_the_value_git_uses",
         ) {
-            return Ok(());
+            return;
         }
-        let dir = tempfile::tempdir()?;
-        let git = |args: &[&str]| {
-            canopy_core::cli::run(dir.path(), args).expect("git");
+        // Each read starts some 25 git processes, so each key has a repository and a thread of its
+        // own. The words of the keys before it are set there too.
+        let check = |before: &[(&str, &str)], key: &str, cases: [(&str, &str); 3]| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let git = |args: &[&str]| {
+                canopy_core::cli::run(dir.path(), args).expect("git");
+            };
+            git(&["init", "-q", "-b", "main"]);
+            for (key, word) in before {
+                git(&["config", "--local", key, word]);
+            }
+            for (written, shown) in cases {
+                git(&["config", "--local", key, written]);
+                let facts = read(Some(dir.path()));
+                assert_eq!(facts.error, None, "{key} = {written}");
+                let value = facts
+                    .values
+                    .iter()
+                    .find(|v| v.key.eq_ignore_ascii_case(key))
+                    .map(|v| v.value.as_str());
+                assert_eq!(value, Some(shown), "{key} = {written}");
+            }
         };
-        git(&["init", "-q", "-b", "main"]);
-        for (key, written, shown) in [
-            ("pull.rebase", "1", "true"),
-            ("pull.rebase", "off", "false"),
-            ("pull.rebase", "merges", "merges"),
-            ("pull.ff", "yes", "true"),
-            ("pull.ff", "no", "false"),
-            ("pull.ff", "only", "only"),
-            ("core.autocrlf", "on", "true"),
-            ("core.autocrlf", "0", "false"),
-            ("core.autocrlf", "input", "input"),
-        ] {
-            git(&["config", "--local", key, written]);
-            let facts = read(Some(dir.path()));
-            assert_eq!(facts.error, None, "{key} = {written}");
-            let value = facts
-                .values
-                .iter()
-                .find(|v| v.key.eq_ignore_ascii_case(key))
-                .map(|v| v.value.as_str());
-            assert_eq!(value, Some(shown), "{key} = {written}");
-        }
-        Ok(())
+        let words = [("pull.rebase", "merges"), ("pull.ff", "only")];
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let cases = [("1", "true"), ("off", "false"), ("merges", "merges")];
+                check(&[], "pull.rebase", cases);
+            });
+            scope.spawn(|| {
+                let cases = [("yes", "true"), ("no", "false"), ("only", "only")];
+                check(&words[..1], "pull.ff", cases);
+            });
+            scope.spawn(|| {
+                let cases = [("on", "true"), ("0", "false"), ("input", "input")];
+                check(&words, "core.autocrlf", cases);
+            });
+        });
     }
 
     #[test]
