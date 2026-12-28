@@ -406,6 +406,10 @@ fn main() -> anyhow::Result<()> {
     if askpass::is_client() {
         std::process::exit(askpass::run_client());
     }
+    // Started by an updating Canopy to put the old version back should that one be killed.
+    if selfupdate::is_guard() {
+        std::process::exit(selfupdate::run_guard());
+    }
     #[expect(
         clippy::print_stderr,
         reason = "a bad command line is reported on the terminal that gave it, before any window"
@@ -430,6 +434,7 @@ fn main() -> anyhow::Result<()> {
     logging::init(logging::LogLevel::Normal);
     storage::log_setup();
     canopy_hosting::set_build(build_info::NUMBER);
+    selfupdate::drill_started();
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Canopy")

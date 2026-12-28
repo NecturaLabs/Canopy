@@ -1,42 +1,61 @@
 //! Updating Canopy from inside the app.
 //!
-//! Where the one-line installer put Canopy (Linux: a folder with a `.canopy-install` receipt whose
-//! `root=` holds the running executable), the update is done here, the way the installer does it:
-//! download the build's archive over HTTPS from Canopy's own release, check its SHA-256 against the
-//! manifest, unpack it into `<root>/.staging.*`, swap the entries of the install folder in two
-//! phases (the old ones aside into `.previous.*`, the new ones in; a failure puts the old ones
-//! back), bring the receipt, `VERSION`, `uninstall.sh` and the registered desktop entry and icon
-//! copies up to date (the uninstaller needs those identical), and offer a restart. The folder's
-//! `.lock` keeps the installer and the updater from running together.
+//! Where the one-line installer put Canopy, the update is done here, the way the installer does it:
+//! download the build's archive over HTTPS from Canopy's own release, check its SHA-256 against
+//! the signed manifest, unpack it into a folder beside the installed files, swap the old files for
+//! the new ones by renaming, and offer a restart. A failure puts the old files back. The
+//! installer's lock keeps the installer and the updater from running together.
 //!
-//! Any other installation (a source build, macOS, Windows) runs the one-line installer pinned to
-//! the new build instead, which installs Canopy's own folder next to it.
+//! - Linux (this file): a folder with a `.canopy-install` receipt whose `root=` holds the running
+//!   `bin/canopy`. The receipt, `VERSION`, `uninstall.sh` and the registered desktop entry and icon
+//!   copies follow (the uninstaller needs those identical).
+//! - Windows (`windows.rs`): a folder with such a receipt that holds the running `canopy.exe`.
+//! - macOS (`mac.rs`): the `Canopy.app` the installer put in place, swapped whole.
+//!
+//! A program's file is the last to be moved in a folder, so the installed copy starts at every
+//! moment but between two renames, and the start sweeps what a killed update left. A second process
+//! (`guard.rs`) puts the old version back when Canopy is killed between those two.
+//!
+//! Any other installation (a source build, a copy moved elsewhere) runs the one-line installer
+//! pinned to the new build instead, which installs Canopy's own copy next to it.
 //!
 //! Nothing here touches settings, tokens, logs or caches, and no file is written outside the
-//! install folder except the desktop entry and icon copies the receipt already lists.
+//! installation except the desktop entry and icon copies the receipt already lists.
 
+mod drill;
+mod guard;
+mod lock;
+mod mac;
 pub mod package;
+mod unpack;
+mod windows;
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use canopy_hosting::updates::{self, UpdateManifest};
 
+use crate::storage::Os;
+use lock::{Holder, Lock, LockError};
+use unpack::unpack;
+
+pub use drill::{press as drill_press, started as drill_started};
+pub use guard::{asked as is_guard, run as run_guard};
+
 /// Largest archive downloaded.
 const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
-/// Largest total of the files unpacked from it.
-const MAX_UNPACKED: u64 = 768 * 1024 * 1024;
-/// Most entries an archive may hold.
-const MAX_ENTRIES: usize = 4096;
 /// Largest installer script or checksum list.
 const MAX_SCRIPT: u64 = 1024 * 1024;
 
 const APP_ID: &str = "io.necturalabs.Canopy";
 const RECEIPT: &str = ".canopy-install";
+
+/// The lock of an install folder, inside it.
+const FOLDER_LOCK: &str = ".lock";
 
 /// The file the receipt is written to before it replaces [`RECEIPT`].
 const RECEIPT_STAGING: &str = ".canopy-install.new";
@@ -45,7 +64,7 @@ const RECEIPT_STAGING: &str = ".canopy-install.new";
 /// temporary folder: `canopy-update.<process id>-…`.
 pub const UPDATE_STAGING_PREFIX: &str = "canopy-update.";
 
-/// The file [`swap_in`] writes into the `.previous.*` folder before it moves anything: the names
+/// The file [`swap`] writes into the `.previous.*` folder before it moves anything: the names
 /// of the entries of the new version, one per line. Hidden, so a swap never moves it.
 const STAGED_RECORD: &str = ".staged";
 
@@ -66,6 +85,37 @@ const ENTRIES: [&str; 7] = [
     "VERSION",
     "uninstall.sh",
 ];
+
+/// An install folder: which of its entries are Canopy's, and how a swap treats them.
+struct Layout {
+    /// What the installer puts there: the only entries an update replaces.
+    entries: &'static [&'static str],
+    /// The entry that holds the program, swapped after all the others: until then the old one
+    /// starts, and its start puts the rest back.
+    last: &'static str,
+    /// The program, relative to the folder.
+    program: &'static str,
+    /// The start of the name of the folder a swap moves the old entries into.
+    previous: &'static str,
+    /// Whether the old program's file can outlive a finished swap, because it still runs. Its
+    /// folder is then removed when that is possible, and never taken for an unfinished swap's:
+    /// it is one of Canopy's own (`previous`) without its [`STAGED_RECORD`].
+    lingers: bool,
+}
+
+const LINUX: Layout = Layout {
+    entries: &ENTRIES,
+    last: "bin",
+    program: "bin/canopy",
+    previous: PREVIOUS,
+    lingers: false,
+};
+
+/// The start of the name of every folder that holds the old entries of a swap, whoever made it.
+const PREVIOUS: &str = ".previous.";
+
+/// The start of the name of the folder an update works in, inside the install folder.
+const STAGING: &str = ".staging.";
 
 /// Where an update stands, for the dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +152,8 @@ pub struct Installed {
 /// How the running Canopy was installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Install {
-    /// By the one-line installer, in `root`: updated in place.
+    /// By the one-line installer, in the folder (on macOS, the app bundle) `root`: updated in
+    /// place.
     Managed { root: PathBuf },
     /// Any other way: updated by running the one-line installer.
     Other,
@@ -116,33 +167,36 @@ pub fn detect() -> Install {
     }
 }
 
-/// The installation `exe` belongs to: a Linux install folder (`<root>/bin/canopy`) whose
-/// receipt says it is `root`.
+/// The installation `exe` belongs to.
 fn detect_from(exe: &Path) -> Install {
-    if !cfg!(target_os = "linux") {
-        return Install::Other;
-    }
     let Ok(exe) = fs::canonicalize(exe) else {
         return Install::Other;
     };
-    let Some(root) = exe
+    let root = match Os::current() {
+        Os::Linux => folder_of(&exe),
+        Os::Windows => windows::folder_of(&exe),
+        Os::Mac => mac::installed_bundle(&exe),
+    };
+    root.map_or(Install::Other, |root| Install::Managed { root })
+}
+
+/// The Linux install folder of the program `exe` (`<root>/bin/canopy`), whose receipt says it is
+/// that folder's.
+fn folder_of(exe: &Path) -> Option<PathBuf> {
+    let root = exe
         .parent()
         .filter(|bin| bin.file_name().is_some_and(|n| n == "bin"))
-        .and_then(Path::parent)
-    else {
-        return Install::Other;
-    };
-    let receipt = root.join(RECEIPT);
-    let Ok(text) = fs::read_to_string(&receipt) else {
-        return Install::Other;
-    };
-    let recorded = text.lines().find_map(|l| l.strip_prefix("root="));
-    match recorded.map(fs::canonicalize) {
-        Some(Ok(r)) if r == root => Install::Managed {
-            root: root.to_path_buf(),
-        },
-        _ => Install::Other,
-    }
+        .and_then(Path::parent)?;
+    recorded_root(root).map(|_| root.to_path_buf())
+}
+
+/// The folder the receipt in `root` names, as it names it, when that is `root` itself: a copy
+/// moved or copied elsewhere is not the installer's.
+fn recorded_root(root: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(root.join(RECEIPT)).ok()?;
+    let recorded = PathBuf::from(text.lines().find_map(|l| l.strip_prefix("root="))?);
+    let same = fs::canonicalize(&recorded).ok()? == fs::canonicalize(root).ok()?;
+    same.then_some(recorded)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -249,7 +303,7 @@ impl Plan {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Unpacking
+// Files
 
 fn io_err(what: &str, path: &Path, e: &io::Error) -> String {
     format!("{what} {}: {e}", path.display())
@@ -266,102 +320,47 @@ fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// Unpacks the tar.gz at `archive` into the new folder `dest`. Only regular files and folders under
-/// the one top folder `top` are accepted; a link, a special file, an absolute or `..` path, a
-/// second top folder or a size or count over the limits ends the unpacking. Files are written
-/// here, never by the tar library, and never over another file.
-fn unpack(archive: &Path, dest: &Path, top: &str) -> Result<(), String> {
-    let file = fs::File::open(archive).map_err(|e| io_err("could not open", archive, &e))?;
-    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(io::BufReader::new(file)));
-    let entries = tar
-        .entries()
-        .map_err(|e| format!("could not read the archive: {e}"))?;
-    let mut count = 0usize;
-    let mut total = 0u64;
-    for entry in entries {
-        let mut entry = entry.map_err(|e| format!("could not read the archive: {e}"))?;
-        count += 1;
-        if count > MAX_ENTRIES {
-            return Err("the archive holds too many files".to_owned());
-        }
-        let kind = entry.header().entry_type();
-        if matches!(
-            kind,
-            tar::EntryType::XGlobalHeader | tar::EntryType::XHeader
-        ) {
-            continue;
-        }
-        let path = entry
-            .path()
-            .map_err(|e| format!("the archive has a bad file name: {e}"))?
-            .into_owned();
-        let mut parts = Vec::new();
-        for component in path.components() {
-            match component {
-                Component::Normal(name) => parts.push(name.to_owned()),
-                Component::CurDir => {}
-                _ => {
-                    return Err(format!(
-                        "the archive has an unsafe path: {}",
-                        path.display()
-                    ));
-                }
+/// Runs a rename or removal, on Windows again for a few seconds while it is refused: a virus
+/// scanner opens every new file for a moment, and a program that just ended keeps its file until
+/// the system let go of it.
+fn patiently(run: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    const TRIES: u32 = 30;
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+    if cfg!(windows) {
+        for _ in 0..TRIES {
+            match run() {
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => std::thread::sleep(PAUSE),
+                done => return done,
             }
         }
-        if parts
-            .first()
-            .is_none_or(|first| first.as_os_str() != std::ffi::OsStr::new(top))
-        {
-            return Err(format!(
-                "the archive holds {} outside {top}/",
-                path.display()
-            ));
-        }
-        let target = parts
-            .iter()
-            .fold(dest.to_path_buf(), |p, part| p.join(part));
+    }
+    run()
+}
+
+/// Moves one entry of a swap.
+fn move_entry(from: &Path, to: &Path) -> io::Result<()> {
+    drill::step(&format!("move {}", to.display()));
+    patiently(|| fs::rename(from, to))
+}
+
+/// Asks the system to put every file under `dir` on the disk. The swap that follows only renames,
+/// and a computer that loses power after it must not come back to an empty program.
+fn sync_tree(dir: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(|e| io_err("could not read", dir, &e))? {
+        let entry = entry.map_err(|e| io_err("could not read", dir, &e))?;
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|e| io_err("could not read", &path, &e))?;
         if kind.is_dir() {
-            fs::create_dir_all(&target).map_err(|e| io_err("could not create", &target, &e))?;
-        } else if kind == tar::EntryType::Regular {
-            if parts.len() < 2 {
-                return Err(format!(
-                    "{} is a file where {top}/ should be",
-                    path.display()
-                ));
-            }
-            let size = entry.header().size().unwrap_or(u64::MAX);
-            total = total.saturating_add(size);
-            if total > MAX_UNPACKED {
-                return Err("the archive unpacks to more than is allowed".to_owned());
-            }
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| io_err("could not create", parent, &e))?;
-            }
-            let mode = entry.header().mode().unwrap_or(0o644);
-            let mut out = fs::OpenOptions::new()
+            sync_tree(&path)?;
+        } else if kind.is_file() {
+            // Windows syncs only a file opened for writing.
+            fs::OpenOptions::new()
                 .write(true)
-                .create_new(true)
-                .open(&target)
-                .map_err(|e| io_err("could not create", &target, &e))?;
-            // Never more than the header announced, so a lying archive cannot fill the disk.
-            let copied = io::copy(&mut (&mut entry).take(size), &mut out)
-                .map_err(|e| io_err("could not write", &target, &e))?;
-            if copied != size {
-                return Err(format!(
-                    "{} is shorter than the archive says",
-                    path.display()
-                ));
-            }
-            out.flush()
-                .map_err(|e| io_err("could not write", &target, &e))?;
-            drop(out);
-            set_mode(&target, if mode & 0o111 != 0 { 0o755 } else { 0o644 })
-                .map_err(|e| io_err("could not set the mode of", &target, &e))?;
-        } else {
-            return Err(format!(
-                "the archive holds a link or special file: {}",
-                path.display()
-            ));
+                .open(&path)
+                .and_then(|file| file.sync_all())
+                .map_err(|e| io_err("could not save", &path, &e))?;
         }
     }
     Ok(())
@@ -527,14 +526,16 @@ fn remove_any(path: &Path) -> io::Result<()> {
 
 /// Moves the staged content `new` into `root`, replacing what is there, in two phases: the old
 /// entries named in `owned` go aside into `previous` (a new folder inside `root`; other entries
-/// stay in `root`), then the staged ones move in.
-/// When a move fails, the phase reached is undone: staged entries already moved in are removed
+/// stay in `root`), then the staged ones move in, never over an existing name. The entry `last`,
+/// when given, takes both steps after all the others have.
+/// When a move fails, what was moved is undone: staged entries already moved in are removed
 /// and the old ones put back, never over an existing name. `mv` moves one entry (a rename).
-fn swap_in(
+fn swap(
     root: &Path,
     new: &Path,
     previous: &Path,
     owned: &[&str],
+    last: Option<&str>,
     mv: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), String> {
     let staged = swappable(new).map_err(|e| io_err("could not read", new, &e))?;
@@ -547,7 +548,11 @@ fn swap_in(
         .filter(|name| !name.contains('\n'))
         .flat_map(|name| [name, "\n"])
         .collect();
-    if let Err(e) = fs::write(&record, names) {
+    let written = fs::File::create_new(&record).and_then(|mut file| {
+        file.write_all(names.as_bytes())?;
+        file.sync_all()
+    });
+    if let Err(e) = written {
         let _ = fs::remove_file(&record);
         let _ = fs::remove_dir(previous);
         return Err(io_err("could not write", &record, &e));
@@ -560,41 +565,68 @@ fn swap_in(
                 .is_some_and(|name| owned.iter().any(|o| std::ffi::OsStr::new(o) == name))
         })
         .collect();
-    // Phase one: the old entries aside.
+    let is_last = |path: &&PathBuf| last.is_some_and(|last| path.ends_with(last));
     let mut moved_aside = Vec::new();
-    for entry in &old {
-        let Some(name) = entry.file_name() else {
-            continue;
-        };
-        if let Err(e) = mv(entry, &previous.join(name)) {
-            return Err(rollback(
-                root,
-                previous,
-                &[],
-                &moved_aside,
-                &format!("could not move {} aside: {e}", entry.display()),
-            ));
-        }
-        moved_aside.push(name.to_owned());
-    }
-    // Phase two: the new entries in.
     let mut moved_in = Vec::new();
-    for entry in &staged {
-        let Some(name) = entry.file_name() else {
-            continue;
-        };
-        if let Err(e) = mv(entry, &root.join(name)) {
-            return Err(rollback(
-                root,
-                previous,
-                &moved_in,
-                &moved_aside,
-                &format!("could not move {} into place: {e}", entry.display()),
-            ));
+    for final_entry in [false, true] {
+        for entry in old.iter().filter(|path| is_last(path) == final_entry) {
+            let Some(name) = entry.file_name() else {
+                continue;
+            };
+            if let Err(e) = mv(entry, &previous.join(name)) {
+                let why = format!("could not move {} aside: {e}", entry.display());
+                return Err(rollback(root, previous, &moved_in, &moved_aside, &why));
+            }
+            moved_aside.push(name.to_owned());
         }
-        moved_in.push(name.to_owned());
+        for entry in staged.iter().filter(|path| is_last(path) == final_entry) {
+            let Some(name) = entry.file_name() else {
+                continue;
+            };
+            let to = root.join(name);
+            let moved = if exists(&to) {
+                Err(io::Error::from(io::ErrorKind::AlreadyExists))
+            } else {
+                mv(entry, &to)
+            };
+            if let Err(e) = moved {
+                let why = format!("could not move {} into place: {e}", entry.display());
+                return Err(rollback(root, previous, &moved_in, &moved_aside, &why));
+            }
+            moved_in.push(name.to_owned());
+        }
     }
     Ok(())
+}
+
+/// Swaps the content `new` for the install folder's, with the old files left in the folder this
+/// returns until the caller removes them. The program in `root` stands guard meanwhile.
+fn swap_folder(root: &Path, new: &Path, layout: &Layout) -> Result<PathBuf, String> {
+    sync_tree(new)?;
+    let program = root.join(layout.program);
+    let previous = root.join(unique_name(layout.previous));
+    let guard = guard::Guard::start(&program);
+    let swapped = swap(
+        root,
+        new,
+        &previous,
+        layout.entries,
+        Some(layout.last),
+        &mut move_entry,
+    );
+    if let Some(guard) = guard {
+        guard.dismiss(program.is_file());
+    }
+    swapped?;
+    drill::step("swapped");
+    // The swap is done, and says so. Should the record stay, the next sweep finds nothing waiting
+    // in the staging folder and comes to the same conclusion.
+    let record = previous.join(STAGED_RECORD);
+    if let Err(e) = patiently(|| fs::remove_file(&record)) {
+        tracing::debug!(path = %record.display(), error = %e, "could not remove the swap's record");
+    }
+    drill::step("recorded");
+    Ok(previous)
 }
 
 /// Undoes a failed swap: removes the staged entries that were moved in, then puts every old entry
@@ -630,14 +662,14 @@ fn undo_swap(
     let mut ok = true;
     for name in moved_in {
         let path = root.join(name);
-        if exists(&path) && remove_any(&path).is_err() {
+        if exists(&path) && patiently(|| remove_any(&path)).is_err() {
             ok = false;
         }
     }
     for name in moved_aside {
         let from = previous.join(name);
         let to = root.join(name);
-        if exists(&to) || fs::rename(&from, &to).is_err() {
+        if exists(&to) || patiently(|| fs::rename(&from, &to)).is_err() {
             ok = false;
         }
     }
@@ -911,138 +943,38 @@ impl Drop for Cleanup {
     }
 }
 
-/// The file in the lock folder that names the process holding it, as the installer writes it.
-const LOCK_OWNER: &str = "pid";
-
-/// The start of the name a dead holder's lock is moved to while it is taken over.
-const LOCK_ASIDE: &str = ".lock-dead.";
-
-/// Whether the lock folder `lock` names a holder that is certainly gone.
-fn lock_is_dead(lock: &Path) -> bool {
-    lock_owner(lock)
-        .filter(|pid| *pid != 0)
-        .and_then(canopy_core::leftovers::process_is_gone)
-        == Some(true)
-}
-
-/// Who holds a lock that could not be taken.
-#[derive(Debug, PartialEq, Eq)]
-enum Holder {
-    /// A process that is running, or that is this one.
-    Running,
-    /// A lock whose owner cannot be told: no process id in it (an older version made it), or a
-    /// system where a process id cannot be looked up. It may be an update that was killed.
-    Unknown,
-}
-
-/// Why [`Lock::try_take`] gave no lock.
-#[derive(Debug, PartialEq, Eq)]
-enum LockError {
-    Held(Holder),
-    Failed(String),
-}
-
-/// The install folder's lock, taken as the installer takes it: a folder made with `mkdir`, with
-/// the process id of its holder in it. A process that is killed never removes its lock, so a lock
-/// whose holder is provably gone is taken over.
-struct Lock(PathBuf);
-
-impl Lock {
-    fn take(root: &Path) -> Result<Self, String> {
-        Self::try_take(root).map_err(|e| match e {
-            LockError::Held(Holder::Running) => format!(
-                "another Canopy install or update is running (remove {} if it is not)",
-                root.join(".lock").display()
-            ),
-            LockError::Held(Holder::Unknown) => format!(
-                "another Canopy install or update is running, or was killed and cannot be told apart (remove {} if none is running)",
-                root.join(".lock").display()
-            ),
-            LockError::Failed(why) => why,
-        })
-    }
-
-    fn try_take(root: &Path) -> Result<Self, LockError> {
-        let path = root.join(".lock");
-        match fs::create_dir(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Self::take_over(&path)?,
-            Err(e) => return Err(LockError::Failed(io_err("could not create", &path, &e))),
-        }
-        // From here `Drop` releases the lock, also when the record cannot be written.
-        let lock = Self(path);
-        let owner = lock.0.join(LOCK_OWNER);
-        fs::write(&owner, format!("{}\n", std::process::id()))
-            .map_err(|e| LockError::Failed(io_err("could not write", &owner, &e)))?;
-        Ok(lock)
-    }
-
-    /// Makes room for a new lock at `path` when its holder is certainly gone. The folder is moved
-    /// aside first, which only one of several processes finding the same dead lock can do, and
-    /// goes back if it turns out not to be the dead holder's.
-    fn take_over(path: &Path) -> Result<(), LockError> {
-        let owner = lock_owner(path).filter(|pid| *pid != 0);
-        match owner.and_then(canopy_core::leftovers::process_is_gone) {
-            Some(true) => {}
-            Some(false) => return Err(LockError::Held(Holder::Running)),
-            None => return Err(LockError::Held(Holder::Unknown)),
-        }
-        let aside = path.with_file_name(unique_name(LOCK_ASIDE));
-        if fs::rename(path, &aside).is_err() {
-            return Err(LockError::Held(Holder::Running));
-        }
-        if lock_owner(&aside) != owner {
-            let _ = fs::rename(&aside, path);
-            return Err(LockError::Held(Holder::Running));
-        }
-        let _ = fs::remove_dir_all(&aside);
-        fs::create_dir(path).map_err(|e| {
-            if e.kind() == io::ErrorKind::AlreadyExists {
-                LockError::Held(Holder::Running)
-            } else {
-                LockError::Failed(io_err("could not create", path, &e))
-            }
-        })
-    }
-}
-
-/// The process id a lock folder names, if it names one.
-fn lock_owner(lock: &Path) -> Option<u32> {
-    fs::read_to_string(lock.join(LOCK_OWNER))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(self.0.join(LOCK_OWNER));
-        let _ = fs::remove_dir(&self.0);
-    }
-}
-
 /// Clears what an interrupted update left in `root`: the `.staging.*` folders, the receipt's
 /// `.canopy-install.new` and the `.lock-dead.*` folders of a killed lock takeover whose holder is
 /// gone. A `.previous.*` folder marked [`NOT_RESTORED`] (a roll-back that failed) is never touched
 /// and the sweep refuses. A `.previous.*` folder is the old version's files, and what it means
-/// depends on how far the swap got (see [`swap_in`]): when staged entries are still waiting in a
+/// depends on how far the swap got (see [`swap`]): when staged entries are still waiting in a
 /// `.staging.*` folder the swap stopped halfway and the old version is put back; when none are, the
 /// swap finished, and the old files are deleted only if the install in `root` is whole, else the
 /// update is refused. The caller holds the [`Lock`]. Returns what was put back.
-fn sweep(root: &Path) -> Result<PutBack, String> {
+fn sweep_folder(root: &Path, layout: &Layout) -> Result<PutBack, String> {
     let mut staging = Vec::new();
     let mut previous = Vec::new();
+    let mut finished = Vec::new();
+    let lock = root.join(FOLDER_LOCK);
     for entry in fs::read_dir(root).map_err(|e| io_err("could not read", root, &e))? {
         let entry = entry.map_err(|e| io_err("could not read", root, &e))?;
+        let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with(".staging.") || name == RECEIPT_STAGING {
-            staging.push(entry.path());
-        } else if name.starts_with(".previous.") {
-            previous.push(entry.path());
-        } else if name.starts_with(LOCK_ASIDE) && lock_is_dead(&entry.path()) {
-            // What a killed takeover moved aside (see [`Lock::take_over`]); nothing needs it.
-            staging.push(entry.path());
+        if name.starts_with(STAGING) || name == RECEIPT_STAGING {
+            staging.push(path);
+        } else if name.starts_with(PREVIOUS) {
+            let done = layout.lingers
+                && name.starts_with(layout.previous)
+                && !exists(&path.join(STAGED_RECORD))
+                && !exists(&path.join(NOT_RESTORED));
+            if done {
+                finished.push(path);
+            } else {
+                previous.push(path);
+            }
+        } else if lock::is_dead_leftover(&path, &lock) {
+            // What a killed takeover moved aside; nothing needs it.
+            staging.push(path);
         }
     }
     if let Some(kept) = previous.iter().find(|dir| dir.join(NOT_RESTORED).exists()) {
@@ -1056,7 +988,7 @@ fn sweep(root: &Path) -> Result<PutBack, String> {
         .iter()
         .any(|dir| swappable(&dir.join("new")).is_ok_and(|waiting| !waiting.is_empty()));
     let found = previous.len();
-    let program = previous.iter().any(|dir| dir.join("bin").exists());
+    let program = previous.iter().any(|dir| dir.join(layout.last).exists());
     if !previous.is_empty() && swap_stopped_halfway {
         let waiting: Vec<_> = staging
             .iter()
@@ -1079,16 +1011,41 @@ fn sweep(root: &Path) -> Result<PutBack, String> {
         (true, false) => PutBack::Files,
         (true, true) => PutBack::Program,
     };
-    if !previous.is_empty() && !root.join("bin/canopy").is_file() {
+    if !previous.is_empty() && !root.join(layout.program).is_file() {
         return Err(format!(
             "{} holds the files of an update that was interrupted and has no Canopy of its own: run the installer again to repair it.",
             root.display()
         ));
     }
+    if layout.lingers {
+        // The swap is finished, so the record goes first: what cannot be removed yet is then
+        // known for a finished swap's.
+        for dir in previous.drain(..) {
+            let record = dir.join(STAGED_RECORD);
+            if exists(&record) {
+                patiently(|| fs::remove_file(&record))
+                    .map_err(|e| io_err("could not remove", &record, &e))?;
+            }
+            finished.push(dir);
+        }
+    }
     for path in staging.into_iter().chain(previous) {
-        remove_any(&path).map_err(|e| io_err("could not remove", &path, &e))?;
+        patiently(|| remove_any(&path)).map_err(|e| io_err("could not remove", &path, &e))?;
+    }
+    if root.join(layout.program).is_file() {
+        remove_finished(&finished);
     }
     Ok(restored)
+}
+
+/// Removes the old files of finished swaps, as far as they can be: the old program's stays while
+/// it still runs, for a later start to remove.
+fn remove_finished(folders: &[PathBuf]) {
+    for dir in folders {
+        if let Err(e) = remove_any(dir) {
+            tracing::debug!(path = %dir.display(), error = %e, "the old version is still in use");
+        }
+    }
 }
 
 /// Puts the old version in `previous` back into `root` after a swap that stopped halfway, undoing
@@ -1114,7 +1071,7 @@ fn put_back(root: &Path, previous: &Path, waiting: &[std::ffi::OsString]) -> boo
     undo_swap(root, previous, &moved_in, &aside)
 }
 
-/// The names of the new version's entries, as [`swap_in`] recorded them in `previous` before it
+/// The names of the new version's entries, as [`swap`] recorded them in `previous` before it
 /// moved anything: what a swap that was killed must remove from `root`, which no memory of the
 /// killed process says. Empty for a swap an earlier build made.
 fn staged_names(previous: &Path) -> Vec<std::ffi::OsString> {
@@ -1146,6 +1103,29 @@ pub struct UpdateSweep {
     pub stuck_lock: Option<PathBuf>,
 }
 
+/// The install lock of the installation `root`.
+fn lock_path(os: Os, root: &Path) -> PathBuf {
+    match os {
+        Os::Linux | Os::Windows => root.join(FOLDER_LOCK),
+        Os::Mac => mac::lock_path(root),
+    }
+}
+
+/// Clears what an interrupted update left of or beside the installation `root`, whose lock the
+/// caller holds. Returns what was put back.
+fn sweep_install(os: Os, root: &Path) -> Result<PutBack, String> {
+    match os {
+        Os::Linux => sweep_folder(root, &LINUX),
+        Os::Windows => windows::sweep(root),
+        Os::Mac => mac::sweep(root),
+    }
+}
+
+/// How often, and how long apart, the start looks again for an old program that is still running:
+/// after a restart into a new version the old one takes a moment to end.
+const LINGER_TRIES: u32 = 20;
+const LINGER_PAUSE: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// At start: clears what an interrupted update left in this installation, when Canopy runs from
 /// one the installer made and no running install or update holds its lock (the lock of a killed
 /// one is taken over). Anything else is left for the next update, which sweeps first.
@@ -1153,23 +1133,36 @@ pub fn sweep_interrupted_update() -> Result<UpdateSweep, String> {
     let Install::Managed { root } = detect() else {
         return Ok(UpdateSweep::default());
     };
-    sweep_unlocked(&root)
+    let os = Os::current();
+    let swept = sweep_unlocked(os, &root)?;
+    if os == Os::Windows {
+        for _ in 0..LINGER_TRIES {
+            if swept.stuck_lock.is_some() || !windows::lingers(&root) {
+                break;
+            }
+            std::thread::sleep(LINGER_PAUSE);
+            sweep_unlocked(os, &root)?;
+        }
+    }
+    drill::note("swept");
+    Ok(swept)
 }
 
-/// [`sweep`] under the install folder's lock. A lock a running process holds means an install or
-/// an update is running, and nothing is touched; so is one whose holder cannot be told, which is
-/// reported.
-fn sweep_unlocked(root: &Path) -> Result<UpdateSweep, String> {
-    match Lock::try_take(root) {
+/// [`sweep_install`] under the installation's lock. A lock a running process holds means an
+/// install or an update is running, and nothing is touched; so is one whose holder cannot be
+/// told, which is reported.
+fn sweep_unlocked(os: Os, root: &Path) -> Result<UpdateSweep, String> {
+    let path = lock_path(os, root);
+    match Lock::try_at(&path) {
         Ok(_lock) => Ok(UpdateSweep {
             root: root.to_path_buf(),
-            put_back: sweep(root)?,
+            put_back: sweep_install(os, root)?,
             stuck_lock: None,
         }),
         Err(LockError::Held(Holder::Unknown)) => Ok(UpdateSweep {
             root: root.to_path_buf(),
             put_back: PutBack::Nothing,
-            stuck_lock: Some(root.join(".lock")),
+            stuck_lock: Some(path),
         }),
         Err(LockError::Held(Holder::Running)) => Ok(UpdateSweep::default()),
         Err(LockError::Failed(why)) => {
@@ -1238,23 +1231,13 @@ fn fetch_uninstaller(plan: &Plan, work: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Updates the installation in `root` to `plan`'s build, reporting progress. On any failure the
-/// installation is as it was.
-pub fn install_managed(
-    root: &Path,
+/// Downloads `plan`'s archive into the new folder `work`, checks it against the signed manifest's
+/// SHA-256 and unpacks it. Returns the archive's top folder.
+fn fetch_archive(
     plan: &Plan,
+    work: &Path,
     progress: &mut dyn FnMut(Phase),
-) -> Result<Installed, String> {
-    let root = fs::canonicalize(root).map_err(|e| io_err("could not find", root, &e))?;
-    let receipt_path = root.join(RECEIPT);
-    let old_receipt = fs::read_to_string(&receipt_path)
-        .map_err(|e| io_err("could not read", &receipt_path, &e))?;
-    let _lock = Lock::take(&root)?;
-    sweep(&root)?;
-    let work = root.join(unique_name(".staging."));
-    fs::create_dir(&work).map_err(|e| io_err("could not create", &work, &e))?;
-    let _work = Cleanup(work.clone());
-
+) -> Result<PathBuf, String> {
     let archive = work.join(&plan.archive_name);
     let downloaded = updates::download(
         &plan.archive_url,
@@ -1265,6 +1248,7 @@ pub fn install_managed(
         },
     )
     .map_err(|e| format!("could not download {}: {e}", plan.archive_name))?;
+    drill::step("downloaded");
     progress(Phase::Verifying);
     if downloaded.sha256 != plan.sha256 {
         return Err(format!(
@@ -1276,7 +1260,40 @@ pub fn install_managed(
     let unpacked = work.join("x");
     fs::create_dir(&unpacked).map_err(|e| io_err("could not create", &unpacked, &e))?;
     unpack(&archive, &unpacked, &plan.top())?;
-    let src = unpacked.join(plan.top());
+    drill::step("unpacked");
+    Ok(unpacked.join(plan.top()))
+}
+
+/// Updates the installation in `root` ([`Install::Managed`]) to `plan`'s build, reporting
+/// progress. On any failure the installation is as it was.
+pub fn install_in_place(
+    root: &Path,
+    plan: &Plan,
+    progress: &mut dyn FnMut(Phase),
+) -> Result<Installed, String> {
+    match Os::current() {
+        Os::Linux => install_managed(root, plan, progress),
+        Os::Windows => windows::install(root, plan, progress),
+        Os::Mac => mac::install(root, plan, progress),
+    }
+}
+
+/// [`install_in_place`] for a Linux install folder.
+fn install_managed(
+    root: &Path,
+    plan: &Plan,
+    progress: &mut dyn FnMut(Phase),
+) -> Result<Installed, String> {
+    let root = fs::canonicalize(root).map_err(|e| io_err("could not find", root, &e))?;
+    let receipt_path = root.join(RECEIPT);
+    let old_receipt = fs::read_to_string(&receipt_path)
+        .map_err(|e| io_err("could not read", &receipt_path, &e))?;
+    let _lock = Lock::take(&root)?;
+    sweep_folder(&root, &LINUX)?;
+    let work = root.join(unique_name(STAGING));
+    fs::create_dir(&work).map_err(|e| io_err("could not create", &work, &e))?;
+    let _work = Cleanup(work.clone());
+    let src = fetch_archive(plan, &work, progress)?;
 
     let mut notes = Vec::new();
     let uninstaller = match fetch_uninstaller(plan, &work) {
@@ -1292,17 +1309,15 @@ pub fn install_managed(
     let new = work.join("new");
     fs::create_dir(&new).map_err(|e| io_err("could not create", &new, &e))?;
     stage(&src, &new, &root, plan.build, &uninstaller, &mut notes)?;
-    let previous = root.join(unique_name(".previous."));
-    swap_in(&root, &new, &previous, &ENTRIES, &mut |from, to| {
-        fs::rename(from, to)
-    })?;
+    let previous = swap_folder(&root, &new, &LINUX)?;
     progress(Phase::Finishing);
     if let Err(e) = fs::remove_dir_all(&previous) {
         notes.push(format!("could not remove {}: {e}", previous.display()));
     }
     integrate(&root, plan.build, &parse_receipt(&old_receipt), &mut notes);
+    drill::step("finished");
     Ok(Installed {
-        exe: Some(root.join("bin/canopy")),
+        exe: Some(root.join(LINUX.program)),
         notes,
     })
 }

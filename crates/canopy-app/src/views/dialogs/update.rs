@@ -21,6 +21,17 @@ fn megabytes(done: u64, total: Option<u64>) -> String {
     }
 }
 
+/// What an update does to this copy of Canopy.
+pub(super) fn how(kind: &Install) -> String {
+    match kind {
+        Install::Managed { root } => format!(
+            "Canopy updates itself in {}. Settings and repositories are untouched, and this version stays if anything goes wrong.",
+            root.display()
+        ),
+        Install::Other => "This copy was not put here by Canopy's installer. Updating runs the installer, which installs a copy of its own and leaves this one as it is.".to_owned(),
+    }
+}
+
 /// The update dialog for `a`. `updater` says how this copy was installed and where an install
 /// started from here stands.
 pub(super) fn update(
@@ -117,13 +128,7 @@ pub(super) fn update(
         }
         InstallState::Idle | InstallState::Failed { .. } => {
             let retry = matches!(state, InstallState::Failed { .. });
-            let how = match &updater.kind {
-                Install::Managed { root } => format!(
-                    "Canopy updates itself in {}. Settings and repositories are untouched, and the folder stays as it is if anything goes wrong.",
-                    root.display()
-                ),
-                Install::Other => "This copy was not put here by Canopy's installer. Updating runs the installer, which installs a copy of its own and leaves this one as it is.".to_owned(),
-            };
+            let how = how(&updater.kind);
             let result = dialog
                 .title(format!("Canopy {} is available", a.label()))
                 .icon(icon::ARROW_CIRCLE_UP)

@@ -244,7 +244,7 @@ impl Updater {
                 };
                 let result = match (&kind, plan) {
                     (Install::Managed { root }, Ok(plan)) => {
-                        selfupdate::install_managed(root, &plan, &mut report)
+                        selfupdate::install_in_place(root, &plan, &mut report)
                     }
                     (Install::Other, Ok(plan)) => {
                         selfupdate::install_with_installer(&plan, &mut report)

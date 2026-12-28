@@ -1,15 +1,35 @@
 // Exercises self-update installation, verification, and rollback behavior.
 use super::*;
 
-fn write(path: &Path, text: &str) {
+pub(super) fn write(path: &Path, text: &str) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("parent");
     }
     fs::write(path, text).expect("write");
 }
 
-fn read(path: &Path) -> String {
+pub(super) fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// A swap in the plain order: every old entry aside, then every new one in.
+fn swap_in(
+    root: &Path,
+    new: &Path,
+    previous: &Path,
+    owned: &[&str],
+    mv: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
+) -> Result<(), String> {
+    swap(root, new, previous, owned, None, mv)
+}
+
+/// The sweep of a Linux install folder, on every platform.
+fn sweep(root: &Path) -> Result<PutBack, String> {
+    sweep_folder(root, &LINUX)
+}
+
+fn sweep_unlocked(root: &Path) -> Result<UpdateSweep, String> {
+    super::sweep_unlocked(Os::Linux, root)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -17,15 +37,15 @@ fn read(path: &Path) -> String {
 
 /// One entry for [`archive`]: a name written byte for byte (so unsafe ones can be made), a kind and
 /// the content.
-struct Item {
-    name: &'static str,
-    kind: tar::EntryType,
-    body: &'static str,
-    mode: u32,
-    link: &'static str,
+pub(super) struct Item {
+    pub(super) name: &'static str,
+    pub(super) kind: tar::EntryType,
+    pub(super) body: &'static str,
+    pub(super) mode: u32,
+    pub(super) link: &'static str,
 }
 
-fn file(name: &'static str, body: &'static str) -> Item {
+pub(super) fn file(name: &'static str, body: &'static str) -> Item {
     Item {
         name,
         kind: tar::EntryType::Regular,
@@ -35,7 +55,7 @@ fn file(name: &'static str, body: &'static str) -> Item {
     }
 }
 
-fn archive(items: &[Item]) -> Vec<u8> {
+pub(super) fn archive(items: &[Item]) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
     for item in items {
         let mut header = tar::Header::new_gnu();
@@ -93,6 +113,200 @@ fn unpacks_files_and_folders_under_the_top_folder() {
         let mode = |p: &str| fs::metadata(x.join(p)).expect("meta").permissions().mode() & 0o777;
         assert_eq!(mode("canopy"), 0o755);
         assert_eq!(mode("legal/privacy.md"), 0o644);
+    }
+}
+
+/// One entry for [`zip_archive`].
+pub(super) struct Zipped {
+    pub(super) name: &'static str,
+    pub(super) body: &'static [u8],
+    pub(super) deflated: bool,
+    pub(super) attributes: u32,
+}
+
+pub(super) fn zipped(name: &'static str, body: &'static [u8]) -> Zipped {
+    Zipped {
+        name,
+        body,
+        deflated: true,
+        attributes: 0,
+    }
+}
+
+/// A zip as the release workflow's tools write one.
+pub(super) fn zip_archive(items: &[Zipped]) -> Vec<u8> {
+    let (mut out, mut central) = (Vec::new(), Vec::new());
+    for item in items {
+        let mut crc = flate2::Crc::new();
+        crc.update(item.body);
+        let packed = if item.deflated {
+            let mut deflate =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+            deflate.write_all(item.body).expect("deflate");
+            deflate.finish().expect("deflate")
+        } else {
+            item.body.to_vec()
+        };
+        let long = |n: usize| u32::try_from(n).expect("small").to_le_bytes();
+        let short = |n: usize| u16::try_from(n).expect("small").to_le_bytes();
+        let offset = out.len();
+        // From the version needed to the length of the extra field, the two headers are the same.
+        let mut common = vec![20, 0, 0, 0];
+        common.extend(short(if item.deflated { 8 } else { 0 }));
+        common.extend([0; 4]);
+        common.extend(crc.sum().to_le_bytes());
+        common.extend(long(packed.len()));
+        common.extend(long(item.body.len()));
+        common.extend(short(item.name.len()));
+        common.extend([0, 0]);
+        out.extend(b"PK\x03\x04");
+        out.extend(&common);
+        out.extend(item.name.as_bytes());
+        out.extend(packed);
+        central.extend(b"PK\x01\x02\x14\x03");
+        central.extend(&common);
+        central.extend([0; 6]);
+        central.extend(item.attributes.to_le_bytes());
+        central.extend(long(offset));
+        central.extend(item.name.as_bytes());
+    }
+    let count = u16::try_from(items.len()).expect("small").to_le_bytes();
+    let offset = u32::try_from(out.len()).expect("small").to_le_bytes();
+    let size = u32::try_from(central.len()).expect("small").to_le_bytes();
+    out.extend(central);
+    out.extend(b"PK\x05\x06\0\0\0\0");
+    out.extend(count);
+    out.extend(count);
+    out.extend(size);
+    out.extend(offset);
+    out.extend([0, 0]);
+    out
+}
+
+fn unzip_bytes(bytes: &[u8], top: &str) -> (tempfile::TempDir, Result<(), String>) {
+    let dir = tempfile::tempdir().expect("dir");
+    let archive = dir.path().join("a.zip");
+    fs::write(&archive, bytes).expect("archive");
+    let dest = dir.path().join("x");
+    fs::create_dir(&dest).expect("dest");
+    let result = unpack(&archive, &dest, top);
+    (dir, result)
+}
+
+#[test]
+fn unpacks_a_zip_of_stored_and_deflated_files() {
+    let bytes = zip_archive(&[
+        Zipped {
+            deflated: false,
+            attributes: 0x10,
+            ..zipped("top/", b"")
+        },
+        zipped("top/canopy.exe", &[b'x'; 100_000]),
+        Zipped {
+            deflated: false,
+            ..zipped("top/legal/privacy.md", b"p")
+        },
+        zipped("top/empty", b""),
+    ]);
+    let (dir, result) = unzip_bytes(&bytes, "top");
+    result.expect("unpack");
+    let x = dir.path().join("x/top");
+    assert_eq!(read(&x.join("canopy.exe")), "x".repeat(100_000));
+    assert_eq!(read(&x.join("legal/privacy.md")), "p");
+    assert_eq!(read(&x.join("empty")), "");
+}
+
+#[test]
+fn unsafe_zips_are_refused() {
+    const UNIX_LINK: u32 = 0o120_777 << 16;
+    for (what, item) in [
+        ("unsafe path", zipped("top/../../evil", b"x")),
+        ("unsafe path", zipped("/top/evil", b"x")),
+        ("unsafe path", zipped("top\\..\\evil", b"x")),
+        ("unsafe path", zipped("C:/evil", b"x")),
+        ("unsafe path", zipped("top/canopy.exe:stream", b"x")),
+        ("outside top/", zipped("other/file", b"x")),
+        ("a file where top/ should be", zipped("top", b"x")),
+        (
+            "link or special",
+            Zipped {
+                attributes: UNIX_LINK,
+                ..zipped("top/link", b"/etc")
+            },
+        ),
+        (
+            "link or special",
+            Zipped {
+                attributes: 0x400,
+                ..zipped("top/junction", b"C")
+            },
+        ),
+    ] {
+        let name = item.name;
+        let (dir, result) = unzip_bytes(&zip_archive(&[item]), "top");
+        let err = result.expect_err(name);
+        assert!(err.contains(what), "{name}: {err}");
+        assert!(!dir.path().join("evil").exists(), "{name}");
+    }
+    let twice = zip_archive(&[zipped("top/a", b"1"), zipped("top/a", b"2")]);
+    let (_dir, result) = unzip_bytes(&twice, "top");
+    assert!(result.expect_err("twice").contains("could not create"));
+}
+
+/// A zip whose content or headers say something that is not so.
+#[test]
+fn a_zip_that_lies_is_refused() {
+    let good = zip_archive(&[zipped("top/canopy.exe", b"program")]);
+    let central = good
+        .windows(4)
+        .position(|w| w == b"PK\x01\x02")
+        .expect("central directory");
+    let end = good.len() - 22;
+    // (where, the byte there now, what it means)
+    for (at, value, what) in [
+        (central + 8, 1, "encrypted"),
+        (central + 10, 12, "does not match the list"),
+        (central + 16, 0xAA, "damaged in the archive"),
+        (central + 24, 200, "shorter than the archive says"),
+        (central + 46, b'x', "does not match the list"),
+        (central, b'X', "list of files is damaged"),
+        (end + 4, 1, "split over several files"),
+        (end, b'X', "not a zip archive"),
+    ] {
+        let mut bad = good.clone();
+        bad[at] = value;
+        let (_dir, result) = unzip_bytes(&bad, "top");
+        let err = result.expect_err(what);
+        assert!(err.contains(what), "{what}: {err}");
+    }
+    let mut zip64 = good;
+    zip64[end + 8..end + 12].fill(0xFF);
+    let (_dir, result) = unzip_bytes(&zip64, "top");
+    assert!(result.expect_err("zip64").contains("zip64"));
+}
+
+/// However a zip is damaged, unpacking it writes nothing outside its folder.
+#[test]
+fn no_damaged_zip_writes_outside_its_folder() {
+    let good = zip_archive(&[
+        zipped("top/canopy.exe", b"a program, more or less"),
+        zipped("top/legal/privacy.md", b"privacy"),
+        zipped("top/../../evil", b"x"),
+    ]);
+    for (round, bytes) in crate::mangled::mangled(&good, 2_000) {
+        let (dir, _result) = unzip_bytes(&bytes, "top");
+        let beside = names(dir.path());
+        assert_eq!(
+            beside,
+            ["a.zip", "x"].map(String::from).into(),
+            "round {round}"
+        );
+        assert!(
+            names(&dir.path().join("x"))
+                .iter()
+                .all(|name| name == "top"),
+            "round {round}"
+        );
     }
 }
 
@@ -375,14 +589,14 @@ fn the_desktop_entry_points_at_the_install_and_carries_the_marker() {
 // The swap
 
 /// An install folder with a receipt, the lock-free hidden files and the given entries.
-fn folder(root: &Path, entries: &[(&str, &str)]) {
+pub(super) fn folder(root: &Path, entries: &[(&str, &str)]) {
     fs::create_dir_all(root).expect("root");
     for (name, body) in entries {
         write(&root.join(name), body);
     }
 }
 
-fn tree(dir: &Path) -> Vec<(String, String)> {
+pub(super) fn tree(dir: &Path) -> Vec<(String, String)> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
         let mut entries: Vec<_> = fs::read_dir(dir)
             .expect("read")
@@ -992,6 +1206,122 @@ fn a_lock_without_a_process_id_is_left_alone() {
     }
 }
 
+/// A lock as a Canopy that was killed, or lost power, leaves it: the system let go of its file.
+/// Neither its process id nor the platform matters then.
+#[test]
+fn the_lock_of_a_dead_canopy_is_taken_over_on_every_platform() {
+    for pid in [Some(std::process::id().to_string()), None] {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("root");
+        folder(&root, &[("bin/canopy", "x"), (".staging.1-1-1/a", "x")]);
+        left_lock(&root, pid.as_deref());
+        write(&root.join(".lock/held"), "");
+        write(&root.join(".lock-dead.1-1-1/held"), "");
+        let swept = sweep_unlocked(&root).expect("sweep");
+        assert_eq!(swept.stuck_lock, None, "{pid:?}");
+        assert_eq!(
+            names(&root),
+            ["bin"].map(String::from).into(),
+            "the staging folder and both locks are gone: {pid:?}"
+        );
+    }
+}
+
+/// The other way round: a process id that belongs to nobody, and a Canopy that still holds the
+/// lock (it runs in another container, say).
+#[test]
+fn a_lock_whose_file_is_held_is_left_alone_whatever_its_process_id_says() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let lock = Lock::take(tmp.path()).expect("take");
+    write(&tmp.path().join(".lock/pid"), "4294967294\n");
+    let err = Lock::take(tmp.path()).err().expect("held");
+    assert!(err.contains("is running"), "{err}");
+    drop(lock);
+    assert!(!tmp.path().join(".lock").exists());
+}
+
+/// What the guard does once the updating Canopy is dead: here between the two renames that leave
+/// the install without a program.
+#[test]
+fn the_guard_puts_the_program_back_when_the_update_dies_without_one() {
+    let (_tmp, root) = killed_swap(3);
+    assert!(!root.join("bin").exists(), "nothing there could start");
+    left_lock(&root, Some("4294967294"));
+    write(&root.join(".lock/held"), "");
+    guard::put_back_when_free(Os::Linux, &root).expect("put back");
+    assert_eq!(read(&root.join("bin/canopy")), "old binary");
+    assert_eq!(read(&root.join("VERSION")), "412");
+    assert_eq!(
+        names(&root),
+        ["VERSION", "bin", "mine.txt", "share"]
+            .map(String::from)
+            .into()
+    );
+}
+
+/// The program is the last to go and the last to come, so the install starts at every moment but
+/// the one the guard is there for.
+#[test]
+fn the_program_moves_last() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let root = tmp.path().join("root");
+    folder(
+        &root,
+        &[("bin/canopy", "old"), ("share/x", "old"), ("VERSION", "1")],
+    );
+    let new = tmp.path().join("new");
+    folder(
+        &new,
+        &[("bin/canopy", "new"), ("share/x", "new"), ("VERSION", "2")],
+    );
+    let mut without = 0;
+    let mut moves = Vec::new();
+    swap(
+        &root,
+        &new,
+        &root.join(".previous.t"),
+        LINUX.entries,
+        Some(LINUX.last),
+        &mut |from, to| {
+            without += u32::from(!root.join(LINUX.program).exists());
+            moves.push(
+                from.file_name()
+                    .expect("name")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            fs::rename(from, to)
+        },
+    )
+    .expect("swap");
+    assert_eq!(
+        moves,
+        ["VERSION", "share", "VERSION", "share", "bin", "bin"]
+    );
+    assert_eq!(without, 1);
+    assert_eq!(read(&root.join("bin/canopy")), "new");
+}
+
+#[test]
+fn a_swap_never_moves_an_entry_over_one_that_is_not_canopys() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let root = tmp.path().join("root");
+    folder(&root, &[("a", "old"), ("c", "the user's")]);
+    let before = tree(&root);
+    let new = tmp.path().join("new");
+    folder(&new, &[("a", "new"), ("c", "new")]);
+    let err = swap_in(
+        &root,
+        &new,
+        &root.join(".previous.t"),
+        &["a"],
+        &mut |a, b| fs::rename(a, b),
+    )
+    .expect_err("taken");
+    assert!(err.contains("the previous version was kept"), "{err}");
+    assert_eq!(tree(&root), before);
+}
+
 #[test]
 fn the_lock_records_its_owner_and_removes_the_record() {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -1438,7 +1768,7 @@ fn a_scalable_icon_that_cannot_be_removed_stays_registered() {
 // The whole update, against a local server
 
 /// Serves each path from `files` on a loopback port for `connections` requests.
-fn serve(files: Vec<(String, Vec<u8>)>, connections: usize) -> String {
+pub(super) fn serve(files: Vec<(String, Vec<u8>)>, connections: usize) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
     std::thread::spawn(move || {

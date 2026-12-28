@@ -693,6 +693,9 @@ impl CanopyApp {
                 _ => {}
             }
         }
+        if let Some(action) = crate::selfupdate::drill_press(&self.updater) {
+            self.apply(ctx, vec![action]);
+        }
     }
 
     /// Asks whether to trust the active tab's repository, once, as soon as its thread says it is
