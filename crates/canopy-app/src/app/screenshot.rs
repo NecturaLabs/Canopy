@@ -85,8 +85,9 @@ impl HostingShot {
 const EDITED_COMMITS: usize = 4;
 
 /// The `--overlay` names of the dialogs that open from the repository's own state.
-const REPOSITORY_DIALOGS: [&str; 13] = [
+const REPOSITORY_DIALOGS: [&str; 14] = [
     "merge",
+    "rebase",
     "edit-commits",
     "remove-worktree",
     "remove-worktree-dirty",
@@ -384,12 +385,18 @@ impl CanopyApp {
             if let Some(shot) = &mut self.screenshot {
                 shot.pending_dialog = None;
             }
-            if name == "merge" {
+            if name == "merge" || name == "rebase" {
+                let rebase = name == "rebase";
                 if let Some(tab) = self.tabs.get(self.active) {
                     self.dialogs.open(Dialog::Merge {
                         repo: tab.path.clone(),
-                        target: "feature/search".into(),
-                        rebase: false,
+                        target: if rebase {
+                            "origin/feature/dark-mode"
+                        } else {
+                            "feature/search"
+                        }
+                        .into(),
+                        rebase,
                         mode: canopy_core::MergeMode::Squash,
                     });
                 }

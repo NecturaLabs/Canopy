@@ -79,6 +79,17 @@ pub enum Command {
     BisectMarkBad,
     BisectSkip,
     BisectReset,
+    /// The commit editor's keys: they work only while its dialog is open.
+    PlanNext,
+    PlanPrev,
+    PlanPick,
+    PlanReword,
+    PlanEdit,
+    PlanSquash,
+    PlanFixup,
+    PlanDrop,
+    PlanLater,
+    PlanEarlier,
     /// Shift+F10 on a focused row: its context menu. The row opens it itself
     /// (`ui/kit/menu.rs`); the table lists the key and never dispatches it.
     ContextMenu,
@@ -178,16 +189,19 @@ pub enum Section {
     Changes,
     Resolve,
     Repository,
+    /// The commit editor, a dialog: nothing under it takes a key, so its own may be the views'.
+    Plan,
 }
 
 impl Section {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Anywhere,
         Self::Navigate,
         Self::History,
         Self::Changes,
         Self::Resolve,
         Self::Repository,
+        Self::Plan,
     ];
 
     pub fn title(self) -> &'static str {
@@ -198,7 +212,19 @@ impl Section {
             Self::Changes => "Changes",
             Self::Resolve => "Resolving a conflicted file",
             Self::Repository => "Repository actions",
+            Self::Plan => "Editing commits",
         }
+    }
+
+    /// The section belongs to a dialog, which takes the keyboard from every view.
+    pub fn is_modal(self) -> bool {
+        self == Self::Plan
+    }
+
+    /// Whether bindings of both sections can be reached at the same time, so that one chord
+    /// cannot serve both.
+    fn overlaps(self, other: Self) -> bool {
+        self.is_modal() == other.is_modal() || self == Self::Anywhere || other == Self::Anywhere
     }
 
     /// Bindings of this section do not fire while a text field has focus.
@@ -645,6 +671,62 @@ pub const BINDINGS: &[Binding] = &[
         &[shifted(Key::S)],
         "Pop the latest stash",
     ),
+    // The commit editor. Last: its dialog has the keys to itself, so they may repeat the views'.
+    held(
+        S::Plan,
+        C::PlanNext,
+        &[bare(Key::J), bare(Key::ArrowDown)],
+        "Next commit of the plan",
+    ),
+    held(
+        S::Plan,
+        C::PlanPrev,
+        &[bare(Key::K), bare(Key::ArrowUp)],
+        "Previous commit of the plan",
+    ),
+    b(
+        S::Plan,
+        C::PlanPick,
+        &[bare(Key::P)],
+        "Pick: keep the commit",
+    ),
+    b(
+        S::Plan,
+        C::PlanReword,
+        &[bare(Key::R)],
+        "Reword its message",
+    ),
+    b(
+        S::Plan,
+        C::PlanEdit,
+        &[bare(Key::E)],
+        "Edit: stop there to change its files",
+    ),
+    b(
+        S::Plan,
+        C::PlanSquash,
+        &[bare(Key::S)],
+        "Squash into the commit above",
+    ),
+    b(
+        S::Plan,
+        C::PlanFixup,
+        &[bare(Key::F)],
+        "Fixup: squash without its message",
+    ),
+    b(S::Plan, C::PlanDrop, &[bare(Key::D)], "Drop the commit"),
+    held(
+        S::Plan,
+        C::PlanLater,
+        &[ctrl(Key::ArrowDown)],
+        "Move the commit later",
+    ),
+    held(
+        S::Plan,
+        C::PlanEarlier,
+        &[ctrl(Key::ArrowUp)],
+        "Move the commit earlier",
+    ),
 ];
 
 /// The keys a focused button, checkbox or list keeps for itself: Space and Enter activate it,
@@ -1033,6 +1115,7 @@ fn usable(saved: &BTreeMap<String, String>) -> Vec<Remap> {
         assignment.chord().is_some_and(|chord| {
             BINDINGS.iter().any(|other| {
                 (other.command, other.section) != (command, section)
+                    && other.section.overlaps(section)
                     && effective(other, &remaps)
                         .iter()
                         .any(|c| c.same_key_as(chord))
@@ -1093,7 +1176,7 @@ pub fn shape_problem(section: Section, chord: Chord) -> Option<&'static str> {
     if chord.key == Key::Tab && !chord.ctrl {
         return Some("Tab moves between controls.");
     }
-    if section.is_bare() && chord.ctrl {
+    if section.is_bare() && !section.is_modal() && chord.ctrl {
         return Some(
             "A single key works without Ctrl; Ctrl keys are for the shortcuts that also work while typing.",
         );
@@ -1113,6 +1196,7 @@ pub fn rebind_problem(binding: &Binding, chord: Chord) -> Option<String> {
     BINDINGS
         .iter()
         .filter(|other| (other.command, other.section) != (binding.command, binding.section))
+        .filter(|other| other.section.overlaps(binding.section))
         .find(|other| match custom(other) {
             None => other.chords.iter().any(|c| c.same_key_as(chord)),
             Some(choice) => choice.chord().is_some_and(|key| key.same_key_as(chord)),
@@ -1126,6 +1210,7 @@ pub fn reset_problem(binding: &Binding) -> Option<String> {
     BINDINGS
         .iter()
         .filter(|other| (other.command, other.section) != (binding.command, binding.section))
+        .filter(|other| other.section.overlaps(binding.section))
         .find_map(|other| {
             let chord = custom(other)?.chord()?;
             binding
@@ -1473,18 +1558,25 @@ mod tests {
 
     #[test]
     fn no_chord_is_bound_twice_in_overlapping_scopes() {
-        let mut seen: Vec<(Chord, bool)> = Vec::new();
+        let mut seen: Vec<(Chord, Section)> = Vec::new();
         for b in BINDINGS {
             for c in b.chords {
-                let bare = b.section.is_bare();
                 assert!(
                     !seen
                         .iter()
-                        .any(|(s, sb)| s == c && (*sb == bare || !bare || !*sb)),
+                        .any(|(s, section)| s == c && section.overlaps(b.section)),
                     "{} is bound twice",
                     c.label()
                 );
-                seen.push((*c, bare));
+                seen.push((*c, b.section));
+            }
+        }
+        // Only a dialog's section stands apart, and never from the keys that work everywhere.
+        for a in Section::ALL {
+            for b in Section::ALL {
+                let apart = (a == Section::Plan) != (b == Section::Plan)
+                    && ![a, b].contains(&Section::Anywhere);
+                assert_eq!(a.overlaps(b), !apart, "{a:?} and {b:?}");
             }
         }
     }
@@ -1496,7 +1588,13 @@ mod tests {
                 if b.section.is_bare() {
                     // Vim's half-page motions are the one Ctrl exception, and only in lists.
                     let half_page = matches!(b.command, Command::PageDown | Command::PageUp);
-                    assert!(!c.ctrl || half_page, "{} in a bare section", c.label());
+                    // The commit editor has the keyboard to itself.
+                    let modal = b.section.is_modal();
+                    assert!(
+                        !c.ctrl || half_page || modal,
+                        "{} in a bare section",
+                        c.label()
+                    );
                 } else {
                     assert!(
                         c.ctrl || matches!(c.key, Key::F5 | Key::Escape),

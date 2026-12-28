@@ -563,7 +563,7 @@ impl Op {
 /// Exact facts and draft messages from the open History plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebaseReadinessInput {
-    pub base: Oid,
+    pub base: canopy_core::RangeStart,
     pub expected: canopy_core::HeadInfo,
     pub pinned_order: Vec<Oid>,
     pub pinned_upstream: canopy_core::ReviewUpstream,
@@ -661,13 +661,13 @@ pub enum Job {
     Details(Oid),
     /// One local History review, bound to the requested checkout and its requesting dialog.
     ReviewCommitRange {
-        base: Oid,
+        base: canopy_core::RangeStart,
         head: canopy_core::HeadInfo,
         reply: Sender<canopy_core::CommitRange>,
     },
     /// Read one original message from the local reviewed range without fetching or writing.
     ReviewCommitMessage {
-        base: Oid,
+        base: canopy_core::RangeStart,
         expected: canopy_core::HeadInfo,
         oid: Oid,
         wanted: std::sync::Weak<()>,
@@ -3500,7 +3500,7 @@ mod tests {
             let wanted = Arc::new(());
             let (reply, answer) = crossbeam_channel::bounded(1);
             worker.send(Job::ReviewCommitMessage {
-                base,
+                base: base.into(),
                 expected,
                 oid: tip,
                 wanted: Arc::downgrade(&wanted),
@@ -3521,7 +3521,7 @@ mod tests {
         assert_eq!(read(stale), canopy_core::ReviewMessage::Stale);
         let (reply, answer) = crossbeam_channel::bounded(1);
         worker.send(Job::ReviewCommitMessage {
-            base,
+            base: base.into(),
             expected: head.clone(),
             oid: tip,
             wanted: std::sync::Weak::new(),
@@ -3556,7 +3556,7 @@ mod tests {
         };
         let order = rows.iter().map(|row| row.oid).collect::<Vec<_>>();
         let input = super::RebaseReadinessInput {
-            base,
+            base: base.into(),
             expected: head.clone(),
             pinned_order: order.clone(),
             pinned_upstream: upstream,
@@ -3634,7 +3634,7 @@ mod tests {
         let action = [canopy_core::PlanAction::Edit, canopy_core::PlanAction::Pick];
         worker.send(Job::Op(Op::EditCommits(Box::new(
             super::RebaseReadinessInput {
-                base,
+                base: base.into(),
                 expected: head,
                 pinned_order: order.clone(),
                 pinned_upstream: upstream,

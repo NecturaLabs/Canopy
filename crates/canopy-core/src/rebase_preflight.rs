@@ -121,7 +121,7 @@ pub fn prepare_rebase_plan(
     if summary.upstream_uncertain {
         return Err(RebasePreparationError::UpstreamNotVerified);
     }
-    let CommitRange::Ready(original, upstream) = range else {
+    let Some((original, upstream, _)) = range.loaded() else {
         return Err(RebasePreparationError::Plan(PlanError::InvalidRange));
     };
     let mut targets = Vec::new();
@@ -198,7 +198,7 @@ pub fn prepare_rebase_plan(
         original_order: original.iter().map(|row| row.oid).collect(),
         rows: plan.to_vec(),
         messages,
-        upstream: *upstream,
+        upstream,
         summary,
     })
 }

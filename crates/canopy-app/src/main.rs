@@ -63,7 +63,7 @@ OPTIONS:
         --split               Show diffs side by side
         --overlay <NAME>      Open an overlay for screenshots: settings, privacy, cheatsheet,
                               palette, consent, consent-updated, crash-consent, legal, credential, host-key,
-                              merge, identity, settings-git, settings-git-pull, settings-git-commits, settings-git-config,
+                              merge, rebase, identity, settings-git, settings-git-pull, settings-git-commits, settings-git-config,
                               clear-identity, update-installed, update-running, trust-prompt,
                               trust-banner, trust-safety-off, privacy-trust-off, diff-options,
                               settings-integrations, settings-integrations-custom, settings-accounts,

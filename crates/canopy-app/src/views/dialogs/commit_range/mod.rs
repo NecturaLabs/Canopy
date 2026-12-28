@@ -9,9 +9,9 @@ use std::sync::{Arc, Weak};
 
 use canopy_core::{
     COMMIT_REVIEW_LIMIT, CommitRange, HeadInfo, MAX_REVIEW_MESSAGE_BYTES, Oid, PlanAction,
-    PlanError, PlanRow, RepoState, ReviewCommit, ReviewMessage, ReviewUpstream, SquashMessageError,
-    SquashMessageGroup, combine_squash_messages, short_id, squash_message_group,
-    supports_review_message_text, validate_rebase_plan,
+    PlanError, PlanRow, RangeStart, RepoState, ReviewCommit, ReviewMessage, ReviewUpstream,
+    SquashMessageError, SquashMessageGroup, combine_squash_messages, short_id,
+    squash_message_group, supports_review_message_text, validate_rebase_plan,
 };
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use egui::text::CharIndex;
@@ -19,10 +19,11 @@ use egui::{TextBuffer, Ui};
 
 use super::{DialogWidth, KitDialog, Outcome, note, working};
 use crate::action::Action;
+use crate::keymap::{self, Command};
 use crate::tab::RepoTab;
 use crate::ui::kit::chip::Badge;
 use crate::ui::kit::overlay::DialogResult;
-use crate::ui::kit::row::{Disclosure, ListRow, RowKind};
+use crate::ui::kit::row::{Disclosure, ListRow, Roving, RowKind};
 use crate::ui::kit::select::Select;
 use crate::ui::kit::surface::Callout;
 use crate::ui::kit::{Button, IconButton, Size, Tone};
@@ -36,10 +37,13 @@ pub struct ReviewRangeForm {
     pub repo: PathBuf,
     worker: Weak<crate::read_limit::Lane>,
     head: HeadInfo,
-    base: Oid,
+    base: RangeStart,
+    /// The branch the commits go on, by the name it was chosen under.
+    onto: Option<String>,
     reply: Receiver<CommitRange>,
     result: Option<CommitRange>,
     plan: Option<Vec<PlanRow>>,
+    list: PlanList,
     messages: MessageEditor,
     readiness: readiness::Readiness,
     sample: bool,
@@ -68,7 +72,8 @@ impl ReviewRangeForm {
         None
     }
 
-    pub fn open(tab: &RepoTab, head: HeadInfo, base: Oid) -> Option<Self> {
+    pub fn open(tab: &RepoTab, head: HeadInfo, base: impl Into<RangeStart>) -> Option<Self> {
+        let base = base.into();
         if Self::unavailable(tab).is_some() || tab.snap.as_ref()?.head != head {
             return None;
         }
@@ -83,13 +88,72 @@ impl ReviewRangeForm {
             worker: tab.worker.identity(),
             head,
             base,
+            onto: None,
             reply,
             result: None,
             plan: None,
+            list: PlanList::default(),
             messages: MessageEditor::default(),
             readiness: readiness::Readiness::default(),
             sample: false,
         })
+    }
+
+    /// Names the branch the commits go on ([`RangeStart::Onto`]).
+    #[must_use]
+    pub fn onto(mut self, name: Option<String>) -> Self {
+        self.onto = name;
+        self
+    }
+
+    /// Which commits these are, under the title.
+    fn description(&self) -> String {
+        let branch = self.head.branch.as_deref().unwrap_or_default();
+        match self.base {
+            RangeStart::After(base) => format!("On {branch}, after {}", short_id(base)),
+            RangeStart::Root => format!("On {branch}, from its first commit"),
+            RangeStart::Onto(tip) => match &self.onto {
+                Some(name) => format!("{branch} onto {name} ({})", short_id(tip)),
+                None => format!("{branch} onto {}", short_id(tip)),
+            },
+        }
+    }
+
+    /// One of the editor's keys: moves the cursor, or changes or moves the commit it is on.
+    pub fn press(&mut self, command: Command) {
+        let Some(plan) = self.plan.as_mut().filter(|plan| !plan.is_empty()) else {
+            return;
+        };
+        let at = self.list.cursor_in(plan);
+        let last = plan.len() - 1;
+        let action = match command {
+            Command::PlanPick => PlanAction::Pick,
+            Command::PlanReword => PlanAction::Reword,
+            Command::PlanEdit => PlanAction::Edit,
+            Command::PlanSquash => PlanAction::Squash,
+            Command::PlanFixup => PlanAction::Fixup,
+            Command::PlanDrop => PlanAction::Drop,
+            _ => {
+                let to = match command {
+                    Command::PlanNext | Command::PlanLater => (at + 1).min(last),
+                    _ => at.saturating_sub(1),
+                };
+                if matches!(command, Command::PlanLater | Command::PlanEarlier) {
+                    plan.swap(at, to);
+                }
+                self.list.go_to(plan[to].oid);
+                return;
+            }
+        };
+        let row = &mut plan[at];
+        row.action = action;
+        self.list.go_to(row.oid);
+        // Both need a message before the plan can start: open it at once.
+        self.list.asked = match action {
+            PlanAction::Reword => Some(MessageRequest::Reword(row.oid)),
+            PlanAction::Squash => Some(MessageRequest::Squash(row.oid)),
+            _ => None,
+        };
     }
 
     /// For a screenshot: once the commits arrive, plan one move, one fixup and one drop.
@@ -108,7 +172,7 @@ impl ReviewRangeForm {
         {
             self.sample = false;
             // A range that cannot be edited (a merge) says why, without a plan.
-            let CommitRange::Ready(rows, _) = result else {
+            let Some((rows, ..)) = result.loaded() else {
                 return;
             };
             let mut plan = start_plan(rows);
@@ -118,6 +182,17 @@ impl ReviewRangeForm {
                 d.action = PlanAction::Drop;
             }
             self.plan = Some(plan);
+        }
+    }
+
+    /// What an empty range means.
+    fn nothing(&self) -> String {
+        match (&self.base, &self.onto) {
+            (RangeStart::Onto(_), Some(name)) => {
+                let branch = self.head.branch.as_deref().unwrap_or_default();
+                format!("{name} already has every commit of {branch}.")
+            }
+            _ => "No commits after this one on the checked-out branch.".to_owned(),
         }
     }
 
@@ -221,8 +296,8 @@ pub(super) fn show(
 ) -> Outcome {
     form.update(tab);
     form.plan_sample();
-    let branch = form.head.branch.clone().unwrap_or_default();
-    let mut requested = None;
+    // A key pressed this frame may have asked for a message.
+    let mut requested = form.list.asked.take();
     let blocked = form.sync_readiness();
     let checking = form.readiness.checking();
     let start = form
@@ -232,11 +307,20 @@ pub(super) fn show(
         .map(|(range, plan)| start_label(range, plan));
     let result = KitDialog::new(salt)
         .title("Edit commits")
-        .description(format!("On {branch}, after {}", short_id(form.base)))
+        .description(form.description())
         .width(DialogWidth::Wide)
         .destructive()
         .body(|ui| {
-            requested = body(ui, form.result.as_ref(), &mut form.plan, &mut form.messages);
+            let empty = form.nothing();
+            let asked = body(
+                ui,
+                form.result.as_ref(),
+                &empty,
+                &mut form.plan,
+                &mut form.list,
+                &mut form.messages,
+            );
+            requested = asked.or(requested.take());
             form.readiness.show(ui);
         })
         .footer(|f| {
@@ -311,6 +395,7 @@ fn start_label(range: &CommitRange, plan: &[PlanRow]) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MessageRequest {
     Reword(Oid),
     Squash(Oid),
@@ -319,91 +404,96 @@ enum MessageRequest {
 fn body(
     ui: &mut Ui,
     range: Option<&CommitRange>,
+    empty: &str,
     plan: &mut Option<Vec<PlanRow>>,
+    list: &mut PlanList,
     messages: &mut MessageEditor,
 ) -> Option<MessageRequest> {
     let p = palette(ui.ctx());
     // Room for the whole list of actions above or below any row, however few commits there are.
     ui.set_min_height(MIN_BODY_HEIGHT);
-    let problem = match range {
-        None => {
-            working(ui, "Reading local commits…");
+    let Some(range) = range else {
+        working(ui, "Reading local commits…");
+        return None;
+    };
+    if let Some((rows, upstream, _)) = range.loaded() {
+        if rows.is_empty() {
+            note(ui, empty, p.text_dim);
             return None;
         }
-        Some(CommitRange::Ready(rows, _)) if rows.is_empty() => {
-            note(
-                ui,
-                "No commits after this one on the checked-out branch.",
-                p.text_dim,
-            );
-            return None;
-        }
-        Some(range @ CommitRange::Ready(rows, upstream)) => {
-            let count = match rows.len() {
-                1 => "1 commit".to_owned(),
-                n => format!("{} commits", crate::number_format::count(ui, n)),
-            };
-            note(
-                ui,
-                format!("{count}, oldest first. Nothing changes until you start."),
-                p.text_dim,
-            );
-            let on_upstream = match upstream {
-                ReviewUpstream::NotConfigured => 0,
-                ReviewUpstream::Unavailable => {
-                    note(ui, "Couldn’t check the local upstream.", p.warning);
-                    0
-                }
-                ReviewUpstream::Checked {
-                    count, complete, ..
-                } => {
-                    if !*complete {
-                        note(
-                            ui,
-                            "Some commits couldn’t be checked against this snapshot.",
-                            p.warning,
-                        );
-                    }
-                    *count
-                }
-            };
-            let current = plan.get_or_insert_with(|| start_plan(rows));
-            let requested = plan_body(ui, range, rows, on_upstream, current, messages);
-            let touched = current
-                .iter()
-                .zip(rows)
-                .any(|(row, commit)| row.action != PlanAction::Pick || row.oid != commit.oid)
-                || messages.draft_count() > 0;
-            if touched
-                && Button::new("Start over")
-                    .ghost()
-                    .size(Size::Sm)
-                    .id_salt("commit-range-reset")
-                    .tooltip("Put every commit back and discard the message drafts")
-                    .show(ui)
-                    .clicked()
-            {
-                *plan = None;
-                *messages = MessageEditor::default();
-                ui.ctx().request_repaint();
-                return None;
+        let count = match rows.len() {
+            1 => "1 commit".to_owned(),
+            n => format!("{} commits", crate::number_format::count(ui, n)),
+        };
+        note(
+            ui,
+            format!("{count}, oldest first. Drag one to move it. Nothing changes until you start."),
+            p.text_dim,
+        );
+        let on_upstream = match upstream {
+            ReviewUpstream::NotConfigured => 0,
+            ReviewUpstream::Unavailable => {
+                note(ui, "Couldn’t check the local upstream.", p.warning);
+                0
             }
-            return requested;
+            ReviewUpstream::Checked {
+                count, complete, ..
+            } => {
+                if !complete {
+                    note(
+                        ui,
+                        "Some commits couldn’t be checked against this snapshot.",
+                        p.warning,
+                    );
+                }
+                count
+            }
+        };
+        let current = plan.get_or_insert_with(|| start_plan(rows));
+        let requested = plan_body(ui, range, rows, on_upstream, current, list, messages);
+        let touched = current
+            .iter()
+            .zip(rows)
+            .any(|(row, commit)| row.action != PlanAction::Pick || row.oid != commit.oid)
+            || messages.draft_count() > 0;
+        if touched
+            && Button::new("Start over")
+                .ghost()
+                .size(Size::Sm)
+                .id_salt("commit-range-reset")
+                .tooltip("Put every commit back and discard the message drafts")
+                .show(ui)
+                .clicked()
+        {
+            *plan = None;
+            *messages = MessageEditor::default();
+            ui.ctx().request_repaint();
+            return None;
         }
-        Some(CommitRange::Stale | CommitRange::NotReady) => {
+        return requested;
+    }
+    let problem = match range {
+        CommitRange::Stale | CommitRange::NotReady => {
             "The branch or the checkout changed, so this plan no longer fits. Close this and open it again."
                 .to_owned()
         }
-        Some(CommitRange::ContainsMerge) => {
+        CommitRange::ContainsMerge => {
             "These commits include a merge, and editing them would flatten it. Choose a commit after the merge.".to_owned()
         }
-        Some(CommitRange::TooLong) => format!(
+        CommitRange::TooLong => format!(
             "At most {COMMIT_REVIEW_LIMIT} commits can be edited at once. Choose a more recent commit."
         ),
-        Some(CommitRange::NotOnBranch) => {
+        CommitRange::NotOnBranch => {
             "This commit is not on the checked-out branch’s linear history.".to_owned()
         }
-        Some(CommitRange::Unavailable) => {
+        CommitRange::Published => {
+            "A remote branch already has the first commit. Choose a commit after the ones you have pushed."
+                .to_owned()
+        }
+        CommitRange::Unrelated => {
+            "These two branches have no commit in common, so there is no range to edit.".to_owned()
+        }
+        CommitRange::Unavailable | CommitRange::Ready(..) | CommitRange::Moving(..) => {
             "Canopy couldn’t read the whole range. The history may be shallow or missing commits."
                 .to_owned()
         }
@@ -434,6 +524,18 @@ const PLAN_ACTIONS: [(PlanAction, &str); 6] = [
 /// The least height of the dialog's body: the open list of six actions stays inside the dialog.
 const MIN_BODY_HEIGHT: f32 = 264.0;
 
+/// The key that gives a commit this action.
+fn key_of(action: PlanAction) -> Command {
+    match action {
+        PlanAction::Pick => Command::PlanPick,
+        PlanAction::Reword => Command::PlanReword,
+        PlanAction::Edit => Command::PlanEdit,
+        PlanAction::Squash => Command::PlanSquash,
+        PlanAction::Fixup => Command::PlanFixup,
+        PlanAction::Drop => Command::PlanDrop,
+    }
+}
+
 /// How wide a row's action select is: its longest name, with the caret.
 const ACTION_WIDTH: f32 = 96.0;
 
@@ -449,6 +551,96 @@ fn explain(action: PlanAction) -> &'static str {
     }
 }
 
+/// The plan's list as the keyboard and the pointer use it.
+#[derive(Debug, Clone, Default)]
+struct PlanList {
+    /// The commit the keys act on; the first one until another is chosen.
+    cursor: Option<Oid>,
+    /// Give the cursor's row keyboard focus in the next frame.
+    focus: bool,
+    /// The message a key asked for.
+    asked: Option<MessageRequest>,
+    /// The commit being dragged.
+    dragged: Option<Oid>,
+}
+
+impl PlanList {
+    fn cursor_in(&self, plan: &[PlanRow]) -> usize {
+        let at = |oid| plan.iter().position(|row| row.oid == oid);
+        self.cursor.and_then(at).unwrap_or(0)
+    }
+
+    fn go_to(&mut self, oid: Oid) {
+        self.cursor = Some(oid);
+        self.focus = true;
+    }
+}
+
+/// Where a commit dragged from row `from` lands: before the first row, other than its own, whose
+/// middle is below the pointer.
+fn drop_index(rows: &[egui::Rect], from: usize, pointer: f32) -> usize {
+    rows.iter()
+        .enumerate()
+        .filter(|&(at, row)| at != from && row.center().y < pointer)
+        .count()
+}
+
+/// Follows a drag over the list: a line shows where the commit lands, the list scrolls at its
+/// edges, and letting go moves it. The rows are where this frame drew them.
+fn follow_drag(ui: &Ui, list: &mut PlanList, plan: &mut Vec<PlanRow>, rows: &[egui::Rect]) {
+    let Some(from) = list
+        .dragged
+        .and_then(|oid| plan.iter().position(|row| row.oid == oid))
+        .filter(|_| rows.len() == plan.len())
+    else {
+        list.dragged = None;
+        return;
+    };
+    let Some(pointer) = ui.ctx().pointer_latest_pos() else {
+        return;
+    };
+    let to = drop_index(rows, from, pointer.y);
+    if !ui.input(|i| i.pointer.primary_down()) {
+        let row = plan.remove(from);
+        plan.insert(to, row);
+        list.go_to(row.oid);
+        list.dragged = None;
+        ui.ctx().request_repaint();
+        return;
+    }
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    let clip = ui.clip_rect();
+    let edge = rows[from].height();
+    if pointer.y < clip.top() + edge {
+        ui.scroll_with_delta(egui::vec2(0.0, edge / DRAG_SCROLL_FRAMES));
+    } else if pointer.y > clip.bottom() - edge {
+        ui.scroll_with_delta(egui::vec2(0.0, -edge / DRAG_SCROLL_FRAMES));
+    }
+    if to != from {
+        let y = if to < from {
+            rows[to].top()
+        } else {
+            rows[to].bottom()
+        };
+        let stroke = egui::Stroke::new(2.0, palette(ui.ctx()).accent);
+        ui.painter().hline(rows[from].x_range(), y, stroke);
+    }
+    ui.ctx().request_repaint();
+}
+
+/// How many frames the list takes to scroll by one row while a drag rests at its edge.
+const DRAG_SCROLL_FRAMES: f32 = 8.0;
+
+/// Where a row is in the list.
+#[derive(Clone, Copy)]
+struct Place {
+    at: usize,
+    len: usize,
+    list: Roving,
+    /// The pointer is moving it.
+    dragged: bool,
+}
+
 /// One commit of the plan on one line: subject, author, id, then its message, its action and the two
 /// moves, which stand in the same columns on every row. Returns the message asked for
 /// and the place to move the commit to.
@@ -459,8 +651,13 @@ fn plan_row(
     row: &mut PlanRow,
     message: Option<MessageRequest>,
     valid: bool,
-    (at, len): (usize, usize),
-) -> (Option<MessageRequest>, Option<usize>) {
+    place: Place,
+) -> (
+    Option<MessageRequest>,
+    Option<usize>,
+    egui::Response,
+    egui::Response,
+) {
     let id = short_id(row.oid);
     let subject = if commit.subject.is_empty() {
         "(No subject)"
@@ -469,77 +666,105 @@ fn plan_row(
     };
     let icon_size = crate::ui::theme::metrics().control_sm;
     let gap = crate::ui::theme::XS;
+    let Place {
+        at,
+        len,
+        list,
+        dragged,
+    } = place;
+    let controls = ACTION_WIDTH + 3.0 * (icon_size + 2.0 * gap);
     let (mut requested, mut target) = (None, None);
+    let verb = PLAN_ACTIONS
+        .iter()
+        .find(|(action, _)| *action == row.action)
+        .map_or("", |(_, name)| *name);
     let mut line = ListRow::new(("commit-range-row", commit.oid))
         .read_only(true)
+        .roving(list, at)
+        .cursor(dragged)
         .label(subject)
         .detail(commit.author.clone())
         .trailing(id.clone());
+    let mut spoken = format!("{verb} {id} {subject}");
     if published {
-        line = line
-            .trailing_badge(Badge::new("On upstream"))
-            .accessible_name(format!("{subject}, {id}, On recorded upstream"));
+        line = line.trailing_badge(Badge::new("On upstream"));
+        spoken.push_str(", On recorded upstream");
     }
-    line.trailing_ui(ACTION_WIDTH + 3.0 * (icon_size + 2.0 * gap), |ui| {
-        // Left to right, so Tab goes through the controls as they are read.
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            // The same room on every row, with or without a message to edit.
-            let slot = egui::vec2(icon_size + gap, icon_size);
-            ui.allocate_ui(slot, |ui| {
-                ui.set_min_size(slot);
-                let Some(message) = message else { return };
-                let (name, enabled) = match message {
-                    MessageRequest::Reword(_) => (format!("Edit message for {id}"), true),
-                    MessageRequest::Squash(_) => {
-                        (format!("Edit combined message for Squash {id}"), valid)
+    let shown = line
+        .accessible_name(spoken)
+        .trailing_ui(controls, |ui| {
+            // Left to right, so Tab goes through the controls as they are read.
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // The same room on every row, with or without a message to edit.
+                let slot = egui::vec2(icon_size + gap, icon_size);
+                ui.allocate_ui(slot, |ui| {
+                    ui.set_min_size(slot);
+                    let Some(message) = message else { return };
+                    let (name, enabled) = match message {
+                        MessageRequest::Reword(_) => (format!("Edit message for {id}"), true),
+                        MessageRequest::Squash(_) => {
+                            (format!("Edit combined message for Squash {id}"), valid)
+                        }
+                    };
+                    if IconButton::new(icon::PENCIL_SIMPLE, name)
+                        .size(Size::Sm)
+                        .id_salt("message")
+                        .enabled(enabled)
+                        .disabled_reason("Put a commit you’re keeping above it first.")
+                        .show(ui)
+                        .clicked()
+                    {
+                        requested = Some(message);
                     }
-                };
-                if IconButton::new(icon::PENCIL_SIMPLE, name)
+                });
+                let before = row.action;
+                Select::new(&mut row.action, &PLAN_ACTIONS)
+                    .name(format!("Action for {id}"))
+                    .tooltip(format!(
+                        "{} ({})",
+                        explain(before),
+                        keymap::hint(key_of(before))
+                    ))
+                    .width(ACTION_WIDTH)
                     .size(Size::Sm)
-                    .id_salt("message")
-                    .enabled(enabled)
-                    .disabled_reason("Put a commit you’re keeping above it first.")
-                    .show(ui)
-                    .clicked()
-                {
-                    requested = Some(message);
+                    .id_salt("action")
+                    .show(ui);
+                if row.action != before {
+                    // Both need a message before the plan can start: open it at once.
+                    requested = match row.action {
+                        PlanAction::Reword => Some(MessageRequest::Reword(row.oid)),
+                        PlanAction::Squash => Some(MessageRequest::Squash(row.oid)),
+                        _ => None,
+                    };
+                }
+                let above = at.checked_sub(1);
+                let below = (at + 1 < len).then_some(at + 1);
+                for (glyph, word, key, to) in [
+                    (icon::ARROW_UP, "earlier", Command::PlanEarlier, above),
+                    (icon::ARROW_DOWN, "later", Command::PlanLater, below),
+                ] {
+                    if IconButton::new(glyph, format!("Move {id} {word}"))
+                        .size(Size::Sm)
+                        .id_salt(word)
+                        .shortcut(key)
+                        .enabled(to.is_some())
+                        .disabled_reason("There is no commit in that direction.")
+                        .show(ui)
+                        .clicked()
+                    {
+                        target = to;
+                    }
                 }
             });
-            let before = row.action;
-            Select::new(&mut row.action, &PLAN_ACTIONS)
-                .name(format!("Action for {id}"))
-                .tooltip(explain(before))
-                .width(ACTION_WIDTH)
-                .size(Size::Sm)
-                .id_salt("action")
-                .show(ui);
-            if row.action != before {
-                // Both need a message before the plan can start: open it at once.
-                requested = match row.action {
-                    PlanAction::Reword => Some(MessageRequest::Reword(row.oid)),
-                    PlanAction::Squash => Some(MessageRequest::Squash(row.oid)),
-                    _ => None,
-                };
-            }
-            for (glyph, word, to) in [
-                (icon::ARROW_UP, "earlier", at.checked_sub(1)),
-                (icon::ARROW_DOWN, "later", (at + 1 < len).then_some(at + 1)),
-            ] {
-                if IconButton::new(glyph, format!("Move {id} {word}"))
-                    .size(Size::Sm)
-                    .id_salt(word)
-                    .enabled(to.is_some())
-                    .disabled_reason("There is no commit in that direction.")
-                    .show(ui)
-                    .clicked()
-                {
-                    target = to;
-                }
-            }
-        });
-    })
-    .show(ui);
-    (requested, target)
+        })
+        .show(ui);
+    // Over the text only, and apart from the row: sensed on the row itself, it would come again
+    // after the row's own controls and send Tab back to it.
+    let text = shown.rect.with_max_x(shown.rect.right() - controls);
+    let drag = ui
+        .interact(text, shown.id.with("drag"), egui::Sense::DRAG)
+        .on_hover_cursor(egui::CursorIcon::Grab);
+    (requested, target, shown, drag)
 }
 
 fn plan_body(
@@ -547,7 +772,8 @@ fn plan_body(
     range: &CommitRange,
     original: &[ReviewCommit],
     on_upstream: usize,
-    plan: &mut [PlanRow],
+    plan: &mut Vec<PlanRow>,
+    list: &mut PlanList,
     messages: &mut MessageEditor,
 ) -> Option<MessageRequest> {
     let original_by_id: HashMap<_, _> = original
@@ -571,10 +797,15 @@ fn plan_body(
             _ => {}
         }
     }
+    let roving = Roving::new(ui.ctx(), "commit-range-plan", len, None);
+    if std::mem::take(&mut list.focus) {
+        roving.focus(ui.ctx(), list.cursor_in(plan));
+    }
     egui::ScrollArea::vertical()
         .id_salt("commit-range-plan")
         .max_height(RowKind::List.height() * LIST_ROWS)
         .show(ui, |ui| {
+            let mut places = Vec::with_capacity(len);
             for (i, row) in plan.iter_mut().enumerate() {
                 let Some(&(commit, published)) = original_by_id.get(&row.oid) else {
                     continue;
@@ -587,12 +818,26 @@ fn plan_body(
                     _ => None,
                 };
                 ui.push_id(row.oid, |ui| {
-                    let (asked, to) =
-                        plan_row(ui, commit, published, row, message, valid, (i, len));
+                    let place = Place {
+                        at: i,
+                        len,
+                        list: roving,
+                        dragged: list.dragged == Some(row.oid),
+                    };
+                    let (asked, to, shown, drag) =
+                        plan_row(ui, commit, published, row, message, valid, place);
                     requested = asked.or(requested.take());
                     swap = to.map(|to| (i, to)).or(swap);
+                    if shown.has_focus() || drag.drag_started() || to.is_some() {
+                        list.cursor = Some(row.oid);
+                    }
+                    if drag.drag_started() {
+                        list.dragged = Some(row.oid);
+                    }
+                    places.push(shown.rect);
                 });
             }
+            follow_drag(ui, list, plan, &places);
         });
     if let Some((i, target)) = swap {
         plan.swap(i, target);
@@ -1640,7 +1885,7 @@ mod tests {
         else {
             panic!("expected a local message read");
         };
-        assert_eq!((sent_base, expected, oid), (base, head, first));
+        assert_eq!((sent_base, expected, oid), (base.into(), head, first));
         form.open_message(&tab, tip);
         assert!(old_wanted.upgrade().is_none());
         let Job::ReviewCommitMessage { oid, reply, .. } =
@@ -1739,14 +1984,27 @@ mod tests {
             },
         );
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            body(ui, Some(&range), &mut None, &mut MessageEditor::default());
+            body(
+                ui,
+                Some(&range),
+                "",
+                &mut None,
+                &mut PlanList::default(),
+                &mut MessageEditor::default(),
+            );
         });
         out.textures_delta.clear();
         let nodes = out.platform_output.accesskit_update.expect("a tree").nodes;
         let labels: Vec<_> = nodes.iter().filter_map(|(_, n)| n.label()).collect();
-        let marked = format!("First subject, {}, On recorded upstream", short_id(older));
+        let marked = format!(
+            "Pick {} First subject, On recorded upstream",
+            short_id(older)
+        );
         assert!(labels.contains(&marked.as_str()), "{labels:?}");
-        assert!(labels.contains(&"Second subject"), "{labels:?}");
+        assert!(
+            labels.contains(&format!("Pick {} Second subject", short_id(newer)).as_str()),
+            "{labels:?}"
+        );
         assert_eq!(
             labels
                 .iter()
@@ -1804,7 +2062,14 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    body(ui, form.result.as_ref(), &mut form.plan, &mut form.messages);
+                    body(
+                        ui,
+                        form.result.as_ref(),
+                        "",
+                        &mut form.plan,
+                        &mut form.list,
+                        &mut form.messages,
+                    );
                 },
             );
             output.textures_delta.clear();
@@ -1853,7 +2118,14 @@ mod tests {
         plan.swap(0, 1);
         let mut plan = Some(plan);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            body(ui, Some(&range), &mut plan, &mut MessageEditor::default());
+            body(
+                ui,
+                Some(&range),
+                "",
+                &mut plan,
+                &mut PlanList::default(),
+                &mut MessageEditor::default(),
+            );
         });
         output.textures_delta.clear();
         let tree = output
@@ -1865,9 +2137,15 @@ mod tests {
             .iter()
             .filter_map(|(_, node)| node.label())
             .collect();
-        let known = format!("Older commit, {}, On recorded upstream", short_id(older));
+        let known = format!(
+            "Pick {} Older commit, On recorded upstream",
+            short_id(older)
+        );
         assert!(labels.contains(&known.as_str()), "{labels:?}");
-        assert!(labels.contains(&"Newer commit"), "{labels:?}");
+        assert!(
+            labels.contains(&format!("Pick {} Newer commit", short_id(newer)).as_str()),
+            "{labels:?}"
+        );
         assert_eq!(
             labels
                 .iter()
@@ -1907,7 +2185,14 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    body(ui, Some(&range), plan, &mut MessageEditor::default());
+                    body(
+                        ui,
+                        Some(&range),
+                        "",
+                        plan,
+                        &mut PlanList::default(),
+                        &mut MessageEditor::default(),
+                    );
                 },
             );
             output.textures_delta.clear();
@@ -2007,7 +2292,7 @@ mod tests {
             panic!("not the narrow review job");
         };
         assert_eq!(sent_head, head);
-        assert_eq!(sent_base, base);
+        assert_eq!(sent_base, RangeStart::After(base));
         assert!(jobs.is_empty());
         reply
             .try_send(CommitRange::Ready(vec![], ReviewUpstream::NotConfigured))
@@ -2109,6 +2394,237 @@ mod tests {
             .try_send(CommitRange::Ready(rows, upstream))
             .expect("the commits");
         (tab, form, jobs, ids)
+    }
+
+    /// One frame of the dialog; its accessibility nodes.
+    fn drawn(
+        ctx: &egui::Context,
+        tab: &RepoTab,
+        form: &mut ReviewRangeForm,
+        events: Vec<egui::Event>,
+    ) -> Vec<crate::ui::kit::testkit::Spoken> {
+        crate::ui::kit::testkit::spoken_with(ctx, events, |ui| {
+            let _ = show(ui.ctx(), &tab.path, form, Some(tab));
+        })
+    }
+
+    fn planned(form: &ReviewRangeForm) -> Vec<(Oid, PlanAction)> {
+        let plan = form.plan.as_deref().expect("a plan");
+        plan.iter().map(|row| (row.oid, row.action)).collect()
+    }
+
+    /// The editor's keys act on the commit under the cursor, which they move and which goes with
+    /// the commit it moves; Reword and Squash ask for their message at once.
+    #[test]
+    fn keys_change_and_move_the_commit_under_the_cursor() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let (tab, mut form, jobs, ids) = five_commits();
+        let _ = drawn(&ctx, &tab, &mut form, Vec::new());
+        form.press(Command::PlanDrop);
+        assert_eq!(
+            planned(&form)[0],
+            (ids[0], PlanAction::Drop),
+            "the first row"
+        );
+        for command in [
+            Command::PlanPrev,
+            Command::PlanNext,
+            Command::PlanNext,
+            Command::PlanFixup,
+            Command::PlanLater,
+            Command::PlanLater,
+            Command::PlanLater,
+            Command::PlanEarlier,
+        ] {
+            form.press(command);
+        }
+        assert_eq!(
+            planned(&form),
+            [
+                (ids[0], PlanAction::Drop),
+                (ids[1], PlanAction::Pick),
+                (ids[3], PlanAction::Pick),
+                (ids[2], PlanAction::Fixup),
+                (ids[4], PlanAction::Pick),
+            ]
+        );
+        for _ in 0..3 {
+            let _ = drawn(&ctx, &tab, &mut form, Vec::new());
+        }
+        let focused = ctx
+            .memory(egui::Memory::focused)
+            .expect("the row has focus");
+        let nodes = {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let _ = show(ui.ctx(), &tab.path, &mut form, Some(&tab));
+            });
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("a tree").nodes
+        };
+        let name = nodes
+            .iter()
+            .find(|(id, _)| *id == focused.accesskit_id())
+            .and_then(|(_, node)| node.label());
+        assert!(
+            name.is_some_and(|name| name.starts_with(&format!("Fixup {}", short_id(ids[2])))),
+            "{name:?}"
+        );
+        form.press(Command::PlanPick);
+        form.press(Command::PlanEdit);
+        assert_eq!(planned(&form)[3], (ids[2], PlanAction::Edit));
+        assert!(jobs.try_recv().is_err(), "no message was needed yet");
+        form.press(Command::PlanReword);
+        let _ = drawn(&ctx, &tab, &mut form, Vec::new());
+        assert!(
+            matches!(jobs.try_recv(), Ok(Job::ReviewCommitMessage { oid, .. }) if oid == ids[2])
+        );
+        form.press(Command::PlanSquash);
+        let _ = drawn(&ctx, &tab, &mut form, Vec::new());
+        assert!(
+            matches!(jobs.try_recv(), Ok(Job::ReviewCommitMessage { oid, .. }) if oid == ids[3]),
+            "the squash message starts with the commit it goes into"
+        );
+    }
+
+    #[test]
+    fn a_dragged_commit_lands_where_the_pointer_is() {
+        let rows: Vec<_> = (0..4)
+            .map(|n| {
+                let top = 30.0 * crate::ui::count_f32(n);
+                egui::Rect::from_min_size(egui::pos2(0.0, top), egui::vec2(100.0, 30.0))
+            })
+            .collect();
+        for (from, pointer, to) in [
+            (0, -20.0, 0),
+            (0, 14.0, 0),
+            (0, 44.0, 0),
+            (0, 46.0, 1),
+            (0, 200.0, 3),
+            (3, 46.0, 2),
+            (3, 44.0, 1),
+            (3, 0.0, 0),
+            (2, 76.0, 2),
+        ] {
+            assert_eq!(drop_index(&rows, from, pointer), to, "{from} at {pointer}");
+        }
+    }
+
+    /// Dragging a row with the pointer moves its commit; a click alone moves nothing.
+    #[test]
+    fn a_row_can_be_dragged_to_another_place() {
+        use crate::ui::kit::testkit::{press, release};
+        let ctx = crate::ui::kit::testkit::ctx();
+        let (tab, mut form, _jobs, ids) = five_commits();
+        // The dialog grows in.
+        let nodes = (0..30).fold(Vec::new(), |_, _| drawn(&ctx, &tab, &mut form, Vec::new()));
+        let place = |oid: Oid| {
+            let name = format!("Pick {}", short_id(oid));
+            let row = nodes.iter().find(|n| {
+                let label = n.label.as_deref();
+                label.is_some_and(|label| label.starts_with(&name))
+            });
+            let bounds = row.and_then(|n| n.bounds).expect("the row");
+            egui::pos2(bounds.left() + 60.0, bounds.center().y)
+        };
+        let order = |form: &ReviewRangeForm| -> Vec<Oid> {
+            planned(form).into_iter().map(|(oid, _)| oid).collect()
+        };
+        let (from, to) = (place(ids[0]), place(ids[2]) + egui::vec2(0.0, 4.0));
+        let _ = drawn(&ctx, &tab, &mut form, press(from));
+        let _ = drawn(&ctx, &tab, &mut form, release(from));
+        assert_eq!(order(&form), ids, "a click");
+        let _ = drawn(&ctx, &tab, &mut form, press(from));
+        for step in [0.3, 0.7, 1.0] {
+            let at = from.lerp(to, step);
+            let _ = drawn(&ctx, &tab, &mut form, vec![egui::Event::PointerMoved(at)]);
+        }
+        assert_eq!(order(&form), ids, "still held");
+        let _ = drawn(&ctx, &tab, &mut form, release(to));
+        let _ = drawn(&ctx, &tab, &mut form, Vec::new());
+        assert_eq!(order(&form), [ids[1], ids[2], ids[0], ids[3], ids[4]]);
+    }
+
+    /// Each way in says what it covers, and what stops it.
+    #[test]
+    fn the_first_commit_and_another_base_say_what_they_cover() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let head = HeadInfo {
+            branch: Some("topic".into()),
+            oid: Some(Oid::from_bytes(&[0x31; 20]).expect("ID")),
+            detached: false,
+        };
+        let tip = Oid::from_bytes(&[0x41; 20]).expect("ID");
+        let row = ReviewCommit {
+            oid: head.oid.expect("tip"),
+            subject: "Only commit".into(),
+            author: "Ada".into(),
+            time: 1,
+        };
+        let unknown = ReviewUpstream::NotConfigured;
+        for (base, onto, range, says, starts) in [
+            (
+                RangeStart::Root,
+                None,
+                CommitRange::Ready(vec![row.clone()], unknown),
+                "On topic, from its first commit",
+                false,
+            ),
+            (
+                RangeStart::Root,
+                None,
+                CommitRange::Published,
+                "A remote branch already has the first commit.",
+                false,
+            ),
+            (
+                RangeStart::Onto(tip),
+                Some("main"),
+                CommitRange::Moving(vec![row], unknown),
+                "topic onto main (4141414)",
+                // Every commit goes on another base: picking them all is a plan.
+                true,
+            ),
+            (
+                RangeStart::Onto(tip),
+                Some("main"),
+                CommitRange::Ready(Vec::new(), unknown),
+                "main already has every commit of topic.",
+                false,
+            ),
+            (
+                RangeStart::Onto(tip),
+                Some("main"),
+                CommitRange::Unrelated,
+                "no commit in common",
+                false,
+            ),
+        ] {
+            let mut tab = crate::app::test_tab(RepoSnapshot {
+                head: head.clone(),
+                ..RepoSnapshot::default()
+            });
+            let (worker, _events, jobs) = Worker::detached();
+            tab.worker = worker;
+            let mut form = ReviewRangeForm::open(&tab, head.clone(), base)
+                .expect("ready checkout")
+                .onto(onto.map(str::to_owned));
+            let Ok(Job::ReviewCommitRange {
+                reply, base: asked, ..
+            }) = jobs.try_recv()
+            else {
+                panic!("the commits are asked for");
+            };
+            assert_eq!(asked, base);
+            reply.try_send(range).expect("the answer");
+            let nodes = drawn(&ctx, &tab, &mut form, Vec::new());
+            let text: Vec<_> = nodes
+                .iter()
+                .flat_map(|n| [n.label.as_deref(), n.value.as_deref()])
+                .flatten()
+                .collect();
+            assert!(text.iter().any(|t| t.contains(says)), "{says}: {text:?}");
+            assert_eq!(form.candidate().is_ok(), starts, "{says}");
+        }
     }
 
     #[test]
@@ -2222,7 +2738,9 @@ mod tests {
             body(
                 ui,
                 form.result.as_ref(),
+                "",
                 &mut plan,
+                &mut PlanList::default(),
                 &mut MessageEditor::default(),
             );
         });

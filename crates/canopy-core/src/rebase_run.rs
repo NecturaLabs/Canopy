@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, PoisonError, RwLock};
 
 use crate::{
-    Error, Oid, PlanAction, PreparedRebasePlan, RebaseMessageTarget, RebaseReadinessError,
-    RebaseReadinessRequest, Repo, RepoState, Result, cli, short_id,
+    Error, Oid, PlanAction, PreparedRebasePlan, RangeStart, RebaseMessageTarget,
+    RebaseReadinessError, RebaseReadinessRequest, Repo, RepoState, Result, cli, short_id,
 };
 
 /// Tells the editor process where the prepared plan is.
@@ -214,7 +214,11 @@ impl Repo {
         let comment = self.comment_char(&ready.prepared)?;
         let plan = self.git().path().join(PLAN_DIR);
         self.write_plan(&plan, branch, tip, comment, &ready.prepared)?;
-        let base = request.base.to_string();
+        let onto;
+        let base = self
+            .excluded(request.base, tip)
+            .map_err(|_error| Error::invalid(refusal(RebaseReadinessError::Stale)))?
+            .map(|base| base.to_string());
         let mut args = vec![
             "-i",
             "--no-autosquash",
@@ -222,7 +226,18 @@ impl Repo {
             "--no-fork-point",
         ];
         args.extend(self.autostash_flag(true));
-        args.extend(["--", &base]);
+        if let RangeStart::Onto(tip) = request.base {
+            onto = tip.to_string();
+            args.extend(["--onto", &onto]);
+            // A commit the new base already has would stop the rebase for nothing.
+            if cli::version_number().is_some_and(|v| v >= cli::REBASE_EMPTY_SINCE) {
+                args.push("--empty=drop");
+            }
+        }
+        match &base {
+            Some(base) => args.extend(["--", base]),
+            None => args.push("--root"),
+        }
         let result = self.planned_rebase(&plan, comment, &args);
         let kept = self.keep_old_tip(branch, tip);
         self.forget_ended_plan();
@@ -539,14 +554,14 @@ mod tests {
 
     fn run(
         repo: &Repo,
-        base: Oid,
+        base: impl Into<RangeStart>,
         plan: &[PlanRow],
         drafts: &[RebaseMessageDraft],
     ) -> Result<String> {
         let head = repo.head().expect("head");
-        let CommitRange::Ready(original, upstream) = repo.review_commit_range(base, &head) else {
-            panic!("a linear range");
-        };
+        let base = base.into();
+        let range = repo.review_commit_range(base, &head);
+        let (original, upstream, _) = range.loaded().expect("a linear range");
         let order: Vec<_> = original.iter().map(|row| row.oid).collect();
         repo.run_rebase_plan(RebaseReadinessRequest {
             base,
@@ -574,6 +589,13 @@ mod tests {
     /// Runs `todo` with git's own editors in a shell: what `git rebase -i` makes of it.
     #[cfg(unix)]
     fn by_hand(repo: &Repo, base: Oid, tip: Oid, todo: &str, message: &str) -> String {
+        rebase_by_hand(repo, &[&base.to_string()], tip, todo, message);
+        history(repo, base)
+    }
+
+    /// `git rebase -i <args>` on a new branch at `tip`.
+    #[cfg(unix)]
+    fn rebase_by_hand(repo: &Repo, args: &[&str], tip: Oid, todo: &str, message: &str) {
         git(repo, &["switch", "-q", "-C", "by-hand", &tip.to_string()]);
         let dir = tempfile::tempdir().expect("scratch");
         let (plan, text) = (dir.path().join("todo"), dir.path().join("message"));
@@ -583,14 +605,13 @@ mod tests {
         let editor = format!("cp '{}'", text.display());
         cli::run_env(
             repo.workdir(),
-            &["rebase", "-i", &base.to_string()],
+            &[&["rebase", "-i"], args].concat(),
             &[
                 ("GIT_SEQUENCE_EDITOR", sequence.as_ref()),
                 ("GIT_EDITOR", editor.as_ref()),
             ],
         )
         .expect("git rebase -i");
-        history(repo, base)
     }
 
     #[test]
@@ -623,6 +644,90 @@ mod tests {
             c[1], c[0], c[3], c[2], c[4]
         );
         assert_eq!(ours, by_hand(&repo, base, tip, &todo, text));
+    }
+
+    /// A plan from the first commit on gives what `git rebase -i --root` gives, with another
+    /// commit first.
+    #[test]
+    #[cfg(unix)]
+    fn a_plan_can_change_the_first_commit() {
+        isolate_git!(a_plan_can_change_the_first_commit);
+        let (_dir, repo, base, c) = fixture();
+        let tip = c[4];
+        let whole = |repo: &Repo| git(repo, &["log", "--reverse", "--format=%T%n%B%x00", "HEAD"]);
+        let plan = rows(&[
+            (PlanAction::Pick, c[1]),
+            (PlanAction::Reword, base),
+            (PlanAction::Pick, c[0]),
+            (PlanAction::Drop, c[2]),
+            (PlanAction::Fixup, c[3]),
+            (PlanAction::Pick, c[4]),
+        ]);
+        let text = "the first one\n";
+        run(&repo, RangeStart::Root, &plan, &[reword(base, text)]).expect("the plan runs");
+        let ours = whole(&repo);
+        assert_eq!(ours.matches('\0').count(), 4, "{ours}");
+        let todo = format!(
+            "pick {}\nreword {base}\npick {}\ndrop {}\nfixup {}\npick {}\n",
+            c[1], c[0], c[2], c[3], c[4]
+        );
+        rebase_by_hand(&repo, &["--root"], tip, &todo, text);
+        assert_eq!(ours, whole(&repo));
+    }
+
+    /// The commits go on another branch as `git rebase -i --onto` puts them there; one that
+    /// branch already has leaves no empty commit, and picking all of them is a plan too.
+    #[test]
+    #[cfg(unix)]
+    fn a_plan_can_go_onto_another_branch() {
+        isolate_git!(a_plan_can_go_onto_another_branch);
+        let (_dir, repo, base, c) = fixture();
+        let tip = c[4];
+        git(&repo, &["switch", "-q", "-c", "other", &base.to_string()]);
+        commit(&repo, "other", "other\n", "other");
+        git(&repo, &["cherry-pick", &c[1].to_string()]);
+        let other = repo.head().expect("head").oid.expect("tip");
+        for moved in [false, true] {
+            git(&repo, &["switch", "-q", "-C", "main", &tip.to_string()]);
+            let mut plan: Vec<_> = c
+                .iter()
+                .map(|&oid| PlanRow {
+                    oid,
+                    action: PlanAction::Pick,
+                })
+                .collect();
+            if moved {
+                plan.swap(3, 4);
+                plan[0].action = PlanAction::Drop;
+            }
+            run(&repo, RangeStart::Onto(other), &plan, &[]).expect("the plan runs");
+            let head = repo.head().expect("head");
+            assert_eq!(head.branch.as_deref(), Some("main"));
+            assert!(
+                repo.git()
+                    .graph_descendant_of(head.oid.expect("tip"), other)
+                    .expect("graph")
+            );
+            let ours = history(&repo, other);
+            assert_eq!(
+                ours.matches('\0').count(),
+                if moved { 3 } else { 4 },
+                "{ours}"
+            );
+            let mut todo = String::new();
+            for row in &plan {
+                let action = if row.action == PlanAction::Drop {
+                    "drop"
+                } else {
+                    "pick"
+                };
+                let _ = writeln!(todo, "{action} {}", row.oid);
+            }
+            let onto = other.to_string();
+            let args = ["--empty=drop", "--onto", &onto, &base.to_string()];
+            rebase_by_hand(&repo, &args, tip, &todo, "");
+            assert_eq!(ours, history(&repo, other));
+        }
     }
 
     /// A finished commit edit is undone in one step, uncommitted changes and all, also when it
@@ -839,7 +944,7 @@ mod tests {
         );
         plan.reverse();
         let request = RebaseReadinessRequest {
-            base,
+            base: base.into(),
             expected: &head,
             pinned_order: &c,
             pinned_upstream: upstream,

@@ -73,7 +73,9 @@ pub enum Action {
         repo: PathBuf,
         worker: std::sync::Weak<crate::read_limit::Lane>,
         head: canopy_core::HeadInfo,
-        base: Oid,
+        base: canopy_core::RangeStart,
+        /// What `base` puts the commits on, by name.
+        onto: Option<String>,
     },
     /// Bring the base branch's new commits into the checked-out branch.
     UpdateFromBase,

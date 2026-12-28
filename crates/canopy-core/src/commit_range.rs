@@ -84,11 +84,31 @@ pub struct ReviewCommit {
     pub time: i64,
 }
 
+/// Which commits of the checked-out branch an edit covers, and what they go on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeStart {
+    /// The commits after this one, which stays.
+    After(Oid),
+    /// Every commit, the first one included. Refused once a remote-tracking branch has that one.
+    Root,
+    /// The commits this one (another branch's tip) lacks, put on top of it.
+    Onto(Oid),
+}
+
+impl From<Oid> for RangeStart {
+    fn from(base: Oid) -> Self {
+        Self::After(base)
+    }
+}
+
 /// Only a complete, linear range is shown. Failure states never carry partial rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommitRange {
     /// Commits after the anchor, oldest first. Empty if the anchor is HEAD.
     Ready(Vec<ReviewCommit>, ReviewUpstream),
+    /// Like [`Self::Ready`], for commits that go on another base: the plan rewrites them all,
+    /// even one that picks each in its order.
+    Moving(Vec<ReviewCommit>, ReviewUpstream),
     /// HEAD is detached or unborn, or a Git operation is in progress.
     NotReady,
     /// The checked-out branch or tip is different from the requested one.
@@ -99,15 +119,32 @@ pub enum CommitRange {
     TooLong,
     /// The anchor is not on the checked-out branch's first-parent history.
     NotOnBranch,
+    /// A remote-tracking branch has the repository's first commit, or that could not be ruled out.
+    Published,
+    /// The branch and the commit it should go on have no history in common.
+    Unrelated,
     /// Local objects or the shallow boundary prevent a complete answer.
     Unavailable,
+}
+
+impl CommitRange {
+    /// The commits, what is known of their upstream, and whether they go on another base; `None`
+    /// for a range that cannot be edited.
+    #[must_use]
+    pub fn loaded(&self) -> Option<(&[ReviewCommit], ReviewUpstream, bool)> {
+        match self {
+            Self::Ready(rows, upstream) => Some((rows, *upstream, false)),
+            Self::Moving(rows, upstream) => Some((rows, *upstream, true)),
+            _ => None,
+        }
+    }
 }
 
 /// The existing preview and edited plan to check again against local repository state.
 #[derive(Clone, Copy, Debug)]
 pub struct RebaseReadinessRequest<'a> {
-    /// Full ID of the excluded commit immediately before the original range.
-    pub base: Oid,
+    /// Which commits the original range covers, and what they go on.
+    pub base: RangeStart,
     /// Checkout used to read the original range.
     pub expected: &'a HeadInfo,
     /// The unchanged original commit IDs, oldest first.
@@ -127,8 +164,8 @@ pub struct RebaseReadiness {
     pub worktree: PathBuf,
     /// Canonical path of this worktree's private Git metadata directory, not the shared one.
     pub git_dir: PathBuf,
-    /// Full ID of the excluded base.
-    pub base: Oid,
+    /// Which commits the plan covers, and what they go on.
+    pub base: RangeStart,
     /// Exact branch and tip checked against the original preview.
     pub head: HeadInfo,
     /// Checked plan, local upstream facts and edited messages.
@@ -219,29 +256,36 @@ impl Repo {
             return Err(RebaseReadinessError::PartialClone);
         }
         let range = self.review_commit_range(request.base, request.expected);
-        match &range {
-            CommitRange::Ready(rows, upstream)
-                if *upstream == request.pinned_upstream
-                    && rows
-                        .iter()
-                        .map(|row| row.oid)
-                        .eq(request.pinned_order.iter().copied()) =>
-            {
-                Ok(range)
-            }
-            CommitRange::Ready(..) | CommitRange::Stale | CommitRange::NotReady => {
+        let pinned = range.loaded().map(|(rows, upstream, _)| {
+            upstream == request.pinned_upstream
+                && rows
+                    .iter()
+                    .map(|row| row.oid)
+                    .eq(request.pinned_order.iter().copied())
+        });
+        match (pinned, &range) {
+            (Some(true), _) => Ok(range),
+            (Some(false), _) | (None, CommitRange::Stale | CommitRange::NotReady) => {
                 Err(RebaseReadinessError::Stale)
             }
-            _ => Err(RebaseReadinessError::Unavailable),
+            (None, _) => Err(RebaseReadinessError::Unavailable),
         }
     }
 
     /// Reads the original message of one commit in the pinned, complete linear range.
     /// Reads only local commit objects; neither trees, blobs, nor a Git process are needed.
     #[must_use]
-    pub fn read_review_message(&self, base: Oid, expected: &HeadInfo, oid: Oid) -> ReviewMessage {
+    pub fn read_review_message(
+        &self,
+        base: impl Into<RangeStart>,
+        expected: &HeadInfo,
+        oid: Oid,
+    ) -> ReviewMessage {
         let Ok(tip) = self.check_review_head(expected) else {
             return ReviewMessage::Stale;
+        };
+        let Ok(base) = self.excluded(base.into(), tip) else {
+            return ReviewMessage::Unavailable;
         };
         let result = self.read_message_in_range(base, tip, oid);
         if self.check_review_head(expected) != Ok(tip) {
@@ -250,20 +294,38 @@ impl Repo {
         result
     }
 
-    fn read_message_in_range(&self, base: Oid, mut tip: Oid, oid: Oid) -> ReviewMessage {
+    /// The commit right before the range, which stays; `None` when the range begins with the
+    /// first commit of all.
+    pub(crate) fn excluded(&self, start: RangeStart, tip: Oid) -> Result<Option<Oid>, CommitRange> {
+        match start {
+            RangeStart::After(base) => Ok(Some(base)),
+            RangeStart::Root => Ok(None),
+            RangeStart::Onto(onto) => match self.git().merge_base(tip, onto) {
+                Ok(fork) => Ok(Some(fork)),
+                Err(e) if e.code() == ErrorCode::NotFound && !self.git().is_shallow() => {
+                    Err(CommitRange::Unrelated)
+                }
+                Err(_) => Err(CommitRange::Unavailable),
+            },
+        }
+    }
+
+    fn read_message_in_range(&self, base: Option<Oid>, mut tip: Oid, oid: Oid) -> ReviewMessage {
         let git = self.git();
-        if base != tip && git.is_shallow() {
+        if base != Some(tip) && git.is_shallow() {
             return ReviewMessage::Unavailable;
         }
         let Ok(odb) = git.odb() else {
             return ReviewMessage::Unavailable;
         };
-        if !matches!(odb.read_header(base), Ok((_, ObjectType::Commit))) {
+        if base.is_some_and(|base| !matches!(odb.read_header(base), Ok((_, ObjectType::Commit)))) {
             return ReviewMessage::Unavailable;
         }
         let mut selected_size = None;
+        // The first commit of all was read: nothing is left before it.
+        let mut ended = false;
         for visited in 0..=COMMIT_REVIEW_LIMIT {
-            if tip == base {
+            if ended || base == Some(tip) {
                 let Some(size) = selected_size else {
                     return ReviewMessage::NotInRange;
                 };
@@ -291,11 +353,15 @@ impl Repo {
             let Ok(commit) = git.find_commit(tip) else {
                 return ReviewMessage::Unavailable;
             };
-            if commit.parent_count() != 1 {
+            ended = commit.parent_count() == 0 && base.is_none();
+            if commit.parent_count() != 1 && !ended {
                 return ReviewMessage::Unavailable;
             }
             if tip == oid {
                 selected_size = Some(size);
+            }
+            if ended {
+                continue;
             }
             let Ok(parent) = commit.parent_id(0) else {
                 return ReviewMessage::Unavailable;
@@ -305,23 +371,58 @@ impl Repo {
         ReviewMessage::Unavailable
     }
 
-    /// Review the local linear range after `base`, pinned to the caller's checked-out branch.
+    /// Review the local linear range that `start` names, pinned to the caller's checked-out branch.
     /// Does not use an object download path or start a Git process.
-    pub fn review_commit_range(&self, base: Oid, expected: &HeadInfo) -> CommitRange {
+    pub fn review_commit_range(
+        &self,
+        start: impl Into<RangeStart>,
+        expected: &HeadInfo,
+    ) -> CommitRange {
+        let start = start.into();
         let tip = match self.check_review_head(expected) {
             Ok(tip) => tip,
             Err(outcome) => return outcome,
         };
-        let outcome = match self.read_review_range(base, tip) {
-            CommitRange::Ready(rows, _) if !rows.is_empty() => {
-                let upstream = self.review_upstream(expected, base, &rows);
-                CommitRange::Ready(rows, upstream)
-            }
-            other => other,
-        };
+        let outcome = self.read_range_from(start, tip, expected);
         // Never return rows collected from a checkout that visibly changed during the read.
         self.check_review_head(expected)
             .map_or_else(|e| e, |_| outcome)
+    }
+
+    fn read_range_from(&self, start: RangeStart, tip: Oid, expected: &HeadInfo) -> CommitRange {
+        let base = match self.excluded(start, tip) {
+            Ok(base) => base,
+            Err(outcome) => return outcome,
+        };
+        let rows = match self.read_review_range(base, tip) {
+            CommitRange::Ready(rows, _) if !rows.is_empty() => rows,
+            other => return other,
+        };
+        if start == RangeStart::Root && rows.first().is_none_or(|row| self.on_a_remote(row.oid)) {
+            return CommitRange::Published;
+        }
+        let upstream = self.review_upstream(expected, base, &rows);
+        match start {
+            // Already on it: only the plan itself can change something.
+            RangeStart::Onto(onto) if base != Some(onto) => CommitRange::Moving(rows, upstream),
+            _ => CommitRange::Ready(rows, upstream),
+        }
+    }
+
+    /// Whether a remote-tracking branch has `first`, the repository's first commit. True also
+    /// when the walk is too long to say.
+    fn on_a_remote(&self, first: Oid) -> bool {
+        let walk = || -> crate::Result<bool> {
+            let mut walk = self.git().revwalk()?;
+            crate::repo::push_refs(self.git(), &mut walk, &["refs/remotes/*"])?;
+            for (visited, oid) in walk.enumerate() {
+                if oid? == first || visited >= UPSTREAM_REVIEW_LIMIT {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        walk().unwrap_or(true)
     }
 
     fn check_review_head(&self, expected: &HeadInfo) -> Result<Oid, CommitRange> {
@@ -343,7 +444,12 @@ impl Repo {
         Ok(oid)
     }
 
-    fn review_upstream(&self, head: &HeadInfo, base: Oid, rows: &[ReviewCommit]) -> ReviewUpstream {
+    fn review_upstream(
+        &self,
+        head: &HeadInfo,
+        base: Option<Oid>,
+        rows: &[ReviewCommit],
+    ) -> ReviewUpstream {
         let git = self.git();
         let resolve = || {
             let branch = head.branch.as_deref().ok_or(ReviewUpstream::Unavailable)?;
@@ -386,14 +492,18 @@ impl Repo {
         }
     }
 
-    fn read_review_range(&self, base: Oid, mut tip: Oid) -> CommitRange {
+    fn read_review_range(&self, base: Option<Oid>, mut tip: Oid) -> CommitRange {
         let git = self.git();
-        if (base != tip && git.is_shallow()) || git.find_commit(base).is_err() {
+        if (base != Some(tip) && git.is_shallow())
+            || base.is_some_and(|base| git.find_commit(base).is_err())
+        {
             return CommitRange::Unavailable;
         }
         let mut rows = Vec::new();
+        // The first commit of all is in the rows: nothing is left before it.
+        let mut ended = false;
         loop {
-            if tip == base {
+            if ended || base == Some(tip) {
                 rows.reverse();
                 return CommitRange::Ready(rows, ReviewUpstream::NotConfigured);
             }
@@ -404,12 +514,15 @@ impl Repo {
                 return CommitRange::Unavailable;
             };
             match commit.parent_count() {
+                0 if base.is_none() => ended = true,
                 0 => return CommitRange::NotOnBranch,
                 1 => {}
                 _ => return CommitRange::ContainsMerge,
             }
-            let Ok(parent) = commit.parent_id(0) else {
-                return CommitRange::Unavailable;
+            let parent = match commit.parent_id(0) {
+                Ok(parent) => parent,
+                Err(_) if ended => tip,
+                Err(_) => return CommitRange::Unavailable,
             };
             let author = commit.author();
             rows.push(ReviewCommit {
@@ -480,7 +593,7 @@ pub fn supports_review_message_text(text: &str) -> bool {
 fn walk_review_upstream(
     git: &git2::Repository,
     tip: Oid,
-    base: Oid,
+    base: Option<Oid>,
     rows: &[ReviewCommit],
     limit: usize,
 ) -> (usize, bool) {
@@ -499,7 +612,7 @@ fn walk_review_upstream(
             if count == rows.len() {
                 return (count, true);
             }
-        } else if oid != base {
+        } else if Some(oid) != base {
             let Ok(commit) = git.find_commit(oid) else {
                 complete = false;
                 continue;
@@ -609,7 +722,7 @@ mod tests {
         ];
         let check = || {
             repo.review_rebase_readiness(RebaseReadinessRequest {
-                base,
+                base: base.into(),
                 expected: &head,
                 pinned_order: &[first, tip],
                 pinned_upstream: ReviewUpstream::NotConfigured,
@@ -621,7 +734,7 @@ mod tests {
         assert_eq!(ready.worktree, repo.workdir().canonicalize().unwrap());
         assert_eq!(ready.git_dir, repo.git().path().canonicalize().unwrap());
         assert_eq!(ready.head, head);
-        assert_eq!(ready.base, base);
+        assert_eq!(ready.base, RangeStart::After(base));
         assert_eq!(ready.prepared.summary().drops, 1);
         assert_eq!(repo.head().unwrap(), head);
         // An untracked file is left alone by a rebase, and a tracked change is stashed around it
@@ -671,7 +784,7 @@ mod tests {
         ];
         let check = || {
             repo.review_rebase_readiness(RebaseReadinessRequest {
-                base,
+                base: base.into(),
                 expected: &head,
                 pinned_order: &[first, tip],
                 pinned_upstream,
@@ -745,6 +858,86 @@ mod tests {
             repo.read_review_message(base, &head, selected),
             ReviewMessage::Stale
         );
+    }
+
+    /// The first commit is in the range only when asked for from the root, and only while no
+    /// remote-tracking branch has it.
+    #[test]
+    fn the_first_commit_is_offered_until_it_is_published() {
+        isolate_git!(the_first_commit_is_offered_until_it_is_published);
+        let (_dir, repo) = fixture();
+        let first = commit(&repo, &[], "first", 100);
+        let tip = commit(&repo, &[first], "tip", 200);
+        let head = checkout(&repo, "main", tip);
+        let CommitRange::Ready(rows, ReviewUpstream::NotConfigured) =
+            repo.review_commit_range(RangeStart::Root, &head)
+        else {
+            panic!("the whole branch");
+        };
+        assert_eq!(
+            rows.iter().map(|row| row.oid).collect::<Vec<_>>(),
+            [first, tip]
+        );
+        for oid in [first, tip] {
+            assert!(matches!(
+                repo.read_review_message(RangeStart::Root, &head, oid),
+                ReviewMessage::Ready(_)
+            ));
+        }
+        assert_eq!(
+            repo.read_review_message(RangeStart::Root, &head, Oid::ZERO_SHA1),
+            ReviewMessage::NotInRange
+        );
+        // Another branch was pushed: it holds the first commit too.
+        let topic = commit(&repo, &[first], "topic", 300);
+        cli::run(
+            repo.workdir(),
+            &[
+                "update-ref",
+                "refs/remotes/origin/topic",
+                &topic.to_string(),
+            ],
+        )
+        .expect("remote branch");
+        assert_eq!(
+            repo.review_commit_range(RangeStart::Root, &head),
+            CommitRange::Published
+        );
+        assert!(matches!(
+            repo.review_commit_range(first, &head),
+            CommitRange::Ready(..)
+        ));
+    }
+
+    /// The commits another branch lacks, and whether they would move.
+    #[test]
+    fn the_range_onto_a_branch_is_what_that_branch_lacks() {
+        isolate_git!(the_range_onto_a_branch_is_what_that_branch_lacks);
+        let (_dir, repo) = fixture();
+        let base = commit(&repo, &[], "base", 100);
+        let mine = commit(&repo, &[base], "mine", 200);
+        let theirs = commit(&repo, &[base], "theirs", 300);
+        let elsewhere = commit(&repo, &[], "elsewhere", 400);
+        let head = checkout(&repo, "main", mine);
+        let onto = |oid| repo.review_commit_range(RangeStart::Onto(oid), &head);
+        let CommitRange::Moving(rows, _) = onto(theirs) else {
+            panic!("one commit moves");
+        };
+        assert_eq!(rows.iter().map(|row| row.oid).collect::<Vec<_>>(), [mine]);
+        assert!(matches!(
+            repo.read_review_message(RangeStart::Onto(theirs), &head, mine),
+            ReviewMessage::Ready(_)
+        ));
+        let CommitRange::Ready(rows, _) = onto(base) else {
+            panic!("already on it");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            onto(mine),
+            CommitRange::Ready(Vec::new(), ReviewUpstream::NotConfigured)
+        );
+        assert_eq!(onto(elsewhere), CommitRange::Unrelated);
+        assert_eq!(onto(Oid::ZERO_SHA1), CommitRange::Unavailable);
     }
 
     #[test]
@@ -864,15 +1057,15 @@ mod tests {
             panic!("linear fixture");
         };
         assert_eq!(
-            walk_review_upstream(repo.git(), shared, root, &rows, 2),
+            walk_review_upstream(repo.git(), shared, Some(root), &rows, 2),
             (1, false)
         );
         assert_eq!(
-            walk_review_upstream(repo.git(), shared, root, &rows, 4),
+            walk_review_upstream(repo.git(), shared, Some(root), &rows, 4),
             (1, true)
         );
         assert_eq!(
-            walk_review_upstream(repo.git(), last, root, &rows, 1),
+            walk_review_upstream(repo.git(), last, Some(root), &rows, 1),
             (2, true)
         );
     }

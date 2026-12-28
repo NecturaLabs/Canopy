@@ -56,6 +56,7 @@ pub const OVERLAYS: &[&str] = &[
     "credential",
     "host-key",
     "merge",
+    "rebase",
     "identity",
     "settings-git",
     "settings-git-pull",

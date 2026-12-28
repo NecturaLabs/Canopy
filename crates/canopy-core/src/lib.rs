@@ -65,7 +65,7 @@ pub use bisect::{
 };
 pub use blame::{Blame, BlameCommit, BlameLine};
 pub use commit_range::{
-    COMMIT_REVIEW_LIMIT, CommitRange, MAX_REVIEW_MESSAGE_BYTES, RebaseReadiness,
+    COMMIT_REVIEW_LIMIT, CommitRange, MAX_REVIEW_MESSAGE_BYTES, RangeStart, RebaseReadiness,
     RebaseReadinessError, RebaseReadinessRequest, ReviewCommit, ReviewMessage, ReviewUpstream,
     supports_review_message_text,
 };

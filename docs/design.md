@@ -1096,6 +1096,15 @@ chip explains visible refusals and disappears when their commit details are hidd
 Diff metadata below the header identifies symbolic-link target paths and mode changes alongside
 content changes, using the theme's metadata size and subdued text colour.
 
+### Reorderable list
+
+The commit editor's plan is the one list whose rows move. A row is a read-only `ListRow` with its
+controls at the right: the message pencil, the action's Select and the two move buttons. Its text is
+the handle: the pointer turns into a hand over it, and while a row is dragged a 2-point `accent` line
+shows where it lands. The list scrolls when the pointer rests at its edge. The list is one Tab stop
+(`Roving`); the row with the focus ring is the one the keys act on, and the ring goes with a row that
+moves. A row is announced with its action first ("Pick 1a2b3c4 Fix typo").
+
 ### Git LFS
 
 Four pieces, all from theme tokens and text, never colour alone:

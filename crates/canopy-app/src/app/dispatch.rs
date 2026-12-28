@@ -62,13 +62,15 @@ impl CanopyApp {
                     worker,
                     head,
                     base,
+                    onto,
                 } => {
                     if let Some(tab) = self.tab()
                         && tab.path == repo
                         && worker.ptr_eq(&tab.worker.identity())
                         && let Some(form) = dialogs::ReviewRangeForm::open(tab, head, base)
                     {
-                        self.dialogs.open(Dialog::ReviewCommitRange(Box::new(form)));
+                        self.dialogs
+                            .open(Dialog::ReviewCommitRange(Box::new(form.onto(onto))));
                     }
                 }
                 Action::UpdateFromBase => {

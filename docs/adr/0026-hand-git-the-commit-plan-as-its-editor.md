@@ -40,5 +40,12 @@ connection or program.
 - Replay the commits with Canopy's own code: conflicts, hooks, signing and Abort would no longer
   be git's.
 
+## Later
+
+2026-12-28: the same operation runs from the repository's first commit (`--root`) and onto another
+branch (`--onto <tip> --empty=drop`, with the plan covering what that branch lacks). The first
+commit is offered only while no remote-tracking branch has it. How the plan and the messages reach
+git did not change.
+
 See also [ADR 0005](0005-credential-prompts-through-canopys-askpass.md) and the
 [git-rebase documentation](https://git-scm.com/docs/git-rebase).

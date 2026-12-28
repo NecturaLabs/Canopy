@@ -1183,16 +1183,8 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                         }
                         m.separator();
                     }
-                    // Nothing comes after the checked-out commit.
-                    let edit = (snap.head.oid != Some(oid)
-                        && crate::views::dialogs::ReviewRangeForm::unavailable(tab).is_none())
-                    .then(|| Action::ReviewCommitRange {
-                        repo: tab.path.clone(),
-                        worker: tab.worker.identity(),
-                        head: snap.head.clone(),
-                        base: oid,
-                    });
-                    commit_menu(m, &snap.head, c, forge.as_ref(), edit, actions);
+                    let edits = edit_items(tab, &snap, c);
+                    commit_menu(m, &snap.head, c, forge.as_ref(), edits, actions);
                 });
             };
             if let Some(flip) = &mut flip {
@@ -1438,13 +1430,59 @@ pub(crate) fn reset_menu(
     });
 }
 
+/// A way into the commit editor from a commit's menu.
+pub struct EditItem {
+    label: &'static str,
+    action: Action,
+    /// Why it cannot open now.
+    refused: Option<String>,
+}
+
+/// The commit editor for what comes after `commit`, and, on the repository's first commit, for
+/// everything from it on.
+fn edit_items(
+    tab: &RepoTab,
+    snap: &canopy_core::RepoSnapshot,
+    commit: &canopy_core::CommitSummary,
+) -> Vec<EditItem> {
+    let refused = crate::views::dialogs::ReviewRangeForm::unavailable(tab);
+    let open = |base| Action::ReviewCommitRange {
+        repo: tab.path.clone(),
+        worker: tab.worker.identity(),
+        head: snap.head.clone(),
+        base,
+        onto: None,
+    };
+    let mut items = Vec::new();
+    // Nothing comes after the checked-out commit.
+    if snap.head.oid != Some(commit.oid) {
+        items.push(EditItem {
+            label: "Edit commits after this…",
+            action: open(canopy_core::RangeStart::After(commit.oid)),
+            refused: refused.map(str::to_owned),
+        });
+    }
+    if commit.parents.is_empty() {
+        let head = snap.branches.iter().find(|branch| branch.is_head);
+        let upstream = head.and_then(|branch| branch.upstream.as_deref());
+        items.push(EditItem {
+            label: "Edit commits from this one…",
+            action: open(canopy_core::RangeStart::Root),
+            refused: refused
+                .map(str::to_owned)
+                .or_else(|| upstream.map(|name| format!("{name} already has the first commit."))),
+        });
+    }
+    items
+}
+
 /// The context menu of a commit row.
 pub fn commit_menu(
     m: &mut Menu<'_>,
     head: &canopy_core::HeadInfo,
     commit: &canopy_core::CommitSummary,
     forge: Option<&Forge>,
-    edit: Option<Action>,
+    edits: Vec<EditItem>,
     actions: &mut Vec<Action>,
 ) {
     let oid = commit.oid;
@@ -1484,12 +1522,19 @@ pub fn commit_menu(
         actions.push(Action::Op(Op::Revert(oid)));
     }
     reset_menu(m, head, oid, actions);
-    if let Some(edit) = edit
-        && m.item(icon::LIST_CHECKS, "Edit commits after this…")
-            .show(m.ui)
-            .clicked()
+    for EditItem {
+        label,
+        action,
+        refused,
+    } in edits
     {
-        actions.push(edit);
+        let mut item = m.item(icon::LIST_CHECKS, label).enabled(refused.is_none());
+        if let Some(why) = &refused {
+            item = item.disabled_reason(why.as_str());
+        }
+        if item.show(m.ui).clicked() && refused.is_none() {
+            actions.push(action);
+        }
     }
     m.separator();
     // Git writes no patch for a merge commit, so a context menu leaves the item out for one.
@@ -2291,6 +2336,67 @@ mod tests {
         };
         assert_eq!(title, "Hard reset main to 38b14e7?");
         assert_eq!(confirm, "Hard reset");
+    }
+
+    /// Every commit offers the editor for what comes after it, the first one also from itself on
+    /// while the branch has no upstream; a reason stands where it cannot open.
+    #[test]
+    fn a_commit_offers_the_editor_for_what_follows_it() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().expect("temporary tab");
+        let mut tab = RepoTab::new(
+            dir.path().into(),
+            &ctx,
+            100,
+            crate::settings::DiffPrefs::default(),
+        );
+        let mut snap = history_of(&["tip", "middle", "first"]);
+        for (at, parent) in [(0, 1), (1, 2)] {
+            snap.commits[at].parents = vec![snap.commits[parent].oid];
+        }
+        snap.commits[2].parents.clear();
+        snap.head = canopy_core::HeadInfo {
+            branch: Some("main".into()),
+            oid: Some(snap.commits[0].oid),
+            detached: false,
+        };
+        let mut branch = canopy_core::BranchInfo {
+            name: "main".into(),
+            target: snap.head.oid,
+            is_head: true,
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            worktree: None,
+        };
+        let offered = |tab: &mut RepoTab, snap: &canopy_core::RepoSnapshot, at: usize| {
+            tab.snap = Some(std::sync::Arc::new(snap.clone()));
+            edit_items(tab, snap, &snap.commits[at])
+                .into_iter()
+                .map(|item| (item.label, item.refused))
+                .collect::<Vec<_>>()
+        };
+        snap.branches = vec![branch.clone()];
+        let after = "Edit commits after this…";
+        let from = "Edit commits from this one…";
+        assert_eq!(offered(&mut tab, &snap, 0), []);
+        assert_eq!(offered(&mut tab, &snap, 1), [(after, None)]);
+        assert_eq!(offered(&mut tab, &snap, 2), [(after, None), (from, None)]);
+        branch.upstream = Some("origin/main".into());
+        snap.branches = vec![branch];
+        assert_eq!(
+            offered(&mut tab, &snap, 2),
+            [
+                (after, None),
+                (
+                    from,
+                    Some("origin/main already has the first commit.".into())
+                )
+            ]
+        );
+        snap.state = canopy_core::RepoState::Rebase;
+        let refused = &offered(&mut tab, &snap, 1)[0].1;
+        assert!(refused.is_some(), "a rebase is in progress");
     }
 
     #[test]

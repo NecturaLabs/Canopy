@@ -27,7 +27,8 @@ only the current build keeps a release, and the notes of every build stay in
   does it, and never throws uncommitted work away.
 - A reflog view, with the way back to commits no branch holds any more.
 - Edit commits from History: reorder, reword, edit, squash, fix up or drop the commits after one you
-  choose. Canopy checks the plan first, warns about commits already on the upstream, and keeps
+  choose, from the first one on, or on their way onto another branch, with the mouse or with single
+  keys. Canopy checks the plan first, warns about commits already on the upstream, and keeps
   the branch's old tip.
 
 [Unreleased]: https://github.com/NecturaLabs/Canopy/commits/main

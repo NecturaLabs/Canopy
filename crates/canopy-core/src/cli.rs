@@ -82,6 +82,8 @@ pub(crate) const PULL_AUTOSTASH_SINCE: (u32, u32) = (2, 51);
 /// `gpg.format = ssh` (git 2.34 release notes).
 pub(crate) const SSH_SIGNING_SINCE: (u32, u32) = (2, 34);
 pub(crate) const INITIAL_BRANCH_SINCE: (u32, u32) = (2, 28);
+/// `git rebase --empty` (git 2.26 release notes).
+pub(crate) const REBASE_EMPTY_SINCE: (u32, u32) = (2, 26);
 pub(crate) const MERGE_TREE_WRITE_TREE_SINCE: (u32, u32) = (2, 38);
 /// Git's exit status for a fatal error.
 pub(crate) const EXIT_FATAL: i32 = 128;
