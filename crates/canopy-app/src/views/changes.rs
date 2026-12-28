@@ -103,6 +103,8 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
         .clamp(lo, hi);
     let list = egui::Panel::left(panel_id)
         .resizable(false)
+        // The seam is drawn below: a second line beside it would double it.
+        .show_separator_line(false)
         .exact_size(width)
         .frame(egui::Frame::new().fill(s.pane))
         .show(ui, |ui| {

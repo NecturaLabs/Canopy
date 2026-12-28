@@ -324,7 +324,7 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
             ui.spacing_mut().item_spacing.x = m.toolbar_gap;
             let bar_start = ui.cursor().min.x;
             ui.add_space(left_pad);
-            let changes = snap.map_or(0, |s| s.status.len());
+            let changes = snap.map_or(0, |s| s.status.changed());
             let open_requests = open_requests(ui.ctx(), tab);
             view_tabs(
                 ui,

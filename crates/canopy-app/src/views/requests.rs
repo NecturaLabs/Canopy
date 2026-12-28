@@ -175,6 +175,7 @@ pub fn show(
         .clamp(lo, hi);
     let list_panel = egui::Panel::left(panel_id)
         .resizable(false)
+        .show_separator_line(false)
         .exact_size(width)
         .frame(egui::Frame::new().fill(list_ground).inner_margin(Margin {
             right: half_gutter,

@@ -1601,6 +1601,7 @@ impl eframe::App for CanopyApp {
             .map(|(url, _, s)| format!("Cloning {url}  ·  {s}"));
         egui::Panel::bottom("status")
             .exact_size(m.status_bar_height)
+            .show_separator_line(false)
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 // Standard: chrome with a top seam. Deeper: on the ground, no seam.

@@ -3026,7 +3026,23 @@ impl RepoTab {
         if list.iter().any(|f| f.path == sel.entry.path) {
             self.reload_diff();
         } else {
-            // The file moved to the other list (staged/unstaged) or is gone: follow it if possible.
+            // The file moved to the other list (staged or unstaged) or is gone. The next one in the
+            // list it left takes its place, so the stage key goes through a list file by file; the
+            // last one of a list is followed to the other.
+            let next = list
+                .iter()
+                .find(|f| f.path > sel.entry.path)
+                .or_else(|| list.last())
+                .cloned();
+            if let Some(entry) = next {
+                self.diff = None;
+                self.select_file(FileSelection {
+                    source: sel.source,
+                    entry,
+                    conflicted: sel.conflicted,
+                });
+                return;
+            }
             let other = if sel.source == DiffSource::Staged {
                 (&st.unstaged, DiffSource::Unstaged)
             } else {
@@ -4674,6 +4690,52 @@ mod tests {
         assert!(!tab.amend);
         assert_eq!(tab.commit_summary, "Merge topic (squashed)");
         assert_eq!(tab.commit_body, "Body");
+    }
+
+    /// The stage key goes through a list file by file instead of undoing itself.
+    #[test]
+    fn staging_the_open_file_opens_the_next_one_in_its_list() {
+        let (worker, _, _) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        let file = |path: &str| canopy_core::FileEntry {
+            path: path.into(),
+            ..open_unstaged_file().entry
+        };
+        let show = |tab: &mut RepoTab, unstaged: &[&str], staged: &[&str]| {
+            tab.snap = Some(Arc::new(RepoSnapshot {
+                status: canopy_core::WorkingStatus {
+                    unstaged: unstaged.iter().map(|p| file(p)).collect(),
+                    staged: staged.iter().map(|p| file(p)).collect(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }));
+            tab.reconcile_file_selection();
+            tab.file
+                .as_ref()
+                .map(|f| (f.source.clone(), f.entry.path.clone()))
+        };
+        tab.file = Some(FileSelection {
+            source: DiffSource::Unstaged,
+            entry: file("b"),
+            conflicted: false,
+        });
+        let open = |source, path: &str| Some((source, path.to_owned()));
+        // The next one, then back to the last that is left, then the staged file itself.
+        assert_eq!(
+            show(&mut tab, &["a", "c"], &["b"]),
+            open(DiffSource::Unstaged, "c")
+        );
+        assert_eq!(
+            show(&mut tab, &["a"], &["b", "c"]),
+            open(DiffSource::Unstaged, "a")
+        );
+        assert_eq!(
+            show(&mut tab, &[], &["a", "b", "c"]),
+            open(DiffSource::Staged, "a")
+        );
+        assert_eq!(show(&mut tab, &[], &[]), None);
     }
 
     #[test]

@@ -197,7 +197,7 @@ fn left(ui: &mut Ui, tab: Option<&RepoTab>, bar_width: f32, actions: &mut Vec<Ac
                     )));
                 });
             }
-            let n = s.status.len();
+            let n = s.status.changed();
             if n > 0 {
                 whole(ui, "changed", |ui| {
                     let changed = crate::number_format::count(ui, n);

@@ -223,6 +223,7 @@ fn header(
         .map_or(m.pane_header_height, |d| header_height(ui, d));
     egui::Panel::top("commit-pane-header")
         .exact_size(height)
+        .show_separator_line(false)
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
             let row = ui.max_rect();
