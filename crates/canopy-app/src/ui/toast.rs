@@ -1203,6 +1203,29 @@ impl Toasts {
         let source = repo
             .file_name()
             .map(|name| name.to_string_lossy().into_owned());
+    /// Takes back the Git settings notices that a new reading of `repo`'s configuration shows are
+    /// out of date: those about `repo` and, when no value of its own hides a shared one (`shared`),
+    /// those about the shared configuration. `now` is what the reading found, if anything; the
+    /// notice that already says it stays.
+    pub fn withdraw_git_reviews(&mut self, repo: &Path, shared: bool, now: Option<&GitReview>) {
+        let outdated = |offer: &Option<Offer>| {
+            let Some(Offer::GitReview(held)) = offer else {
+                return false;
+            };
+            let concerned = match &held.target {
+                GitReviewTarget::Global => shared,
+                GitReviewTarget::Repository(_) | GitReviewTarget::RestoredRepository(_) => {
+                    held.target.matches_repository(repo)
+                }
+                GitReviewTarget::Unavailable => false,
+            };
+            concerned && now.is_none_or(|now| !held.same_findings(now))
+        };
+        self.items.retain(|toast| !outdated(&toast.offer));
+        self.history.retain(|entry| !outdated(&entry.offer));
+        self.count_unread();
+    }
+
         // The title names the program, so one notice stands for every repository that needs it.
         if self
             .history

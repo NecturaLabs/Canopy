@@ -434,7 +434,8 @@ impl CanopyApp {
         self.swept = None;
     }
 
-    /// Puts what the finished configuration reads found into the notification center.
+    /// Puts what the finished configuration reads found into the notification center, in place of
+    /// what earlier reads found there.
     pub(super) fn poll_config_reads(&mut self, ctx: &egui::Context) {
         let mut waiting = Vec::new();
         for (path, rx) in std::mem::take(&mut self.config_reads) {
@@ -442,21 +443,29 @@ impl CanopyApp {
                 Ok(facts) => {
                     let lines =
                         settings_screen::against_recommendation(&facts, &self.settings, &path);
-                    if !lines.is_empty() {
+                    let review = (!lines.is_empty()).then(|| {
+                        crate::ui::toast::GitReview::new(
+                            &path,
+                            settings_screen::recommendations_are_global(
+                                &facts,
+                                &self.settings,
+                                &path,
+                            ),
+                            &lines,
+                        )
+                    });
+                    self.toasts.withdraw_git_reviews(
+                        &path,
+                        settings_screen::uses_only_shared(&facts),
+                        review.as_ref(),
+                    );
+                    if let Some(review) = review {
                         self.toasts.push_offer_for(
                             ctx,
                             Topic::Attention,
                             "Git settings differ from the recommendation",
                             settings_screen::notice_body(&lines),
-                            Offer::GitReview(crate::ui::toast::GitReview::new(
-                                &path,
-                                settings_screen::recommendations_are_global(
-                                    &facts,
-                                    &self.settings,
-                                    &path,
-                                ),
-                                &lines,
-                            )),
+                            Offer::GitReview(review),
                             &path,
                         );
                     }
@@ -592,6 +601,44 @@ mod tests {
                 "{scope}: {saved}"
             );
         }
+    }
+
+    /// Once the configuration no longer holds what a notice names, the notice goes: from its card,
+    /// the center and the bell. A repository whose own value covers a shared one says nothing
+    /// about the shared one.
+    #[test]
+    fn a_notice_goes_when_the_configuration_no_longer_holds_what_it_names() {
+        use crate::repo_config::{ConfigValue, GitFacts};
+        let facts = |value: &str, scope: &str| GitFacts {
+            cleanup: Some(ConfigValue {
+                key: "commit.cleanup".into(),
+                value: value.into(),
+                scope: scope.into(),
+                origin: "file:config".into(),
+                file: Some("/etc/gitconfig".into()),
+            }),
+            system_files: vec!["/etc/gitconfig".into()],
+            ..GitFacts::default()
+        };
+        let read = |app: &mut CanopyApp, repo: &str, facts: GitFacts| {
+            let (send, reply) = crossbeam_channel::bounded(1);
+            send.send(facts).expect("facts");
+            app.config_reads = vec![(repo.into(), reply)];
+            app.poll_config_reads(&egui::Context::default());
+            app.toasts
+                .to_json()
+                .matches("Git settings differ from the recommendation")
+                .count()
+        };
+        let mut app = test_app();
+        assert_eq!(read(&mut app, "/work/one", facts("verbatim", "system")), 1);
+        assert_eq!(read(&mut app, "/work/two", facts("default", "local")), 1);
+        assert_eq!(read(&mut app, "/work/two", facts("default", "system")), 0);
+
+        assert_eq!(read(&mut app, "/work/one", facts("verbatim", "local")), 1);
+        assert_eq!(read(&mut app, "/work/two", GitFacts::default()), 1);
+        assert_eq!(read(&mut app, "/work/one", facts("whitespace", "local")), 1);
+        assert_eq!(read(&mut app, "/work/one", GitFacts::default()), 0);
     }
 
     /// Git makes a new repository in the ref format the user's configuration asks for, and Canopy

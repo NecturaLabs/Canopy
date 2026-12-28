@@ -7315,14 +7315,42 @@ pub(crate) fn recommendations_are_global(
 ) -> bool {
     let home = crate::settings::home_dir();
     let xdg = std::env::var_os("XDG_CONFIG_HOME")
+    against_recommendation(&without_shared(facts, &global_files()), settings, repo).is_empty()
+}
+
+/// Whether the repository sets none of the values [`against_recommendation`] reads itself, so its
+/// reading also says what the shared configuration holds now.
+pub(crate) fn uses_only_shared(facts: &GitFacts) -> bool {
+    let own = without_shared(facts, &global_files());
+    let pull = own.pull.map(|pull| pull.sources).unwrap_or_default();
+    pull.is_empty()
+        && [own.prune_tags, own.autostash, own.values, own.remote_prune]
+            .iter()
+            .all(Vec::is_empty)
+        && [
+            own.fetch_prune,
+            own.gpg_sign,
+            own.gpg_format,
+            own.follow_tags,
+            own.submodule_recurse,
+            own.push_default,
+            own.conflict_style,
+            own.cleanup,
+            own.initial_branch,
+        ]
+        .iter()
+        .all(Option::is_none)
+}
+
+/// The user's main global configuration files.
+fn global_files() -> Vec<PathBuf> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home.join(".config"));
-    let global = std::env::var_os("GIT_CONFIG_GLOBAL").map_or_else(
+    std::env::var_os("GIT_CONFIG_GLOBAL").map_or_else(
         || vec![home.join(".gitconfig"), xdg.join("git/config")],
         |path| vec![path.into()],
-    );
-    against_recommendation(&without_shared(facts, &global), settings, repo).is_empty()
+    )
 }
 
 /// `facts` without the values that git's system files or one of the `global` files set.
