@@ -101,7 +101,7 @@ pub(super) fn show(
     let name = folder(&form.path);
     let title = match removal {
         Some(r) if deleting => format!(
-            "Delete {}?",
+            "Remove {name} and delete {}?",
             plural(r.changed_files(), "changed file", "changed files")
         ),
         _ => format!("Remove worktree {name}?"),
@@ -129,8 +129,12 @@ pub(super) fn show(
                         Callout::new(
                             Tone::Danger,
                             format!(
-                                "Removing {name} deletes {} that are not in any commit. This cannot be undone.",
-                                plural(removal.changed_files(), "file", "files")
+                                "Removing {name} will permanently delete {}.",
+                                plural(
+                                    removal.changed_files(),
+                                    "uncommitted file",
+                                    "uncommitted files"
+                                )
                             ),
                         )
                         .show(ui);
@@ -148,9 +152,9 @@ pub(super) fn show(
                             p.warning,
                         );
                     }
-                    loss(ui, &format!("{} deleted:", plural(removal.modified.count, "modified tracked file", "modified tracked files")), &removal.modified, p.danger);
-                    loss(ui, &format!("{} deleted:", plural(removal.untracked.count, "untracked file", "untracked files")), &removal.untracked, p.danger);
-                    loss(ui, &format!("{} deleted without asking:", plural(removal.ignored.count, "ignored file or folder", "ignored files and folders")), &removal.ignored, p.warning);
+                    loss(ui, &format!("{} to delete:", plural(removal.modified.count, "modified tracked file", "modified tracked files")), &removal.modified, p.danger);
+                    loss(ui, &format!("{} to delete:", plural(removal.untracked.count, "untracked file", "untracked files")), &removal.untracked, p.danger);
+                    loss(ui, &format!("{} to delete:", plural(removal.ignored.count, "ignored file or folder", "ignored files and folders")), &removal.ignored, p.warning);
                     if removal.unreachable_commits > 0 {
                         ui.add_space(theme::XS);
                         Callout::new(
@@ -617,6 +621,68 @@ mod tests {
             confirm.description.as_deref(),
             Some("The check of the worktrees failed")
         );
+    }
+
+    /// Nothing is gone while Cancel is still on offer: the question names the loss as one to
+    /// come, and one file reads as one file.
+    #[test]
+    fn the_loss_is_still_to_come_and_counts_one_as_one() {
+        let ctx = setup();
+        let read = |removal: &WorktreeRemoval, deleting: bool| {
+            let tab = tab_with(removal);
+            let mut form = RemoveWorktreeForm::new(tab.path.clone(), removal.path.clone(), 1);
+            form.deleting = deleting;
+            frames(&ctx, &mut form, &tab)
+                .0
+                .into_iter()
+                .flat_map(|n| [n.label, n.value])
+                .flatten()
+                .collect::<Vec<String>>()
+        };
+        let mut one = removal();
+        one.modified = WorktreeLoss::default();
+        one.untracked = WorktreeLoss {
+            count: 1,
+            first: vec!["extra".into()],
+        };
+        one.ignored = WorktreeLoss {
+            count: 1,
+            first: vec!["target/".into()],
+        };
+        for (removal, deleting, expected) in [
+            (
+                &one,
+                true,
+                &[
+                    "Remove canopy-wt and delete 1 changed file?",
+                    "Removing canopy-wt will permanently delete 1 uncommitted file.",
+                    "1 untracked file to delete:",
+                    "1 ignored file or folder to delete:",
+                ][..],
+            ),
+            (
+                &removal(),
+                true,
+                &[
+                    "Remove canopy-wt and delete 3 changed files?",
+                    "Removing canopy-wt will permanently delete 3 uncommitted files.",
+                    "1 modified tracked file to delete:",
+                    "2 untracked files to delete:",
+                ],
+            ),
+            (&one, false, &["1 untracked file to delete:"]),
+        ] {
+            let said = read(removal, deleting);
+            for text in expected {
+                assert!(said.iter().any(|s| s == text), "{text:?} not in {said:?}");
+            }
+            for wrong in ["1 file that are", " deleted:", "without asking"] {
+                assert!(
+                    !said.iter().any(|s| s.contains(wrong)),
+                    "{wrong:?}: {said:?}"
+                );
+            }
+        }
     }
 
     /// What else the removal loses is said in the words Forget missing worktrees uses, without
