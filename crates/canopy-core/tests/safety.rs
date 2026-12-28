@@ -86,6 +86,35 @@ fn ignore_templates_preserve_existing_rules_and_are_idempotent() {
     assert_eq!(fs::read_to_string(p.join("a.txt")).unwrap(), "one\n");
 }
 
+/// A folder can be new to Git as a whole and still hold ignored files.
+#[test]
+fn ignored_paths_inside_an_untracked_folder_match_git() {
+    isolate_git!(ignored_paths_inside_an_untracked_folder_match_git);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    fs::create_dir_all(p.join("new").join("deep")).unwrap();
+    fs::write(p.join(".gitignore"), "*.log\n*.tmp\n").unwrap();
+    for file in ["new/kept.txt", "new/a.log", "new/deep/b.tmp"] {
+        fs::write(p.join(file), "x\n").unwrap();
+    }
+    let status = git(
+        p,
+        &[
+            "status",
+            "--porcelain",
+            "--ignored=matching",
+            "--untracked-files=all",
+        ],
+    );
+    let mut expected: Vec<_> = status
+        .lines()
+        .filter_map(|line| line.strip_prefix("!! "))
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(expected, ["new/a.log", "new/deep/b.tmp"], "what git lists");
+    assert_eq!(repo.ignored_paths(100).unwrap().paths, expected);
+}
+
 #[test]
 fn ignored_paths_match_git_and_collapse_ignored_directories() {
     isolate_git!(ignored_paths_match_git_and_collapse_ignored_directories);

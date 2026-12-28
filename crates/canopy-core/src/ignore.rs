@@ -438,7 +438,9 @@ impl Repo {
         let mut options = crate::status::options();
         options
             .include_ignored(true)
-            .include_untracked(false)
+            // Without the untracked files libgit2 never looks into a folder that is untracked as a
+            // whole, and misses the ignored files in it.
+            .include_untracked(true)
             .recurse_ignored_dirs(false)
             .recurse_untracked_dirs(true)
             .show(git2::StatusShow::Workdir)
