@@ -61,6 +61,11 @@ jobs:
           git config --global user.name "Canopy CI"
           git config --global user.email "ci@canopy.invalid"
           git config --global init.defaultBranch main
+      # The runner's own is LibreSSL, which has not every option the update signature tests use.
+      - name: Put OpenSSL 3 first
+        if: runner.os == 'macOS'
+        run: |
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
       - name: Run the workspace tests
         run: cargo test --workspace --locked --no-fail-fast
       - name: Install the tools for the hidden-window check

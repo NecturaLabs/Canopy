@@ -244,7 +244,8 @@ interruption during a live swap.
   is a draft until every file is attached, and nothing can be added after it is published.
 - The **Native targets** workflow runs the workspace tests and the installer's fixture on Linux
   arm64 and Intel macOS, which the release cross-compiles for: on a promotion pull request to
-  `main`, every week and by hand. On Linux it also launches Canopy on the test compositor.
+  `main`, every week and by hand. On Linux it also launches Canopy on the test compositor. Its jobs
+  are not required checks: look at them before merging a promotion.
 - `NecturaLabs/app-updates` (public) holds `canopy/latest.json`, `beta.json`, `install.sh`,
   `install.ps1` and the releases `canopy-build-<n>`. The build each channel serves is the `version`
   in its manifest: `gh api -H 'Accept: application/vnd.github.raw'
