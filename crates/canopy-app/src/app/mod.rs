@@ -1584,9 +1584,9 @@ impl eframe::App for CanopyApp {
                             ui.add_space(theme::SM);
                             navigation_menu(ui, |ui| {
                                 ui.set_width(m.sidebar_width);
-                                ui.set_max_height(ctx.content_rect().height() * 0.7);
+                                let cap = ctx.content_rect().height() * 0.7;
                                 let ground = theme::surfaces(ui.ctx()).overlay;
-                                sidebar::show_on(ui, tab, &mut actions, ground);
+                                sidebar::show_drawer(ui, tab, &mut actions, ground, cap);
                             });
                             toolbar::actions_bar(ui, tab, &mut actions);
                         });
@@ -2925,6 +2925,52 @@ mod tests {
         assert!(upright.top() >= top, "{upright:?} cuts the banner");
         let level = gutters.iter().find(below).expect("under the banner");
         assert!((level.center().y - top).abs() < 0.5, "{gutters:?}");
+    }
+
+    /// The drawer fits its height to its rows the first time it opens, and one click still opens
+    /// it.
+    #[test]
+    fn one_click_opens_the_branch_drawer() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            PathBuf::from("fixture"),
+            100,
+            settings::DiffPrefs::default(),
+            worker,
+        );
+        tab.snap = Some(std::sync::Arc::new(canopy_core::RepoSnapshot::default()));
+        let mut draw = |events| {
+            let mut button = egui::Rect::NOTHING;
+            let mut open = false;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    open = false;
+                    button = navigation_menu(ui, |ui| {
+                        open = true;
+                        ui.set_width(240.0);
+                        let ground = theme::surfaces(ui.ctx()).overlay;
+                        sidebar::show_drawer(ui, &mut tab, &mut Vec::new(), ground, 400.0);
+                    })
+                    .rect;
+                },
+            );
+            output.textures_delta.clear();
+            (button.center(), open)
+        };
+        let (at, open) = draw(Vec::new());
+        assert!(!open);
+        // Both halves of a quick click arrive in one frame.
+        let mut click = crate::ui::kit::testkit::press(at);
+        click.extend(crate::ui::kit::testkit::release(at));
+        draw(click);
+        for _ in 0..3 {
+            assert!(draw(Vec::new()).1, "the drawer closed itself");
+        }
     }
 
     #[test]

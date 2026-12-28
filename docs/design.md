@@ -380,7 +380,8 @@ in the density's metrics:
 ```
 
 - Sidebar defaults to 250 points (resizable, 190–460). Below 1000 logical points it moves into
-  the toolbar's navigation menu, preserving room for repository content. It stays open for
+  the toolbar's navigation menu, preserving room for repository content. The menu is as tall as
+  its content, or, past 70% of the window, ends under its last whole row. It stays open for
   section toggles, double-click checkout and context menus. A section's items sit one
   `tree_indent` right of its header's icon (the header reads as their parent; a remote's branches
   one level further). At each level of a tree a folder and a branch share one glyph column (the
