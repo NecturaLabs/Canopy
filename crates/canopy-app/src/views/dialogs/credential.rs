@@ -49,6 +49,10 @@ pub(super) fn credential(
     let dialog = KitDialog::new(salt)
         .title(heading)
         .icon(glyph)
+        .icon_tone(match prompt.kind {
+            PromptKind::YesNo => Tone::Warning,
+            _ => Tone::Neutral,
+        })
         .width(DialogWidth::Form)
         .blocking();
     let reply = |value: Option<String>| {

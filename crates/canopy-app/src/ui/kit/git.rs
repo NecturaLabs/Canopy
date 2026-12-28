@@ -495,8 +495,8 @@ mod tests {
         nectura_ui::kit::testkit::frame(ctx, events, |ui| f(ui));
     }
 
-    /// Every ref pill shares one tonal design in its lane's colour: a ground in its hue, label and
-    /// glyph white where white reads and in the lane colour otherwise; the checked-out branch is tinted more. Label and glyph read at 4.5:1 on the pill
+    /// Every ref tag shares one design in its lane's colour: a trace of it under a label and glyph in
+    /// it, and a full ground for the checked-out branch. Label and glyph read at 4.5:1 on the tag
     /// wherever it sits, in either style, and two lanes tell apart.
     #[test]
     fn every_ref_pill_is_tinted_in_its_lane() {

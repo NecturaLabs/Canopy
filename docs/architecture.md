@@ -35,6 +35,7 @@ UI-agnostic and synchronous. It returns plain data and never spawns threads of i
 | `model.rs` | Plain data passed to the UI: `RepoSnapshot`, `BranchInfo`, `RemoteInfo`, `TagInfo`, `StashInfo`, `FileEntry`, `WorkingStatus`, `CommitSummary`, `CommitDetails`, `RefLabel`. |
 | `repo.rs` | `Repo`: open, discover (walking upward), init. `snapshot()` gathers HEAD, repository state, branches with ahead/behind, remotes, tags, stashes, status and the first N commits in topological order. |
 | `graph.rs` | Lane layout for the commit graph (below). Unit tested. |
+| `history.rs` | The ordered history of an open repository, kept while no ref moves: `Repo::history` returns the newest commits with their graph rows, walking everything only when `HEAD`, a branch, a remote branch, a tag or the end of a shallow clone has changed. |
 | `image_diff.rs` | Reads up to 20 MiB per raster diff side, checking regular worktree files and blob metadata before copying. Only an explicit retry in a trusted folder may fetch missing objects. |
 | `diff.rs` | `FileDiff`, `Hunk`, `DiffLine`, `Whitespace`; context and whitespace options; builds single-hunk patches for hunk staging. |
 | `message.rs` | Hints on a commit message before it is committed: a summary over 72 characters and description lines over 72 that cannot be wrapped (not indented, not quoted, more than one word). Pure; counts characters, not bytes. The composer shows them when Settings → Git → Check commit messages is on, and they never block the commit. |
@@ -263,7 +264,7 @@ repository and update the submodule pointer here.
 | `contrast.rs` | Colour maths on `OKLab` lightness: `derive` makes a theme's high-contrast palette (grounds and hues kept, each foreground moved to the ratio Midnight's contrast reference keeps), `lift` moves every foreground drawn on a ground to at least a reference palette's ratios times a margin, `fit` does that for one colour, and `clear` moves one colour until it reads at a given ratio on a given ground. |
 | `custom_theme.rs` | The custom theme: `CustomTheme`, the saved choices (base Midnight or Daylight, accent hue and intensity, tint hue and strength) and the `Palette` they make. Each colour is recoloured at its own luminance; then the grounds keep the base's steps (`keep_steps`), `contrast::lift` moves foregrounds to the base theme's ratios times 1.04, and text colours clear every wash they are drawn over (`clear_text`). Status colours, graph lanes, syntax, danger and diff colours keep the base's hues. |
 | `fonts.rs` | Registers the bundled fonts: Inter, JetBrains Mono NL, Phosphor, the heading face and the Canopy CJK fallback. |
-| `art.rs` | The illustrations (logo mark, welcome canopy, empty-state spots) drawn with the painter in the active theme's colours; each grows in once when it appears. |
+| `art.rs` | The illustrations (logo mark, empty-state spots) drawn with the painter in the active theme's colours; each grows in once when it appears. |
 
 ## Threading model
 
@@ -467,8 +468,8 @@ without any further computation.
 
 The layout runs on the worker as part of the snapshot. It keeps the active lanes and next colour
 between rows. Given the same commit order, continuing from that state gives the same rows as one
-pass, including at boundaries between merges and disconnected histories. Each snapshot still
-starts a fresh walk and layout.
+pass, including at boundaries between merges and disconnected histories. A further page continues from
+the state the last one ended in; a moved ref starts a fresh walk and layout (`history.rs`).
 
 ## Why libgit2 and the git CLI
 
@@ -648,8 +649,11 @@ files (`mangled.rs`).
 
 ## Performance
 
-- The snapshot loads the first 2000 commits by default; "Load more" extends the walk. Graph layout
-  for those rows is computed once per snapshot, on the worker.
+- The snapshot loads the first 2000 commits by default. libgit2 sorts by walking the whole history
+  first, so the order of that walk, the commits read and the graph's layout state are kept on the
+  worker (`history.rs`) and used again while no ref has moved: a refresh after a file changed reads no
+  commit, and the next page reads only its own. The next page loads by itself when the end of the
+  list comes on screen; a search waits for its button.
 - Large results cross from the worker as `Arc`s (snapshot, commit details, diff, conflict file)
   and the tab keeps them that way: a frame clones pointers, never the data. Facts a frame would
   otherwise recompute from the snapshot (remote branches per remote, graph width, visible submodule rows and their states) are derived
@@ -707,6 +711,11 @@ The command exits non-zero and names any operation whose repeated p95 exceeds it
 one fixture. `--samples` changes the odd number of warm samples; use the default for
 budget checks.
 
+Since the history is kept between reads (`history.rs`), the repeats of the snapshot and history rows
+time a refresh with unmoved refs, and only their first column times a walk. The baseline below is
+from before that; on the machine the change was measured on (i9-9900K, release), the median refresh
+of a page went from 17.7 to 4.6 ms at 5,300 commits and from 492 to 169 ms at 212,000.
+
 The initial baseline was measured at Canopy `0f4c62d` plus this harness on a shared
 AMD EPYC 9V74 Linux VM (Debian 13, kernel 6.18.64, tmpfs fixtures, Git 2.56.1,
 Rust 1.100.0, workspace release profile, 21 warm samples). All figures are
@@ -734,9 +743,9 @@ repository's core calls, not UI worker jobs with 30 open repositories.
 | Operation | 5,000 mainline p95 limit (ms) | 50,000 mainline p95 limit (ms) |
 |---|---:|---:|
 | `snapshot-page` | 50 | 250 |
-| `snapshot-all` | 250 | 2000 |
-| `history-page` | 150 | 300 |
-| `history-all` | 100 | 1200 |
+| `snapshot-all` | 100 | 500 |
+| `history-page` | 10 | 60 |
+| `history-all` | 20 | 150 |
 | `graph-page` | 0.5 | 0.6 |
 | `graph-all` | 1.25 | 25 |
 | `commit-details` | 0.25 | 0.25 |
@@ -757,7 +766,8 @@ First is the first frame of that case, not a fresh process or empty global UI ca
 frames are excluded, then the harness reports the median and nearest-rank p95 over 121 frames
 with scroll input. Supply a ceiling derived from an idle reference run, in milliseconds, using
 `--frames --frame-p95-limit-ms MS` without `--report-only`. The command names every case over that
-ceiling and exits non-zero. There is no default headless budget: the [30-tab stress
+ceiling and exits non-zero. 4 ms is the reference ceiling on an i9-9900K, where the slowest case (the resolver) has a p95 of 1.6 ms.
+There is no default headless budget: the [30-tab stress
 test](stress-test.md) measures native frame cadence, so its limits do not apply to these CPU
 timings. Compare the same host and release configuration. A reference UI budget and workload
 coverage for a wide graph remain open.

@@ -4004,7 +4004,12 @@ impl RepoTab {
                                 .lines
                                 .iter()
                                 // Tabs show as four spaces (`diff::code_job`).
-                                .map(|l| l.text.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>())
+                                .map(|l| {
+                                    l.text
+                                        .chars()
+                                        .map(|c| if c == '\t' { 4 } else { 1 })
+                                        .sum::<usize>()
+                                })
                                 .max()
                                 .unwrap_or(0)
                         });

@@ -122,8 +122,8 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
         .exact_size(width)
         .frame(egui::Frame::new().fill(s.pane))
         .show(ui, |ui| {
-            let list_frame =
-                egui::Frame::new().inner_margin(egui::Margin::same(crate::ui::points_i8(theme::SM)));
+            let list_frame = egui::Frame::new()
+                .inner_margin(egui::Margin::same(crate::ui::points_i8(theme::SM)));
             let column = ui.available_height();
             let notice = identity_notice(tab.identity.as_ref(), tab.identity_error.is_some());
             if column < pinned_column_min(notice.is_some()) {

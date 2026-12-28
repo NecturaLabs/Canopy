@@ -2111,6 +2111,11 @@ fn repository_panes(
             .default_size(m.sidebar_width)
             .label("Resize the sidebar")
             .seam(false)
+            .line_inset(if deeper || p.strict {
+                0.0
+            } else {
+                FRAME_RADIUS
+            })
             .show(ui, rect.right(), rect.y_range());
         if handle.changed()
             && let Some(mut state) = PanelState::load(ui.ctx(), panel_id)
@@ -2308,8 +2313,11 @@ fn content_frame(ui: &egui::Ui, sidebar: egui::Rect) {
     let area = Rect::from_min_max(sidebar.right_top(), pos2(screen.right(), sidebar.bottom()));
     // The bars' seams end where the frame turns, and the sidebar has none of its own.
     for (y, ground) in [(area.top() - w, s.deck.bottom), (area.bottom(), s.panel)] {
-        let over_sidebar =
-            Rect::from_min_size(pos2(sidebar.left(), y), vec2(sidebar.width() + r, w));
+        // On whole pixels, or a trace of the seam stays beside it at a fractional zoom.
+        let ppp = painter.pixels_per_point();
+        let (from, to) = ((y * ppp).floor() / ppp, ((y + w) * ppp).ceil() / ppp);
+        let right = sidebar.right() + r;
+        let over_sidebar = Rect::from_min_max(pos2(sidebar.left(), from), pos2(right, to));
         painter.rect_filled(over_sidebar, 0.0, ground);
     }
     let side = Rect::from_min_max(pos2(area.left() - w, area.top()), area.left_bottom());
