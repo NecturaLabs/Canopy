@@ -30,7 +30,7 @@ use crate::tab::{RepoTab, RequestPane, credential_refused, host_failed, host_unr
 use crate::ui::art;
 use crate::ui::kit::avatar::{Avatar, AvatarSize, Person};
 use crate::ui::kit::button::{LinkButton, icon_button_side};
-use crate::ui::kit::chip::{self, Badge};
+use crate::ui::kit::chip;
 use crate::ui::kit::choice::Segmented;
 use crate::ui::kit::field::{SearchField, TextArea};
 use crate::ui::kit::git::{RefPill, diff_counts_galley, show_diff_counts};
@@ -41,9 +41,11 @@ use crate::ui::kit::select::{self, Select};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{Callout, EmptyAction, EmptyState, NoticeAction};
 use crate::ui::kit::{self, Button, IconButton, Size, Tone, a11y, paint};
+use crate::ui::meaning::Meaning;
 use crate::ui::motion;
 use crate::ui::theme::{self, Palette, Style, palette};
 use crate::ui::widgets::{self, forge_icon};
+use crate::views::commit_detail;
 use crate::views::dialogs::Dialog;
 use crate::views::state_banner;
 
@@ -355,9 +357,14 @@ fn compact_navigation(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind) {
                             vec2(ui.available_width(), Size::Sm.height()),
                             Layout::left_to_right(Align::Center),
                             |ui| {
-                                ui.label(RichText::new(glyph).size(m.icon_md).color(tone.color(p)))
-                                    .kit_tooltip(state)
-                                    .show();
+                                commit_detail::spoken_icon(
+                                    ui.label(
+                                        RichText::new(glyph).size(m.icon_md).color(tone.color(p)),
+                                    ),
+                                    state,
+                                )
+                                .kit_tooltip(state)
+                                .show();
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(&title)
@@ -399,13 +406,13 @@ const LIST_MAX: f32 = 800.0;
 const LIST_MIN: f32 = 220.0;
 const LIST_FLOOR: f32 = 160.0;
 
-/// The checks' disclosure line, its glyph and its tone (V22): red when any failed, amber while
-/// any run, green when all passed.
-fn checks_summary(failed: usize, pending: usize, total: usize) -> (&'static str, Tone, String) {
+/// The checks' disclosure line, its glyph and what it means (V22): failed when any did, running
+/// while any run, passed when all did.
+fn checks_summary(failed: usize, pending: usize, total: usize) -> (&'static str, Meaning, String) {
     if failed > 0 {
         (
             icon::X_CIRCLE,
-            Tone::Danger,
+            Meaning::ChecksFailed,
             format!(
                 "{} of {} checks failed",
                 number_format::count_in_message(failed),
@@ -415,7 +422,7 @@ fn checks_summary(failed: usize, pending: usize, total: usize) -> (&'static str,
     } else if pending > 0 {
         (
             icon::CIRCLE_DASHED,
-            Tone::Warning,
+            Meaning::ChecksRunning,
             format!(
                 "{} of {} checks running",
                 number_format::count_in_message(pending),
@@ -425,7 +432,7 @@ fn checks_summary(failed: usize, pending: usize, total: usize) -> (&'static str,
     } else {
         (
             icon::CHECK_CIRCLE,
-            Tone::Success,
+            Meaning::ChecksPassed,
             format!(
                 "All {} checks passed",
                 number_format::count_in_message(total)
@@ -485,13 +492,13 @@ fn no_forge(local: bool) -> (&'static str, (String, Action)) {
     }
 }
 
-/// A request's state: its glyph, tone and word.
-fn state_style(r: &RequestSummary) -> (&'static str, Tone, &'static str) {
+/// A request's state: its glyph, meaning and word.
+fn state_style(r: &RequestSummary) -> (&'static str, Meaning, &'static str) {
     match (r.state, r.draft) {
-        (RequestState::Open, true) => (icon::PENCIL_SIMPLE_LINE, Tone::Neutral, "Draft"),
-        (RequestState::Open, false) => (icon::GIT_PULL_REQUEST, Tone::Success, "Open"),
-        (RequestState::Merged, _) => (icon::GIT_MERGE, Tone::Accent, "Merged"),
-        (RequestState::Closed, _) => (icon::GIT_PULL_REQUEST, Tone::Danger, "Closed"),
+        (RequestState::Open, true) => (icon::PENCIL_SIMPLE_LINE, Meaning::RequestDraft, "Draft"),
+        (RequestState::Open, false) => (icon::GIT_PULL_REQUEST, Meaning::RequestOpen, "Open"),
+        (RequestState::Merged, _) => (icon::GIT_MERGE, Meaning::RequestMerged, "Merged"),
+        (RequestState::Closed, _) => (icon::GIT_PULL_REQUEST, Meaning::RequestClosed, "Closed"),
     }
 }
 
@@ -600,13 +607,13 @@ impl Signals {
         }
     }
 
-    /// The glyphs of the row, in order, with their colour tone and what they say.
-    fn glyphs(self) -> Vec<(&'static str, Tone, String)> {
+    /// The glyphs of the row, in order, with their meaning and what they say.
+    fn glyphs(self) -> Vec<(&'static str, Meaning, String)> {
         let mut out = Vec::new();
         match self.ci {
             Some(Ci::Passing { total }) => out.push((
                 icon::CHECK_CIRCLE,
-                Tone::Success,
+                Meaning::ChecksPassed,
                 format!(
                     "All {} checks passed",
                     number_format::count_in_message(total)
@@ -614,7 +621,7 @@ impl Signals {
             )),
             Some(Ci::Failing { failed, total }) => out.push((
                 icon::X_CIRCLE,
-                Tone::Danger,
+                Meaning::ChecksFailed,
                 format!(
                     "{} of {} checks failed",
                     number_format::count_in_message(failed),
@@ -623,7 +630,7 @@ impl Signals {
             )),
             Some(Ci::Running { pending, total }) => out.push((
                 icon::CIRCLE_DASHED,
-                Tone::Warning,
+                Meaning::ChecksRunning,
                 format!(
                     "{} of {} checks running",
                     number_format::count_in_message(pending),
@@ -633,17 +640,21 @@ impl Signals {
             Some(Ci::Overall(CheckState::Success)) => {
                 out.push((
                     icon::CHECK_CIRCLE,
-                    Tone::Success,
+                    Meaning::ChecksPassed,
                     "Checks passed".to_owned(),
                 ));
             }
             Some(Ci::Overall(CheckState::Failure)) => {
-                out.push((icon::X_CIRCLE, Tone::Danger, "Checks failed".to_owned()));
+                out.push((
+                    icon::X_CIRCLE,
+                    Meaning::ChecksFailed,
+                    "Checks failed".to_owned(),
+                ));
             }
             Some(Ci::Overall(CheckState::Pending)) => {
                 out.push((
                     icon::CIRCLE_DASHED,
-                    Tone::Warning,
+                    Meaning::ChecksRunning,
                     "Checks running".to_owned(),
                 ));
             }
@@ -651,19 +662,27 @@ impl Signals {
         }
         match self.review {
             Some(Verdict::Approved) => {
-                out.push((icon::THUMBS_UP, Tone::Success, "Approved".to_owned()));
+                out.push((
+                    icon::THUMBS_UP,
+                    Meaning::ReviewApproved,
+                    "Approved".to_owned(),
+                ));
             }
             Some(Verdict::ChangesRequested) => out.push((
                 icon::NOTE_PENCIL,
-                Tone::Danger,
+                Meaning::ReviewChangesRequested,
                 CHANGES_REQUESTED.to_owned(),
             )),
             Some(Verdict::Commented) => {
-                out.push((icon::CHAT_CIRCLE, Tone::Neutral, "Reviewed".to_owned()));
+                out.push((
+                    icon::CHAT_CIRCLE,
+                    Meaning::ReviewCommented,
+                    "Reviewed".to_owned(),
+                ));
             }
             Some(Verdict::Required) => out.push((
                 icon::USER_CIRCLE_DASHED,
-                Tone::Neutral,
+                Meaning::ReviewRequired,
                 "Review required".to_owned(),
             )),
             None => {}
@@ -1644,8 +1663,8 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
     } = d;
     let p = palette(ui.ctx());
     let m = theme::metrics();
-    let (glyph, tone, state) = state_style(r);
-    let color = tone.color(p);
+    let (glyph, meaning, state) = state_style(r);
+    let color = meaning.color(p);
     let number = number_text(kind, r.number);
     // Nothing known (no rollup yet or at all, and never opened): said, rather than left to look
     // like a request without checks.
@@ -1653,7 +1672,7 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
         || {
             vec![(
                 icon::QUESTION,
-                Tone::Neutral,
+                Meaning::Unknown,
                 "Checks and reviews not loaded".to_owned(),
             )]
         },
@@ -1722,13 +1741,13 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
             );
             // The checks and the reviews at the right of the title line.
             let mut right = c.right();
-            for (glyph, tone, _) in glyphs.iter().rev() {
+            for (glyph, meaning, _) in glyphs.iter().rev() {
                 painter.text(
                     pos2(right, title_y),
                     Align2::RIGHT_CENTER,
                     *glyph,
                     FontId::proportional(m.icon_md),
-                    tone.color(p),
+                    meaning.color(p),
                 );
                 right -= m.icon_md + theme::XS;
             }
@@ -1808,7 +1827,7 @@ impl LabelTint {
         match self {
             Self::Provider([r, g, b]) => Color32::from_rgb(r, g, b),
             Self::Name(hash) => p.lanes[(hash as usize) % p.lanes.len()],
-            Self::Count => Tone::Neutral.color(p),
+            Self::Count => Meaning::Count.color(p),
         }
     }
 }
@@ -1923,7 +1942,7 @@ fn apart(a: Color32, b: Color32) -> f32 {
 
 /// Replicate the kit badge's sizing and accessible label without adding external hues to its cache.
 fn request_label_badge(ui: &mut Ui, label: &RequestLabel, p: &Palette) {
-    let badge = Badge::new(label.name.clone());
+    let badge = Meaning::Name.badge(label.name.clone());
     let tint = LabelTint::from_label(label);
     if !matches!(tint, LabelTint::Provider(_)) {
         badge.hue(tint.hue(p)).show(ui);
@@ -2134,9 +2153,11 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                 .show(ui, |ui| {
                     ui.set_max_width(ui.available_width().min(theme::MEASURE));
                     if !reading {
-                        let (glyph, tone, state) = state_style(&summary);
+                        let (glyph, meaning, state) = state_style(&summary);
                         ui.horizontal(|ui| {
-                            Badge::new(format!("{glyph} {state}")).tone(tone).show(ui);
+                            commit_detail::without_icons(
+                                meaning.badge(format!("{glyph} {state}")).show(ui),
+                            );
                             ui.label(
                                 RichText::new(number_text(kind, summary.number))
                                     .size(m.subtitle_size)
@@ -2144,10 +2165,12 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                             );
                             if let Some(d) = &details {
                                 let n = number_format::count(ui, d.comments.len());
-                                ui.label(
-                                    RichText::new(format!("{} {n}", icon::CHATS))
-                                        .size(m.body_size)
-                                        .color(p.text_dim),
+                                commit_detail::without_icons(
+                                    ui.label(
+                                        RichText::new(format!("{} {n}", icon::CHATS))
+                                            .size(m.body_size)
+                                            .color(p.text_dim),
+                                    ),
                                 )
                                 .kit_tooltip(format!(
                                     "{n} comment{}",
@@ -2636,10 +2659,12 @@ fn action_bar(
         if let Some(note) = note {
             ui.add_space(theme::XS);
             ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(note.glyph)
-                        .size(m.icon_md)
-                        .color(note.tone.color(p)),
+                commit_detail::without_icons(
+                    ui.label(
+                        RichText::new(note.glyph)
+                            .size(m.icon_md)
+                            .color(note.tone.color(p)),
+                    ),
                 );
                 ui.label(RichText::new(note.text).size(m.meta_size).color(p.text_dim));
             });
@@ -2945,10 +2970,10 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>, re
             .iter()
             .filter(|c| c.state == CheckState::Pending)
             .count();
-        let (glyph, tone, text) = if d.incomplete.checks {
+        let (glyph, meaning, text) = if d.incomplete.checks {
             (
                 icon::WARNING_CIRCLE,
-                Tone::Warning,
+                Meaning::NeedsAttention,
                 format!(
                     "{} checks loaded",
                     number_format::count_in_message(d.checks.len())
@@ -2962,19 +2987,28 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>, re
         let mut open = ui.data(|data| data.get_temp(open_id)).unwrap_or(failed > 0);
         Disclosure::new("checks", text, &mut open)
             .icon(glyph)
-            .icon_tone(tone)
+            .icon_tone(meaning.tone())
             .show(ui, |ui| {
                 for c in &d.checks {
-                    let (g, col, word) = match c.state {
-                        CheckState::Success => (icon::CHECK_CIRCLE, p.success, "passed"),
-                        CheckState::Failure => (icon::X_CIRCLE, p.danger, "failed"),
-                        CheckState::Pending => (icon::CIRCLE_DASHED, p.warning, "running"),
-                        CheckState::Neutral => (icon::MINUS_CIRCLE, p.text_faint, "neutral"),
+                    let (g, said, word) = match c.state {
+                        CheckState::Success => {
+                            (icon::CHECK_CIRCLE, Meaning::ChecksPassed, "passed")
+                        }
+                        CheckState::Failure => (icon::X_CIRCLE, Meaning::ChecksFailed, "failed"),
+                        CheckState::Pending => {
+                            (icon::CIRCLE_DASHED, Meaning::ChecksRunning, "running")
+                        }
+                        CheckState::Neutral => {
+                            (icon::MINUS_CIRCLE, Meaning::ChecksNeutral, "neutral")
+                        }
                     };
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(g).size(m.icon_md).color(col))
-                            .kit_tooltip(word)
-                            .show();
+                        commit_detail::spoken_icon(
+                            ui.label(RichText::new(g).size(m.icon_md).color(said.color(p))),
+                            word,
+                        )
+                        .kit_tooltip(word)
+                        .show();
                         match &c.url {
                             Some(u) => {
                                 if LinkButton::new(&c.name).url(u).show(ui).clicked() {
@@ -2996,12 +3030,21 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>, re
     if d.incomplete.reviews
         && let Some(decision) = d.current_review_decision
     {
-        let (label, color) = match decision {
-            ReviewDecision::Approved => ("Current review: Approved", p.success),
-            ReviewDecision::ChangesRequested => ("Current review: Changes requested", p.danger),
-            ReviewDecision::Required => ("Current review: Review required", p.warning),
+        let (label, meaning) = match decision {
+            ReviewDecision::Approved => ("Current review: Approved", Meaning::ReviewApproved),
+            ReviewDecision::ChangesRequested => (
+                "Current review: Changes requested",
+                Meaning::ReviewChangesRequested,
+            ),
+            ReviewDecision::Required => {
+                ("Current review: Review required", Meaning::ReviewRequired)
+            }
         };
-        ui.label(RichText::new(label).size(m.meta_size).color(color));
+        ui.label(
+            RichText::new(label)
+                .size(m.meta_size)
+                .color(meaning.color(p)),
+        );
         ui.add_space(theme::XS);
     }
     // Reviews.
@@ -3015,14 +3058,20 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>, re
             ui.label(RichText::new(label).size(m.meta_size).color(p.text_dim));
             for r in &d.reviews {
                 let (g, c) = match (d.incomplete.reviews, r.state.as_str()) {
-                    (false, "Approved") => (icon::CHECK_CIRCLE, p.success),
-                    (false, "Changes requested") => (icon::WARNING_CIRCLE, p.danger),
-                    _ => (icon::CHAT_CIRCLE, p.text_dim),
+                    (false, "Approved") => (icon::THUMBS_UP, Meaning::ReviewApproved.color(p)),
+                    (false, CHANGES_REQUESTED) => {
+                        (icon::NOTE_PENCIL, Meaning::ReviewChangesRequested.color(p))
+                    }
+                    // An old page of reviews: who still agrees is not known.
+                    (true, _) => (icon::CHAT_CIRCLE, p.text_dim),
+                    _ => (icon::CHAT_CIRCLE, Meaning::ReviewCommented.color(p)),
                 };
-                ui.label(
-                    RichText::new(format!("{g} {}: {}", r.author, r.state))
-                        .size(m.meta_size)
-                        .color(c),
+                commit_detail::without_icons(
+                    ui.label(
+                        RichText::new(format!("{g} {}: {}", r.author, r.state))
+                            .size(m.meta_size)
+                            .color(c),
+                    ),
                 )
                 .kit_tooltip(&r.state)
                 .extra(true)
@@ -3243,6 +3292,39 @@ mod tests {
         tab.requests.list = Some(Ok(Arc::from([summary(state)])));
         tab.requests.details = Some(Ok(Arc::new(details(state))));
         tab
+    }
+
+    /// The icons before a request's title and its checks carry a meaning: a screen reader says
+    /// the state and the result, never the glyph.
+    #[test]
+    fn state_and_check_icons_are_spoken_as_words() {
+        let mut open = details(RequestState::Open);
+        open.checks = vec![canopy_hosting::Check {
+            name: "build".into(),
+            state: CheckState::Failure,
+            url: None,
+        }];
+        let mut tab = loaded_tab(RequestState::Open);
+        tab.requests.details = Some(Ok(Arc::new(open)));
+        let ctx = kit::testkit::ctx();
+        let mut spoken = Vec::new();
+        for _ in 0..2 {
+            spoken = kit::testkit::spoken(&ctx, |ui| {
+                detail(ui, &mut tab, ForgeKind::GitHub, &mut Vec::new());
+            });
+        }
+        let texts: Vec<&str> = spoken
+            .iter()
+            .flat_map(|node| [&node.label, &node.value].into_iter().flatten())
+            .map(String::as_str)
+            .collect();
+        for word in ["Open", "failed"] {
+            assert!(texts.contains(&word), "{word}: {texts:?}");
+        }
+        let glyph = |text: &&str| {
+            !text.is_empty() && text.chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c))
+        };
+        assert!(!texts.iter().any(glyph), "{texts:?}");
     }
 
     #[test]
@@ -4597,9 +4679,9 @@ mod tests {
     #[test]
     fn the_checks_line_is_toned_by_their_state() {
         let tone = |failed, pending| checks_summary(failed, pending, 4).1;
-        assert_eq!(tone(1, 2), Tone::Danger);
-        assert_eq!(tone(0, 2), Tone::Warning);
-        assert_eq!(tone(0, 0), Tone::Success);
+        assert_eq!(tone(1, 2), Meaning::ChecksFailed);
+        assert_eq!(tone(0, 2), Meaning::ChecksRunning);
+        assert_eq!(tone(0, 0), Meaning::ChecksPassed);
         assert_eq!(checks_summary(0, 0, 4).2, "All 4 checks passed");
     }
 
@@ -6444,7 +6526,7 @@ mod tests {
             let mut neutral = None;
             let count_shapes = painted(theme_id, SCREEN, |ui| {
                 let p = palette(ui.ctx());
-                let hue = Tone::Neutral.color(p);
+                let hue = Meaning::Count.color(p);
                 let fill = Palette::badge_fill(p.wash(hue));
                 neutral = Some((fill, p.ink(hue, fill)));
                 let font = FontId::new(theme::metrics().micro_size, theme::semibold());

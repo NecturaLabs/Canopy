@@ -361,30 +361,38 @@ impl Forge {
     }
 
     /// The web page of the author behind `email`: their profile when it is the forge's no-reply
-    /// address (`ID+login@users.noreply.github.com`, `ID-login@users.noreply.<gitlab host>`),
-    /// else the forge's user search for the address. Building the link sends nothing; the
-    /// address leaves the machine only when the user opens it.
+    /// address (`ID+login@users.noreply.github.com`, `ID-login@users.noreply.<gitlab host>`), a
+    /// GitHub App's page for its `name[bot]` address, else the forge's user search for the
+    /// address. Building the link sends nothing; the address leaves the machine only when the
+    /// user opens it.
     pub fn author_page(&self, email: &str) -> AuthorPage {
         let noreply = format!("@users.noreply.{}", self.host);
         let separator = match self.kind {
             ForgeKind::GitHub => '+',
             ForgeKind::GitLab => '-',
         };
-        let login = email
-            .strip_suffix(noreply.as_str())
-            .map(|local| match local.split_once(separator) {
-                Some((id, login)) if id.bytes().all(|b| b.is_ascii_digit()) => login,
-                _ => local,
-            })
-            .filter(|login| {
-                !login.is_empty()
-                    && login
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-            });
-        if let Some(login) = login {
+        let is_login = |login: &str| {
+            !login.is_empty()
+                && login
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        };
+        let login =
+            email
+                .strip_suffix(noreply.as_str())
+                .map(|local| match local.split_once(separator) {
+                    Some((id, login)) if id.bytes().all(|b| b.is_ascii_digit()) => login,
+                    _ => local,
+                });
+        // A GitHub App commits as `name[bot]`, which is no user: its page is under `apps`.
+        let app = login
+            .filter(|_| self.kind == ForgeKind::GitHub)
+            .and_then(|login| login.strip_suffix("[bot]"))
+            .filter(|name| is_login(name))
+            .map(|name| format!("apps/{name}"));
+        if let Some(page) = app.or_else(|| login.filter(|l| is_login(l)).map(str::to_owned)) {
             return AuthorPage {
-                url: format!("https://{}/{login}", self.authority()),
+                url: format!("https://{}/{page}", self.authority()),
                 profile: true,
             };
         }
@@ -513,6 +521,32 @@ mod tests {
 
     fn forge(url: &str) -> Forge {
         Forge::parse(url, &[]).expect("a forge")
+    }
+
+    /// A GitHub App commits as `name[bot]`; its page is the app's, and a search finds nobody.
+    #[test]
+    fn a_github_apps_address_names_the_apps_page() {
+        let github = Forge::parse("https://github.com/o/r.git", &[]).expect("a forge");
+        for email in [
+            "41898282+github-actions[bot]@users.noreply.github.com",
+            "github-actions[bot]@users.noreply.github.com",
+        ] {
+            let page = github.author_page(email);
+            assert_eq!(page.url, "https://github.com/apps/github-actions");
+            assert!(page.profile);
+        }
+        for email in [
+            "1+[bot]@users.noreply.github.com",
+            "1+a/b[bot]@users.noreply.github.com",
+        ] {
+            assert!(!github.author_page(email).profile, "{email}");
+        }
+        let gitlab = Forge::parse("https://gitlab.com/o/r.git", &[]).expect("a forge");
+        assert!(
+            !gitlab
+                .author_page("1-x[bot]@users.noreply.gitlab.com")
+                .profile
+        );
     }
 
     #[test]

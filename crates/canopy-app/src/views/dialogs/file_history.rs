@@ -56,7 +56,11 @@ fn list(
     let p = palette(ui.ctx());
     note(
         ui,
-        "The commits that changed this file, through its renames. Choose one to see what it changed.",
+        if history.renames_followed {
+            "The commits that changed this file, through its renames. Choose one to see what it changed."
+        } else {
+            "The commits that changed this file under its present name. Choose one to see what it changed. This partial clone has not downloaded what it takes to follow renames."
+        },
         p.text_dim,
     );
     if let Some(from) = from {

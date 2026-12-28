@@ -32,7 +32,6 @@ use crate::system_apps::Kind;
 use crate::ui::custom_theme::{self, CustomTheme};
 use crate::ui::kit::a11y;
 use crate::ui::kit::button::LinkButton;
-use crate::ui::kit::chip::Badge;
 use crate::ui::kit::chip::Keycap;
 use crate::ui::kit::choice::{Segmented, Swatches};
 use crate::ui::kit::field::{NumberField as KitNumber, SearchField, TextField};
@@ -46,6 +45,7 @@ use crate::ui::kit::select::{self, Select};
 use crate::ui::kit::surface::{Callout, Card, EmptyAction, EmptyState, column_label};
 use crate::ui::kit::toggle::Switch;
 use crate::ui::kit::{Button, HelpMark, IconButton, Size, Tone};
+use crate::ui::meaning::Meaning;
 use crate::ui::motion::{self, MotionPref};
 use crate::ui::theme::{
     self, Curve, Density, Elevation, Fill, GlassBlocked, NodeShape, Palette, Style, Surfaces,
@@ -1289,7 +1289,9 @@ fn result_header(ui: &mut Ui, section: Section, first: bool, jump: bool) {
     let label = section_name(section, label);
     let response = ui
         .horizontal(|ui| {
-            ui.label(RichText::new(glyph).size(m.icon_md).color(p.text_faint));
+            crate::views::commit_detail::without_icons(
+                ui.label(RichText::new(glyph).size(m.icon_md).color(p.text_faint)),
+            );
             ui.label(
                 RichText::new(label)
                     .font(theme::heading(m.subtitle_size))
@@ -1421,7 +1423,7 @@ fn navigation(ui: &mut Ui, rect: Rect, radius: u8, screen: &mut SettingsScreen, 
                 if searching {
                     row = row.enabled(found > 0);
                     if found > 0 {
-                        row = row.trailing_badge(Badge::new(found.to_string()));
+                        row = row.trailing_badge(Meaning::Count.badge(found.to_string()));
                     }
                 }
                 if row.show(ui).clicked() {
@@ -2416,8 +2418,8 @@ fn laid_out_row(
                 }
                 if let Some(tag) = tag {
                     ui.add_space(theme::XS);
-                    Badge::new(tag)
-                        .tone(Tone::Accent)
+                    Meaning::Overridden
+                        .badge(tag)
                         .tooltip(OVERRIDDEN_TIP)
                         .show(ui);
                 }
@@ -5015,8 +5017,8 @@ fn override_select<T: PartialEq + Copy>(
         {
             *value = None;
         }
-        Badge::new("Overridden")
-            .tone(Tone::Accent)
+        Meaning::Overridden
+            .badge("Overridden")
             .tooltip(OVERRIDDEN_TIP)
             .show(ui);
     }
@@ -5027,7 +5029,7 @@ fn override_select<T: PartialEq + Copy>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SigningLook {
     badge: &'static str,
-    tone: Tone,
+    meaning: Meaning,
     help: String,
     /// A warning with the fix, when signing is on and would fail.
     note: Option<Note>,
@@ -5049,7 +5051,7 @@ fn signing_look(facts: &GitFacts) -> SigningLook {
     if !facts.signs_commits() {
         return SigningLook {
             badge: "Not signing",
-            tone: Tone::Neutral,
+            meaning: Meaning::SigningOff,
             help: "Commits are not signed here. To sign, turn on Sign commits under Git configuration."
                 .to_owned(),
             note: setting,
@@ -5058,7 +5060,7 @@ fn signing_look(facts: &GitFacts) -> SigningLook {
     let Some(signing) = &facts.signing else {
         return SigningLook {
             badge: "Signing",
-            tone: Tone::Success,
+            meaning: Meaning::SigningOn,
             help: "Git signs commits here.".to_owned(),
             note: None,
         };
@@ -5106,7 +5108,11 @@ fn signing_look(facts: &GitFacts) -> SigningLook {
     let note = problem.or(setting);
     SigningLook {
         badge: if failing { "Will fail" } else { "Signing" },
-        tone: if failing { Tone::Danger } else { Tone::Success },
+        meaning: if failing {
+            Meaning::SigningBroken
+        } else {
+            Meaning::SigningOn
+        },
         help,
         note,
     }
@@ -5124,7 +5130,7 @@ fn signing_row(ui: &mut Ui, facts: &GitFacts, actions: &mut Vec<Action>) {
         .and_then(|v| v.file.clone());
     row_with_note(ui, "Commit signing", &look.help, look.note.as_ref(), |ui| {
         // Right to left.
-        Badge::new(look.badge).tone(look.tone).show(ui);
+        look.meaning.badge(look.badge).show(ui);
         if let Some(file) = file
             && Button::new("Open Git configuration")
                 .ghost()
@@ -5199,8 +5205,8 @@ fn repo_diff_rows(ui: &mut Ui, s: &Settings, path: &Path, actions: &mut Vec<Acti
                 {
                     desired = None;
                 }
-                Badge::new("Overridden")
-                    .tone(Tone::Accent)
+                Meaning::Overridden
+                    .badge("Overridden")
                     .tooltip(OVERRIDDEN_TIP)
                     .show(ui);
             },
@@ -6886,7 +6892,7 @@ fn update_status(
             ui.label(
                 RichText::new(format!("Build {build} installed. {instruction}"))
                     .size(m.meta_size)
-                    .color(p.accent),
+                    .color(Meaning::Update.color(p)),
             );
             return;
         }
@@ -6900,11 +6906,13 @@ fn update_status(
                     icon::ARROW_CIRCLE_UP,
                     a.label()
                 ),
-                p.accent,
+                Meaning::Update.color(p),
             ),
             UpdateState::Failed(e) => (format!("{}  {e}", icon::WARNING), p.danger),
         };
-        ui.label(RichText::new(text).size(m.meta_size).color(color));
+        crate::views::commit_detail::without_icons(
+            ui.label(RichText::new(text).size(m.meta_size).color(color)),
+        );
     });
     ui.add_space(theme::SM);
     ui.horizontal_wrapped(|ui| {
@@ -6949,7 +6957,7 @@ fn update_status(
         ui.add_space(theme::SM);
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new(format!("Skipping version {v}."))
+                RichText::new(format!("Skipping {}.", skipped_name(&v)))
                     .size(m.meta_size)
                     .color(p.text_dim),
             );
@@ -6963,6 +6971,11 @@ fn update_status(
             }
         });
     }
+}
+
+/// The skipped build as the interface names builds. An earlier Canopy saved `build 412` for `412`.
+fn skipped_name(saved: &str) -> String {
+    format!("build {}", saved.trim().trim_start_matches("build "))
 }
 
 /// Takes an export's or import's result once its file chooser and file access are done.
@@ -7302,16 +7315,44 @@ pub(crate) fn recommendations_are_global(
     settings: &Settings,
     repo: &Path,
 ) -> bool {
+    against_recommendation(&without_shared(facts, &global_files()), settings, repo).is_empty()
+}
+
+/// Whether the repository sets none of the values [`against_recommendation`] reads itself, so its
+/// reading also says what the shared configuration holds now.
+pub(crate) fn uses_only_shared(facts: &GitFacts) -> bool {
+    let own = without_shared(facts, &global_files());
+    let pull = own.pull.map(|pull| pull.sources).unwrap_or_default();
+    pull.is_empty()
+        && [own.prune_tags, own.autostash, own.values, own.remote_prune]
+            .iter()
+            .all(Vec::is_empty)
+        && [
+            own.fetch_prune,
+            own.gpg_sign,
+            own.gpg_format,
+            own.follow_tags,
+            own.submodule_recurse,
+            own.push_default,
+            own.conflict_style,
+            own.cleanup,
+            own.initial_branch,
+        ]
+        .iter()
+        .all(Option::is_none)
+}
+
+/// The user's main global configuration files.
+fn global_files() -> Vec<PathBuf> {
     let home = crate::settings::home_dir();
     let xdg = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home.join(".config"));
-    let global = std::env::var_os("GIT_CONFIG_GLOBAL").map_or_else(
+    std::env::var_os("GIT_CONFIG_GLOBAL").map_or_else(
         || vec![home.join(".gitconfig"), xdg.join("git/config")],
         |path| vec![path.into()],
-    );
-    against_recommendation(&without_shared(facts, &global), settings, repo).is_empty()
+    )
 }
 
 /// `facts` without the values that git's system files or one of the `global` files set.
@@ -10243,7 +10284,10 @@ mod tests {
     #[test]
     fn the_signing_row_tells_off_on_and_broken_apart() {
         let off = signing_look(&GitFacts::default());
-        assert_eq!((off.badge, off.tone), ("Not signing", Tone::Neutral));
+        assert_eq!(
+            (off.badge, off.meaning),
+            ("Not signing", Meaning::SigningOff)
+        );
         assert!(
             off.help.starts_with("Commits are not signed here. "),
             "{}",
@@ -10265,7 +10309,7 @@ mod tests {
         );
 
         let on = signing_look(&signing("openpgp", Some("3AA5C34371567BD2"), None));
-        assert_eq!((on.badge, on.tone), ("Signing", Tone::Success));
+        assert_eq!((on.badge, on.meaning), ("Signing", Meaning::SigningOn));
         for part in ["OpenPGP", "key 3AA5C34371567BD2", "by gpg"] {
             assert!(on.help.contains(part), "{part}: {}", on.help);
         }
@@ -10294,7 +10338,10 @@ mod tests {
             Some("id.pub"),
             Some(SigningProblem::ProgramMissing),
         ));
-        assert_eq!((missing.badge, missing.tone), ("Will fail", Tone::Danger));
+        assert_eq!(
+            (missing.badge, missing.meaning),
+            ("Will fail", Meaning::SigningBroken)
+        );
         let note = missing.note.expect("a warning");
         assert!(note.warn);
         assert!(

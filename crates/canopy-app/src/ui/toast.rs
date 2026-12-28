@@ -32,6 +32,7 @@ use super::kit::toast::{
     ACTIONS_GAP, BODY_LEADING, COLUMN_GAP, Choice, TITLE_GAP, ToastCard, body_text,
 };
 use super::kit::{Button, KitResponse, Size, paint};
+use super::meaning::Meaning;
 use super::motion;
 use super::theme;
 use crate::number_format;
@@ -51,7 +52,7 @@ pub enum ToastKind {
 /// The tone a card of `kind` takes: its glyph, its colour and how a screen reader announces it.
 fn card_tone(kind: ToastKind) -> Tone {
     match kind {
-        ToastKind::Info => Tone::Accent,
+        ToastKind::Info => Tone::Information,
         ToastKind::Success => Tone::Success,
         ToastKind::Attention => Tone::Warning,
         ToastKind::Error => Tone::Danger,
@@ -64,7 +65,7 @@ fn center_glyph(kind: ToastKind, p: &theme::Palette) -> (&'static str, egui::Col
         ToastKind::Error => (icon::WARNING_CIRCLE, p.danger),
         ToastKind::Attention => (icon::WARNING, p.warning),
         ToastKind::Success => (icon::CHECK_CIRCLE, p.success),
-        ToastKind::Info => (icon::INFO, p.accent),
+        ToastKind::Info => (icon::INFO, p.information),
     }
 }
 
@@ -352,6 +353,16 @@ fn error_help(
             "The host could not be reached. Check your connection and the remote address.",
             None,
         ))
+    } else if lower.contains("remote host identification has changed") {
+        Some((
+            "The host's SSH key is not the one you trusted before. Ask its owner before you connect.",
+            None,
+        ))
+    } else if lower.contains("host key verification failed") {
+        Some((
+            "The host's SSH key was not trusted, so Canopy did not connect.",
+            None,
+        ))
     } else if lower.contains("permission denied (publickey)") {
         Some((
             "SSH sign-in did not complete. Try again, or check that your SSH key has access to this repository.",
@@ -431,14 +442,21 @@ fn card_text<'a>(kind: ToastKind, body: &'a str, help: Option<&'static str>) -> 
     // with progress. A remote hook's explanation is more useful than git's generic push error.
     let lines: Vec<&str> = body.lines().map(str::trim).collect();
     let find = |test: &dyn Fn(&str) -> bool| lines.iter().position(|l| test(l));
-    let start = find(&|l| {
-        l.starts_with("fatal:")
-            || l.starts_with("remote: fatal:")
-            || l.starts_with("remote: error:")
-    })
-    .or_else(|| find(&|l| remote_says(l)))
-    .or_else(|| find(&|l| l.starts_with("error:")))
-    .or_else(|| find(&|l| !l.is_empty()));
+    // A push of unpublished submodule commits ends in this alone, after a paragraph that says why.
+    let bare = |l: &str| l.eq_ignore_ascii_case("fatal: aborting.");
+    let before_bare =
+        find(&|l| bare(l)).and_then(|end| find(&|l| !l.is_empty()).filter(|s| *s < end));
+    let start = before_bare
+        .or_else(|| {
+            find(&|l| {
+                l.starts_with("fatal:")
+                    || l.starts_with("remote: fatal:")
+                    || l.starts_with("remote: error:")
+            })
+        })
+        .or_else(|| find(&|l| remote_says(l)))
+        .or_else(|| find(&|l| l.starts_with("error:")))
+        .or_else(|| find(&|l| !l.is_empty()));
     let Some(start) = start else {
         return CardText {
             body: None,
@@ -1186,6 +1204,29 @@ impl Toasts {
         }
     }
 
+    /// Takes back the Git settings notices that a new reading of `repo`'s configuration shows are
+    /// out of date: those about `repo` and, when no value of its own hides a shared one (`shared`),
+    /// those about the shared configuration. `now` is what the reading found, if anything; the
+    /// notice that already says it stays.
+    pub fn withdraw_git_reviews(&mut self, repo: &Path, shared: bool, now: Option<&GitReview>) {
+        let outdated = |offer: &Option<Offer>| {
+            let Some(Offer::GitReview(held)) = offer else {
+                return false;
+            };
+            let concerned = match &held.target {
+                GitReviewTarget::Global => shared,
+                GitReviewTarget::Repository(_) | GitReviewTarget::RestoredRepository(_) => {
+                    held.target.matches_repository(repo)
+                }
+                GitReviewTarget::Unavailable => false,
+            };
+            concerned && now.is_none_or(|now| !held.same_findings(now))
+        };
+        self.items.retain(|toast| !outdated(&toast.offer));
+        self.history.retain(|entry| !outdated(&entry.offer));
+        self.count_unread();
+    }
+
     /// Keeps one missing-program notice while the center still holds it, including after restart.
     pub fn push_missing_tool(
         &mut self,
@@ -1817,14 +1858,15 @@ impl Toasts {
         if self.unread == 0 {
             return None;
         }
-        let tone = if self.unread_errors > 0 {
-            Tone::Danger
+        let meaning = if self.unread_errors > 0 {
+            Meaning::UnreadErrors
         } else {
-            Tone::Accent
+            Meaning::Unread
         };
         Some(
-            Badge::new(super::kit::chip::count_text(self.unread))
-                .tone(tone)
+            meaning
+                .badge(super::kit::chip::count_text(self.unread))
+                .mono()
                 .strong(),
         )
     }
@@ -1864,10 +1906,12 @@ impl Toasts {
         if self.history.is_empty() {
             ui.add_space(theme::LG);
             ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(icon::BELL)
-                        .size(m.icon_lg)
-                        .color(p.text_faint),
+                crate::views::commit_detail::without_icons(
+                    ui.label(
+                        RichText::new(icon::BELL)
+                            .size(m.icon_lg)
+                            .color(p.text_faint),
+                    ),
                 );
                 ui.add_space(theme::XS);
                 ui.label(
@@ -2260,6 +2304,25 @@ mod tests {
             }
         );
         assert!(offer.is_none());
+    }
+
+    /// Declining the host question, or a host whose key changed, ends in git's "Could not read from
+    /// remote repository"; the notice says which it was.
+    #[test]
+    fn a_host_key_that_was_not_accepted_is_named_as_the_reason() {
+        let end = "Host key verification failed.\nfatal: Could not read from remote repository.";
+        let (help, offer) = error_help("Could not fetch", end, None).expect("declined");
+        assert_eq!(
+            help,
+            "The host's SSH key was not trusted, so Canopy did not connect."
+        );
+        assert!(offer.is_none());
+        let changed = format!("@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\n{end}");
+        let (help, _) = error_help("Could not fetch", &changed, None).expect("changed");
+        assert_eq!(
+            help,
+            "The host's SSH key is not the one you trusted before. Ask its owner before you connect."
+        );
     }
 
     #[test]
@@ -4701,6 +4764,23 @@ mod tests {
             rects.iter().all(|(_, r)| r.right() <= CENTER_WIDTH),
             "{rects:?}"
         );
+    }
+
+    /// Git ends a push that records unpublished submodule commits with a bare "Aborting"; the
+    /// paragraph before it names the submodule.
+    #[test]
+    fn a_failure_card_says_what_came_before_a_bare_aborting() {
+        let raw = "The following submodule paths contain changes that can\nnot be found on any remote:\n  vendor/lib\n\nPlease try\n\n\tgit push --recurse-submodules=on-demand\n\nor cd to the path and use\n\n\tgit push\n\nto push them to a remote.\n\nfatal: Aborting.\nfatal: the remote end hung up unexpectedly";
+        let said = card_text(ToastKind::Error, raw, None);
+        assert_eq!(
+            said.body.as_deref(),
+            Some(
+                "The following submodule paths contain changes that can\nnot be found on any remote:\nvendor/lib"
+            )
+        );
+        assert_eq!(said.details, Some(raw));
+        let alone = card_text(ToastKind::Error, "fatal: Aborting.", None);
+        assert_eq!(alone.body.as_deref(), Some("fatal: Aborting."));
     }
 
     #[test]

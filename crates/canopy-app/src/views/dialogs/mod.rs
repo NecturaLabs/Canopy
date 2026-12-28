@@ -3221,6 +3221,41 @@ mod tests {
     }
 
     /// review-views-7: a password shown in one prompt is hidden again in the next one.
+    /// A question from ssh is not Git's, and Git's credential helper never sees its answer.
+    #[test]
+    fn a_question_from_ssh_says_so() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        crate::ui::theme::apply(
+            &ctx,
+            crate::ui::theme::ThemeId::Midnight,
+            crate::ui::theme::Appearance::STILL,
+        );
+        let say = |text: &str, kind: Option<crate::askpass::PromptKind>| {
+            let (mut dialog, _answers) = credential(text);
+            if let (Dialog::Credential { prompt, .. }, Some(kind)) = (&mut dialog, kind) {
+                prompt.kind = kind;
+            }
+            credential_frame(&ctx, &mut dialog, Vec::new());
+            credential_frame(&ctx, &mut dialog, Vec::new()).0
+        };
+        for (text, kind) in [
+            ("Enter passphrase for key '/home/ada/.ssh/id': ", None),
+            ("ada@git.example.com's password: ", None),
+            (
+                "Add key /home/ada/.ssh/id (ada) to agent?",
+                Some(crate::askpass::PromptKind::Approve),
+            ),
+        ] {
+            let said = say(text, kind);
+            assert!(said.contains("SSH asks:"), "{text}: {said}");
+            assert!(!said.contains("credential helper"), "{text}: {said}");
+        }
+        let git = say("Password for 'https://ada@git.example.com': ", None);
+        assert!(git.contains("Git asks:"), "{git}");
+        assert!(git.contains("credential helper"), "{git}");
+    }
+
     #[test]
     fn each_credential_prompt_starts_with_its_secret_hidden() {
         let ctx = egui::Context::default();

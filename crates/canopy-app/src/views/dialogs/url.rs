@@ -172,10 +172,12 @@ impl UrlBuilder {
                 // already the dim one, and never dimmed twice.
                 ui.set_opacity(1.0);
                 ui.spacing_mut().item_spacing.x = theme::SM;
-                ui.label(
-                    RichText::new(icon::LINK)
-                        .size(m.icon_sm)
-                        .color(p.text_faint),
+                crate::views::commit_detail::without_icons(
+                    ui.label(
+                        RichText::new(icon::LINK)
+                            .size(m.icon_sm)
+                            .color(p.text_faint),
+                    ),
                 );
                 ui.add(
                     egui::Label::new(

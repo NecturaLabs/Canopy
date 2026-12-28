@@ -1670,6 +1670,10 @@ fn a_checksum_mismatch_leaves_the_install_exactly_as_it_was() {
     .expect_err("mismatch");
     assert!(err.contains("checksum mismatch"), "{err}");
     assert!(err.contains("nothing was installed"), "{err}");
+    assert!(
+        !err.contains(&"0".repeat(64)),
+        "a whole checksum fills the dialog: {err}"
+    );
     assert_eq!(tree(&old.root), before);
     assert_eq!(read(&old.png), "png 1");
     assert!(!old.root.join(".lock").exists(), "the lock is released");

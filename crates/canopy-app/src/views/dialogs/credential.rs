@@ -26,13 +26,24 @@ pub(super) fn credential(
         PromptKind::YesNo => (icon::SHIELD_WARNING, "Trust this host?"),
         PromptKind::Approve | PromptKind::Notice => (icon::SHIELD_CHECK, "Confirm"),
     };
-    let asker = if lower.contains("passphrase for key")
-        || lower.contains("authenticity of host")
-        || lower.contains("host key")
-    {
-        "SSH asks:"
+    // Git's credential helper takes no part in what ssh asks: a key's passphrase or PIN, an
+    // account's password on the host, a host key, or an approval.
+    let from_ssh = matches!(
+        prompt.kind,
+        PromptKind::YesNo | PromptKind::Approve | PromptKind::Notice
+    ) || passphrase
+        || lower.starts_with("enter pin for ")
+        || lower.trim_end().ends_with("'s password:");
+    let (asker, keeping) = if from_ssh {
+        (
+            "SSH asks:",
+            "Canopy hands this to SSH and does not keep it.",
+        )
     } else {
-        "Git asks:"
+        (
+            "Git asks:",
+            "Canopy hands this to Git and does not keep it. Your Git credential helper may save it.",
+        )
     };
     let mut extra: Option<Outcome> = None;
     let dialog = KitDialog::new(salt)
@@ -69,11 +80,7 @@ pub(super) fn credential(
                     if !r.lost_focus() && ui.memory(|mem| mem.focused().is_none()) {
                         r.request_focus();
                     }
-                    note(
-                        ui,
-                        "Canopy hands this to Git and does not keep it. Your Git credential helper may save it.",
-                        p.text_faint,
-                    );
+                    note(ui, keeping, p.text_faint);
                 })
                 .footer(|f| {
                     confirm(

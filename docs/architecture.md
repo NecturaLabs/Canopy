@@ -35,6 +35,7 @@ UI-agnostic and synchronous. It returns plain data and never spawns threads of i
 | `model.rs` | Plain data passed to the UI: `RepoSnapshot`, `BranchInfo`, `RemoteInfo`, `TagInfo`, `StashInfo`, `FileEntry`, `WorkingStatus`, `CommitSummary`, `CommitDetails`, `RefLabel`. |
 | `repo.rs` | `Repo`: open, discover (walking upward), init. `snapshot()` gathers HEAD, repository state, branches with ahead/behind, remotes, tags, stashes, status and the first N commits in topological order. |
 | `graph.rs` | Lane layout for the commit graph (below). Unit tested. |
+| `history.rs` | The ordered history of an open repository, kept while no ref moves: `Repo::history` returns the newest commits with their graph rows, walking everything only when `HEAD`, a branch, a remote branch, a tag or the end of a shallow clone has changed. |
 | `image_diff.rs` | Reads up to 20 MiB per raster diff side, checking regular worktree files and blob metadata before copying. Only an explicit retry in a trusted folder may fetch missing objects. |
 | `diff.rs` | `FileDiff`, `Hunk`, `DiffLine`, `Whitespace`; context and whitespace options; builds single-hunk patches for hunk staging. |
 | `message.rs` | Hints on a commit message before it is committed: a summary over 72 characters and description lines over 72 that cannot be wrapped (not indented, not quoted, more than one word). Pure; counts characters, not bytes. The composer shows them when Settings → Git → Check commit messages is on, and they never block the commit. |
@@ -63,7 +64,7 @@ UI-agnostic and synchronous. It returns plain data and never spawns threads of i
 | `bisect.rs` | Reads a bounded Git bisect log and the marks it records after the worker checks trust. It offers marks only for the checkout Git expects. Before marking or resetting, it checks that the worktree, checkout and bisect log still match. Reset also checks Git’s recorded starting checkout. The worker caches a bounded, local Git estimate by bisect session and candidate. It never executes log entries or variable assignments. |
 | `blame.rs` | `Repo::blame`: `git blame --porcelain` of one file as of a commit or the working tree, parsed into lines and the commits they come from (renames followed; uncommitted lines carry the all-zero id). Never runs a textconv; reading the working tree runs the file's clean filter, so that is refused for a file with one outside a trusted folder. In a partial clone it downloads only when the caller allows it (`NotDownloaded` otherwise). |
 | `signature.rs` | `Repo::commit_signature`: what `git log --format=%G?` says of a commit's signature (unsigned, verified, untrusted, expired, invalid, cannot be checked). Verifying can start the program `gpg.program`/`gpg.ssh.program` names, which a repository's configuration can set, so the worker runs it (`Job::Signature`, `Event::Signature`) only in a trusted folder. |
-| `file_history.rs` | `Repo::file_history`: the commits that changed one path, newest first, from `HEAD` or a given commit, followed through renames with `git --literal-pathspecs log --follow -M --name-status -z` via `cli.rs`. Each entry carries the path the file had in that commit and the old path when it renamed it, so its diff opens with `DiffSource::Commit`. Read by the worker (`Job::FileHistory`, `Event::FileHistory`; only the last queued one runs), with a one-minute limit and `GIT_NO_LAZY_FETCH=1`, so a partial clone is never downloaded into for it. |
+| `file_history.rs` | `Repo::file_history`: the commits that changed one path, newest first, from `HEAD` or a given commit, followed through renames with `git --literal-pathspecs log --follow -M --name-status -z` via `cli.rs`. In a partial clone without the old contents it lists the commits under the present name (`renames_followed` is false). Each entry carries the path the file had in that commit and the old path when it renamed it, so its diff opens with `DiffSource::Commit`. Read by the worker (`Job::FileHistory`, `Event::FileHistory`; only the last queued one runs), with a one-minute limit and `GIT_NO_LAZY_FETCH=1`, so a partial clone is never downloaded into for it. |
 | `commit_range.rs` | `Repo::review_commit_range`: local first-parent commit preview from the current branch tip back to an excluded anchor, oldest first, capped at 200. A merge in the range, missing range history, or a changed checkout returns no partial rows. A separate bounded walk marks the prefix reachable from the cached upstream tip; missing objects or the walk limit leave the rest unchecked. Uses libgit2 only, without downloading objects. `Repo::read_review_message` reads one bounded local commit message by full ID after verifying the range and checkout. It preserves supported text exactly and refuses unsupported or oversized messages without substitution. |
 | `reflog.rs` | `Repo::reflog`: the newest entries of the reflog of this working folder's `HEAD` or of a local branch, with git's positions, read from the end of the log file. It opens the file itself: libgit2's reader creates a missing log, and `git reflog` leaves out entries whose commit is gone. Runs and writes nothing. |
 | `undo.rs` | Undoing one operation. `Repo::before` records the state it starts from, `Repo::undo_step` compares that with what it left and says how to go back (`UndoStep`), and `Repo::undo` checks that nothing moved or is in progress and runs the step. Never `git reset --hard`; a file staged and changed again since stops a step that would drop its staged version. |
@@ -174,6 +175,7 @@ thread.
 | `ui/kit/mod.rs` | `ui::kit` is `nectura_ui::kit` plus the Git components below; the gallery's extra sections. |
 | `ui/kit/git.rs` | `ChangeBadge` (a file's change letter), `RefPill` and `RefOverflow` (a commit's branch, tag and HEAD labels): the components that need `canopy-core`. |
 | `ui/kit/graph.rs` | The history row painter: nodes on unbroken lines, one-bend branches, hollow merges, the ring around HEAD, a dashed WIP node and lane spacing by density. |
+| `ui/meaning.rs` | `Meaning`: what every badge, chip and status glyph says and the one tone that says it; the only place that makes badges and chips (`clippy.toml` refuses them elsewhere), and the gallery's Meanings section. |
 | `ui/widgets.rs` | Ref pills, avatars, badges, segmented controls, switches, checkboxes, and the older button helpers, which now draw `ui::kit` buttons. |
 | `ui/folder_picker.rs` | Native folder selection on a background thread; a bounded result channel and requesting-field lifetime keep the event loop responsive. |
 | `ui/toast.rs` | Toast queue and animation, and the notification center's history, kept in eframe storage (`canopy-notifications-v1`; `Toasts::to_json`/`restore_json`). |
@@ -466,8 +468,8 @@ without any further computation.
 
 The layout runs on the worker as part of the snapshot. It keeps the active lanes and next colour
 between rows. Given the same commit order, continuing from that state gives the same rows as one
-pass, including at boundaries between merges and disconnected histories. Each snapshot still
-starts a fresh walk and layout.
+pass, including at boundaries between merges and disconnected histories. A further page continues from
+the state the last one ended in; a moved ref starts a fresh walk and layout (`history.rs`).
 
 ## Why libgit2 and the git CLI
 
@@ -647,8 +649,11 @@ files (`mangled.rs`).
 
 ## Performance
 
-- The snapshot loads the first 2000 commits by default; "Load more" extends the walk. Graph layout
-  for those rows is computed once per snapshot, on the worker.
+- The snapshot loads the first 2000 commits by default. libgit2 sorts by walking the whole history
+  first, so the order of that walk, the commits read and the graph's layout state are kept on the
+  worker (`history.rs`) and used again while no ref has moved: a refresh after a file changed reads no
+  commit, and the next page reads only its own. The next page loads by itself when the end of the
+  list comes on screen; a search waits for its button.
 - Large results cross from the worker as `Arc`s (snapshot, commit details, diff, conflict file)
   and the tab keeps them that way: a frame clones pointers, never the data. Facts a frame would
   otherwise recompute from the snapshot (remote branches per remote, graph width, visible submodule rows and their states) are derived
@@ -706,6 +711,11 @@ The command exits non-zero and names any operation whose repeated p95 exceeds it
 one fixture. `--samples` changes the odd number of warm samples; use the default for
 budget checks.
 
+Since the history is kept between reads (`history.rs`), the repeats of the snapshot and history rows
+time a refresh with unmoved refs, and only their first column times a walk. The baseline below is
+from before that; on the machine the change was measured on (i9-9900K, release), the median refresh
+of a page went from 17.7 to 4.6 ms at 5,300 commits and from 492 to 169 ms at 212,000.
+
 The initial baseline was measured at Canopy `0f4c62d` plus this harness on a shared
 AMD EPYC 9V74 Linux VM (Debian 13, kernel 6.18.64, tmpfs fixtures, Git 2.56.1,
 Rust 1.100.0, workspace release profile, 21 warm samples). All figures are
@@ -733,9 +743,9 @@ repository's core calls, not UI worker jobs with 30 open repositories.
 | Operation | 5,000 mainline p95 limit (ms) | 50,000 mainline p95 limit (ms) |
 |---|---:|---:|
 | `snapshot-page` | 50 | 250 |
-| `snapshot-all` | 250 | 2000 |
-| `history-page` | 150 | 300 |
-| `history-all` | 100 | 1200 |
+| `snapshot-all` | 100 | 500 |
+| `history-page` | 10 | 60 |
+| `history-all` | 20 | 150 |
 | `graph-page` | 0.5 | 0.6 |
 | `graph-all` | 1.25 | 25 |
 | `commit-details` | 0.25 | 0.25 |
@@ -756,7 +766,8 @@ First is the first frame of that case, not a fresh process or empty global UI ca
 frames are excluded, then the harness reports the median and nearest-rank p95 over 121 frames
 with scroll input. Supply a ceiling derived from an idle reference run, in milliseconds, using
 `--frames --frame-p95-limit-ms MS` without `--report-only`. The command names every case over that
-ceiling and exits non-zero. There is no default headless budget: the [30-tab stress
+ceiling and exits non-zero. 4 ms is the reference ceiling on an i9-9900K, where the slowest case (the resolver) has a p95 of 1.6 ms.
+There is no default headless budget: the [30-tab stress
 test](stress-test.md) measures native frame cadence, so its limits do not apply to these CPU
 timings. Compare the same host and release configuration. A reference UI budget and workload
 coverage for a wide graph remain open.

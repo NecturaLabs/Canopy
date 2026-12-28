@@ -3,7 +3,7 @@
 use git2::Oid;
 
 use crate::cli;
-use crate::{ChangeKind, Repo, Result};
+use crate::{ChangeKind, Error, Repo, Result};
 
 /// The longest a history read may take.
 const TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -33,6 +33,9 @@ pub struct FileHistory {
     pub entries: Vec<FileHistoryEntry>,
     /// There are older commits than `entries` holds.
     pub truncated: bool,
+    /// The file was followed back through its renames. A partial clone without the old file
+    /// contents lists only the commits under the present name.
+    pub renames_followed: bool,
 }
 
 impl Repo {
@@ -45,13 +48,54 @@ impl Repo {
     /// Git's own message when the history cannot be read (an unborn branch, objects a partial
     /// clone has not downloaded), or that git took over a minute.
     pub fn file_history(&self, from: Option<Oid>, path: &str, limit: usize) -> Result<FileHistory> {
+        let mut renames_followed = true;
+        let mut out = self.log_of(from, path, limit, true)?;
+        if out.code != Some(0) && self.is_partial_clone() {
+            // The names alone need no file contents, which are what a blobless clone lacks.
+            renames_followed = false;
+            out = self.log_of(from, path, limit, false)?;
+        }
+        if out.code != Some(0) {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if self.is_partial_clone()
+                && ["could not fetch ", "unable to read tree"]
+                    .iter()
+                    .any(|lacking| stderr.contains(lacking))
+            {
+                return Err(Error::NotDownloaded {
+                    remote: self.promisor_remote(),
+                    reason: None,
+                });
+            }
+            return Err(out.error(&["log"]));
+        }
+        let mut entries = parse(&String::from_utf8_lossy(&out.stdout), path);
+        let truncated = entries.len() > limit;
+        entries.truncate(limit);
+        Ok(FileHistory {
+            entries,
+            truncated,
+            renames_followed,
+        })
+    }
+
+    /// Git's log of `path`, following its renames or not, from what the repository has.
+    fn log_of(
+        &self,
+        from: Option<Oid>,
+        path: &str,
+        limit: usize,
+        follow: bool,
+    ) -> Result<cli::Output> {
         let count = format!("-n{}", limit.saturating_add(1));
         let start = from.map_or_else(|| "HEAD".to_owned(), |oid| oid.to_string());
-        let args = [
-            "--literal-pathspecs",
-            "log",
-            "--follow",
-            "-M",
+        let mut args = vec!["--literal-pathspecs", "log"];
+        args.extend(if follow {
+            ["--follow", "-M"].as_slice()
+        } else {
+            ["--no-renames"].as_slice()
+        });
+        args.extend([
             "--name-status",
             "-z",
             "--no-show-signature",
@@ -64,19 +108,15 @@ impl Repo {
             &start,
             "--",
             path,
-        ];
+        ]);
         // Rename detection reads blobs, which a partial clone would download: not from here, and
         // not without an end, since `--follow` may walk the whole history.
         let mut cmd = cli::command(Some(self.workdir()));
-        cmd.env("GIT_NO_LAZY_FETCH", "1");
-        let out = cli::output_within(cmd, &args, TIME_LIMIT)?;
-        if out.code != Some(0) {
-            return Err(out.error(&args));
+        if self.is_partial_clone() {
+            cli::english(&mut cmd);
         }
-        let mut entries = parse(&String::from_utf8_lossy(&out.stdout), path);
-        let truncated = entries.len() > limit;
-        entries.truncate(limit);
-        Ok(FileHistory { entries, truncated })
+        cmd.env("GIT_NO_LAZY_FETCH", "1");
+        cli::output_within(cmd, &args, TIME_LIMIT)
     }
 }
 

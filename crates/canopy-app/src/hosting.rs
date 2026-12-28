@@ -754,7 +754,7 @@ fn serve_jobs(
         };
         let label = job.label(forge.kind);
         tracing::debug!(host = %forge.host, job = %label, "hosting job");
-        let s = |e: canopy_hosting::Error| e.to_string();
+        let s = |e: canopy_hosting::Error| said(&e, &jiff::tz::TimeZone::system());
         match job {
             HostJob::Avatar(oid, email, lookup) => {
                 if let Err(unsent) = lanes.avatars.send((oid, email, lookup)) {
@@ -946,9 +946,36 @@ fn add_rollup(
     }
 }
 
+/// What a failed request says. A used-up rate limit gives its reset time on a clock in `zone`;
+/// hosts count over an hour or less, so the date would add nothing.
+fn said(error: &canopy_hosting::Error, zone: &jiff::tz::TimeZone) -> String {
+    if let canopy_hosting::Error::RateLimited { reset: Some(reset) } = error
+        && let Ok(at) = jiff::Timestamp::from_second(*reset)
+    {
+        let at = at.to_zoned_datetime(zone.clone()).strftime("%H:%M");
+        return format!("API rate limit reached; it resets at {at}");
+    }
+    error.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rate_limit_resets_on_the_users_clock() {
+        let limited = |reset| canopy_hosting::Error::RateLimited { reset };
+        let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(2));
+        assert_eq!(
+            said(&limited(Some(1_790_000_000)), &zone),
+            "API rate limit reached; it resets at 16:13"
+        );
+        assert_eq!(
+            said(&limited(None), &zone),
+            limited(None).to_string(),
+            "without a time, the message is the usual one"
+        );
+    }
 
     #[test]
     fn a_cli_that_cannot_be_used_gives_no_token_and_says_why() {

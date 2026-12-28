@@ -100,7 +100,9 @@ pub(super) fn bullet(ui: &mut Ui, glyph: &str, color: egui::Color32, text: &str)
     let p = palette(ui.ctx());
     let m = theme::metrics();
     ui.horizontal_top(|ui| {
-        ui.label(RichText::new(glyph).size(m.icon_md).color(color));
+        crate::views::commit_detail::without_icons(
+            ui.label(RichText::new(glyph).size(m.icon_md).color(color)),
+        );
         ui.add(egui::Label::new(RichText::new(text).size(m.meta_size).color(p.text)).wrap());
     });
 }
@@ -108,7 +110,9 @@ pub(super) fn bullet(ui: &mut Ui, glyph: &str, color: egui::Color32, text: &str)
 /// A quiet line of text (`meta_size`) in `color`.
 pub(super) fn note(ui: &mut Ui, text: impl Into<String>, color: egui::Color32) {
     let m = theme::metrics();
-    ui.add(egui::Label::new(RichText::new(text).size(m.meta_size).color(color)).wrap());
+    crate::views::commit_detail::without_icons(
+        ui.add(egui::Label::new(RichText::new(text).size(m.meta_size).color(color)).wrap()),
+    );
 }
 
 /// A labelled one-line field; `focus` takes the keyboard when nothing else has it (but not in

@@ -278,7 +278,10 @@ impl MenuShot {
                 .filter(|(_, n)| n.label().is_some_and(|l| l.starts_with(self.name)))
                 // The settings row and its selector have the same name. Only the selector
                 // opens a list when clicked.
-                .filter(|(_, n)| self.name != "Pull strategy" || n.has_popup() == Some(egui::accesskit::HasPopup::Listbox))
+                .filter(|(_, n)| {
+                    self.name != "Pull strategy"
+                        || n.has_popup() == Some(egui::accesskit::HasPopup::Listbox)
+                })
                 .filter_map(|(id, _)| {
                     v.this_pass
                         .widgets

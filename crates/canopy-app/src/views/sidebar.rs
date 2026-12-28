@@ -18,6 +18,7 @@ use crate::ui::kit::row::{
     section_tree_indent,
 };
 use crate::ui::kit::{Button, KitResponse, Size, Tone, a11y, menu};
+use crate::ui::meaning::Meaning;
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets::{forge_icon, head_name, two_names};
 use crate::views::commit_detail::virtual_rows;
@@ -64,10 +65,8 @@ fn section_with_action(
     let mut open = !tab.collapsed.contains(key);
     // A header belongs to what is under it: it keeps clear of the last row of an open section
     // above it.
-    let after_rows = ui.ctx().data_mut(|d| {
-        let above = Id::new("sidebar-section-above-open");
-        std::mem::replace(d.get_temp_mut_or(above, false), open)
-    });
+    let above = Id::new("sidebar-section-above-open");
+    let after_rows = ui.ctx().data(|d| d.get_temp(above)).unwrap_or(false);
     if after_rows && !first {
         ui.add_space(theme::SM);
     }
@@ -79,6 +78,9 @@ fn section_with_action(
         header = header.action(glyph, label);
     }
     let shown = header.show(ui);
+    // After the header took this frame's click, so the section below keeps its distance in the
+    // same frame that brings the rows.
+    ui.ctx().data_mut(|d| d.insert_temp(above, open));
     let rect = shown.response.rect;
     DrawnRows::note(ui, rect.top(), 1, rect.height());
     tab.set_sidebar_open(key, open);
@@ -168,11 +170,14 @@ struct Row<'a> {
 /// Tab stop.
 fn row(ui: &mut Ui, r: &Row<'_>, list: Option<(Roving, usize)>) -> egui::Response {
     let m = theme::metrics();
-    let badges: Vec<Badge> = [(r.ahead, "↑", Tone::Accent), (r.behind, "↓", Tone::Neutral)]
-        .into_iter()
-        .filter(|(n, _, _)| *n > 0)
-        .map(|(n, arrow, tone)| Badge::new(format!("{arrow}{n}")).tone(tone).mono())
-        .collect();
+    let badges: Vec<Badge> = [
+        (r.ahead, "↑", Meaning::Ahead),
+        (r.behind, "↓", Meaning::Behind),
+    ]
+    .into_iter()
+    .filter(|(n, _, _)| *n > 0)
+    .map(|(n, arrow, meaning)| meaning.badge(format!("{arrow}{n}")).mono())
+    .collect();
     let badges_w = badges
         .iter()
         .map(|b| b.measure(ui).x + BADGE_GAP)
@@ -1545,6 +1550,61 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The gap after an open section comes with its rows: the sections below move once, not again
+    /// a frame later.
+    #[test]
+    fn the_sections_below_one_that_opens_take_their_place_at_once() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "sections".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        tab.set_sidebar_open("remotes", false);
+        tab.set_sidebar_open("tags", false);
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut tops = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let (open, first) =
+                        section_with_action(ui, &mut tab, "remotes", "Remotes", 1, true, None);
+                    if open {
+                        ui.allocate_space(egui::vec2(100.0, 60.0));
+                    }
+                    let (_, below) =
+                        section_with_action(ui, &mut tab, "tags", "Tags", 1, false, None);
+                    tops = (first.response.rect, below.response.rect);
+                },
+            );
+            out.textures_delta.clear();
+            tops
+        };
+        frame(Vec::new());
+        let (header, closed) = frame(Vec::new());
+        for opens in [true, false] {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: header.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![
+                egui::Event::PointerMoved(header.center()),
+                button(true),
+            ]);
+            let (_, at_once) = frame(vec![button(false)]);
+            let (_, settled) = frame(Vec::new());
+            assert_eq!(settled == closed, !opens, "the click opens or closes it");
+            assert_eq!(at_once, settled, "opens: {opens}");
+        }
     }
 
     /// The compact window's branch drawer ends under a whole row, whatever its height allows, and
