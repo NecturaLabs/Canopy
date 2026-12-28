@@ -6,7 +6,7 @@
 # release tooling and PR commit self-tests, the licence notices check, the documentation check,
 # the site check, the vendored-crate check, the hidden-window stall check (Linux, when its tools
 # are installed), the installer test (Linux and macOS), and ShellCheck and cargo-deny when they
-# are installed. CI also tests on macOS and Windows; nothing in CI runs install.ps1.
+# are installed. CI also tests on macOS and Windows; packaging/test-install.ps1 tests install.ps1 there.
 # Run it before every commit; it must pass before a change is considered done.
 set -euo pipefail
 
@@ -97,7 +97,7 @@ case "$(uname -s)" in
     sh packaging/test-install.sh >/dev/null
     ;;
   *)
-    # install.sh is for Linux and macOS; nothing runs install.ps1 here or in CI.
+    # install.sh is for Linux and macOS; CI tests install.ps1 on Windows (packaging/test-install.ps1).
     printf '\n(packaging/test-install.sh runs on Linux and macOS only; skipped here)\n'
     ;;
 esac

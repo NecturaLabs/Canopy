@@ -578,9 +578,10 @@ uninstall_linux() {
         if [ -e "$ROOT/$name" ] || [ -L "$ROOT/$name" ]; then rm -rf -- "${ROOT:?}/$name"; fi
     done
     # Leftovers of an interrupted install.
-    for e in "$ROOT"/.staging.* "$ROOT"/.previous.*; do
+    for e in "$ROOT"/.staging.*; do
         if [ -e "$e" ] || [ -L "$e" ]; then rm -rf -- "$e"; fi
     done
+    clear_stale_previous
     release_lock
     if rmdir -- "$ROOT" 2>/dev/null; then
         say "  removed $ROOT"
@@ -780,6 +781,11 @@ download_and_verify() {
 Nothing was installed. Try again later; if it persists, report it."
     fi
     say "Checksum verified (sha256 $got)"
+    # Canopy's archives hold plain files and folders only. A link in one could make a later member,
+    # or a copy out of the staging folder, land somewhere else.
+    if tar -tvzf "$WORK/$ASSET" 2>/dev/null | grep -qv '^[-d]'; then
+        die "$ASSET holds a link or a special file, which Canopy's archives never do; nothing was installed"
+    fi
     mkdir -p "$WORK/x"
     tar -xzf "$WORK/$ASSET" -C "$WORK/x" || die "could not unpack $ASSET"
     SRC=$WORK/x/canopy-build-$VERSION-$TARGET
@@ -820,19 +826,24 @@ stage_linux() {
     install_self "$new/uninstall.sh"
 }
 
-# Downloads $1 to $2 and keeps it only if it is this installer.
+# Downloads this installer from the release being installed to $1, and accepts it only when its
+# checksum is the one in that release's SHA256SUMS (the list the archive's own checksum is in).
 fetch_self() {
-    fetch "$1" "$2" 2>/dev/null && sed -n 2p "$2" | grep -q '^# canopy-installer' &&
-        sh -n "$2" 2>/dev/null
+    release=${ASSET_URL%/*}
+    fetch "$release/SHA256SUMS" "$WORK/self-sums" 2>/dev/null || return 1
+    want=$(awk '$2 == "install.sh" || $2 == "*install.sh" { print $1; exit }' "$WORK/self-sums")
+    [ -n "$want" ] || return 1
+    fetch "$release/install.sh" "$1" 2>/dev/null || return 1
+    [ "$(sha256_of "$1")" = "$want" ] && sed -n 2p "$1" | grep -q '^# canopy-installer' &&
+        sh -n "$1" 2>/dev/null
 }
 
 # Copies this script (the uninstaller is the installer run as uninstall.sh) to $1.
 install_self() {
     if [ -f "$0" ] && sed -n 2p "$0" 2>/dev/null | grep -q '^# canopy-installer'; then
         cp "$0" "$1"
-    elif fetch_self "$FEED_URL/install.sh" "$1" || fetch_self "${ASSET_URL%/*}/install.sh" "$1"; then
-        : # Piped into sh: the published copy of this script, or (before a stable release has
-        # published one) the copy attached to the release just installed, fetched again.
+    elif fetch_self "$1"; then
+        : # Piped into sh: the copy attached to the release being installed.
     else
         warn "could not save uninstall.sh; uninstall with the one-line installer and --uninstall"
         rm -f -- "$1"
@@ -871,9 +882,42 @@ swap_in() {
             return 1
         }
     done
+    # Claim the folder while the swap can still be undone: a run cut short after it would leave
+    # Canopy's files in a folder the next run takes for somebody else's.
+    if [ ! -f "$ROOT/.canopy-install" ]; then
+        SWAP_CLAIMED=1
+        printf '# Written by the Canopy installer.\nroot=%s\nversion=%s\n' "$ROOT" "$VERSION" \
+            >"$ROOT/.canopy-install" || {
+            swap_abort
+            return 1
+        }
+    fi
     SWAP_PHASE=
     rm -rf -- "$SWAP_OLD"
     SWAP_OLD=
+    clear_stale_previous
+}
+
+# Removes the .previous.* folders of runs that were killed, now that a version is in place. One that
+# holds anything but the installer's own entries stays: earlier installers moved everything in the
+# install folder aside, a file the user kept there included.
+clear_stale_previous() {
+    for d in "$ROOT"/.previous.*; do
+        if [ ! -d "$d" ] || [ -L "$d" ]; then continue; fi
+        own=1
+        for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do
+            [ -e "$e" ] || [ -L "$e" ] || continue
+            case " $INSTALLED_ENTRIES " in
+                *" ${e##*/} "*) ;;
+                *) own=0 ;;
+            esac
+        done
+        if [ "$own" = 1 ]; then
+            rm -rf -- "$d"
+        else
+            warn "$d holds files that are not Canopy's; kept it"
+        fi
+    done
 }
 
 swap_abort() {
@@ -895,6 +939,7 @@ swap_rollback() {
             [ -n "$name" ] || continue
             if [ -e "$ROOT/$name" ] || [ -L "$ROOT/$name" ]; then rm -rf -- "${ROOT:?}/$name" || ok=0; fi
         done <"$SWAP_NAMES"
+        if [ -n "$SWAP_CLAIMED" ]; then rm -f -- "$ROOT/.canopy-install" || ok=0; fi
     fi
     for e in "$SWAP_OLD"/*; do
         [ -e "$e" ] || [ -L "$e" ] || continue
@@ -1034,11 +1079,8 @@ install_linux() {
     mkdir "$WORK/new"
     stage_linux "$WORK/new"
     swap_in "$WORK/new" || die "could not move the new version into $ROOT; the previous one was kept"
-    # The folder is Canopy's from here on: keep it, and claim it with a receipt at once.
+    # The folder is Canopy's from here on, with a receipt: keep it.
     CREATED_DIRS=
-    if [ ! -f "$ROOT/.canopy-install" ]; then
-        printf '# Written by the Canopy installer.\nroot=%s\n' "$ROOT" >"$ROOT/.canopy-install"
-    fi
     integrate_linux
 
     say ""
@@ -1156,6 +1198,7 @@ main() {
     SWAP_PHASE=
     SWAP_OLD=
     SWAP_NAMES=
+    SWAP_CLAIMED=
     MAC_PHASE=
     CREATED_DIRS=
     OLD_VERSION=

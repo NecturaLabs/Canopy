@@ -83,14 +83,18 @@ tagged `canopy-build-<number>`. Nothing, in the scripts, the docs or the app, us
      `AllowAutoRedirect` off, at most five) and refuses any hop that is not HTTPS, because Windows
      PowerShell 5.1 would follow one to plain HTTP. On 5.1 it asks for TLS 1.2 and puts the
      process setting back when it ends.
-4. Unpack into a staging folder inside the install folder, then swap in two phases: move the old
+4. Refuse an archive that holds a link or a special file (Canopy's never do) or, on Windows, names
+   a place outside its own folder. Unpack into a staging folder inside the install folder, then swap in two phases: move the old
    entries aside into `.previous.*`, then the new ones in. A failure, or Ctrl+C (the cleanup trap
    on Linux and macOS, `finally` on Windows), undoes exactly the phase reached: it never deletes
    an old entry, removes only names that came from the staging folder, and never moves an old
    entry over an existing name. If something cannot be put back, it says where the rest is. A
    first install that fails leaves nothing, not even the parent folders it created (such as
-   `~/.local/opt`); a pre-existing empty folder is left empty and unclaimed. The receipt is
-   written only once the swap succeeded.
+   `~/.local/opt`); a pre-existing empty folder is left empty and unclaimed. On a first install the
+   receipt is the swap's last step, written while the swap can still be undone, so a run cut short
+   later leaves a folder the next run knows is Canopy's. Once the new version is in place, the
+   `.previous.*` folders of runs that were killed are removed when they hold the installer's own
+   entries and nothing else.
 5. Register the app with the desktop (below), print where everything went, and report whether
    `git` and `git-lfs` are on `PATH` with an install hint for the system. They never install git,
    never run what they downloaded, and never use `sudo` or administrator rights.
@@ -127,8 +131,8 @@ install folder, a desktop entry carrying `X-Canopy-Install-Dir`, icons identical
 ones, the shortcut targeting the installed exe). In the folder it removes only the installer's
 own entries (Linux: `bin`, `share`, `legal`, `LICENSE`, `README.md`, `VERSION`, `uninstall.sh`,
 `.canopy-install`; Windows: `canopy.exe`, `README.md`, `LICENSE`, `legal`, `VERSION`,
-`uninstall.ps1`, `.canopy-install`; both: leftover `.staging.*`, `.previous.*` and `.lock`), then
-the folder if that left it empty; otherwise it keeps the folder and lists what is in it. `--purge`
+`uninstall.ps1`, `.canopy-install`; both: leftover `.staging.*` and `.lock`, and `.previous.*` folders that hold nothing but those
+entries), then the folder if that left it empty; otherwise it keeps the folder and lists what is in it. `--purge`
 also deletes Canopy's settings, logs and caches after asking (or with `--yes`), following the
 rules below. Canopy saves no token and uses no system keychain: hosting access is the sign-in of
 the GitHub and GitLab CLIs, which they keep themselves (`gh auth logout`, `glab auth logout`).
@@ -142,7 +146,9 @@ the GitHub and GitLab CLIs, which they keep themselves (`gh auth logout`, `glab 
 | Windows | `%LOCALAPPDATA%\Programs\Canopy\`: `canopy.exe`, `README.md`, `LICENSE`, `legal\`, `VERSION`, `uninstall.ps1`, `.canopy-install`. A relative `CANOPY_INSTALL_DIR` is relative to PowerShell's current location | Start Menu shortcut `Canopy.lnk`; `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.necturalabs.Canopy`; the folder appended to the user `PATH` (`-NoPath` skips it; removed on uninstall only if the installer added it) |
 
 `uninstall.sh` and `uninstall.ps1` are copies of the installer; run under that name they
-uninstall the folder they sit in.
+uninstall the folder they sit in. An installer run from a file copies itself. One piped into the
+shell downloads the copy attached to the release it installs and keeps it only when its checksum is
+the one in that release's `SHA256SUMS`; otherwise it says that it could not save the uninstaller.
 
 ### Canopy's data folders and `--purge`
 
@@ -193,6 +199,13 @@ A new folder, or a new name, needs the same change in both scripts and in this t
 Run `pwsh -NoProfile -File packaging/test-purge-confirmation.ps1` to check Windows purge
 confirmation with in-memory fixtures. The test runs on Linux too; it does not replace a native
 Windows uninstall check.
+
+`packaging/test-install.ps1` does for `install.ps1` what the next paragraph says of the shell
+script: install as text and as a file, reinstall, upgrade with a file of the user's in the folder,
+refused checksums and archives, a locked file, leftovers of killed runs, a tampered uninstaller,
+uninstall, `-NoPath`, another folder and purge. It writes the current user's Start Menu, Apps &
+features and `PATH`, so it refuses to run outside CI unless told that the machine is disposable. CI
+runs it under Windows PowerShell 5.1 and PowerShell 7.
 
 `packaging/test-install.sh` builds fake releases with a dummy `canopy`, serves them with
 `python3 -m http.server` on 127.0.0.1 and runs the installer in a temporary `HOME` through the
