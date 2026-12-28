@@ -903,7 +903,7 @@ swap_in() {
 # install folder aside, a file the user kept there included.
 clear_stale_previous() {
     for d in "$ROOT"/.previous.*; do
-        [ -d "$d" ] && [ ! -L "$d" ] || continue
+        if [ ! -d "$d" ] || [ -L "$d" ]; then continue; fi
         own=1
         for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do
             [ -e "$e" ] || [ -L "$e" ] || continue
