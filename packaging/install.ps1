@@ -531,8 +531,9 @@ installed build with an older one unless -Version asks for it.
                     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
                 }
                 # Leftovers of an interrupted install.
-                Get-ChildItem -LiteralPath $Root -Force | Where-Object { $_.Name -like '.staging.*' -or $_.Name -like '.previous.*' } |
+                Get-ChildItem -LiteralPath $Root -Force | Where-Object { $_.Name -like '.staging.*' } |
                     ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+                Clear-StalePrevious $Root
             } finally {
                 Remove-Item -LiteralPath $lock -Recurse -Force -ErrorAction SilentlyContinue
             }
@@ -555,16 +556,32 @@ installed build with an older one unless -Version asks for it.
     # -------------------------------------------------------------------------------------------
     # Install
 
-    # Copies this script to $Dest (the uninstaller is the installer run as uninstall.ps1).
-    function Save-Self([string]$Dest) {
+    # The checksum of $Name in checksum list $File ("<sha256>  <name>" lines), or '' without one.
+    function Get-ListedChecksum([string]$File, [string]$Name) {
+        foreach ($line in Get-Content -LiteralPath $File) {
+            $parts = $line -split '\s+', 2
+            if ($parts.Count -eq 2 -and $parts[1].TrimStart('*') -ceq $Name) { return $parts[0] }
+        }
+        return ''
+    }
+
+    # Copies this script to $Dest (the uninstaller is the installer run as uninstall.ps1). $Release
+    # is the address of the release being installed, $Work a folder for its checksum list.
+    function Save-Self([string]$Dest, [string]$Release, [string]$Work) {
         $self = $ScriptFile
         if ($self -and (Test-Path -LiteralPath $self) -and ((Get-Content -LiteralPath $self -TotalCount 1) -match '^# canopy-installer')) {
             Copy-Item -LiteralPath $self -Destination $Dest -Force
             return
         }
-        # Run through iex: fetch the published copy of this script again.
+        # Run through iex: fetch the copy attached to the release being installed, and accept it only
+        # with the checksum that release's SHA256SUMS lists for it.
         try {
-            Get-File "$FeedUrl/install.ps1" $Dest
+            $sums = Join-Path $Work 'self-sums'
+            Get-File "$Release/SHA256SUMS" $sums
+            $want = Get-ListedChecksum $sums 'install.ps1'
+            Get-File "$Release/install.ps1" $Dest
+            $got = (Get-FileHash -LiteralPath $Dest -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($want -cnotmatch '^[0-9a-f]{64}\z' -or $got -cne $want) { throw 'not the release''s installer' }
             $first = Get-Content -LiteralPath $Dest -TotalCount 1
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile($Dest, [ref]$null, [ref]$errors)
@@ -572,6 +589,31 @@ installed build with an older one unless -Version asks for it.
         } catch {
             Warn 'could not save uninstall.ps1; uninstall from Apps & features or with the installer and -Uninstall'
             Remove-Item -LiteralPath $Dest -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    # Refuses archive $Zip when an entry is a link (Canopy's archives hold plain files and folders
+    # only) or names a place outside the folder it is unpacked into. Read before anything is
+    # unpacked; .NET Framework before 4.7.2 does not show an entry's attributes, and what was
+    # unpacked is then checked for links instead (Invoke-Install does that in any case).
+    function Assert-PlainArchive([string]$Zip) {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
+        try {
+            foreach ($entry in $archive.Entries) {
+                $name = $entry.FullName -replace '\\', '/'
+                if ($name -match '^/|^[A-Za-z]:|(^|/)\.\.(/|\z)') {
+                    Fail "$(Split-Path -Leaf $Zip) names a file outside its own folder ($name); nothing was installed"
+                }
+                if (-not $entry.PSObject.Properties['ExternalAttributes']) { continue }
+                # The high half holds the Unix mode (0xA000 is a symbolic link), the low one Windows'.
+                $attributes = [int64]$entry.ExternalAttributes -band 0xFFFFFFFFL
+                if ((($attributes -shr 16) -band 0xF000) -eq 0xA000 -or ($attributes -band 0x400)) {
+                    Fail "$(Split-Path -Leaf $Zip) holds a link ($name), which Canopy's archives never do; nothing was installed"
+                }
+            }
+        } finally {
+            $archive.Dispose()
         }
     }
 
@@ -670,19 +712,59 @@ installed build with an older one unless -Version asks for it.
         return $ok
     }
 
-    # Old .previous.* folders can hold unrelated user files moved by earlier installers.
-    # Clean only this attempt's backup, and keep it if its contents changed unexpectedly.
+    # Removes backup folder $Path when it holds the installer's own entries and nothing else:
+    # earlier installers moved everything in the install folder aside, a file the user kept there
+    # included.
     function Clear-PreviousSwap([string]$Path) {
         try {
             Assert-SwapDirectory $Path
             foreach ($e in @(Get-ChildItem -LiteralPath $Path -Force)) {
-                if ($InstalledEntries -notcontains $e.Name) { return }
+                if ($InstalledEntries -notcontains $e.Name) {
+                    Warn "$Path holds files that are not Canopy's; kept it"
+                    return
+                }
                 Assert-SwapEntry $e
             }
             Remove-Item -LiteralPath $Path -Recurse -Force
         } catch {
             Warn "kept the previous version at $Path ($($_.Exception.Message))"
         }
+    }
+
+    # The same for every backup a killed run left in $Root, once a version is in place.
+    function Clear-StalePrevious([string]$Root) {
+        foreach ($d in @(Get-ChildItem -LiteralPath $Root -Directory -Filter '.previous.*' -Force)) {
+            Clear-PreviousSwap $d.FullName
+        }
+    }
+
+    # Moves the staged content of $New into $Root, the old entries aside into $Previous, in two
+    # phases: 'aside', then 'in'. $Swap.Phase says which one is being done ('' when neither), so
+    # that a failure or an interrupt undoes exactly that (Undo-InstallSwap). The receipt is part of
+    # it: on a first install it claims the folder before the first new file goes in, so a run cut
+    # short from there on leaves a folder the next run knows is Canopy's.
+    function Invoke-Swap([string]$Root, [string]$New, [string]$Previous, [string]$Build, [hashtable]$Swap) {
+        $staged = @(Get-ChildItem -LiteralPath $New -Force | ForEach-Object { $_.Name })
+        $Swap.Phase = 'aside'
+        Move-Entries $Root $Previous @($InstalledEntries | Where-Object { $_ -ne '.canopy-install' })
+        $Swap.Phase = 'in'
+        if (-not (Test-Path -LiteralPath (Join-Path $Root '.canopy-install'))) {
+            $Swap.Claimed = $true
+            Write-Receipt $Root @{ root = $Root; version = $Build }
+        }
+        Move-Entries $New $Root $staged $Swap.Moved
+        $Swap.Phase = ''
+    }
+
+    # Undoes the phase Invoke-Swap was in; whether everything could be put back.
+    function Undo-InstallSwap([string]$Root, [string]$Previous, [hashtable]$Swap) {
+        # The phase is cleared only once everything is back: Ctrl+C in the middle of this runs it again.
+        $restored = Undo-Swap $Root $Previous $Swap.Phase ($Swap.Moved.ToArray())
+        if ($Swap.Claimed) {
+            Remove-Item -LiteralPath (Join-Path $Root '.canopy-install') -Force -ErrorAction SilentlyContinue
+        }
+        $Swap.Phase = ''
+        return $restored
     }
 
     function Invoke-Install([string]$Root) {
@@ -698,7 +780,9 @@ installed build with an older one unless -Version asks for it.
             Fail "$Root exists and is not a folder"
         }
         $receiptFile = Join-Path $Root '.canopy-install'
-        if ((Test-Path -LiteralPath $Root) -and -not (Test-Path -LiteralPath $receiptFile) -and (Get-ChildItem -LiteralPath $Root -Force)) {
+        # What a killed first install leaves (its lock, staging and backup folders) is the installer's.
+        if ((Test-Path -LiteralPath $Root) -and -not (Test-Path -LiteralPath $receiptFile) -and
+            @(Get-ChildItem -LiteralPath $Root -Force | Where-Object { $_.Name -notmatch '^\.(lock\z|lock\.stale\.|staging\.|previous\.)' })) {
             Fail "$Root is not empty and was not created by this installer; choose another CANOPY_INSTALL_DIR"
         }
         # The folders this creates, deepest first: a failed first install removes exactly those,
@@ -712,11 +796,13 @@ installed build with an older one unless -Version asks for it.
         $lock = $null
         $work = Join-Path $Root ('.staging.' + [IO.Path]::GetRandomFileName())
         $previous = ''
-        $phase = ''
-        $movedNew = [Collections.Generic.List[string]]::new()
+        $swap = @{ Phase = ''; Claimed = $false; Moved = (New-Object 'Collections.Generic.List[string]') }
         $succeeded = $false
         try {
             $lock = Lock-Install $Root
+            # The lock is held, so any staging folder is a killed run's.
+            Get-ChildItem -LiteralPath $Root -Directory -Filter '.staging.*' -Force |
+                ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
             New-Item -ItemType Directory -Path $work | Out-Null
             $oldVersion = ''
             $versionFile = Join-Path $Root 'VERSION'
@@ -776,11 +862,7 @@ installed build with an older one unless -Version asks for it.
                     try { Get-File "$ReleasesUrl/canopy-build-$ver/SHA256SUMS" $sums } catch [System.ApplicationException] { throw } catch {
                         Fail "Canopy build $ver is not published (no $ReleasesUrl/canopy-build-$ver/SHA256SUMS)"
                     }
-                    $sha = ''
-                    foreach ($line in Get-Content -LiteralPath $sums) {
-                        $parts = $line -split '\s+', 2
-                        if ($parts.Count -eq 2 -and $parts[1].TrimStart('*') -eq $asset) { $sha = $parts[0]; break }
-                    }
+                    $sha = Get-ListedChecksum $sums $asset
                     if (-not $sha) { Fail "Canopy build $ver has no archive for Windows ($key)" }
                     $url = "$ReleasesUrl/canopy-build-$ver/$asset"
                 }
@@ -799,8 +881,10 @@ installed build with an older one unless -Version asks for it.
                 Fail "checksum mismatch for $asset`n  expected $sha`n  got      $got`nNothing was installed. Try again later; if it persists, report it."
             }
             Say "Checksum verified (sha256 $got)"
+            Assert-PlainArchive $zip
             $x = Join-Path $work 'x'
             Expand-Archive -LiteralPath $zip -DestinationPath $x
+            foreach ($entry in @(Get-ChildItem -LiteralPath $x -Force)) { Assert-SwapEntry $entry }
             $src = Join-Path $x "canopy-build-$ver-$target"
             if (-not (Test-Path -LiteralPath (Join-Path $src 'canopy.exe'))) { Fail "$asset has no canopy-build-$ver-$target\canopy.exe" }
 
@@ -812,36 +896,27 @@ installed build with an older one unless -Version asks for it.
                 if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $new $name) -Recurse }
             }
             Set-Content -LiteralPath (Join-Path $new 'VERSION') -Value $ver -Encoding ASCII
-            Save-Self (Join-Path $new 'uninstall.ps1')
-            $staged = @(Get-ChildItem -LiteralPath $new -Force | ForEach-Object { $_.Name })
+            Save-Self (Join-Path $new 'uninstall.ps1') "$ReleasesUrl/canopy-build-$ver" $work
 
-            # Swap in two phases: 'aside' moves the old entries into .previous.*, 'in' moves the
-            # staged ones into place. A failure (catch) or an interrupt (finally) undoes exactly
-            # the phase reached.
+            # A failure (catch) or an interrupt (finally) undoes exactly the phase reached.
             if (Test-CanopyRunning $Root) { Fail 'Canopy is running; close it and run the installer again' }
             $previous = Join-Path $Root ('.previous.' + [IO.Path]::GetRandomFileName())
             New-Item -ItemType Directory -Path $previous | Out-Null
             try {
-                $phase = 'aside'
-                $oldNames = @($InstalledEntries | Where-Object { $_ -ne '.canopy-install' })
-                Move-Entries $Root $previous $oldNames
-                $phase = 'in'
-                Move-Entries $new $Root $staged $movedNew
-                $phase = ''
+                Invoke-Swap $Root $new $previous $ver $swap
             } catch {
                 $why = $_.Exception.Message
-                $restored = Undo-Swap $Root $previous $phase ($movedNew.ToArray())
-                $phase = ''
+                $restored = Undo-InstallSwap $Root $previous $swap
                 if ($restored) { Fail "could not move the new version into $Root; the previous one was kept ($why)" }
                 Fail "could not install the new version, nor put all of the previous one back ($why). Its remaining files are in $previous; move them back into $Root, or run the installer again."
             }
             $succeeded = $true
-            # The folder is Canopy's from here on: claim it with a receipt at once.
+            # The folder is Canopy's from here on.
             $receipt = Read-Receipt $Root
             $receipt['root'] = $Root
             $receipt['version'] = $ver
             Write-Receipt $Root $receipt
-            Clear-PreviousSwap $previous
+            Clear-StalePrevious $Root
 
             # Register: Start Menu shortcut, Apps & features entry, user PATH. Each only where it
             # is this install's own, or free.
@@ -896,8 +971,11 @@ installed build with an older one unless -Version asks for it.
                 $userPath = Get-UserPath
                 if (-not (Test-PathHas $userPath $Root)) {
                     $sep = if ($userPath -eq '' -or $userPath.EndsWith(';')) { '' } else { ';' }
-                    Set-UserPath "$userPath$sep$Root"
+                    # Listed before it is there: a run cut short in between must not leave an entry
+                    # that the next run takes for the user's own.
                     $receipt['path'] = '1'
+                    Write-Receipt $Root $receipt
+                    Set-UserPath "$userPath$sep$Root"
                     $pathNote = 'Open a new terminal to use the canopy command.'
                 } elseif (-not $receipt.ContainsKey('path')) {
                     $receipt['path'] = '0' # it was already there; not ours to remove
@@ -917,8 +995,8 @@ installed build with an older one unless -Version asks for it.
             if ($pathNote) { Say $pathNote }
         } finally {
             # Ctrl+C stops the script without running catch blocks; finally still runs.
-            if ($phase) {
-                if (-not (Undo-Swap $Root $previous $phase ($movedNew.ToArray()))) {
+            if ($swap.Phase) {
+                if (-not (Undo-InstallSwap $Root $previous $swap)) {
                     Warn "the previous version could not be fully put back; its remaining files are in $previous"
                 }
             }

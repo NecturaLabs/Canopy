@@ -1073,10 +1073,10 @@ fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Res
                         + region.base.as_ref().map_or(0, |base| base.len() + 1)
                 }
             };
-            let last = file.segments.iter().map(lines_of).sum();
+            let last = file.segments().iter().map(lines_of).sum();
             let count = file.conflicts();
             let mut first = 1;
-            for (i, seg) in file.segments.iter().enumerate() {
+            for (i, seg) in file.segments().iter().enumerate() {
                 let numbers = Numbers { first, last };
                 first += lines_of(seg);
                 match seg {
@@ -1084,7 +1084,7 @@ fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Res
                         // Its own id scope: ids inside must not depend on which cards
                         // above were drawn this frame.
                         ui.push_id(("common", i), |ui| {
-                            common(ui, r, i, lines, i + 1 == file.segments.len(), numbers);
+                            common(ui, r, i, lines, i + 1 == file.segments().len(), numbers);
                         });
                     }
                     Segment::Conflict(region) => {

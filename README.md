@@ -118,11 +118,14 @@ irm https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy/instal
 ```
 
 The stable feed ships Linux x86_64 and arm64 (glibc 2.35 or newer, e.g. Ubuntu 22.04),
-macOS 11 or newer on Apple silicon and Intel, and Windows x86_64. Linux arm64 and Intel
-macOS are experimental; check the [downloads page](https://canopy.necturalabs.com/#download)
-for the archives available in the current build. The macOS builds are signed ad hoc, not notarised: the install
+macOS 11 or newer on Apple silicon and Intel, and Windows x86_64: see the
+[downloads page](https://canopy.necturalabs.com/#download). The macOS builds are signed ad hoc, not notarised: the install
 command is not affected, but an archive downloaded in a browser is blocked the first time it opens,
 until you choose Open Anyway in System Settings → Privacy & Security.
+
+Prefer a package? Each [release](https://github.com/NecturaLabs/app-updates/releases/latest) also has a
+`.deb`, an `.rpm`, an AppImage and an Arch recipe for x86_64 and arm64. Your package manager updates
+those copies ([how to install each](packaging/README.md#linux-packages)).
 
 The installer reads Canopy's update manifest, downloads the build for your system over HTTPS,
 checks its SHA-256 against the manifest and refuses anything that does not match. It never asks
@@ -165,6 +168,7 @@ Requirements:
   Building with a distribution's own `rustc` (which ignores that file) needs Rust 1.95 or newer.
 - `git` 2.30 or newer on `PATH` at runtime.
 - A C compiler (libgit2 is built from source by the `git2` crate). No OpenSSL or libssh2 is needed.
+- A graphics driver with OpenGL. A virtual machine or remote desktop needs 3D acceleration.
 - Linux: a Wayland or X11 session with OpenGL 3.3 or OpenGL ES 3.0, plus an XDG desktop portal for
   the folder picker (installed by default on GNOME, KDE and most other desktops; on Hyprland,
   whose own portal has no file chooser, install `xdg-desktop-portal-gtk`).

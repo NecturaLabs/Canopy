@@ -16,9 +16,10 @@ Update this table in the same change that adds or alters a feature.
 | Windows | Done | Yes | Yes | Yes |
 | Native (non-Electron) UI | Done | Yes | No | Yes |
 | One-line install into its own folder, with uninstall (Linux, macOS, Windows) | Done | No | No | No |
+| `.deb`, `.rpm`, AppImage and an Arch recipe with every release; a packaged copy leaves updating to the package manager | Done (#95) | ? | ? | ? |
 | In-app update: signed update manifest (ADR 0021), download, SHA-256 check and install in place where the installer put Canopy (Linux), the installer elsewhere, then restart | Done | ? | ? | ? |
 | Releases named by build number (`build 412 (a1b2c3d)`), shown in About, `--version`, logs and the update check; no version bumps | Done | ? | ? | ? |
-| Builds for Linux arm64 and Intel macOS | Experimental | No | Yes | Yes |
+| Builds for Linux arm64 and Intel macOS | Done | No | Yes | Yes |
 | Network operations through the system `git` (credential helpers, SSH config, hooks) | Done | Yes | ? | Partial |
 | Git is checked off the UI thread at startup; if missing, a dialog gives install steps. When a repository opens, its worker checks for `git-lfs` (its attributes use LFS), `ssh` (an SSH remote) and the signing program (`gpg`, `gpgsm` or `ssh-keygen`, or the one `gpg.*program` names). A missing program is reported once per run and is not reported again after restarting while its notice remains in Notification Center. Notices for Git LFS, OpenSSH and GnuPG give install steps for the system and open a guide in your browser only when you click Open install guide. A configured signing program gets a notice to check its configuration, without an install link. | Done | ? | ? | ? |
 

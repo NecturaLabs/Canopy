@@ -174,12 +174,14 @@ pub enum Segment {
 /// A working file split into common text and conflicted regions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictFile {
-    /// The file in order.
-    pub segments: Vec<Segment>,
+    /// The file in order. Read through [`ConflictFile::segments`]: `written` belongs to it.
+    segments: Vec<Segment>,
     /// The line terminator to write: `"\r\n"` when most lines end that way, otherwise `"\n"`.
     pub eol: String,
     /// Whether the file ends with a line terminator.
     pub trailing_newline: bool,
+    /// Each segment's text exactly as the file has it, line terminators included.
+    written: Vec<String>,
     /// [`fingerprint`] of the exact text this was parsed from.
     fingerprint: u64,
 }
@@ -191,6 +193,7 @@ impl Default for ConflictFile {
             segments: Vec::new(),
             eol: "\n".to_owned(),
             trailing_newline: false,
+            written: Vec::new(),
             fingerprint: fingerprint(b""),
         }
     }
@@ -363,6 +366,11 @@ impl ConflictRegion {
 }
 
 impl ConflictFile {
+    /// The file in order.
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+
     /// Parses a working file containing conflict markers. Markers are 7 characters long by
     /// default; a longer `<<<<<<<` (from `conflict-marker-size`) sets the length the rest of that
     /// region must use. Unbalanced or malformed markers are kept as ordinary text.
@@ -383,6 +391,11 @@ impl ConflictFile {
             .filter(|l| l.ends_with('\r'))
             .count();
         let use_crlf = crlf > 0 && crlf * 2 >= terminated; // CRLF when half the lines or more end in it
+        let exact = |lines: std::ops::Range<usize>| -> String {
+            lines
+                .flat_map(|i| [raw[i], if i < terminated { "\n" } else { "" }])
+                .collect()
+        };
         let lines: Vec<&str> = if use_crlf {
             raw.iter()
                 .enumerate()
@@ -395,10 +408,11 @@ impl ConflictFile {
                 })
                 .collect()
         } else {
-            raw
+            raw.clone()
         };
 
         let mut segments = Vec::new();
+        let mut written = Vec::new();
         let mut common: Vec<&str> = Vec::new();
         let mut i = 0;
         while i < lines.len() {
@@ -407,9 +421,11 @@ impl ConflictFile {
             {
                 if !common.is_empty() {
                     segments.push(Segment::Common(owned(&common)));
+                    written.push(exact(i - common.len()..i));
                     common.clear();
                 }
                 segments.push(Segment::Conflict(region));
+                written.push(exact(i..next));
                 i = next;
                 continue;
             }
@@ -418,10 +434,12 @@ impl ConflictFile {
         }
         if !common.is_empty() {
             segments.push(Segment::Common(owned(&common)));
+            written.push(exact(i - common.len()..i));
         }
 
         Self {
             segments,
+            written,
             eol: if use_crlf { "\r\n" } else { "\n" }.to_owned(),
             trailing_newline,
             fingerprint: fingerprint(text.as_bytes()),
@@ -454,9 +472,44 @@ impl ConflictFile {
     }
 
     /// The file text with region `i` replaced according to `choices[i]`. A `None` (or missing)
-    /// choice writes that region back with its original markers, so a partly resolved file still
-    /// shows its open conflicts. Uses [`Self::eol`] and keeps [`Self::trailing_newline`].
+    /// choice writes that region back as it was, so a partly resolved file still shows its open
+    /// conflicts. Everything outside the replaced regions is written byte for byte, also in a file
+    /// that mixes line terminators; the replaced ones use [`Self::eol`]. Keeps
+    /// [`Self::trailing_newline`].
     pub fn render(&self, choices: &[Option<Choice>]) -> String {
+        if self.written.len() != self.segments.len() {
+            return self.render_lines(choices);
+        }
+        let mut out = String::new();
+        let mut index = 0;
+        let mut ends_replaced = false;
+        for (segment, written) in self.segments.iter().zip(&self.written) {
+            ends_replaced = false;
+            if let Segment::Conflict(region) = segment {
+                let choice = choices.get(index).and_then(Option::as_ref);
+                index += 1;
+                if let Some(choice) = choice {
+                    for line in region.resolve(choice) {
+                        out.push_str(&line);
+                        out.push_str(&self.eol);
+                    }
+                    ends_replaced = true;
+                    continue;
+                }
+            }
+            out.push_str(written);
+        }
+        if ends_replaced && !self.trailing_newline && out.ends_with('\n') {
+            out.pop();
+            if out.ends_with('\r') {
+                out.pop();
+            }
+        }
+        out
+    }
+
+    /// [`Self::render`] from the segments' lines alone, for segments changed since parsing.
+    fn render_lines(&self, choices: &[Option<Choice>]) -> String {
         let mut lines: Vec<String> = Vec::new();
         let mut index = 0;
         for segment in &self.segments {
@@ -885,6 +938,37 @@ tail
         );
         assert_eq!(r.resolve(&Choice::Custom("\n".into())), v(&[""]));
         assert_eq!(r.resolve(&Choice::Custom("a\n\n".into())), v(&["a", ""]));
+    }
+
+    /// Found by fuzzing: a file that mixes line terminators, or whose markers are spelled another
+    /// way than git's, had lines changed that nobody touched.
+    #[test]
+    fn what_nobody_chose_is_written_back_byte_for_byte() {
+        let conflict = "<<<<<<<  main\r\nours\r\n=======\ntheirs\r\n>>>>>>> topic\r\n";
+        let mixed = format!("one\r\ntwo\nthree\r\nfour\r\n{conflict}five\nsix\r\n{conflict}end\n");
+        let file = ConflictFile::parse(&mixed);
+        assert_eq!(file.conflicts(), 2);
+        assert_eq!(file.eol, "\r\n");
+        assert_eq!(file.render(&[]), mixed);
+        assert_eq!(
+            file.render(&[Some(Choice::Ours)]),
+            format!("one\r\ntwo\nthree\r\nfour\r\nours\r\nfive\nsix\r\n{conflict}end\n")
+        );
+        for text in [
+            "",
+            "\n",
+            "a",
+            "a\r\nb",
+            "a\nb\r",
+            "\r\n\n\r\n",
+            "<<<<<<< a\n",
+        ] {
+            assert_eq!(ConflictFile::parse(text).render(&[]), text, "{text:?}");
+        }
+        // The last line has no terminator, whichever side takes its place.
+        let last = ConflictFile::parse("a\n<<<<<<< x\nours\n=======\n>>>>>>> y");
+        assert_eq!(last.render(&[Some(Choice::Ours)]), "a\nours");
+        assert_eq!(last.render(&[Some(Choice::Theirs)]), "a");
     }
 
     #[test]

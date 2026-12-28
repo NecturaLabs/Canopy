@@ -1,0 +1,45 @@
+[package]
+name = "canopy-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+canopy-core = { path = "../crates/canopy-core" }
+canopy-hosting = { path = "../crates/canopy-hosting" }
+libfuzzer-sys = "0.4"
+
+# A workspace of its own: nothing here reaches Canopy's build, its lock file or its tests.
+[workspace]
+
+[[bin]]
+name = "conflict"
+path = "fuzz_targets/conflict.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_config"
+path = "fuzz_targets/git_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "remote_url"
+path = "fuzz_targets/remote_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_manifest"
+path = "fuzz_targets/update_manifest.rs"
+test = false
+doc = false
+bench = false

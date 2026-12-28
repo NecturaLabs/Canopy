@@ -181,9 +181,9 @@ fn check(include_beta: bool) -> Result<Option<Available>, String> {
 }
 
 impl Updater {
-    /// Whether checks are possible in this build.
+    /// Whether this copy checks for updates: not one built without a feed, nor one from a package.
     pub fn enabled() -> bool {
-        !UPDATE_FEED.trim().is_empty()
+        !UPDATE_FEED.trim().is_empty() && selfupdate::package::current().is_none()
     }
 
     /// Starts or joins a check unless updates are disabled or a build is waiting for restart.

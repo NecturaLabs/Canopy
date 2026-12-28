@@ -1,0 +1,3 @@
+These files collect the copyright notices and licence texts of the third-party components Canopy
+contains. Each notice and text belongs to the authors it names and is reproduced under the terms of
+the licence it states. Canopy's own licence is MIT OR Apache-2.0.
