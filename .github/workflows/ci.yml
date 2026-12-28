@@ -396,4 +396,8 @@ jobs:
           tool: cargo-deny
       - name: cargo deny check
         if: ${{ !cancelled() && steps.deny.outcome == 'success' }}
-        run: cargo deny check
+        run: |
+          cargo deny check
+          # The fuzz targets have a lock file of their own. Only what is about each crate: most of
+          # deny.toml's exceptions are for crates they do not use.
+          cargo deny --manifest-path fuzz/Cargo.toml check

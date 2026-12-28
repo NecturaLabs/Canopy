@@ -78,7 +78,7 @@ cmp LICENSE-MIT LICENSES/MIT.txt
 cmp LICENSE-APACHE LICENSES/Apache-2.0.txt
 if command -v reuse >/dev/null; then
   step "reuse lint"
-  reuse lint --quiet
+  reuse lint --lines
 else
   printf '\n(reuse not installed; CI runs it)\n'
 fi
@@ -119,6 +119,7 @@ fi
 if command -v cargo-deny >/dev/null; then
   step "cargo deny check"
   cargo deny check
+  cargo deny --manifest-path fuzz/Cargo.toml check
 else
   printf '(cargo-deny not installed; CI runs it)\n'
 fi

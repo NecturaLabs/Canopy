@@ -57,9 +57,10 @@ jobs:
           TARGET: ${{ matrix.target }}
           SECONDS_EACH: ${{ github.event_name == 'pull_request' && 60 || 900 }}
         run: |
-          if cargo +nightly-2026-12-15 fuzz run --target x86_64-unknown-linux-gnu "$TARGET" -- -max_total_time="$SECONDS_EACH" -max_len=4096 -print_final_stats=1 > "$RUNNER_TEMP/fuzz.log" 2>&1; then
+          seed=$(( (RANDOM << 15) | RANDOM ))
+          if cargo +nightly-2026-12-15 fuzz run --target x86_64-unknown-linux-gnu "$TARGET" -- -seed="$seed" -max_total_time="$SECONDS_EACH" -max_len=4096 -print_final_stats=1 > "$RUNNER_TEMP/fuzz.log" 2>&1; then
             grep '^stat::' "$RUNNER_TEMP/fuzz.log"
           else
-            echo "::error::$TARGET failed. Reproduce it with: cargo +nightly fuzz run $TARGET. A security problem goes to a private advisory (SECURITY.md)."
+            echo "::error::$TARGET failed. Reproduce it with: cargo +nightly-2026-12-15 fuzz run $TARGET -- -seed=$seed -max_len=4096. A security problem goes to a private advisory (SECURITY.md)."
             exit 1
           fi
