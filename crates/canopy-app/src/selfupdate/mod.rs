@@ -26,6 +26,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use canopy_hosting::updates::{self, UpdateManifest};
 
+/// How many digits of each checksum a failed download's message shows; the log has them all.
+const SHORT_CHECKSUM: usize = 12;
 /// Largest archive downloaded.
 const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
 /// Largest total of the files unpacked from it.
@@ -1267,9 +1269,12 @@ pub fn install_managed(
     .map_err(|e| format!("could not download {}: {e}", plan.archive_name))?;
     progress(Phase::Verifying);
     if downloaded.sha256 != plan.sha256 {
+        tracing::warn!(archive = %plan.archive_name, expected = %plan.sha256, got = %downloaded.sha256, "checksum mismatch");
+        let short = |sum: &str| sum.chars().take(SHORT_CHECKSUM).collect::<String>();
         return Err(format!(
-            "checksum mismatch for {}: the manifest says {}, the download is {}; nothing was installed",
-            plan.archive_name, plan.sha256, downloaded.sha256
+            "The download is not the file that was released, so nothing was installed. Try again (checksum mismatch: expected {}…, got {}…).",
+            short(&plan.sha256),
+            short(&downloaded.sha256)
         ));
     }
     progress(Phase::Unpacking);
