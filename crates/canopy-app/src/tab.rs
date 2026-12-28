@@ -1889,14 +1889,45 @@ impl RepoTab {
         });
     }
 
-    /// Opens `entry`'s commit in History with the file's diff at that commit: the working tree
-    /// is only read, never changed.
-    pub fn show_file_version(&mut self, entry: &canopy_core::FileHistoryEntry) {
+    /// Expands the selected commit's details over the list, or puts them back below it.
+    pub fn toggle_expanded_details(&mut self) {
+        self.history_layout.expanded = !self.history_layout.expanded;
+        self.history_layout.compact_details = true;
+        self.choose_search_result();
+    }
+
+    /// Hands the tab `snap` as the worker does.
+    #[cfg(test)]
+    pub fn take_snapshot(&mut self, snap: RepoSnapshot) {
+        let (worker, events, _jobs) = Worker::detached();
+        self.worker = worker;
+        let _ = events.send(Event::Snapshot(Arc::new(snap)));
+        self.poll(&[]);
+    }
+
+    /// The user works with the commit a history search selected by itself: it is their choice, so
+    /// it stays selected when the search ends.
+    pub fn choose_search_result(&mut self) {
+        if let Some(search) = &mut self.history_search {
+            search.choose();
+        }
+    }
+
+    /// Shows `oid` in the whole history: a search in progress ends there, with nothing to go back
+    /// to.
+    pub fn reveal_commit(&mut self, oid: Oid) {
         self.view = View::History;
         self.history_layout.show_list();
         self.filter.clear();
-        self.select_commit(entry.oid);
+        self.history_search = None;
+        self.select_commit(oid);
         self.scroll_to_selected = true;
+    }
+
+    /// Opens `entry`'s commit in History with the file's diff at that commit: the working tree
+    /// is only read, never changed.
+    pub fn show_file_version(&mut self, entry: &canopy_core::FileHistoryEntry) {
+        self.reveal_commit(entry.oid);
         self.select_file(FileSelection {
             source: DiffSource::Commit(entry.oid),
             entry: FileEntry {
@@ -2851,6 +2882,14 @@ impl RepoTab {
 
     /// Shows the diff of a file.
     pub fn select_file(&mut self, sel: FileSelection) {
+        if self.view == View::History {
+            self.choose_search_result();
+        }
+        self.open_file(sel);
+    }
+
+    /// [`Self::select_file`] for the file Canopy opens by itself.
+    fn open_file(&mut self, sel: FileSelection) {
         let key = self.diff_key(&sel);
         if self.file.as_ref() == Some(&sel)
             && self.diff.is_some()
@@ -3316,7 +3355,9 @@ impl RepoTab {
                     self.update_forges(gitlab_hosts);
                     self.load_error = None;
                     self.filter_for = String::from("\u{0}");
-                    if !had || self.selected_commit.is_none() {
+                    // A search selects by itself among what it finds, and gives back a commit
+                    // when it ends.
+                    if !had || (self.selected_commit.is_none() && self.history_search.is_none()) {
                         // A restored working-copy draft must survive initial history setup.
                         if self.file.is_none()
                             && let Some(h) = head.or_else(|| {
@@ -3421,7 +3462,7 @@ impl RepoTab {
                             && self.file.is_none()
                             && let Some(entry) = first
                         {
-                            self.select_file(FileSelection {
+                            self.open_file(FileSelection {
                                 source: DiffSource::Commit(oid),
                                 entry,
                                 conflicted: false,

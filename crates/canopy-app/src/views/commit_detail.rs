@@ -348,8 +348,7 @@ fn header(
                 ui.ctx().request_discard("commit expand button width");
             }
             if toggle.clicked() {
-                tab.history_layout.expanded = !tab.history_layout.expanded;
-                tab.history_layout.compact_details = true;
+                tab.toggle_expanded_details();
             }
         });
     details.is_some()
