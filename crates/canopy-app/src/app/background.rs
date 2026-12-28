@@ -458,7 +458,11 @@ impl CanopyApp {
             && self.settings.hosting_api
             && self.settings.download_avatars
             && self.settings.show_avatars;
+        let repository_details = crate::ui::legal::pending(&self.settings).is_none()
+            && self.settings.hosting_api
+            && self.settings.repository_details;
         for (index, tab) in self.tabs.iter_mut().enumerate() {
+            tab.set_repository_details_enabled(repository_details);
             tab.avatars.set_enabled(pictures);
             if let Some(host) = &tab.host {
                 host.set_avatars_enabled(pictures && index == self.active);
@@ -567,6 +571,7 @@ impl CanopyApp {
         let answered = crate::ui::legal::pending(&self.settings).is_none();
         if let Some(t) = self.tabs.get_mut(self.active).filter(|_| answered) {
             t.ensure_host(ctx, self.settings.hosting_api);
+            t.set_repository_details_enabled(repository_details);
             t.avatars.set_enabled(pictures);
             if let Some(host) = &t.host {
                 host.set_avatars_enabled(pictures);
@@ -966,6 +971,54 @@ mod tests {
         app.settings.hosting_api = false;
         app.poll(&ctx);
         assert!(app.tabs[0].host.is_none(), "hosting is off");
+    }
+
+    #[test]
+    fn the_host_is_asked_about_a_repository_only_with_consent_and_both_switches_on() {
+        use crate::hosting::{HostJob, HostWorker};
+        use crate::ui::legal::{PRIVACY_VERSION, TERMS_VERSION};
+        use canopy_core::model::RemoteInfo;
+
+        let ctx = egui::Context::default();
+        for (consent, hosting, details, asked) in [
+            (true, true, true, true),
+            (false, true, true, false),
+            (true, false, true, false),
+            (true, true, false, false),
+        ] {
+            let case = format!("consent {consent}, hosting {hosting}, details {details}");
+            let mut app = test_app();
+            let mut tab = test_tab(canopy_core::RepoSnapshot {
+                remotes: vec![RemoteInfo {
+                    name: "origin".into(),
+                    url: Some("https://github.com/example/project.git".into()),
+                    default_branch: None,
+                }],
+                ..canopy_core::RepoSnapshot::default()
+            });
+            tab.update_forges(&[]);
+            // The tab already holds a thread for this project, so none is started.
+            let forge = tab.forge().expect("a forge").1.clone();
+            let (host, _answers, jobs) = HostWorker::detached(forge);
+            tab.host = Some(host);
+            tab.set_about_open(true);
+            app.tabs.push(tab);
+            app.settings.hosting_api = hosting;
+            app.settings.repository_details = details;
+            if consent {
+                app.settings.accepted_terms = TERMS_VERSION.into();
+                app.settings.accepted_privacy = PRIVACY_VERSION.into();
+                app.settings.crash_reports = Some(false);
+            }
+            app.poll(&ctx);
+            app.tabs[0].show_repository_details();
+            app.tabs[0].load_repository_details();
+            assert_eq!(app.tabs[0].has_about(), asked, "{case}");
+            let sent = jobs
+                .try_iter()
+                .any(|job| matches!(job, HostJob::Repository));
+            assert_eq!(sent, asked, "{case}");
+        }
     }
 
     #[test]

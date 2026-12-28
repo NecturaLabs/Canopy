@@ -22,6 +22,7 @@ use crate::token::TOKEN_PREFIXES;
 pub(crate) mod status {
     pub const OK: u16 = 200;
     pub const ACCEPTED: u16 = 202;
+    pub const MOVED_PERMANENTLY: u16 = 301;
     pub const UNAUTHORIZED: u16 = 401;
     pub const FORBIDDEN: u16 = 403;
     pub const NOT_FOUND: u16 = 404;
@@ -240,6 +241,20 @@ fn link_for<'a>(headers: &'a HeaderMap, rel: &str) -> Option<&'a str> {
                 .any(|relation| relation.eq_ignore_ascii_case(rel))
                 .then_some(target)
         })
+}
+
+/// Where a read of a project's own resource ended ([`Http::project`]).
+pub(crate) enum ProjectAnswer<T> {
+    Here(T),
+    /// The project was renamed or moved: its path by number on the same API.
+    Moved(String),
+}
+
+/// An answer that was not followed when it was a redirect.
+enum Unfollowed {
+    Here(HeaderMap, Vec<u8>),
+    /// The redirect's address, when it named one.
+    Moved(Option<String>),
 }
 
 /// An authenticated connection to one provider's API.
@@ -498,6 +513,28 @@ impl Http {
         Ok((headers, self.parse(&bytes, path)?))
     }
 
+    /// Sends one account-level write, once: no redirect is followed, so it cannot arrive twice or
+    /// somewhere else, and nothing is sent without a token.
+    pub(crate) fn post_once<T: DeserializeOwned>(&self, path: &str, body: &Value) -> Result<T> {
+        let payload = serde_json::to_vec(body).map_err(|e| Error::Parse(e.to_string()))?;
+        let request = self
+            .headers(self.agent.post(format!("{}{}", self.base, path)))
+            .header("Content-Type", "application/json")
+            .config()
+            .max_redirects(0)
+            .build();
+        if self.stopped() {
+            return Err(Error::Stopped);
+        }
+        if !self.has_token() {
+            return Err(Error::Unauthorized("No account sign-in".into()));
+        }
+        let started = std::time::Instant::now();
+        let result = request.send(&*payload);
+        let (_, bytes) = self.receive(Method::Post, path, started, result)?;
+        self.parse(&bytes, path)
+    }
+
     /// Whether a response identifier is safe as-is: no credentials or invisible characters.
     pub(crate) fn safe_identifier(&self, value: &str) -> bool {
         self.hide_token(value) == value
@@ -589,6 +626,86 @@ impl Http {
             };
         }
         NextPage::End
+    }
+
+    /// GET of `path` that follows no redirect, so nothing is sent anywhere but the API asked.
+    fn get_unfollowed(&self, path: &str) -> Result<Unfollowed> {
+        if self.stopped() {
+            return Err(Error::Stopped);
+        }
+        let started = std::time::Instant::now();
+        let result = self
+            .headers(self.agent.get(format!("{}{}", self.base, path)))
+            .config()
+            .max_redirects(0)
+            .build()
+            .call();
+        if let Ok(response) = &result
+            && response.status().is_redirection()
+        {
+            let status = response.status().as_u16();
+            tracing::debug!(method = "GET", path, status, "hosting request redirected");
+            let to = response.headers().get("location");
+            return Ok(Unfollowed::Moved(
+                to.and_then(|to| to.to_str().ok()).map(str::to_owned),
+            ));
+        }
+        let (headers, bytes) = self.receive(Method::Get, path, started, result)?;
+        Ok(Unfollowed::Here(headers, bytes))
+    }
+
+    /// Reads a project's own resource. Hosts answer the old address of a renamed project with a
+    /// redirect to its number: that number, and nothing else of the redirect, is returned as a
+    /// path on this API.
+    pub(crate) fn project<T: DeserializeOwned>(&self, path: &str) -> Result<ProjectAnswer<T>> {
+        match self.get_unfollowed(path)? {
+            Unfollowed::Here(_, bytes) => Ok(ProjectAnswer::Here(self.parse(&bytes, path)?)),
+            Unfollowed::Moved(to) => to
+                .and_then(|to| self.numbered_project(&to))
+                .map(ProjectAnswer::Moved)
+                .ok_or_else(crate::repository::moved),
+        }
+    }
+
+    /// `/repositories/<number>` (GitHub) or `/projects/<number>` (GitLab) out of a redirect that
+    /// stays on this API.
+    fn numbered_project(&self, location: &str) -> Option<String> {
+        let base = self.base.parse::<ureq::http::Uri>().ok()?;
+        let to = location.parse::<ureq::http::Uri>().ok()?;
+        let elsewhere = to.scheme() != base.scheme() || to.authority() != base.authority();
+        if elsewhere && (to.authority().is_some() || !to.path().starts_with('/')) {
+            return None;
+        }
+        let root = match self.kind {
+            ForgeKind::GitHub => "/repositories/",
+            ForgeKind::GitLab => "/projects/",
+        };
+        let number = to
+            .path()
+            .strip_prefix(base.path().trim_end_matches('/'))?
+            .strip_prefix(root)?
+            .parse::<u64>()
+            .ok()?;
+        Some(format!("{root}{number}"))
+    }
+
+    /// How many entries the list at `path` has with `query`, from one page of one entry: GitLab
+    /// says the total, GitHub which page is the last. `None` when the host does not say (GitLab
+    /// stops counting at 10 000).
+    pub(crate) fn count(&self, path: &str, query: &str) -> Result<Option<u64>> {
+        let target = format!("{path}?{query}&per_page=1");
+        let Unfollowed::Here(headers, bytes) = self.get_unfollowed(&target)? else {
+            return Ok(None);
+        };
+        let rows: Vec<serde::de::IgnoredAny> = self.parse(&bytes, path)?;
+        if let Some(total) = header_i64(&headers, "x-total") {
+            return Ok(u64::try_from(total).ok());
+        }
+        if let Some(last) = link_for(&headers, "last") {
+            return Ok(link_page(self.kind, &self.base, path, last).map(u64::from));
+        }
+        let all = self.detail_next(&headers, path) == NextPage::End;
+        Ok(all.then_some(rows.len() as u64))
     }
 
     /// Sends a request whose response body does not matter.

@@ -248,6 +248,17 @@ impl CanopyApp {
                         tab.blame_file();
                     }
                 }
+                Action::CreateRepository { publish } => self.open_create_repository(ctx, publish),
+                // The dialog that offers it asks by itself.
+                Action::RefreshRepositoryOwners => {}
+                Action::CloneProject {
+                    kind,
+                    host,
+                    project,
+                } => {
+                    let dialog = Dialog::clone_project(&self.settings, kind, &host, project);
+                    self.dialogs.open(dialog);
+                }
                 Action::BrowseAccountRepositories => self.open_account_repository_browser(ctx),
                 Action::MoreAccountRepositories => self.more_account_repositories(ctx),
                 Action::RefreshAccountRepositories => self.refresh_account_repositories(ctx),

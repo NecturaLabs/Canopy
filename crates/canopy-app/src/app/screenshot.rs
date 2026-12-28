@@ -30,6 +30,7 @@ pub(super) struct Screenshot {
     /// `--overlay settings-repository-hosting-*`: stages one deterministic Hosting status offline
     /// so dark and light screenshots can cover every state of the Hosting block (#135).
     pub(super) hosting: Option<HostingShot>,
+    pub(super) about: Option<AboutShot>,
 }
 
 /// Deterministic Hosting-block states staged offline for `--overlay settings-repository-hosting-*`.
@@ -81,6 +82,74 @@ impl HostingShot {
     }
 }
 
+/// `--overlay repository-about*`: the sidebar's About section, open, in one of its states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AboutShot {
+    Loaded,
+    /// A host that leaves most fields out.
+    Partial,
+    Loading,
+    /// Nothing loaded and nobody signed in.
+    Error,
+    /// Loaded before, and a refresh met the rate limit.
+    RateLimited,
+}
+
+impl AboutShot {
+    fn of(overlay: &str) -> Option<Self> {
+        match overlay {
+            "repository-about" => Some(Self::Loaded),
+            "repository-about-partial" => Some(Self::Partial),
+            "repository-about-loading" => Some(Self::Loading),
+            "repository-about-error" => Some(Self::Error),
+            "repository-about-rate-limited" => Some(Self::RateLimited),
+            _ => None,
+        }
+    }
+
+    /// The hosting state the section is shown beside.
+    fn hosting(self) -> HostingShot {
+        if self == Self::Error {
+            HostingShot::NoCredential
+        } else {
+            HostingShot::Working
+        }
+    }
+
+    fn details(self) -> Option<canopy_hosting::RepositoryDetails> {
+        use canopy_hosting::{RepositoryDetails, RepositoryVisibility};
+        const HOUR: i64 = 3_600;
+        match self {
+            Self::Loading | Self::Error => None,
+            Self::Partial => Some(RepositoryDetails {
+                visibility: Some(RepositoryVisibility::Internal),
+                default_branch: Some("main".into()),
+                ..RepositoryDetails::default()
+            }),
+            Self::Loaded | Self::RateLimited => Some(RepositoryDetails {
+                description: Some(
+                    "Keeps track of ships, berths and tides for a small working harbour".into(),
+                ),
+                topics: ["harbour", "tides", "rust", "self-hosted"]
+                    .map(str::to_owned)
+                    .into(),
+                visibility: Some(RepositoryVisibility::Public),
+                archived: false,
+                fork_of: Some("upstream-org/harbor".into()),
+                stars: Some(2_310),
+                forks: Some(1),
+                watchers: Some(48),
+                open_issues: Some(17),
+                open_requests: Some(4),
+                default_branch: Some("main".into()),
+                licence: Some("Apache-2.0".into()),
+                language: Some("Rust".into()),
+                last_activity: Some(jiff::Timestamp::now().as_second() - 3 * HOUR),
+            }),
+        }
+    }
+}
+
 /// How many commits `--overlay edit-commits` lists.
 const EDITED_COMMITS: usize = 4;
 
@@ -117,7 +186,10 @@ impl Screenshot {
             pending_dialog: overlay
                 .and_then(|name| REPOSITORY_DIALOGS.iter().copied().find(|d| *d == name)),
             opens_worktrees: matches!(overlay, Some("worktrees" | "menu-worktree")),
-            hosting: overlay.and_then(HostingShot::of),
+            about: overlay.and_then(AboutShot::of),
+            hosting: overlay.and_then(|name| {
+                HostingShot::of(name).or_else(|| AboutShot::of(name).map(AboutShot::hosting))
+            }),
         }
     }
 }
@@ -320,6 +392,34 @@ impl CanopyApp {
         true
     }
 
+    /// Opens the sidebar's About section in one of its states, beside the offline host
+    /// [`Self::show_demo_hosting`] staged.
+    fn show_demo_about(&mut self, state: AboutShot) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        self.settings.repository_details = true;
+        tab.set_about_open(true);
+        tab.about.enabled = true;
+        tab.about.loading = state == AboutShot::Loading;
+        if tab.about.details.is_none() {
+            tab.about.details = state.details().map(Arc::new);
+            tab.about.loaded_at = Some(Instant::now());
+        }
+        tab.about.error = match state {
+            AboutShot::Error => {
+                Some(canopy_hosting::Error::NotFound("Not Found".into()).to_string())
+            }
+            AboutShot::RateLimited => Some(
+                canopy_hosting::Error::RateLimited {
+                    reset: Some(1_790_000_000),
+                }
+                .to_string(),
+            ),
+            _ => None,
+        };
+    }
+
     pub(super) fn handle_screenshot(&mut self, ctx: &egui::Context) {
         if self.screenshot.is_none() {
             return;
@@ -329,6 +429,9 @@ impl CanopyApp {
         let demo_shown = demo.is_none_or(|scenario| self.show_demo_requests(ctx, scenario));
         let hosting_shot = self.screenshot.as_ref().and_then(|s| s.hosting);
         let hosting_shown = hosting_shot.is_none_or(|state| self.show_demo_hosting(ctx, state));
+        if hosting_shown && let Some(state) = self.screenshot.as_ref().and_then(|s| s.about) {
+            self.show_demo_about(state);
+        }
         if let Some(Dialog::Insights { repo }) = self.dialogs.current_mut()
             && let Some(tab) = self.tabs.get_mut(self.active)
             && repo.as_os_str().is_empty()

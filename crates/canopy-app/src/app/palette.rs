@@ -149,6 +149,15 @@ impl CanopyApp {
                 Action::OpenDialog(Dialog::new_repository(String::new())),
             ),
             (
+                e(
+                    icon::PLUS,
+                    "Create repository on GitHub or GitLab…",
+                    "Repository",
+                    None,
+                ),
+                Action::CreateRepository { publish: false },
+            ),
+            (
                 e(icon::PALETTE, "Next theme", "Appearance", None),
                 Action::NextTheme,
             ),

@@ -57,6 +57,19 @@ pub enum Action {
         generation: u64,
         row: usize,
     },
+    /// The Create repository dialog; `publish` also pushes the open local-only repository to it.
+    CreateRepository {
+        publish: bool,
+    },
+    /// Ask again who is signed in and may own a new repository.
+    RefreshRepositoryOwners,
+    /// The Clone dialog, filled in with a project (`owner/name`) on a host.
+    CloneProject {
+        kind: canopy_core::forge::ForgeKind,
+        /// `name[:port]`.
+        host: String,
+        project: String,
+    },
     /// Recheck Git and the tools needed by the repository shown in Settings.
     CheckPrograms(Option<PathBuf>),
     CleanStale,

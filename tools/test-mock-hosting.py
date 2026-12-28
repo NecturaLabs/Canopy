@@ -137,12 +137,51 @@ class Writes(unittest.TestCase):
             status, created = call("POST", f"{repo}/pulls", made)
             self.assertEqual((status, created["number"]), (201, 43))
             self.assertEqual(call("GET", f"{repo}/pulls/43")[1]["body"], "Why")
+            about = call("GET", repo)[1]
+            self.assertEqual((about["full_name"], about["open_issues_count"]), ("acme/demo", 17 + 4))
+            self.assertEqual(len(call("GET", f"{repo}/pulls?state=open&per_page=1")[1]), 1)
             # Another repository keeps its own requests.
             other = call("GET", "/repos/acme/other/pulls/41")[1]
             self.assertEqual((other["state"], other["merged_at"]), ("open", None))
             self.assertEqual(call("GET", f"{repo}/pulls/999")[0], 404)
 
         self.serve("Handler", visit)
+
+    def test_the_accounts_lists_have_their_own_rows_and_pages(self):
+        def github(call):
+            own = "/user/repos?affiliation=owner&visibility=all&per_page=100&page="
+            self.assertEqual([len(call("GET", f"{own}{n}")[1]) for n in (1, 2)], [100, 20])
+            shared = call("GET", "/user/repos?affiliation=organization_member&visibility=all&per_page=100&page=1")[1]
+            self.assertEqual({row["full_name"].split("/")[0] for row in shared}, {"demo-org"})
+            self.assertEqual(len(call("GET", "/user/starred?per_page=100&page=1")[1]), 2)
+
+        def gitlab(call):
+            own = call("GET", "/users/canopy-fixture/projects?per_page=100&page=2")[1]
+            self.assertEqual(len(own), 20)
+            self.assertEqual(len(call("GET", "/projects?membership=true&per_page=100&page=2")[1]), 23)
+            self.assertEqual(len(call("GET", "/projects?starred=true&per_page=100&page=1")[1]), 2)
+
+        self.serve("Handler", github)
+        self.serve("GitLabHandler", gitlab)
+
+    def test_a_repository_is_created_once_for_its_owner(self):
+        def github(call):
+            self.assertEqual([o["login"] for o in call("GET", "/user/orgs")[1]], ["demo-org", "tide-lab"])
+            status, made = call("POST", "/orgs/demo-org/repos", {"name": "new", "private": True})
+            self.assertEqual((status, made["full_name"], made["private"]), (201, "demo-org/new", True))
+            self.assertEqual(call("POST", "/orgs/demo-org/repos", {"name": "NEW"})[0], 422)
+            self.assertEqual(call("POST", "/user/repos", {"name": "new"})[1]["full_name"], "maya-chen/new")
+            self.assertEqual(call("POST", "/orgs/tide-lab/repos", {"name": "new"})[0], 403)
+
+        def gitlab(call):
+            group = call("GET", "/groups?min_access_level=30")[1][1]
+            body = {"name": "new", "path": "new", "visibility": "internal", "namespace_id": group["id"]}
+            status, made = call("POST", "/projects", body)
+            self.assertEqual((status, made["path_with_namespace"]), (201, "demo-group/tools/new"))
+            self.assertEqual(call("POST", "/projects", body)[0], 422)
+
+        self.serve("Handler", github)
+        self.serve("GitLabHandler", gitlab)
 
     def test_gitlab_remembers_every_action(self):
         def visit(call):
@@ -160,6 +199,9 @@ class Writes(unittest.TestCase):
             self.assertEqual(call("PUT", f"{path}/41/merge", {"sha": first["sha"]})[0], 200)
             self.assertEqual(call("GET", f"{path}/41")[1]["state"], "merged")
             self.assertEqual([m["iid"] for m in call("GET", f"{path}?state=merged")[1]], [41])
+            project = call("GET", "/projects/acme%2Fteam%2Fdemo?license=true")[1]
+            self.assertEqual((project["path_with_namespace"], project["visibility"]), ("acme/team/demo", "internal"))
+            self.assertEqual(max(call("GET", "/projects/acme%2Fteam%2Fdemo/languages")[1].items(), key=lambda i: i[1])[0], "Rust")
             other = call("GET", "/projects/acme%2Fother/merge_requests/41")[1]
             self.assertEqual(other["state"], "opened")
 

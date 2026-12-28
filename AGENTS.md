@@ -23,11 +23,15 @@ These come from the owner and override anything else in the repository.
   CLI sign-in, one GraphQL query per request-list refresh on the same host (`api.github.com/graphql`,
   `https://<host>[:port]/api/graphql`) for the rows' checks and reviews, GitHub's GraphQL
   search for a typed request filter once the list is longer than a page (ADR 0023), and one
-  signed-in GitHub query only when request details exceed the review history page limit; profile
+  signed-in GitHub query only when request details exceed the review history page limit; what the
+  repository's own host says about it, only while the user has the sidebar's About section open,
+  behind its own off switch (ADR 0027); on the host the user picks in Create repository, who may own
+  one and the one request that creates it after a confirmation (ADR 0028); profile
   pictures on that host, GitHub's `avatars.githubusercontent.com`, and exact Gravatar/Libravatar
-  image hosts returned by GitLab (`canopy-hosting::avatars`, ADR 0008); the GitHub CLI account's
-  owned repositories at `api.github.com`, behind their own off switch and only when the user asks
-  to browse them on Welcome (ADR 0025); Canopy's update check and its download only when the user
+  image hosts returned by GitLab (`canopy-hosting::avatars`, ADR 0008); the own,
+  organization or group, and starred repositories of the CLI's account on GitHub, GitLab and the
+  listed GitLab servers, behind their own off switch and only the list the user picks on Welcome
+  (ADR 0025, ADR 0029); Canopy's update check and its download only when the user
   chooses Update; opt-in, scrubbed crash reports to Sentry.
   Every HTTP feature has an off switch and sends nothing before the user accepted the Terms and
   Privacy Policy and answered the crash question. Pictures are cached locally for 12 hours,

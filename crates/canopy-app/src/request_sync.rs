@@ -182,6 +182,9 @@ impl Host {
         if rest.first() == Some(&"commits") {
             return (200, json!({}));
         }
+        if rest.is_empty() {
+            return (200, json!({ "id": 7, "description": project }));
+        }
         let Some(number) = rest.get(1) else {
             let rows = requests.iter().map(|(&n, held)| show(n, held)).collect();
             return (200, Value::Array(rows));
@@ -452,5 +455,38 @@ fn a_draft_and_a_failure_stay_with_the_project_they_belong_to() {
         assert_eq!(tab.requests.comment, "Half a thought", "{kind:?}");
         assert_eq!(tab.requests.details_error, None, "{kind:?}");
         assert_eq!(shown(&tab), host.held(project, 2), "{kind:?}");
+    }
+}
+
+/// #87: what is asked about the repository goes to its host only while the setting is on, and
+/// never holds up the requests.
+#[test]
+fn the_about_section_asks_the_host_only_while_it_is_on() {
+    for (kind, project, _) in BOTH {
+        let host = Host::start(kind, &[project]);
+        let asked = |host: &Host| {
+            let root = match kind {
+                ForgeKind::GitHub => format!("GET /repos/{project}"),
+                ForgeKind::GitLab => format!("GET /projects/{}", project.replace('/', "%2F")),
+            };
+            host.state().log.iter().filter(|l| **l == root).count()
+        };
+        let mut tab = tab();
+        show_project(&mut tab, &host, project);
+        settle(&mut tab);
+        tab.show_repository_details();
+        assert_eq!(asked(&host), 0, "{kind:?}: off");
+
+        tab.set_repository_details_enabled(true);
+        tab.show_repository_details();
+        let end = Instant::now() + Duration::from_secs(20);
+        while tab.about.loading {
+            assert!(Instant::now() < end, "{kind:?}: the host never answered");
+            tab.poll(&[]);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let shown = tab.about.details.as_ref().expect("details");
+        assert_eq!(shown.description.as_deref(), Some(project), "{kind:?}");
+        assert_eq!(asked(&host), 1, "{kind:?}");
     }
 }

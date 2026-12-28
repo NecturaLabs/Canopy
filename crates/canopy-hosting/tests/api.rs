@@ -8,8 +8,8 @@
 
 use canopy_core::forge::{Forge, ForgeKind};
 use canopy_hosting::{
-    CheckState, Client, Error, MergeMethod, NewRequest, RequestQuery, RequestState, ReviewDecision,
-    Rollup, SearchOrder, StateFilter,
+    CheckState, Client, Error, MergeMethod, NewRequest, RepositoryDetails, RepositoryVisibility,
+    RequestQuery, RequestState, ReviewDecision, Rollup, SearchOrder, StateFilter,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -3402,4 +3402,334 @@ fn a_noncontiguous_next_page_does_not_make_comments_look_complete() {
             .count(),
         1
     );
+}
+
+/// GitHub's repository resource, with a field nobody knows.
+fn gh_repository() -> Value {
+    json!({
+        "id": 7,
+        "full_name": "octo/hello",
+        "description": "  A greeting\u{202e}, twice\na day ",
+        "topics": ["cli", "rust", " "],
+        "visibility": "public",
+        "private": false,
+        "archived": true,
+        "fork": true,
+        "parent": { "full_name": "upstream/hello", "html_url": "https://evil.example/" },
+        "stargazers_count": 1200,
+        "forks_count": 34,
+        "subscribers_count": 5,
+        "has_issues": true,
+        "open_issues_count": 12,
+        "default_branch": "main",
+        "license": { "name": "MIT License", "spdx_id": "MIT" },
+        "language": "Rust",
+        "pushed_at": "2024-01-05T00:00:00Z",
+        "a_field_from_the_future": { "x": 1 },
+    })
+}
+
+#[test]
+fn github_repository_details_map_every_field_and_tell_issues_from_pull_requests() {
+    let server = Server::start();
+    server.route(
+        "GET",
+        "/repos/octo/hello",
+        200,
+        &gh_repository().to_string(),
+    );
+    let base = &server.base;
+    // GitHub's own links name the repository by its number.
+    server.route_with_headers(
+        "GET",
+        "/repos/octo/hello/pulls?state=open&per_page=1",
+        200,
+        &[(
+            "Link",
+            &format!(
+                "<{base}/repositories/7/pulls?state=open&per_page=1&page=2>; rel=\"next\", \
+                 <{base}/repositories/7/pulls?state=open&per_page=1&page=4>; rel=\"last\""
+            ),
+        )],
+        "[{}]",
+    );
+    let client = github(&server, Some(TOKEN));
+    let details = client.repository().expect("details");
+    assert_eq!(
+        details,
+        RepositoryDetails {
+            description: Some("A greeting, twice a day".into()),
+            topics: vec!["cli".into(), "rust".into()],
+            visibility: Some(RepositoryVisibility::Public),
+            archived: true,
+            fork_of: Some("upstream/hello".into()),
+            stars: Some(1200),
+            forks: Some(34),
+            watchers: Some(5),
+            open_issues: Some(8),
+            open_requests: Some(4),
+            default_branch: Some("main".into()),
+            licence: Some("MIT".into()),
+            language: Some("Rust".into()),
+            last_activity: Some(1_704_412_800),
+        }
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    for request in &requests {
+        assert_eq!(
+            request.header("authorization"),
+            Some(&*format!("Bearer {TOKEN}"))
+        );
+        assert!(!request.target.contains(TOKEN));
+    }
+    assert_no_token_leak(&client);
+}
+
+#[test]
+fn gitlab_project_details_map_every_field() {
+    let server = Server::start();
+    let project = GL;
+    let answer = json!({
+        "id": 9,
+        "description": "Tools",
+        "topics": ["ci"],
+        "visibility": "internal",
+        "archived": false,
+        "forked_from_project": { "path_with_namespace": "group/origin" },
+        "star_count": 3,
+        "forks_count": 0,
+        "open_issues_count": 2,
+        "default_branch": "trunk",
+        "license": { "key": "gpl-3.0", "name": "GNU General Public License v3.0", "nickname": "GNU GPLv3" },
+        "last_activity_at": "2024-01-05T00:00:00.000Z",
+        "a_field_from_the_future": [],
+    });
+    server.route(
+        "GET",
+        &format!("{project}?license=true"),
+        200,
+        &answer.to_string(),
+    );
+    server.route_with_headers(
+        "GET",
+        &format!("{project}/merge_requests?state=opened&per_page=1"),
+        200,
+        &[("X-Total", "17")],
+        "[{}]",
+    );
+    server.route(
+        "GET",
+        &format!("{project}/languages"),
+        200,
+        r#"{"Shell": 8.5, "Go": 91.5}"#,
+    );
+    let details = gitlab(&server, None).repository().expect("details");
+    assert_eq!(
+        details,
+        RepositoryDetails {
+            description: Some("Tools".into()),
+            topics: vec!["ci".into()],
+            visibility: Some(RepositoryVisibility::Internal),
+            archived: false,
+            fork_of: Some("group/origin".into()),
+            stars: Some(3),
+            forks: Some(0),
+            watchers: None,
+            open_issues: Some(2),
+            open_requests: Some(17),
+            default_branch: Some("trunk".into()),
+            licence: Some("GNU GPLv3".into()),
+            language: Some("Go".into()),
+            last_activity: Some(1_704_412_800),
+        }
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests.iter().all(|r| r.header("authorization").is_none()),
+        "signed out"
+    );
+}
+
+/// What a host, edition or sign-in leaves out, or sends in a shape nobody expects, is missing and
+/// not a zero; the rest still shows.
+#[test]
+fn repository_details_leave_out_what_the_host_does_not_give() {
+    let server = Server::start();
+    let bare = json!({
+        "id": 7, "description": null, "topics": 4, "has_issues": false, "open_issues_count": 3,
+        "stargazers_count": "many", "license": { "name": "Other", "spdx_id": "NOASSERTION" },
+        "private": true,
+    });
+    server.route("GET", "/repos/octo/hello", 200, &bare.to_string());
+    server.route("GET", "/repos/octo/hello/pulls", 200, "[{}]");
+    let details = github(&server, Some(TOKEN)).repository().expect("details");
+    assert_eq!(
+        details,
+        RepositoryDetails {
+            visibility: Some(RepositoryVisibility::Private),
+            open_requests: Some(1),
+            licence: Some("Other".into()),
+            ..RepositoryDetails::default()
+        },
+        "issues are off, so there is no count of them"
+    );
+
+    // Without the number of pull requests, GitHub's count of issues says nothing.
+    server.route(
+        "GET",
+        "/repos/octo/hello",
+        200,
+        &gh_repository().to_string(),
+    );
+    server.route("GET", "/repos/octo/hello/pulls", 403, r#"{"message":"No"}"#);
+    let details = github(&server, Some(TOKEN)).repository().expect("details");
+    assert_eq!((details.open_issues, details.open_requests), (None, None));
+    assert_eq!(details.stars, Some(1200));
+
+    // GitLab past 10 000: pages, but no total. A failure of either extra part hides only itself.
+    let project = GL;
+    server.route("GET", project, 200, r#"{"id": 9, "star_count": 1}"#);
+    server.route_with_headers(
+        "GET",
+        &format!("{project}/merge_requests"),
+        200,
+        &[("X-Next-Page", "2")],
+        "[{}]",
+    );
+    server.route("GET", &format!("{project}/languages"), 500, "");
+    let details = gitlab(&server, Some(TOKEN)).repository().expect("details");
+    assert_eq!(
+        details,
+        RepositoryDetails {
+            stars: Some(1),
+            ..RepositoryDetails::default()
+        }
+    );
+}
+
+#[test]
+fn a_renamed_repository_is_read_by_its_number_on_the_same_api_and_nowhere_else() {
+    let server = Server::start();
+    let elsewhere = Server::start();
+    let moved = |to: &str| {
+        server.route_with_headers(
+            "GET",
+            "/repos/octo/hello",
+            301,
+            &[("Location", to)],
+            r#"{"message":"Moved Permanently"}"#,
+        );
+        github(&server, Some(TOKEN)).repository()
+    };
+    server.route("GET", "/repositories/7", 200, &gh_repository().to_string());
+    server.route("GET", "/repositories/7/pulls", 200, "[]");
+    let details = moved(&format!("{}/repositories/7", server.base)).expect("followed");
+    assert_eq!(
+        (details.stars, details.open_requests),
+        (Some(1200), Some(0))
+    );
+
+    for to in [
+        format!("{}/repositories/7", elsewhere.base),
+        "//evil.example/repositories/7".into(),
+        "/repositories/7/../../user".into(),
+        "/user".into(),
+        "/repositories/seven".into(),
+    ] {
+        let before = server.requests().len();
+        let error = moved(&to).expect_err("not followed");
+        assert!(matches!(error, Error::Api { status: 301, .. }), "{error:?}");
+        assert_eq!(server.requests().len(), before + 1, "{to}");
+    }
+    assert!(elsewhere.requests().is_empty(), "nothing leaves the API");
+
+    // A number that points on: not followed forever.
+    server.route_with_headers(
+        "GET",
+        "/repositories/8",
+        301,
+        &[("Location", "/repositories/8")],
+        "{}",
+    );
+    let error = moved("/repositories/8").expect_err("a loop");
+    assert!(matches!(error, Error::Api { status: 301, .. }), "{error:?}");
+}
+
+/// A canned failure: status, headers, body, and whether the error is the one it stands for.
+type Failure<'a> = (u16, &'a [(&'a str, &'a str)], &'a str, fn(&Error) -> bool);
+
+#[test]
+fn repository_details_errors_and_the_switch() {
+    let server = Server::start();
+    let (_, reset) = reset_soon(600);
+    let answers: [Failure<'_>; 7] = [
+        (
+            401,
+            &[],
+            r#"{"message":"Bad credentials"}"#,
+            |e| matches!(e, Error::Unauthorized(m) if m == "Bad credentials"),
+        ),
+        (403, &[], r#"{"message":"Forbidden here"}"#, |e| {
+            matches!(e, Error::Unauthorized(_))
+        }),
+        (
+            403,
+            &[
+                ("X-RateLimit-Remaining", "0"),
+                ("X-RateLimit-Reset", &reset),
+            ],
+            "{}",
+            |e| matches!(e, Error::RateLimited { reset: Some(_) }),
+        ),
+        (404, &[], r#"{"message":"Not Found"}"#, |e| {
+            matches!(e, Error::NotFound(_))
+        }),
+        (429, &[("Retry-After", "30")], "{}", |e| {
+            matches!(e, Error::RateLimited { reset: Some(_) })
+        }),
+        (502, &[], "<html>", |e| {
+            matches!(e, Error::Api { status: 502, .. })
+        }),
+        (200, &[], "not json", |e| matches!(e, Error::Parse(_))),
+    ];
+    for (status, headers, body, expected) in answers {
+        for (path, client) in [
+            ("/repos/octo/hello", github(&server, Some(TOKEN))),
+            (GL, gitlab(&server, Some(TOKEN))),
+        ] {
+            server.route_with_headers("GET", path, status, headers, body);
+            let before = server.requests().len();
+            let error = client.repository().expect_err("a failure");
+            assert!(expected(&error), "{status}: {error:?}");
+            assert_eq!(server.requests().len(), before + 1, "nothing more is asked");
+        }
+    }
+    // An answer that is JSON and no repository.
+    server.route("GET", "/repos/octo/hello", 200, r#"{"message":"hello"}"#);
+    let error = github(&server, None)
+        .repository()
+        .expect_err("no repository");
+    assert!(matches!(error, Error::Parse(_)), "{error:?}");
+
+    // Off, nothing is sent; turned off after the first answer, the rest is not asked for.
+    let on = Arc::new(AtomicBool::new(false));
+    let before = server.requests().len();
+    let client = github(&server, Some(TOKEN)).with_switch(Arc::clone(&on));
+    assert_eq!(client.repository(), Err(Error::Stopped));
+    assert_eq!(server.requests().len(), before);
+    on.store(true, Ordering::SeqCst);
+    server.route(
+        "GET",
+        "/repos/octo/hello",
+        200,
+        &gh_repository().to_string(),
+    );
+    let off = Arc::clone(&on);
+    server.on("GET", "/repos/octo/hello", move || {
+        off.store(false, Ordering::SeqCst);
+    });
+    assert_eq!(client.repository(), Err(Error::Stopped));
+    assert_eq!(server.requests().len(), before + 1);
 }

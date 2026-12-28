@@ -1020,6 +1020,11 @@ pub fn show_on(
             });
         }
 
+        // About: what the host says about the repository, beside the remote it is on.
+        if let Some(header) = crate::views::repository_about::show(ui, tab, actions) {
+            DrawnRows::note(ui, header.top(), 1, header.height());
+        }
+
         // Tags.
         if section(ui, tab, "tags", "Tags", snap.tags.len(), false) {
             let remote = snap.remotes.first().map(|r| r.name.clone());

@@ -8,6 +8,7 @@ pub mod diff;
 pub mod history;
 mod history_minimap;
 pub mod history_search;
+pub mod repository_about;
 pub mod requests;
 pub mod resolve;
 pub mod settings_screen;

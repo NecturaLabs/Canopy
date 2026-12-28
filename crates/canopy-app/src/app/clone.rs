@@ -122,6 +122,7 @@ mod tests {
             initial_view: None,
             clone: None,
             account_repositories: account_repositories::Browser::default(),
+            creator: create_repository::Creator::default(),
             opener: None,
             pending_opens: 0,
             config_reads: Vec::new(),

@@ -27,6 +27,7 @@ pub(crate) struct Scripted {
 struct Seen {
     target: String,
     authorization: Option<String>,
+    body: String,
 }
 
 impl Scripted {
@@ -55,6 +56,16 @@ impl Scripted {
             .collect()
     }
 
+    /// The request bodies received so far.
+    pub(crate) fn bodies(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .map(|r| r.body.clone())
+            .collect()
+    }
+
     pub(crate) fn authorization(&self) -> Vec<Option<String>> {
         self.seen
             .lock()
@@ -80,20 +91,26 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<Seen>>, reply: &dyn Fn(&str) -> Repl
         .unwrap_or_default()
         .to_owned();
     let mut authorization = None;
+    let mut length = 0;
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim_end().is_empty() {
             break;
         }
-        if let Some((name, value)) = header.split_once(':')
-            && name.eq_ignore_ascii_case("authorization")
-        {
-            authorization = Some(value.trim().to_owned());
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("authorization") {
+                authorization = Some(value.trim().to_owned());
+            } else if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().unwrap_or(0);
+            }
         }
     }
+    let mut body = vec![0; length];
+    let _ = reader.read_exact(&mut body);
     log.lock().expect("seen").push(Seen {
         target: target.clone(),
         authorization,
+        body: String::from_utf8_lossy(&body).into_owned(),
     });
     let mut stream = stream;
     match reply(&target) {

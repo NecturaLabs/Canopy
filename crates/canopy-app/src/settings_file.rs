@@ -74,10 +74,8 @@ pub const THIS_COMPUTER: &[(&str, &str)] = &[
 /// message's words for them.
 pub const NETWORK_SWITCHES: &[(&str, &str)] = &[
     ("hosting_api", "pull and merge requests"),
-    (
-        "browse_github_repositories",
-        "browse my GitHub repositories",
-    ),
+    ("browse_github_repositories", "browse my repositories"),
+    ("repository_details", "repository details"),
     ("download_avatars", "profile pictures"),
     ("check_updates", "update checks"),
     ("include_prereleases", "pre-release builds"),
@@ -600,6 +598,7 @@ mod tests {
             editor: "code --wait %f".to_owned(),
             gitlab_hosts: "gitlab.internal".to_owned(),
             hosting_api: false,
+            repository_details: false,
             download_avatars: false,
             check_updates: true,
             ..Settings::default()
@@ -612,8 +611,8 @@ mod tests {
             "repo_sidebar": {"/srv/private/.git": ["branches"]},
             "repo_requests": {"/srv/private/.git": {"text": "secret"}},
             "repo_request_targets": {"/srv/private/.git": {"name":"origin","host":"github.com","project":"private/demo"}},
-            "hosting_api": true, "download_avatars": true, "check_updates": false,
-            "zoom": 1.2}}"#;
+            "hosting_api": true, "repository_details": true, "download_avatars": true,
+            "check_updates": false, "zoom": 1.2}}"#;
         let back = import(&here, text).unwrap().settings;
         assert_eq!(back.gitlab_hosts, "gitlab.internal");
         assert_eq!(back.editor, "code --wait %f");
@@ -625,6 +624,7 @@ mod tests {
         assert!(back.repo_request_targets.is_empty());
         // A network feature switched off here stays off; one the file switches off goes off.
         assert!(!back.hosting_api && !back.download_avatars && !back.check_updates);
+        assert!(!back.repository_details);
         assert!(
             (back.zoom - 1.2).abs() < f32::EPSILON,
             "preferences still come in"
