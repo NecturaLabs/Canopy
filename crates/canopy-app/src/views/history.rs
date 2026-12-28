@@ -3336,6 +3336,16 @@ mod tests {
         }
     }
 
+    /// Moving through the results is choosing the one it ends on, the first one too.
+    #[test]
+    fn moving_back_to_the_first_result_is_choosing_it() {
+        let (ctx, mut tab, _dir) = searching_from_ten();
+        tab.move_commit(1);
+        tab.move_commit(-1);
+        search(&ctx, &mut tab, "");
+        assert_eq!(tab.selected_commit, Some(commit_id(&tab, 2)));
+    }
+
     /// Two crosses stood 38 points apart, one to clear and one to close.
     #[test]
     fn the_search_shows_one_cross() {

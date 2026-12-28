@@ -3074,6 +3074,7 @@ impl RepoTab {
         };
         let oid = snap.commits[rows[next]].oid;
         self.select_commit(oid);
+        self.choose_search_result();
         self.reveal_selected = true;
     }
 
