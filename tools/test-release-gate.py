@@ -3,6 +3,7 @@
 site tokens live only in environments, and that releases are complete before they are published."""
 
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -229,12 +230,55 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertIn("exit 1", script)
         self.assertIn("gh release view", script)
 
-    def test_the_tests_check_depends_on_the_msrv_job(self):
+    def test_the_tests_check_passes_only_for_tests_that_passed_or_were_not_needed(self):
         tests = job("ci.yml", "tests")
-        self.assertIn("msrv", re.search(r"needs: \[(.*?)\]", tests)[1].split(", "))
-        self.assertIn("MSRV: ${{ needs.msrv.result }}", tests)
-        self.assertIn('for r in "$CHANGES" "$RESULT" "$MSRV"; do', tests)
-        self.assertIn("if: always()", tests)
+        self.assertIn("\n    if: always()\n", tests)
+        self.assertEqual(re.search(r"needs: \[(.*?)\]", tests)[1].split(", "), ["changes", "test", "msrv"])
+        for variable, source in {
+            "CHANGES": "changes.result",
+            "CODE": "changes.outputs.code",
+            "RESULT": "test.result",
+            "MSRV": "msrv.result",
+        }.items():
+            self.assertIn(f"{variable}: ${{{{ needs.{source} }}}}", tests)
+        script = step_script(tests, "Tests and the MSRV check passed, or no code changed")
+        results = ("success", "failure", "cancelled", "skipped")
+        passing = {("success", "true", "success", "success"), ("success", "false", "skipped", "skipped")}
+        for case in itertools.product(results, ("true", "false", ""), results, results):
+            with self.subTest(case=case):
+                env = dict(zip(("CHANGES", "CODE", "RESULT", "MSRV"), case), PATH=os.environ["PATH"])
+                run = subprocess.run(["bash", "-e", "-c", script], env=env, stdin=subprocess.DEVNULL, capture_output=True)
+                self.assertEqual(run.returncode == 0, case in passing)
+
+    def test_only_a_run_that_tests_the_code_reports_the_required_checks(self):
+        # GitHub counts a skipped check as passed. A second run of ci.yml for a branch's pull request,
+        # which tested nothing, let #461 merge while the push run was still testing it.
+        required = ["What changed", "Clippy", "Format, docs, tooling and dependencies", "Tests"]
+        for workflow, triggers in {
+            "ci.yml": '  push:\n    branches: ["**"]\n  workflow_call:\n',
+            "ci-fork.yml": "  pull_request:\n",
+        }.items():
+            with self.subTest(workflow=workflow):
+                text = (ROOT / ".github/workflows" / workflow).read_text()
+                self.assertEqual(re.search(r"(?ms)^on:\n(.*?)\n(?=\S)", text)[1], triggers)
+        names = {name: job("ci.yml", name) for name in ("changes", "clippy", "checks", "tests")}
+        self.assertEqual([re.match(r"    name: (.+)\n", body)[1] for body in names.values()], required)
+        # A fork has no push run here, so its pull request reports them, from the result of all of CI.
+        fork = "github.event.pull_request.head.repo.full_name != github.repository"
+        call = job("ci-fork.yml", "ci")
+        self.assertIn(f"\n    if: {fork}\n", call)
+        self.assertIn("\n    uses: ./.github/workflows/ci.yml\n", call)
+        report = job("ci-fork.yml", "required")
+        self.assertIn(f"\n    if: always() && {fork}\n", report)
+        self.assertIn("name: ${{ matrix.check }}\n    needs: ci\n", report)
+        self.assertEqual(re.findall(r"(?m)^          - (.+)$", report), required)
+        self.assertIn("RESULT: ${{ needs.ci.result }}", report)
+        self.assertIn("[[ $RESULT == success ]]", step_script(report, "CI passed"))
+        for path in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
+            if path.name != "ci.yml":
+                with self.subTest(workflow=path.name):
+                    names = re.findall(r"(?m)^    name:\s*(.+?)\s*$", path.read_text())
+                    self.assertFalse({name.strip("\"'") for name in names} & set(required))
 
     def test_every_step_that_needs_rust_comes_after_the_pin_is_installed(self):
         # cargo and rustup read rust-toolchain.toml and would install the toolchain unverified and

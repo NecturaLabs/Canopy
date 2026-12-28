@@ -132,9 +132,9 @@ impl PatchPlan {
 
     fn merge_note(&self) -> String {
         match (self.files, self.merges) {
-            (0, _) => "Every commit in the range is a merge, and git writes no patch for a merge. Raise How many commits to include earlier ones.".into(),
-            (_, 1) => "One merge commit in the range is skipped: git writes no patch for a merge.".into(),
-            (_, n) => format!("{} merge commits in the range are skipped: git writes no patch for a merge.", crate::number_format::count_in_message(n)),
+            (0, _) => "Every commit in the range is a merge, and Git writes no patch for a merge. Raise How many commits to include earlier ones.".into(),
+            (_, 1) => "One merge commit in the range is skipped: Git writes no patch for a merge.".into(),
+            (_, n) => format!("{} merge commits in the range are skipped: Git writes no patch for a merge.", crate::number_format::count_in_message(n)),
         }
     }
 }
@@ -443,7 +443,7 @@ fn git_install_steps_for(os: TargetOs) -> [&'static str; 2] {
     match os {
         TargetOs::MacOs => [
             "Run xcode-select --install in a terminal, or brew install git.",
-            "Apps opened from the Finder do not get your shell's PATH: if git is installed but not found, install it under /usr/bin (the command above does) or start Canopy from a terminal.",
+            "Apps opened from the Finder do not get your shell's PATH: if Git is installed but not found, install it under /usr/bin (the command above does) or start Canopy from a terminal.",
         ],
         TargetOs::Windows => [
             "Install Git for Windows: winget install --id Git.Git, or the installer from the page below.",
@@ -451,7 +451,7 @@ fn git_install_steps_for(os: TargetOs) -> [&'static str; 2] {
         ],
         TargetOs::Linux => [
             "Install it with your package manager: sudo pacman -S git, sudo apt install git or sudo dnf install git.",
-            "Then restart Canopy so it sees git on the PATH.",
+            "Then restart Canopy so it sees Git on the PATH.",
         ],
     }
 }
@@ -1387,7 +1387,6 @@ pub fn show(
                     "Merge branches"
                 })
                 .icon(icon::GIT_MERGE)
-                .description(format!("In {}", crate::tab::folder_name(repo)))
                 .width(DialogWidth::Form);
             if *rebase_only {
                 *rebase = true;
@@ -1407,7 +1406,7 @@ pub fn show(
                 if *rebase {
                     note(
                         ui,
-                        format!("Replay {head}’s commits on top of {other}."),
+                        format!("Replay {head}'s commits on top of {other}."),
                         p.text_faint,
                     );
                 } else {
@@ -1470,13 +1469,10 @@ pub fn show(
                 "Choose a branch"
             };
             let label = verb(*rebase, *mode);
-            let mut dialog = KitDialog::new(salt)
+            let dialog = KitDialog::new(salt)
                 .title(if *rebase { "Rebase" } else { "Merge" })
                 .icon(icon::GIT_MERGE)
                 .width(DialogWidth::Form);
-            if let Some(tab) = tab {
-                dialog = dialog.description(format!("In {}", crate::tab::folder_name(&tab.path)));
-            }
             let result = dialog
                 .body(|ui| {
                     if tab.is_some() {
@@ -2011,7 +2007,7 @@ pub fn show(
                 .icon(icon::WARNING)
                 .icon_tone(Tone::Warning)
                 .width(DialogWidth::Form)
-                .description("Canopy runs the git program for every change and network operation.")
+                .description("Canopy runs the Git program for every change and network operation.")
                 .body(|ui| {
                     for line in git_install_steps() {
                         note(ui, line, p.text_dim);
@@ -2309,25 +2305,7 @@ fn merge_body(
 ) {
     use canopy_core::MergeMode as M;
     let p = palette(ui.ctx());
-    // The branch name keeps the two choices from reading as "current" in the abstract.
-    let shown: String = if current.chars().count() > 20 {
-        current.chars().take(19).chain(['…']).collect()
-    } else {
-        current.to_owned()
-    };
-    let (merge_label, rebase_label) = if shown.is_empty() {
-        (
-            "Merge into current".to_owned(),
-            "Rebase current onto".to_owned(),
-        )
-    } else {
-        (
-            format!("Merge into {shown}"),
-            format!("Rebase {shown} onto"),
-        )
-    };
-    let kinds = [(false, merge_label.as_str()), (true, rebase_label.as_str())];
-    Segmented::new(rebase, &kinds)
+    Segmented::new(rebase, &[(false, "Merge"), (true, "Rebase")])
         .label("Merge or rebase")
         .id_salt("merge-kind")
         .show(ui);
@@ -2368,17 +2346,9 @@ fn merge_body(
         *target = pick.to_owned();
     }
     if !*rebase {
-        let modes: Vec<(M, &str, Option<&str>)> = M::ALL
+        let modes: Vec<_> = M::ALL
             .iter()
-            .map(|m| {
-                let explanation = match m {
-                    M::Default => "Otherwise creates a merge commit.",
-                    M::NoFastForward => "Keeps the branch join visible in history.",
-                    M::FastForwardOnly => "Stops without changes if the branches diverged.",
-                    M::Squash => "Leaves one combined change to review and commit.",
-                };
-                (*m, m.label(), Some(explanation))
-            })
+            .map(|m| (*m, m.label(), None::<&str>))
             .collect();
         RadioGroup::new(mode, &modes)
             .label("How")
@@ -2591,7 +2561,7 @@ fn about(ui: &mut Ui, git_version: &str) -> Option<Outcome> {
             .color(p.text_faint),
         );
         ui.add_space(theme::SM);
-        ui.label(RichText::new("A fast, beautiful, Linux-first Git client.").color(p.text_dim));
+        ui.label(RichText::new("A Git client for Linux, macOS and Windows.").color(p.text_dim));
         ui.label(
             RichText::new("© 2026 NecturaLabs.")
                 .size(m.meta_size)

@@ -199,8 +199,8 @@ pub(super) fn bar(ui: &mut Ui, tab: &mut RepoTab) {
                 let beside = count.as_ref().map_or(0.0, |g| g.size().x + theme::MD);
                 let counted = room - beside >= FIELD_MIN;
                 let field = SearchField::new(&mut tab.filter)
-                    .placeholder("Filter by message, author or SHA…")
-                    .name("Filter commits")
+                    .placeholder("Search by message, author or commit ID…")
+                    .name("Search history")
                     .shortcut(Command::Filter)
                     .width((if counted { room - beside } else { room }).clamp(FIELD_MIN, FIELD_MAX))
                     .id_salt(FILTER_ID)

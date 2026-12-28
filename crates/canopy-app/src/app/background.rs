@@ -169,7 +169,7 @@ pub(super) fn force_push_dialog(repo: &Path, target: canopy_core::PushTarget) ->
 }
 
 impl CanopyApp {
-    /// Whether Settings may write the git configuration (Edit my git config); when not, says so
+    /// Whether Settings may write the git configuration (Edit my Git config); when not, says so
     /// and settles the screen, which never offers a write then.
     pub(super) fn may_edit_git_config(&mut self, ctx: &egui::Context) -> bool {
         if self.settings.edit_git_config {
@@ -183,7 +183,7 @@ impl CanopyApp {
             ToastKind::Error,
             Topic::Error,
             "Git settings were not saved",
-            "Edit my git config is off in Settings → Git.",
+            "Edit my Git config is off in Settings → Git.",
         );
         false
     }
@@ -284,8 +284,8 @@ impl CanopyApp {
                     match result {
                         Ok(()) => self.toasts.push(ctx, ToastKind::Success, Topic::Confirmation,
                             "Git settings saved", if recommended {
-                                "Recommended values were saved globally. Repository overrides remain in force."
-                            } else { "The selected Git configuration was updated." }),
+                                "The recommended values are in your global Git config. Repositories with their own values keep them."
+                            } else { "Your Git config was updated." }),
                         Err(error) => self.toasts.push(ctx, ToastKind::Error, Topic::Error,
                             "Git settings were not fully saved", error),
                     }
@@ -600,7 +600,7 @@ impl CanopyApp {
                     ctx,
                     ToastKind::Error,
                     Topic::Error,
-                    "Cloned, but git reported a problem",
+                    "Cloned, but Git reported a problem",
                     message,
                 );
             }
@@ -1287,7 +1287,7 @@ mod tests {
         }
     }
 
-    /// A write to the git configuration that reaches the app while Edit my git config is off
+    /// A write to the git configuration that reaches the app while Edit my Git config is off
     /// (off by default) is refused with a notice; once it is on, it goes ahead.
     #[test]
     fn git_configuration_writes_wait_for_edit_my_git_config() {

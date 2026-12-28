@@ -302,6 +302,8 @@ pub struct CanopyApp {
     trust_seen: u64,
     /// The theme and appearance installed in egui, so they are re-applied only when they change.
     applied: Option<(ThemeId, bool, theme::CustomTheme, theme::Appearance)>,
+    /// Fades between two themes (`None` in screenshots and tests, which change at once).
+    crossfade: Option<crate::ui::kit::crossfade::Crossfade>,
     /// Where Match system's answer comes from.
     system: SystemMode,
     /// Whether the system is being followed: Match system is on and the answer is not fixed.
@@ -524,6 +526,7 @@ impl CanopyApp {
                 start_askpass(&cc.egui_ctx)
             },
             applied: None,
+            crossfade: (!shooting).then(crate::ui::kit::crossfade::Crossfade::default),
             system: match (launch.system_dark, shooting) {
                 (None, false) => SystemMode::Live,
                 (fixed, _) => SystemMode::Fixed(fixed),
@@ -1148,9 +1151,18 @@ impl CanopyApp {
     fn apply_look(&mut self, ctx: &egui::Context) {
         self.follow_system(ctx);
         let high_contrast = self.high_contrast();
+        let look = self.look();
+        // Another theme fades in over the old one, which stays until it has been pictured. A
+        // custom colour being dragged and every other option apply at once.
+        if self.applied.is_some_and(|(id, contrast, ..)| {
+            (id, contrast) != (self.settings.theme, high_contrast)
+        }) && let Some(fade) = &mut self.crossfade
+            && !fade.ready(ctx)
+        {
+            return;
+        }
         theme::set_high_contrast(high_contrast);
         theme::set_custom(self.settings.custom_theme);
-        let look = self.look();
         let wanted = (
             self.settings.theme,
             high_contrast,
@@ -1796,6 +1808,9 @@ impl eframe::App for CanopyApp {
             crate::ui::widgets::dismiss_underlying_tooltips(&ctx);
         }
         self.cheatsheet.show(&ctx);
+        if let Some(fade) = &mut self.crossfade {
+            fade.paint(&ctx);
+        }
         for offer in self.toasts.show(&ctx) {
             match offer {
                 Offer::Pull(path) => self.pull_offered(&path, &mut actions),
@@ -2315,6 +2330,7 @@ pub(super) fn test_app() -> CanopyApp {
         askpass: None,
         trust_seen: 0,
         applied: None,
+        crossfade: None,
         system: SystemMode::Fixed(None),
         following_system: false,
         seen_system: None,

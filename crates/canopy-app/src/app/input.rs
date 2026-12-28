@@ -123,10 +123,10 @@ impl CanopyApp {
             && self.dialogs.current().is_none()
             && !self.palette.open
             && !self.cheatsheet.open;
-        let search_open = self
-            .tabs
-            .get(self.active)
-            .is_some_and(|tab| tab.view == View::History && tab.history_filter_open);
+        // What Escape closes in History when nothing is on top: an expanded commit or the search.
+        let history_open = self.tabs.get(self.active).is_some_and(|tab| {
+            tab.view == View::History && (tab.history_filter_open || tab.history_layout.expanded)
+        });
         // Only a text field, or an open list's type-ahead, takes letters; any other focused widget
         // (a button the pointer or Tab left focus on, after Esc closed its menu) keeps just Space,
         // Enter and the arrows.
@@ -164,7 +164,7 @@ impl CanopyApp {
             }
             if b.command == Command::Dismiss {
                 // An open menu is the topmost layer: it takes this Escape and closes itself.
-                return (overlay || search_open) && !menu_open;
+                return (overlay || history_open) && !menu_open;
             }
             // Zoom works on every screen, so a dialog's text can be enlarged before answering it,
             // and Ctrl+Q quits as the window's close button does.
@@ -225,9 +225,15 @@ impl CanopyApp {
                     }
                 } else if let Some(tab) = self.tab()
                     && tab.view == View::History
-                    && tab.history_filter_open
                 {
-                    tab.close_history_filter(ctx);
+                    // An expanded commit covers the history and its search.
+                    if tab.history_layout.expanded && tab.history_layout.compact {
+                        tab.history_layout.show_list();
+                    } else if tab.history_layout.expanded {
+                        tab.history_layout.expanded = false;
+                    } else if tab.history_filter_open {
+                        tab.close_history_filter(ctx);
+                    }
                 }
             }
             C::Open => actions.push(Action::OpenDialog(Dialog::open())),
@@ -510,7 +516,7 @@ impl CanopyApp {
                                 ToastKind::Info,
                                 Topic::Attention,
                                 format!("{path} still has conflicts"),
-                                "Choose a version for each one, then save the resolved file.",
+                                "Choose a version for each one, then mark the file resolved.",
                             );
                             return;
                         }
@@ -1186,6 +1192,27 @@ mod tests {
         );
         run(&mut app, Command::Dismiss);
         assert!(app.settings_screen.is_none());
+    }
+
+    /// An expanded commit covers the history and its search, so Escape comes back to them first.
+    #[test]
+    fn escape_leaves_an_expanded_commit_before_the_search() {
+        let mut app = test_app();
+        let mut tab = test_tab(canopy_core::RepoSnapshot::default());
+        tab.view = View::History;
+        tab.history_layout.expanded = true;
+        tab.history_filter_open = true;
+        app.tabs.push(tab);
+        let ctx = egui::Context::default();
+        let press = |app: &mut CanopyApp| {
+            let mut actions = Vec::new();
+            let esc = crate::ui::kit::testkit::key(egui::Key::Escape);
+            frame(&ctx, esc, |ui| app.keyboard(ui, &mut actions));
+        };
+        press(&mut app);
+        assert!(!app.tabs[0].history_layout.expanded && app.tabs[0].history_filter_open);
+        press(&mut app);
+        assert!(!app.tabs[0].history_filter_open);
     }
 
     /// usersim2 N1: with a menu open over a dialog (a link's context menu in the legal reader),

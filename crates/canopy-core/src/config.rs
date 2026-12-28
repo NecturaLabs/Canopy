@@ -190,7 +190,7 @@ pub fn set(dir: &Path, scope: Scope, setting: Setting, value: Option<&str>) -> R
             validate_branch(dir, value)?;
         } else if setting.shown_only().contains(&value) {
             return Err(Error::invalid(format!(
-                "Canopy does not write {} = {value}, though git accepts it.",
+                "Canopy does not write {} = {value}, though Git accepts it.",
                 setting.key()
             )));
         } else if !setting.values().contains(&value) {

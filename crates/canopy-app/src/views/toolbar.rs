@@ -575,8 +575,19 @@ fn remote_tools(ui: &Ui, tab: &RepoTab, busy: bool, busy_reason: &str) -> Vec<Sp
             .tool(Tool::Publish)
             .action(Action::Publish)
     } else {
-        Spare::new(remote, icon::ARROW_FAT_LINE_UP, "Push")
-            .tooltip("Push the current branch")
+        let publishes = snap
+            .zip(branch)
+            .is_some_and(|(s, b)| super::statusbar::push_publishes(s, b));
+        let (label, tip) = if publishes {
+            (
+                "Publish",
+                "Push this branch to a remote that does not have it",
+            )
+        } else {
+            ("Push", "Push the current branch")
+        };
+        Spare::new(remote, icon::ARROW_FAT_LINE_UP, label)
+            .tooltip(tip)
             .enabled(
                 has_remote && !busy && branch.is_some(),
                 if has_remote && branch.is_none() {

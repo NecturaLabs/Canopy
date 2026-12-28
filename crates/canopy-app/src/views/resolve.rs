@@ -1,7 +1,7 @@
 //! The conflict resolver, shown in Changes for a conflicted file: every conflict as a card with
 //! our and their side next to each other (and the common ancestor for diff3 files), a choice per
 //! conflict (ours, theirs, both in either order, the ancestor, or a hand edit), the resulting text,
-//! and Save progress / Save resolved file. Files Canopy cannot show line by line (binary, deleted on
+//! and Save progress / Mark resolved. Files Canopy cannot show line by line (binary, deleted on
 //! one side) get a whole-file choice instead.
 
 use std::collections::HashMap;
@@ -509,7 +509,7 @@ fn reserve_footer(ui: &mut Ui, r: &Resolver) -> egui::Rect {
         .show_separator_line(false)
         .frame(egui::Frame::new().fill(s.panel).inner_margin(FOOTER_PAD))
         .show(ui, |ui| ui.max_rect());
-    // The conflict notice that brought the user here must not cover Save resolved file (#253).
+    // The conflict notice that brought the user here must not cover Mark resolved (#253).
     crate::ui::toast::keep_clear(ui.ctx(), shown.response.rect);
     shown.inner
 }
@@ -568,13 +568,13 @@ fn footer_buttons(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
         let why = if r.editing.is_some() {
             "Use or cancel the text you are editing first"
         } else {
-            "Choose a resolution for every conflict first"
+            "Choose a version for every conflict first"
         };
-        let save = Button::new("Save resolved file")
+        let save = Button::new("Mark resolved")
             .primary()
             .icon(icon::CHECK)
             .enabled(all)
-            .tooltip("Write this file and stage it as resolved")
+            .tooltip("Write the choices to the file and stage it")
             .disabled_reason(why)
             .show(ui);
         if commit_detail::say_unavailable(save, why).clicked() {
@@ -591,7 +591,7 @@ fn footer_buttons(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
             && Button::new("Save progress")
                 .icon(icon::FLOPPY_DISK)
                 .tooltip(
-                    "Write the chosen resolutions to the file; unresolved conflicts keep their markers",
+                    "Write the choices made so far to the file; the other conflicts keep their markers",
                 )
                 .show(ui)
                 .clicked()
@@ -606,7 +606,7 @@ fn footer_buttons(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
         if done > 0
             && Button::new("Undo all choices")
                 .ghost()
-                .tooltip("Clear every choice before saving")
+                .tooltip("Clear every choice in this file")
                 .show(ui)
                 .clicked()
         {
@@ -1550,11 +1550,11 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                         name: &format!("{title} version"),
                     }
                     .show(ui, width, |ui| {
-                        let accept = format!("Accept {}", title.to_lowercase());
+                        let (accept, tip) = accept_label(title, on);
                         if choice_button(&accept, on, ("keep", title))
                             .enabled(!r.read_only)
                             .disabled_reason(READ_ONLY)
-                            .tooltip(accept.clone())
+                            .tooltip(tip)
                             .shortcut(command)
                             .show_shortcut(width >= SIDE_SHORTCUT_WIDTH)
                             .show(ui)
@@ -1585,9 +1585,11 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
                     name: "Ancestor",
                 }
                 .show(ui, whole, |ui| {
-                    if choice_button("Accept ancestor", on, "keep-ancestor")
+                    let (accept, tip) = accept_label("Ancestor", on);
+                    if choice_button(&accept, on, "keep-ancestor")
                         .enabled(!r.read_only)
                         .disabled_reason(READ_ONLY)
+                        .tooltip(tip)
                         .shortcut(crate::keymap::Command::TakeBase)
                         .show(ui)
                         .clicked()
@@ -1640,6 +1642,17 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
     if focused && r.reveal {
         response.scroll_to_me(Some(egui::Align::Center));
         r.reveal = false;
+    }
+}
+
+/// What the button of the version called `title` says, before and after it is chosen, and its
+/// tooltip: choosing it again takes the choice back.
+fn accept_label(title: &str, chosen: bool) -> (String, String) {
+    if chosen {
+        (format!("{title} accepted"), "Undo this choice".to_owned())
+    } else {
+        let accept = format!("Accept {}", title.to_lowercase());
+        (accept.clone(), accept)
     }
 }
 
@@ -1891,7 +1904,7 @@ mod tests {
     }
 
     /// #253: a notification card that arrives with the resolver open (the conflict notice that
-    /// took the user there) leaves Save resolved file and Save progress clickable.
+    /// took the user there) leaves Mark resolved and Save progress clickable.
     #[test]
     fn notification_cards_leave_the_resolver_footer_clear() {
         use crate::ui::toast::{ToastKind, Toasts, Topic};
@@ -1905,7 +1918,7 @@ mod tests {
             ToastKind::Attention,
             Topic::Attention,
             "Cherry-picking stopped on conflicts",
-            "Resolve each conflicted file in Changes, then continue, or abort to go back to where you were.",
+            "Resolve each conflicted file in Changes, then finish there, or abort to go back to where you were.",
         );
         for frame in 0..3 {
             let mut output = ctx.run_ui(
@@ -2920,9 +2933,9 @@ mod tests {
                         && n.disabled
                         && n.label
                             .as_deref()
-                            .is_some_and(|l| l.starts_with("Save resolved file"))
+                            .is_some_and(|l| l.starts_with("Mark resolved"))
                 }),
-                "disabled Save resolved file should be named with its reason at {size:?}"
+                "disabled Mark resolved should be named with its reason at {size:?}"
             );
             assert!(
                 nodes.iter().any(|n| {
@@ -2932,7 +2945,7 @@ mod tests {
                 }),
                 "Ancestor toggle should expose toggled state at {size:?}"
             );
-            // Once all conflicts are resolved, Save resolved file is enabled with its plain name.
+            // Once all conflicts are resolved, Mark resolved is enabled with its plain name.
             if let Some(r) = tab.resolver.as_mut() {
                 r.choices[1] = Some(Choice::Theirs);
             }
@@ -2941,9 +2954,9 @@ mod tests {
                 ready.iter().any(|n| {
                     n.role == Role::Button
                         && !n.disabled
-                        && n.label.as_deref() == Some("Save resolved file")
+                        && n.label.as_deref() == Some("Mark resolved")
                 }),
-                "enabled Save resolved file missing at {size:?}"
+                "enabled Mark resolved missing at {size:?}"
             );
         }
 
@@ -3031,7 +3044,7 @@ mod tests {
                 .shapes
                 .iter()
                 .filter(|shape| match &shape.shape {
-                    egui::Shape::Text(text) => text.galley.text() == "Save resolved file",
+                    egui::Shape::Text(text) => text.galley.text() == "Mark resolved",
                     _ => false,
                 })
                 .map(|shape| shape.clip_rect)
@@ -3119,7 +3132,7 @@ mod tests {
                     (Role::Button, "Open in editor".into()),
                     (Role::Button, "7 unchanged lines".into()),
                     (Role::Label, "Unchanged lines 8 to 10".into()),
-                    (Role::Button, "Accept current".into()),
+                    (Role::Button, "Current accepted".into()),
                     (Role::Label, "Current version".into()),
                     (Role::Button, "Accept incoming".into()),
                     (Role::Label, "Incoming version".into()),
@@ -3130,13 +3143,13 @@ mod tests {
                     (Role::Label, "Unchanged line 18".into()),
                     (Role::Button, "Accept current".into()),
                     (Role::Label, "Current version".into()),
-                    (Role::Button, "Accept incoming".into()),
+                    (Role::Button, "Incoming accepted".into()),
                     (Role::Label, "Incoming version".into()),
                     (Role::Button, "Accept ancestor".into()),
                     (Role::Label, "Ancestor".into()),
                     (Role::Button, "Accept both".into()),
                     (Role::Button, "Edit".into()),
-                    (Role::Button, "Save resolved file".into()),
+                    (Role::Button, "Mark resolved".into()),
                     (Role::Button, "Undo all choices".into()),
                 ],
                 "unexpected Tab order at {size:?}"

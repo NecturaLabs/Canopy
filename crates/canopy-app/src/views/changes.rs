@@ -13,17 +13,18 @@ use crate::keymap::Command;
 use crate::tab::{FileSelection, RepoTab};
 use crate::ui::art;
 use crate::ui::kit::anim::Flip;
-use crate::ui::kit::button::Operation;
+use crate::ui::kit::button::{LinkButton, Operation};
 use crate::ui::kit::chip::CountBadge;
 use crate::ui::kit::field::{TextArea, TextField};
 use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::{RowKind, SectionHeader, Selection, caps_galley};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
-use crate::ui::kit::surface::{EmptyAction, EmptyState};
+use crate::ui::kit::surface::EmptyAction;
 use crate::ui::kit::toggle::Checkbox;
 use crate::ui::kit::{Button, IconButton, Size, Tone, menu, paint};
 use crate::ui::motion;
 use crate::ui::theme::{self, palette};
+use crate::ui::widgets::head_name;
 use crate::views::{commit_detail, diff, resolve, state_banner};
 use crate::worker::Op;
 
@@ -258,7 +259,7 @@ fn pinned_column_min(notice: bool) -> f32 {
 /// Gap between two file lists, and the height of an empty list's placeholder line.
 const LIST_GAP: f32 = theme::MD;
 const EMPTY_LIST: f32 = theme::XL;
-/// The clean state’s primary action stays a proper button even with a short label.
+/// The clean page's action stays a proper button even with a short label.
 const CTA_MIN_WIDTH: f32 = 120.0;
 
 /// Height of the sections `lists` draws, close enough to share the column with the composer.
@@ -546,6 +547,115 @@ fn ignore_rules(tab: &RepoTab) -> Action {
     )))
 }
 
+/// A clean page's title, true in every state that has one: a repository without a commit has
+/// committed nothing, and an operation in progress can leave no changed file behind.
+fn clean_title(snap: &canopy_core::RepoSnapshot) -> &'static str {
+    if snap.state != canopy_core::RepoState::Clean {
+        "No changed files"
+    } else if snap.head.oid.is_none() {
+        "Nothing to commit yet"
+    } else {
+        "All committed"
+    }
+}
+
+/// The commit just made, while its receipt shows: on the commit button, or as the title of the
+/// clean page when it left nothing to commit.
+fn just_committed(tab: &RepoTab) -> Option<(String, std::time::Instant)> {
+    tab.committed
+        .clone()
+        .filter(|(_, at)| at.elapsed().as_secs_f32() < motion::OUTCOME_HOLD)
+}
+
+/// A clean tree's page. [`EmptyState`]'s action is always a primary button, which would call for
+/// a fetch nobody needs, so the page lays itself out the same way with `button` as given.
+struct CleanPage<'a> {
+    title: &'a str,
+    body: String,
+    button: Button,
+    link: Option<&'a str>,
+}
+
+impl CleanPage<'_> {
+    /// The column is at most this wide.
+    const WIDTH: f32 = 340.0;
+    /// A lower page shows its icon instead of the picture.
+    const ART_MIN: f32 = 260.0;
+    const ART: egui::Vec2 = vec2(128.0, 96.0);
+    /// How far above the middle the column sits, as a share of the page.
+    const LIFT: f32 = 0.06;
+
+    /// Fills the page; what was clicked, if anything.
+    fn show(self, ui: &mut Ui) -> Option<EmptyAction> {
+        let p = palette(ui.ctx());
+        let m = theme::metrics();
+        let outer = ui.available_rect_before_wrap();
+        let key = ui.id().with("clean-page-height");
+        let width = outer.width().min(Self::WIDTH);
+        let measured: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(0.0);
+        let top =
+            (outer.center().y - measured / 2.0 - outer.height() * Self::LIFT).max(outer.top());
+        let area = Rect::from_min_size(
+            pos2(outer.center().x - width / 2.0, top),
+            vec2(width, outer.bottom() - top),
+        );
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .id_salt("clean-working-tree")
+                .max_rect(area)
+                .layout(Layout::top_down(Align::Center)),
+        );
+        child.spacing_mut().item_spacing.y = theme::SM;
+        if outer.height() < Self::ART_MIN {
+            commit_detail::without_icons(
+                child.label(
+                    RichText::new(icon::CHECK_CIRCLE)
+                        .size(m.icon_hero)
+                        .color(p.text_faint),
+                ),
+            );
+        } else {
+            art::show(&mut child, art::empty_clean(), Self::ART);
+        }
+        child.add_space(theme::XS);
+        child.label(
+            RichText::new(self.title)
+                .font(theme::heading(m.subtitle_size))
+                .color(p.text),
+        );
+        let mut body = egui::text::LayoutJob::simple(
+            self.body.clone(),
+            FontId::proportional(m.body_size),
+            p.text_dim,
+            width,
+        );
+        body.wrap.max_rows = 2;
+        body.halign = Align::Center;
+        child.add(egui::Label::new(body));
+        child.add_space(theme::XS);
+        let mut clicked = None;
+        let button = self.button.min_width(CTA_MIN_WIDTH.min(width));
+        if button.show(&mut child).clicked() {
+            clicked = Some(EmptyAction::Primary);
+        }
+        if let Some(link) = self.link
+            && LinkButton::new(link).show(&mut child).clicked()
+        {
+            clicked = Some(EmptyAction::Link);
+        }
+        let used = child.min_rect().height();
+        if (used - measured).abs() > 0.5 {
+            // Centred on last frame's height: lay out again with this one.
+            ui.data_mut(|d| d.insert_temp(key, used));
+            ui.ctx().request_discard("clean page measured");
+        }
+        let spoken = format!("{}. {}", self.title, self.body);
+        ui.allocate_rect(outer, egui::Sense::hover())
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
+        clicked
+    }
+}
+
 /// A clean tree's next sync action and a quiet entry into the amend composer.
 fn clean_home(
     ui: &mut Ui,
@@ -605,23 +715,50 @@ fn clean_home(
             match super::statusbar::untracked_remote(snap, b) {
                 Some((there, true)) => format!("Same as {there}"),
                 Some((there, false)) => format!("Not tracking {there}"),
-                None => "Not pushed yet".to_owned(),
+                None => "Not published".to_owned(),
             },
-            "Push",
+            if super::statusbar::push_publishes(snap, b) {
+                "Publish"
+            } else {
+                "Push"
+            },
             Action::Push,
         ),
-        (None, false) => (snap.head.label(), "Fetch", Action::Fetch),
+        (None, false) => (
+            match (&snap.head.branch, snap.head.oid) {
+                (Some(name), None) => format!("{name} has no commits yet"),
+                (Some(name), _) => name.clone(),
+                (None, Some(oid)) => format!("Detached at {}", canopy_core::short_id(oid)),
+                (None, None) => "No commits yet".to_owned(),
+            },
+            "Fetch",
+            Action::Fetch,
+        ),
     };
-    let mut state = EmptyState::new("Working tree clean")
-        .art(art::empty_clean())
-        .icon(icon::CHECK_CIRCLE)
-        .body(status)
-        .action(label)
-        .action_min_width(CTA_MIN_WIDTH)
-        .id_salt("clean-working-tree");
-    if snap.head.oid.is_some() && snap.state == canopy_core::RepoState::Clean && !tab.amend {
-        state = state.link("Amend last commit");
-    }
+    // Nothing waits here that a fetch would finish, so the page does not call for one.
+    let button = if matches!(action, Action::Fetch) {
+        Button::new(label).ghost()
+    } else {
+        Button::new(label).primary()
+    };
+    let amendable =
+        snap.head.oid.is_some() && snap.state == canopy_core::RepoState::Clean && !tab.amend;
+    // A commit that took every change has its receipt here, for as long as the button would.
+    let title = just_committed(tab).map_or_else(
+        || clean_title(snap).to_owned(),
+        |(id, at)| {
+            let left = (motion::OUTCOME_HOLD - at.elapsed().as_secs_f32()).max(0.0);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f32(left));
+            format!("Committed {id}")
+        },
+    );
+    let page = CleanPage {
+        title: &title,
+        body: status,
+        button: button.id_salt("clean-page-action"),
+        link: amendable.then_some("Amend last commit"),
+    };
     let clicked = ui
         .add_enabled_ui(tab.running.is_none(), |ui| {
             if tab.running.is_some() {
@@ -631,7 +768,7 @@ fn clean_home(
                     "Wait for the current Git operation to finish.",
                 );
             }
-            state.show(ui).value
+            page.show(ui)
         })
         .inner;
     match clicked {
@@ -916,7 +1053,7 @@ fn list(
                 ui.add_space(theme::MD);
                 ui.label(
                     RichText::new(if which == List::Staged {
-                        "Nothing staged yet"
+                        "Nothing staged"
                     } else {
                         "No unstaged changes"
                     })
@@ -940,8 +1077,14 @@ fn list(
         }) || (which == List::Unstaged && tab.marked.contains(&f.path));
         // The row's action, revealed under the pointer and on the selected row. A conflicted
         // file's is a labelled "Resolve conflicts…": a bare icon would read as "already done".
+        let ready = conflicted
+            && tab
+                .resolver_of(&f.path)
+                .is_some_and(crate::tab::Resolver::is_ready);
         let (glyph, tip) = if which == List::Staged {
             (icon::MINUS, "Unstage")
+        } else if ready {
+            (icon::CHECK, "Ready to save")
         } else if conflicted {
             (icon::GIT_DIFF, "Resolve conflicts…")
         } else {
@@ -950,6 +1093,7 @@ fn list(
         let action = RowAction {
             glyph,
             tip,
+            ready,
             // The file's own name matters more than the action's in a narrow column.
             labelled: conflicted
                 && ui.available_width() >= labelled_action_width(ui, tip) + NAME_MIN_WIDTH,
@@ -1098,7 +1242,7 @@ fn list(
             {
                 actions.push(Action::Confirm {
                     title: format!("Stop tracking {}?", entry.path),
-                    body: "Files on disk are kept. Their removal from Git is staged for commit; collaborators will lose the tracked copy when they pull that commit. Add an ignore rule separately to keep it out of future commits.".into(),
+                    body: "The file stays on this computer. Its removal from Git is staged; once it is committed, others lose the file when they pull. To keep it out of later commits, add an ignore rule too.".into(),
                     confirm: "Stop tracking".into(), danger: true,
                     op: Op::StopTracking(entry.path.clone()),
                 });
@@ -1221,6 +1365,8 @@ struct RowAction {
     glyph: &'static str,
     /// Its tooltip, and its label when `labelled`.
     tip: &'static str,
+    /// A conflicted file with a choice for every conflict, not saved yet: in the success tone.
+    ready: bool,
     /// A Ghost button with the label instead of an icon button.
     labelled: bool,
 }
@@ -1246,16 +1392,21 @@ fn file_row(
     let row = commit_detail::file_list_row_with(ui, f, selected, not_downloaded, id, width, |ui| {
         let salt = ("file-row-action", &f.path);
         let r = if action.labelled {
-            Button::new(action.tip)
+            let mut label = RichText::new(action.tip);
+            if action.ready {
+                label = label.color(palette(ui.ctx()).success);
+            }
+            Button::new(label)
                 .ghost()
                 .size(Size::Sm)
                 .id_salt(salt)
                 .show(ui)
         } else {
-            IconButton::new(action.glyph, action.tip)
-                .size(Size::Sm)
-                .id_salt(salt)
-                .show(ui)
+            let mut button = IconButton::new(action.glyph, action.tip).size(Size::Sm);
+            if action.ready {
+                button = button.tone(Tone::Success);
+            }
+            button.id_salt(salt).show(ui)
         };
         r.widget_info(|| {
             egui::WidgetInfo::labeled(
@@ -1324,37 +1475,13 @@ fn composer(
             tab.commit_summary.trim().is_empty(),
         )
     };
-    let branch = snap.head.label();
-    // The full label first, then shorter ones for a column too narrow for it.
-    let labels = if merging {
-        vec![
-            format!("Conclude merge on {branch}"),
-            "Conclude merge".to_owned(),
-        ]
-    } else if tab.amend {
-        vec![format!("Amend {branch}"), "Amend".to_owned()]
-    } else if staged > 0 {
-        let files = format!(
-            "{} file{}",
-            crate::number_format::count(ui, staged),
-            if staged == 1 { "" } else { "s" }
-        );
-        vec![
-            format!("Commit {files} to {branch}"),
-            format!("Commit {files}"),
-            "Commit".to_owned(),
-        ]
-    } else {
-        vec!["Stage files to commit".to_owned(), "Stage files".to_owned()]
-    };
+    let labels = commit_labels(ui.ctx(), snap, tab.amend);
     // Until the next message is begun or a file is staged for it.
-    let receipt = tab
-        .committed
-        .clone()
-        .filter(|(_, at)| at.elapsed().as_secs_f32() < motion::OUTCOME_HOLD)
-        .filter(|_| staged == 0 && tab.commit_summary.is_empty() && !tab.amend);
+    let receipt = just_committed(tab)
+        .filter(|_| staged == 0 && !tab.amend)
+        .filter(|_| tab.commit_summary.is_empty() && tab.commit_body.is_empty());
     let warning = identity_notice(tab.identity.as_ref(), tab.identity_error.is_some());
-    let tip = warning.map(|w| format!("{w} Open Settings → Git to correct it. Git's own error will appear if you commit without a usable identity."));
+    let tip = warning.map(|w| format!("{w} Correct it in Settings → Git. Without a usable name and email, Git refuses the commit."));
     let footer = |ui: &mut Ui, actions: &mut Vec<Action>| {
         if let Some(warning) = warning {
             ui.horizontal_wrapped(|ui| {
@@ -1472,6 +1599,43 @@ fn composer(
     if (used - footer_height).abs() > 0.5 {
         ui.ctx().data_mut(|d| d.insert_temp(footer_id, used));
         ui.ctx().request_discard("commit footer changed height");
+    }
+}
+
+/// The commit button's label: the full one first, then shorter ones for a column too narrow for
+/// it.
+fn commit_labels(
+    ctx: &egui::Context,
+    snap: &canopy_core::RepoSnapshot,
+    amend: bool,
+) -> Vec<String> {
+    let staged = snap.status.staged.len();
+    if snap.state == canopy_core::RepoState::Merge {
+        vec!["Commit merge".to_owned()]
+    } else if amend {
+        let which = snap
+            .head
+            .oid
+            .map_or_else(|| "last commit".to_owned(), canopy_core::short_id);
+        vec![format!("Amend {which}"), "Amend".to_owned()]
+    } else if staged > 0 {
+        let files = format!(
+            "{} file{}",
+            crate::number_format::count_in(ctx, staged),
+            if staged == 1 { "" } else { "s" }
+        );
+        vec![
+            format!("Commit {files} to {}", head_name(&snap.head)),
+            format!("Commit {files}"),
+            "Commit".to_owned(),
+        ]
+    } else if snap.status.conflicted.is_empty() {
+        vec!["Stage files first".to_owned(), "Stage files".to_owned()]
+    } else {
+        vec![
+            "Resolve conflicts first".to_owned(),
+            "Resolve conflicts".to_owned(),
+        ]
     }
 }
 
@@ -1600,8 +1764,8 @@ fn composer_fields(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     ui.add_space(theme::SM);
 }
 
-/// Why the commit button is disabled, when its label does not already say ("Stage files to
-/// commit" is its own reason).
+/// Why the commit button is disabled, when its label does not already say ("Stage files
+/// first" is its own reason).
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "each flag is a separate reason the button can be disabled"
@@ -2161,6 +2325,220 @@ mod tests {
         assert!(default <= max);
     }
 
+    fn oid(n: u8) -> canopy_core::Oid {
+        canopy_core::Oid::from_bytes(&[n; 20]).expect("fixture oid")
+    }
+
+    #[test]
+    fn the_commit_button_says_what_it_does_in_every_state() {
+        use canopy_core::RepoState;
+        let ctx = egui::Context::default();
+        let label = |snap: &canopy_core::RepoSnapshot, amend: bool| {
+            commit_labels(&ctx, snap, amend).remove(0)
+        };
+        let mut snap = canopy_core::RepoSnapshot::default();
+        snap.head.branch = Some("main".into());
+        snap.head.oid = Some(oid(0x12));
+        assert_eq!(label(&snap, false), "Stage files first");
+        assert_eq!(label(&snap, true), "Amend 1212121", "the commit, not main");
+
+        snap.status.staged = vec![entry("a.rs")];
+        assert_eq!(label(&snap, false), "Commit 1 file to main");
+        snap.status.staged.push(entry("b.rs"));
+        snap.head.branch = None;
+        assert_eq!(label(&snap, false), "Commit 2 files to detached HEAD");
+
+        snap.status.staged.clear();
+        snap.status.conflicted = vec![entry("a.rs")];
+        snap.state = RepoState::CherryPick;
+        assert_eq!(label(&snap, false), "Resolve conflicts first");
+        snap.state = RepoState::Merge;
+        assert_eq!(label(&snap, false), "Commit merge");
+    }
+
+    #[test]
+    fn a_clean_page_claims_a_commit_only_where_there_is_one() {
+        let mut snap = canopy_core::RepoSnapshot::default();
+        assert_eq!(clean_title(&snap), "Nothing to commit yet");
+        snap.head.oid = Some(oid(1));
+        assert_eq!(clean_title(&snap), "All committed");
+        // Every conflict was resolved to what was already there.
+        snap.state = canopy_core::RepoState::Merge;
+        assert_eq!(clean_title(&snap), "No changed files");
+    }
+
+    /// Every text of the clean page for `snap`, and whether it is in the words of a primary
+    /// button.
+    fn clean_texts(snap: &canopy_core::RepoSnapshot) -> Vec<(String, bool)> {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let mut tab = crate::app::test_tab(snap.clone());
+        let p = palette(&ctx);
+        let primary = p.tonal(p.accent, 0.0, 0.0).2;
+        let mut found = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(960.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| clean_home(ui, &mut tab, snap, &mut Vec::new()),
+            );
+            out.textures_delta.clear();
+            found = coloured_texts(&out.shapes, primary);
+        }
+        found
+    }
+
+    /// The texts in `shapes`, and whether each is drawn in `color`.
+    fn coloured_texts(
+        shapes: &[egui::epaint::ClippedShape],
+        color: egui::Color32,
+    ) -> Vec<(String, bool)> {
+        shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => {
+                    let sections = &t.galley.job.sections;
+                    let drawn = t.override_text_color == Some(color)
+                        || sections.iter().any(|s| {
+                            s.format.color == color
+                                || (s.format.color == egui::Color32::PLACEHOLDER
+                                    && t.fallback_color == color)
+                        });
+                    Some((t.galley.text().to_owned(), drawn))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_clean_page_offers_the_next_step_and_stays_quiet_without_one() {
+        let branch = |upstream: Option<&str>, ahead| canopy_core::BranchInfo {
+            name: "topic".into(),
+            target: Some(oid(1)),
+            is_head: true,
+            upstream: upstream.map(str::to_owned),
+            ahead,
+            behind: 0,
+            worktree: None,
+        };
+        let snap = |branch, there: Option<canopy_core::Oid>| {
+            let mut snap = canopy_core::RepoSnapshot {
+                branches: vec![branch],
+                remotes: vec![canopy_core::RemoteInfo {
+                    name: "origin".into(),
+                    url: Some("https://example.invalid/r".into()),
+                    default_branch: None,
+                }],
+                ..Default::default()
+            };
+            snap.head.branch = Some("topic".into());
+            snap.head.oid = Some(oid(1));
+            if there.is_some() {
+                snap.remote_branches = vec![canopy_core::RemoteBranchInfo {
+                    remote: "origin".into(),
+                    branch: "topic".into(),
+                    target: there,
+                }];
+            }
+            snap
+        };
+        for (snap, body, button, primary) in [
+            (
+                snap(branch(Some("origin/topic"), 0), Some(oid(1))),
+                "Up to date with origin/topic",
+                "Fetch",
+                false,
+            ),
+            (
+                snap(branch(Some("origin/topic"), 2), Some(oid(2))),
+                "2 commits to push to origin/topic",
+                "Push",
+                true,
+            ),
+            (
+                snap(branch(None, 0), None),
+                "Not published",
+                "Publish",
+                true,
+            ),
+            // The remote has it already: a push publishes nothing.
+            (
+                snap(branch(None, 0), Some(oid(1))),
+                "Same as origin/topic",
+                "Push",
+                true,
+            ),
+        ] {
+            let texts = clean_texts(&snap);
+            for text in ["All committed", body] {
+                assert!(texts.iter().any(|(t, _)| t == text), "{text}: {texts:?}");
+            }
+            assert!(
+                texts.contains(&(button.to_owned(), primary)),
+                "{button}: {texts:?}"
+            );
+        }
+    }
+
+    /// A conflicted file with a choice for every conflict waits to be saved; its row says so
+    /// also while another file is open.
+    #[test]
+    fn a_row_says_when_its_conflicts_only_wait_to_be_saved() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut tab = conflicted_tab(
+            canopy_core::RepoState::Merge,
+            canopy_core::ConflictKind::BothModified,
+            Ok(CONFLICT),
+        );
+        let success = palette(&ctx).success;
+        let row = |tab: &mut RepoTab| {
+            let mut found = Vec::new();
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(1200.0, 800.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        show(ui, tab, &mut Vec::new());
+                    },
+                );
+                out.textures_delta.clear();
+                found = coloured_texts(&out.shapes, success);
+            }
+            found
+        };
+        let waiting = row(&mut tab);
+        assert!(waiting.iter().any(|(t, _)| t == "Resolve conflicts…"));
+        tab.resolver
+            .as_mut()
+            .expect("a resolver")
+            .choose(canopy_core::Choice::Ours);
+        let ready = row(&mut tab);
+        assert!(
+            ready
+                .iter()
+                .any(|(t, green)| t == "Ready to save" && *green),
+            "{ready:?}"
+        );
+        assert!(ready.iter().any(|(t, _)| t == "Current accepted"));
+
+        let parked = tab.resolver.take().expect("a resolver");
+        let path = parked.path.clone();
+        tab.parked_resolvers.push(parked);
+        assert!(
+            tab.resolver_of(&path)
+                .is_some_and(crate::tab::Resolver::is_ready)
+        );
+    }
+
     #[test]
     fn a_clean_tree_has_one_state_and_keyboard_amend() {
         let ctx = crate::ui::kit::testkit::ctx();
@@ -2211,10 +2589,7 @@ mod tests {
         for _ in 0..3 {
             (update, text) = draw(Vec::new());
         }
-        assert!(
-            text.iter().any(|text| text == "Working tree clean"),
-            "{text:?}"
-        );
+        assert!(text.iter().any(|text| text == "All committed"), "{text:?}");
         assert!(
             !update
                 .nodes
@@ -3073,7 +3448,7 @@ mod tests {
             "Accept current",
             "Accept incoming",
             "Accept both",
-            "Save resolved file",
+            "Mark resolved",
         ];
         let sides: &[&str] = &["Keep current version", "Keep incoming version"];
         let deleted: &[&str] = &["Keep current version", "Delete the file"];
@@ -3124,7 +3499,7 @@ mod tests {
                 seen.extend(texts.iter().map(|(text, _)| text.trim().to_owned()));
                 None
             });
-            for button in ["Save progress", "Save resolved file", "Undo all choices"] {
+            for button in ["Save progress", "Mark resolved", "Undo all choices"] {
                 assert!(seen.contains(button), "{button:?} at {size:?}: {seen:?}");
             }
             // Its icon alone where the header is narrow.
@@ -3184,7 +3559,7 @@ mod tests {
                 "retry.rs",
                 "Continue",
                 "0 of 1 resolved",
-                "Save resolved file",
+                "Mark resolved",
                 "Accept current",
                 "Accept incoming",
                 "Accept both",
@@ -3458,7 +3833,7 @@ mod tests {
                 output.textures_delta.clear();
                 visible = output.shapes.iter().any(|shape| {
                     if let egui::Shape::Text(text) = &shape.shape
-                        && text.galley.text() == "Stage files to commit"
+                        && text.galley.text() == "Stage files first"
                     {
                         return shape.clip_rect.contains_rect(text.visual_bounding_rect());
                     }
@@ -3872,9 +4247,12 @@ mod tests {
             });
             out.textures_delta.clear();
             let tree = out.platform_output.accesskit_update.expect("a tree");
-            tree.nodes
-                .iter()
-                .any(|(_, n)| n.label().is_some_and(|l| l.contains("Committed 4493e18")))
+            tree.nodes.iter().any(|(_, n)| {
+                [n.label(), n.value()]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| text.contains("Committed 4493e18"))
+            })
         };
         assert!(!says(&mut tab));
         tab.committed = Some(("4493e18".into(), std::time::Instant::now()));
@@ -3882,6 +4260,16 @@ mod tests {
         tab.commit_summary = "fix: the next one".into();
         assert!(!says(&mut tab), "a new message takes the button back");
         tab.commit_summary.clear();
+        tab.commit_body = "Begun with the description".into();
+        assert!(!says(&mut tab), "so does a description");
+        tab.commit_body.clear();
+        // Everything was committed: the clean page has the receipt.
+        let changed = tab.snap.take();
+        let mut clean = canopy_core::RepoSnapshot::default();
+        clean.head.oid = Some(oid(1));
+        tab.snap = Some(std::sync::Arc::new(clean));
+        assert!(says(&mut tab), "on the clean page");
+        tab.snap = changed;
         let past = std::time::Duration::from_secs_f32(motion::OUTCOME_HOLD + 0.1);
         tab.committed = std::time::Instant::now()
             .checked_sub(past)

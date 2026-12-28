@@ -140,11 +140,11 @@ fn stopped_body(autostashed: bool, stash: bool) -> String {
         );
     }
     let mut body = String::from(
-        "Resolve each conflicted file in Changes, then continue, or abort to go back to where you were.",
+        "Resolve each conflicted file in Changes, then finish there, or abort to go back to where you were.",
     );
     if autostashed {
         body.push_str(
-            " Your uncommitted changes are held by git meanwhile and come back when you finish or abort.",
+            " Your uncommitted changes are held by Git meanwhile and come back when you finish or abort.",
         );
     }
     body
@@ -353,6 +353,11 @@ impl Resolver {
         chosen
             .filter(|(k, c)| c.is_some() && Some(*k) != open)
             .count()
+    }
+
+    /// Every conflict in the file has a choice, and none is written to the file yet.
+    pub fn is_ready(&self) -> bool {
+        self.conflicts() > 0 && self.resolved() == self.conflicts()
     }
 
     /// Whether the file still has something to resolve: conflicts between its lines, or a version
@@ -2821,6 +2826,14 @@ impl RepoTab {
             self.marked
                 .retain(|p| snap.status.unstaged.iter().any(|f| f.path == *p));
         }
+    }
+
+    /// The resolver of `path`, shown or parked with its choices.
+    pub fn resolver_of(&self, path: &str) -> Option<&Resolver> {
+        self.resolver
+            .iter()
+            .chain(&self.parked_resolvers)
+            .find(|r| r.path == path)
     }
 
     /// Forgets parked resolvers of files that are no longer conflicted. An unreadable status says
@@ -7057,7 +7070,7 @@ mod tests {
         let held = stopped_body(true, false);
         assert!(held.starts_with(&plain), "{held}");
         assert!(
-            held.contains("uncommitted changes are held by git")
+            held.contains("uncommitted changes are held by Git")
                 && held.contains("come back when you finish or abort"),
             "{held}"
         );
