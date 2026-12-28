@@ -447,6 +447,9 @@ in the density's metrics:
   popover holds its own open state and takes back the click that picks an option). A filtered
   list gets a faint "N of M shown" line with Clear filters; an empty result is
   `EmptyState::filtered`.
+- While the first list loads, its filter row is there and `placeholder_rows` paints rows laid out
+  like the real ones (`RowLayout`, in the density chosen), each line of text a still bar in the
+  skeleton's fill, so nothing moves when the list arrives.
 - With no list (it did not load, or the host has none of these requests) the controls keep their
   place and one `EmptyState` spans both panes. A failed reload is a warning `Callout` under the
   filter field, over the rows it kept. The details pane asks for a selection only while there are

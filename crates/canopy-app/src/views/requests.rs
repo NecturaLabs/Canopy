@@ -41,6 +41,7 @@ use crate::ui::kit::select::{self, Select};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{Callout, EmptyAction, EmptyState, InsetBox, NoticeAction};
 use crate::ui::kit::{self, Button, IconButton, Size, Tone, a11y, paint};
+use crate::ui::motion;
 use crate::ui::theme::{self, Palette, Style, palette};
 use crate::ui::widgets::{self, forge_icon};
 use crate::views::dialogs::Dialog;
@@ -609,24 +610,7 @@ fn list(
     paint::seam_h(ui.painter(), r.x_range(), r.min.y + 0.5, s.border);
 
     match tab.requests.list.clone() {
-        None => {
-            // Rows in the shape of the real ones, once the wait is long enough to notice.
-            let m = theme::metrics();
-            egui::Frame::new()
-                .inner_margin(Margin::symmetric(
-                    crate::ui::points_i8(m.sidebar_pad),
-                    crate::ui::points_i8(theme::XS),
-                ))
-                .show(ui, |ui| {
-                    Skeleton::rows(LOADING_ROWS)
-                        .row_height(match tab.request_density {
-                            RequestDensity::Comfortable => RowKind::Request.height(),
-                            RequestDensity::Dense => RowKind::List.height(),
-                        })
-                        .id_salt("requests-skeleton")
-                        .show(ui);
-                });
-        }
+        None => placeholder_rows(ui, tab.request_density, kind),
         Some(Ok(items)) if items.is_empty() && !tab.requests.query.is_empty() => {
             let clicked = EmptyState::filtered("No requests match these filters")
                 .compact(true)
@@ -730,12 +714,14 @@ fn controls(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<A
                     }
                 });
             });
-            // A search that found nothing keeps its field, so it can be changed.
+            // A search that found nothing keeps its field, so it can be changed, and a list on its
+            // way has it from the start, so its rows arrive where the placeholders stand.
             let items = match &tab.requests.list {
+                None => Some(Arc::from([])),
                 Some(Ok(items)) if !items.is_empty() || !tab.requests.query.is_empty() => {
                     Some(Arc::clone(items))
                 }
-                _ => None,
+                Some(_) => None,
             };
             if let Some(items) = items {
                 ui.add_space(theme::XS);
@@ -772,6 +758,106 @@ fn refresh_failed(ui: &mut Ui, tab: &mut RepoTab) {
     if retry.is_some() {
         tab.load_requests();
     }
+}
+
+/// The title and description the placeholder rows are laid out for, in turn.
+const PLACEHOLDERS: [(&str, &str); 3] = [
+    (
+        "A request with a title about this long",
+        "And one line that says what the change does.",
+    ),
+    ("A shorter request title", "What it does, in fewer words."),
+    (
+        "One more request, titled like so",
+        "A sentence about it that runs a little further on.",
+    ),
+];
+/// How thick a placeholder bar is, as a share of the line of text it stands for.
+const PLACEHOLDER_BAR: f32 = 0.5;
+
+/// Rows laid out like the real ones, each line of their text a still bar, while the first list is
+/// on its way: nothing moves when it arrives. They wait `LOADING_DELAY`, so a quick load never
+/// flashes them.
+fn placeholder_rows(ui: &mut Ui, density: RequestDensity, kind: ForgeKind) {
+    let m = theme::metrics();
+    let p = palette(ui.ctx());
+    egui::Frame::new()
+        .inner_margin(Margin::symmetric(
+            crate::ui::points_i8(m.sidebar_pad),
+            crate::ui::points_i8(theme::XS),
+        ))
+        .show(ui, |ui| {
+            let room = ui.available_rect_before_wrap();
+            let response = ui.allocate_rect(room, Sense::hover());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, true, "Loading")
+            });
+            if !loading_is_noticed(ui.ctx(), response.id) {
+                return;
+            }
+            let color = Skeleton::fill_at(p, None);
+            let content = room.width() - 2.0 * row::PAD;
+            let now = jiff::Timestamp::now().as_second();
+            let mut top = room.top();
+            for (title, description) in PLACEHOLDERS.into_iter().cycle().take(LOADING_ROWS) {
+                let request = RequestSummary {
+                    number: 100,
+                    title: title.to_owned(),
+                    author: "someone".to_owned(),
+                    state: RequestState::Open,
+                    draft: false,
+                    source_branch: String::new(),
+                    target_branch: String::new(),
+                    from_fork: false,
+                    created_at: now,
+                    updated_at: now,
+                    web_url: String::new(),
+                    labels: Vec::new(),
+                    description: description.to_owned(),
+                    comment_count: None,
+                    rollup: None,
+                };
+                let layout = RowLayout::new(ui.painter(), &request, kind, 1, content, now, density);
+                let left = room.left() + row::PAD + m.icon_md + theme::SM;
+                let mut y = top + (layout.height - layout.text_height) / 2.0;
+                let texts = [
+                    Some(&layout.title),
+                    layout.meta.as_ref(),
+                    layout.description.as_ref(),
+                ];
+                for text in texts.into_iter().flatten() {
+                    for line in &text.rows {
+                        let line = line.rect().translate(vec2(left, y));
+                        let bar =
+                            line.shrink2(vec2(0.0, line.height() * (1.0 - PLACEHOLDER_BAR) / 2.0));
+                        ui.painter()
+                            .rect_filled(bar, CornerRadius::same(m.radius_sm), color);
+                    }
+                    y += text.size().y + theme::XS;
+                }
+                top += layout.height;
+            }
+        });
+}
+
+/// Whether what `id` stands for has loaded for `LOADING_DELAY` without a break (at once with
+/// reduced motion): a wait worth showing.
+fn loading_is_noticed(ctx: &egui::Context, id: Id) -> bool {
+    let now = ctx.input(|i| i.time);
+    let pass = ctx.cumulative_pass_nr();
+    let since = ctx.data_mut(|d| {
+        let (since, last) = d.get_temp_mut_or_insert_with(id.with("loading-since"), || (now, pass));
+        if *last + 1 < pass {
+            *since = now;
+        }
+        *last = pass;
+        *since
+    });
+    let left = motion::time(motion::LOADING_DELAY) - crate::ui::to_f32(now - since);
+    if left > 0.0 {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(left));
+    }
+    left <= 0.0
 }
 
 /// The filter field, the filters' popover and the sort menu, and what the filters have left.
@@ -854,7 +940,7 @@ fn filter_bar(ui: &mut Ui, tab: &mut RepoTab, items: &[RequestSummary], actions:
     let shown = tab.requests.shown.as_ref().map(Vec::len);
     // With nothing left the empty state below carries the same way out.
     if view.filters() > 0
-        && let Some(shown) = shown.filter(|&n| n > 0)
+        && let Some(shown) = shown.filter(|&n| n > 0 && !items.is_empty())
     {
         ui.add_space(theme::XS);
         ui.horizontal(|ui| {
@@ -4647,6 +4733,82 @@ mod tests {
             assert!(frame.has(text), "{text}: {:?}", frame.texts);
         }
         assert!(frame.mentions("Bad Gateway"), "{:?}", frame.texts);
+    }
+
+    /// The placeholder rows stand where the real ones will: under the same filter field, their
+    /// bars on the lines of a request's text, so nothing moves when the list arrives.
+    #[test]
+    fn the_placeholder_rows_have_the_places_of_the_real_ones() {
+        for density in [RequestDensity::Comfortable, RequestDensity::Dense] {
+            let draw = |tab: &mut RepoTab| {
+                tab.request_density = density;
+                let ctx = kit::testkit::ctx();
+                ctx.enable_accesskit();
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(480.0, 700.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| list(ui, tab, ForgeKind::GitHub, Color32::BLACK, &mut Vec::new()),
+                );
+                out.textures_delta.clear();
+                let tree = out.platform_output.accesskit_update.expect("a tree");
+                let field = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.role() == egui::accesskit::Role::TextInput)
+                    .and_then(|(_, n)| n.bounds())
+                    .expect("the filter field");
+                (out.shapes, (field.y0, field.y1))
+            };
+            let p = palette(&kit::testkit::ctx());
+            let mut loading = test_tab();
+            loading.requests.loading = true;
+            let (shapes, field) = draw(&mut loading);
+            let bar = Skeleton::fill_at(p, None);
+            let bars: Vec<Rect> = shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r) if r.fill == bar => Some(r.rect),
+                    _ => None,
+                })
+                .collect();
+            let real = request(7, "Add help", "ann", "One line of what it does.");
+            let (shapes, real_field) = draw(&mut tab_with(vec![real]));
+            assert_eq!(field, real_field, "the filter field moved");
+            let lines: Vec<Rect> = shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t)
+                        if ["#7 Add help", "One line of what it does."]
+                            .contains(&t.galley.text())
+                            || t.galley.text().starts_with("ann  ·") =>
+                    {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                lines.len(),
+                if density == RequestDensity::Dense {
+                    1
+                } else {
+                    3
+                }
+            );
+            assert!(bars.len() >= 3 * lines.len(), "{bars:?}");
+            for (line, bar) in lines.iter().zip(&bars) {
+                assert!(
+                    (line.center().y - bar.center().y).abs() < 1.5
+                        && (line.left() - bar.left()).abs() < 0.5,
+                    "{bar:?} does not stand for {line:?}"
+                );
+            }
+        }
     }
 
     #[test]
