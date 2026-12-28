@@ -1,7 +1,7 @@
 //! Keyboard handling: bare keys, chords and the commands they run.
 
 use super::*;
-use crate::tab::RepoTrust;
+use crate::tab::{RepoTrust, RequestPane};
 use crate::views::diff::FocusChangedLine;
 
 /// What [`InputFixes::apply`] remembers between frames.
@@ -123,9 +123,12 @@ impl CanopyApp {
             && self.dialogs.current().is_none()
             && !self.palette.open
             && !self.cheatsheet.open;
-        // What Escape closes in History when nothing is on top: an expanded commit or the search.
-        let history_open = self.tabs.get(self.active).is_some_and(|tab| {
-            tab.view == View::History && (tab.history_filter_open || tab.history_layout.expanded)
+        // With no overlay, Escape can return to the list or close History's search.
+        let can_go_back = self.tabs.get(self.active).is_some_and(|tab| {
+            (tab.view == View::History && (tab.history_filter_open || tab.history_layout.expanded))
+                || (tab.view == View::Requests
+                    && tab.requests.pane.showing_request()
+                    && !ctx.text_edit_focused())
         });
         // Only a text field, or an open list's type-ahead, takes letters; any other focused widget
         // (a button the pointer or Tab left focus on, after Esc closed its menu) keeps just Space,
@@ -164,7 +167,7 @@ impl CanopyApp {
             }
             if b.command == Command::Dismiss {
                 // An open menu is the topmost layer: it takes this Escape and closes itself.
-                return (overlay || history_open) && !menu_open;
+                return (overlay || can_go_back) && !menu_open;
             }
             // Zoom works on every screen, so a dialog's text can be enlarged before answering it,
             // and Ctrl+Q quits as the window's close button does.
@@ -223,6 +226,12 @@ impl CanopyApp {
                     if !screen.dismiss_search() {
                         self.settings_screen = None;
                     }
+                } else if let Some(tab) = self.tab()
+                    && tab.view == View::Requests
+                    && tab.requests.pane.showing_request()
+                {
+                    tab.requests.pane = RequestPane::List;
+                    tab.requests.focus_selected = true;
                 } else if let Some(tab) = self.tab()
                     && tab.view == View::History
                 {
@@ -724,6 +733,22 @@ mod tests {
         if let [Action::OpenUrl(url)] = run(&mut app, Command::OpenOnForge).as_slice() {
             assert!(!url.contains("0202020"), "{url}");
         }
+    }
+
+    #[test]
+    fn escape_returns_from_a_request_to_its_row_without_losing_a_draft() {
+        let mut app = test_app();
+        app.tabs.push(requests_tab(3));
+        let r = &mut app.tabs[0].requests;
+        r.pane = RequestPane::Expanded;
+        r.selected = Some(2);
+        r.comment = "Draft".into();
+        run(&mut app, Command::Dismiss);
+        let r = &app.tabs[0].requests;
+        assert_eq!(r.pane, RequestPane::List);
+        assert!(r.focus_selected);
+        assert_eq!(r.selected, Some(2));
+        assert_eq!(r.comment, "Draft");
     }
 
     #[test]

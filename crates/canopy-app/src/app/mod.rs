@@ -416,6 +416,8 @@ impl CanopyApp {
                 // folder shows (a signature, say) names the folder.
                 trusted_folders: screenshot_trusted(&launch),
                 trust_safety: launch.overlay.as_deref() != Some("privacy-trust-off"),
+                // Only the screenshot fixture may override the source of Git choices.
+                follow_git_config: launch.overlay.as_deref() != Some("settings-git-pull"),
                 ..Settings::default()
             };
         }
@@ -590,7 +592,13 @@ impl CanopyApp {
         }
         match launch.overlay.as_deref() {
             Some("settings") => app.settings_screen = Some(SettingsScreen::default()),
-            Some("settings-git" | "settings-git-pull") => {
+            Some("settings-git-pull") => {
+                app.settings_screen = Some(SettingsScreen::at_group(
+                    settings_screen::Section::Git,
+                    "Remote",
+                ));
+            }
+            Some("settings-git") => {
                 app.settings_screen = Some(SettingsScreen::at(settings_screen::Section::Git));
             }
             Some("settings-git-commits") => {
@@ -611,9 +619,11 @@ impl CanopyApp {
             }
             // Chosen commands, which show the help for the placeholders each one takes.
             Some("settings-integrations-custom") => {
-                "code --wait %f".clone_into(&mut app.settings.editor);
-                "wezterm start --cwd %d".clone_into(&mut app.settings.terminal);
-                "nautilus %d".clone_into(&mut app.settings.file_manager);
+                if shooting {
+                    "code --wait %f".clone_into(&mut app.settings.editor);
+                    "wezterm start --cwd %d".clone_into(&mut app.settings.terminal);
+                    "nautilus %d".clone_into(&mut app.settings.file_manager);
+                }
                 app.settings_screen =
                     Some(SettingsScreen::at(settings_screen::Section::Integrations));
             }
@@ -2383,13 +2393,11 @@ fn push_unreadable_settings_notice(
 ) {
     let body = match kept {
         Some(kept) => format!(
-            "Canopy started with its default settings because the file was unreadable: {reason}. \
-             The file is kept as {}.",
+            "Using default settings. The original file is at {}.\n{reason}",
             kept.display()
         ),
         None => format!(
-            "Canopy started with its default settings because the file was unreadable: {reason}. \
-             The file could not be moved aside. Settings changes will not be saved during this session."
+            "Using default settings. The file could not be moved aside. Settings changes will not be saved during this session.\n{reason}"
         ),
     };
     toasts.push(
@@ -2806,6 +2814,7 @@ mod tests {
         let mut unmoved = Toasts::default();
         push_unreadable_settings_notice(&mut unmoved, &ctx, "bad", None);
         let json = unmoved.to_json();
+        assert!(json.contains("Using default settings"));
         assert!(json.contains("could not be moved aside"));
         assert!(json.contains("will not be saved during this session"));
     }

@@ -420,6 +420,9 @@ in the density's metrics:
   request list and History's commit info are resized with `kit::split::SplitHandle` (drag, the arrow keys while it has focus,
   a double-click resets it) and keep their width across restarts; the request list keeps only a
   width the user set, else it follows the window. Pane limits follow the current viewport.
+  When the Requests pane is under 640 points wide or 400 high, List and Request share
+  the space. The request opens at its description. Actions reveals the full title, branches,
+  labels and review controls. Escape returns focus to the selected row.
   Read-only diff headers share a wrapping row at short heights to keep more changed lines
   visible without reducing text size.
 - Draft requests use a dim pencil icon in the list, distinct from the green open request icon;
@@ -495,9 +498,10 @@ in the density's metrics:
   at most 32% of the bar (320 points at most) and the upstream's name 24% (240 points at most);
   a longer name is cut in its middle with "…", with the full name in its tooltip and accessible name.
   An item that does not fit whole in what is left is left out, never cut.
-- Welcome offers Open, Clone and New as three cards, each a flat fill without an outline: the icon
-  on an accent tile, the keys beside it, the verb and one line of help. Browse my GitHub repositories
-  is a ghost button under them, and the recent repositories follow in the same column.
+- Welcome offers Open, Clone and New as three cards. Each shows a plain icon aligned with
+  its shortcut, the verb and a short hint. Below 300 points of available height the actions
+  take the place of the illustration and title. Browse my GitHub repositories follows the
+  cards, with recent repositories in the same column.
 - The welcome illustration's layout bounds end just below its trunk. The stack uses the height
   saved there to sit nearer the vertical centre at tall window sizes, keeping the title close to
   the art and reducing the empty space below the actions.
@@ -789,15 +793,20 @@ The rest of the kit, each with the states `--overlay gallery` shows:
   cancels the drag. Releasing over a valid target opens a confirmation; it never changes
   the repository by itself. The branch menu and Merge dialog are the keyboard alternatives.
 
+Dialog titles use a single glyph beside the heading. The glyph takes the warning or danger
+colour when the decision warrants it. Menu dividers stop at the row inset. A tab strip
+above a reading progress bar keeps the active underline and omits its baseline.
+In Appearance the selected theme has a check beside its name, clear of the preview.
+The theme grid balances the rows when four cards will not fit side by side.
+
 ### Text field
 
-`kit::field` draws every text input (single-line, search, secret, numeric and the commit composer);
-no view uses egui's `TextEdit` directly. The placeholder reads at 4.5:1 on every surface. At rest
-the edge is a hairline like the buttons' and selects' edges, clear enough that the well never fades
-into its ground (1.9:1); High contrast restores an input outline of 4.5:1. Both are tested per theme, style and
-contrast, and the look is cached per palette, so a high contrast or custom theme never reuses its
-base theme's. In a dark theme the well is a faint lift of the surface; in a light theme it is a
-plate as light as the lightest surface, so a field never reads as a disabled control. The commit
+`kit::field` draws every text input (single-line, search, secret, numeric and the commit composer).
+A wash of the theme's text colour lifts a dark surface or shades a light one. Hover increases
+the wash as far as the text contrast permits. The placeholder keeps at least 4.5:1 on every
+surface. Only high contrast outlines an editable field at rest (4.5:1) and uses a white plate
+on light surfaces. These checks cover each theme, style and contrast setting. The look is
+cached per palette, so custom and high contrast themes get their own colours. The commit
 message is two separate fields named as git names the parts, "Subject" and "Body"; the subject's
 character count shows once something is typed, and the commit button says what is missing. Focus
 shows a ring for keyboard and pointer alike; the borderless search of the palette and the
@@ -1019,7 +1028,8 @@ cards, and by default only the first three do. Every notification, card or not, 
 notification center: the bell at the right end of the status bar (`BELL`, `BELL_SLASH` while
 cards are off) opens a 360-point popover listing the last 100, newest first. Each row is laid out
 like its card (the same glyph, title, body and gaps), with its dismiss button at the right of the
-wrapping title and its source and relative time on their own line (exact time in the tooltip),
+wrapping title. The time sits beside short titles when the row has no repository. Otherwise
+it sits below the title with the source. Hover for the exact time. Each row shows
 up to four lines of text (all of it in the tooltip), and buttons
 only for what can be done: a decision's own two as Xs (tonal Primary and Ghost), and Copy (Ghost)
 on a failure, whose output is worth keeping; their labels line up with the text. Rows part by

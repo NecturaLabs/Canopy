@@ -461,13 +461,16 @@ impl SettingsScreen {
         }
     }
 
-    /// Keyboard with the first Fetch row waiting for its new key (the settings-keyboard-capture
+    /// Keyboard with the first editable row waiting for its new key (the settings-keyboard-capture
     /// screenshot).
     pub fn capturing_a_key(ctx: &egui::Context) -> Self {
         crate::keymap::start_capture(ctx);
         Self {
             section: Section::Keyboard,
-            rebinding: Some("Fetch.Anywhere".to_owned()),
+            rebinding: crate::keymap::BINDINGS
+                .iter()
+                .find(|b| crate::keymap::is_remappable(b))
+                .map(crate::keymap::binding_id),
             ..Self::default()
         }
     }
@@ -1552,7 +1555,11 @@ fn search_field(ui: &mut Ui, screen: &mut SettingsScreen) {
             Layout::top_down(Align::Min),
             |ui| {
                 SearchField::new(&mut screen.search.query)
-                    .placeholder("Search settings")
+                    .placeholder(if width < 180.0 {
+                        "Search"
+                    } else {
+                        "Search settings"
+                    })
                     .shortcut(Command::Filter)
                     .size(Size::Sm)
                     .width(width)
@@ -3099,7 +3106,7 @@ fn searched_group(
 /// The notification cards: whether they show at all, and for which kinds of notification. The
 /// notification center lists every notification either way.
 fn notifications(ui: &mut Ui, n: &mut crate::settings::NotificationPrefs) {
-    heading(ui, "Notifications");
+    heading(ui, "Pop-ups");
     row(
         ui,
         "Notification cards",
@@ -3185,11 +3192,19 @@ fn theme_cards(ui: &mut Ui, s: &mut Settings) {
     // Whole cards per row, stretched to fill it, with a gutter clear of the scroll bar.
     let gap = m.card_gap;
     let usable = ui.available_width() - PAGE_GUTTER;
-    let columns =
-        crate::ui::saturate_usize(((usable + gap) / (THEME_CARD_MIN + gap)).floor()).max(1);
-    let card_width = ((usable - gap * crate::ui::count_f32(columns - 1))
-        / crate::ui::count_f32(columns))
-    .clamp(THEME_CARD_MIN - 20.0, THEME_CARD_MAX);
+    let fit = crate::ui::saturate_usize(((usable + gap) / (THEME_CARD_MIN + gap)).floor()).max(1);
+    // Balance the rows so the last theme never sits by itself under three others.
+    let rows = ThemeId::ALL.len().div_ceil(fit);
+    let columns = ThemeId::ALL.len().div_ceil(rows);
+    let card_width =
+        ((usable - gap * crate::ui::count_f32(columns - 1)) / crate::ui::count_f32(columns)).clamp(
+            THEME_CARD_MIN - 20.0,
+            if rows == 1 {
+                THEME_CARD_MAX
+            } else {
+                usable.max(THEME_CARD_MIN)
+            },
+        );
     // One Tab stop for the grid, the arrows between its cards.
     let grid = Roving::new(
         ui.ctx(),
@@ -3287,9 +3302,8 @@ const THEME_CARD_MAX: f32 = 200.0;
 /// The miniature's height, and the size of the window it stands for (concept `.tcard svg`).
 const MINI_HEIGHT: f32 = 58.0;
 const MINI_VIEW: Vec2 = vec2(200.0, 62.0);
-/// The selected card's tick: its diameter and its inset from the miniature's corner.
-const TICK: f32 = 18.0;
-const TICK_INSET: f32 = 5.0;
+/// Diameter of the check beside the selected theme's name.
+const TICK: f32 = 16.0;
 
 /// A theme card: a miniature of the window drawn from that theme's palette in the current
 /// style, its name and whether it is dark or light. Selected: the card's focus ring and a tick.
@@ -3320,23 +3334,6 @@ fn theme_card(
             let w = ui.available_width();
             let (mini, _) = ui.allocate_exact_size(vec2(w, MINI_HEIGHT), Sense::hover());
             miniature(ui.painter(), mini, tp, tp.surfaces(theme::style()));
-            if selected {
-                let c = pos2(
-                    mini.right() - TICK_INSET - TICK / 2.0,
-                    mini.top() + TICK_INSET + TICK / 2.0,
-                );
-                // The miniatures have different backgrounds. A ring from the preview
-                // palette keeps the selected mark legible on both light and dark cards.
-                ui.painter().circle_filled(c, TICK / 2.0 + 2.0, tp.text);
-                ui.painter().circle_filled(c, TICK / 2.0, p.accent);
-                ui.painter().text(
-                    c,
-                    Align2::CENTER_CENTER,
-                    icon::CHECK,
-                    FontId::proportional(m.icon_xs),
-                    p.on_accent,
-                );
-            }
             ui.add_space(theme::XS);
             let name = ui.painter().layout_no_wrap(
                 id.name().to_owned(),
@@ -3345,6 +3342,17 @@ fn theme_card(
             );
             let (line, _) = ui.allocate_exact_size(vec2(w, name.size().y), Sense::hover());
             ui.painter().galley(line.left_top(), name, p.text);
+            if selected {
+                let c = pos2(line.right() - TICK / 2.0, line.center().y);
+                ui.painter().circle_filled(c, TICK / 2.0, p.accent);
+                ui.painter().text(
+                    c,
+                    Align2::CENTER_CENTER,
+                    icon::CHECK,
+                    FontId::proportional(m.icon_xs),
+                    theme::surfaces(ui.ctx()).pane,
+                );
+            }
             // Under the name, so "Dark (Recommended)" never meets a long name on a narrow card.
             let caption = ui.painter().layout_no_wrap(
                 theme_caption(id == DEFAULTS.theme, tp.dark).to_owned(),
@@ -4871,6 +4879,7 @@ fn repo_remotes(
                 ui.set_row_height(theme::metrics().control_lg);
                 let right = ui.cursor().max.x;
                 save = Button::new("Save")
+                    .size(Size::Lg)
                     .primary()
                     .enabled(changed && problem.is_none())
                     .disabled_reason(problem.unwrap_or("The URL is unchanged."))
@@ -8233,24 +8242,34 @@ mod tests {
         assert!(matches!(screen.checks.get(&key), Some(CliCheck::Done(_))));
     }
 
-    /// Every preview theme needs an outlined selection marker; merely changing the
-    /// card border is not enough to distinguish it from an unselected miniature.
     #[test]
-    fn selected_theme_tick_is_outlined_in_every_preview() {
-        fn has_outline(shape: &egui::Shape, color: Color32) -> bool {
-            match shape {
-                egui::Shape::Circle(circle) => {
-                    (circle.radius - (TICK / 2.0 + 2.0)).abs() < 0.1 && circle.fill == color
-                }
-                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| has_outline(shape, color)),
-                _ => false,
-            }
-        }
+    fn three_card_widths_give_two_even_rows_of_themes() {
+        use crate::ui::kit::testkit;
+        let ctx = testkit::ctx();
+        let shapes = testkit::frame(&ctx, Vec::new(), |ui| {
+            ui.set_width(620.0);
+            theme_cards(ui, &mut Settings::default());
+        });
+        let [a, b, c, d] = ThemeId::ALL.map(|id| {
+            shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == id.name() => Some(t.pos),
+                    _ => None,
+                })
+                .unwrap()
+        });
+        assert!(a.x < b.x && a.y < c.y);
+        assert_eq!((a.y, c.y, a.x, b.x), (b.y, d.y, c.x, d.x));
+    }
 
+    /// The selection check belongs beside the name, clear of the miniature.
+    #[test]
+    fn only_the_selected_theme_has_a_check_next_to_its_name() {
         for theme_id in ThemeId::ALL {
             for selected in [false, true] {
                 let ctx = crate::ui::kit::testkit::ctx_with(
-                    ThemeId::Midnight,
+                    theme_id,
                     Style::Standard,
                     Density::Comfortable,
                 );
@@ -8267,11 +8286,50 @@ mod tests {
                     },
                 );
                 output.textures_delta.clear();
-                let outlined = output
-                    .shapes
-                    .iter()
-                    .any(|clipped| has_outline(&clipped.shape, theme_id.palette().text));
-                assert_eq!(outlined, selected, "{theme_id:?}: selected={selected}");
+                let bounds = |label: &str| {
+                    output.shapes.iter().find_map(|clipped| {
+                        if let egui::Shape::Text(t) = &clipped.shape
+                            && t.galley.text() == label
+                        {
+                            Some(t.visual_bounding_rect())
+                        } else {
+                            None
+                        }
+                    })
+                };
+                let name = bounds(theme_id.name()).unwrap();
+                let check = bounds(icon::CHECK);
+                assert_eq!(
+                    check.is_some(),
+                    selected,
+                    "{theme_id:?}: selected={selected}"
+                );
+                if let Some(mark) = check {
+                    assert!(mark.left() > name.right() && name.y_range().contains(mark.center().y));
+                    let ink = output
+                        .shapes
+                        .iter()
+                        .find_map(|item| match &item.shape {
+                            egui::Shape::Text(t) if t.galley.text() == icon::CHECK => {
+                                Some(t.fallback_color)
+                            }
+                            _ => None,
+                        })
+                        .unwrap();
+                    let fill = output
+                        .shapes
+                        .iter()
+                        .find_map(|item| match &item.shape {
+                            egui::Shape::Circle(c)
+                                if c.center.distance(mark.center()) < TICK / 2.0 =>
+                            {
+                                Some(c.fill)
+                            }
+                            _ => None,
+                        })
+                        .unwrap();
+                    assert!(theme::contrast(ink, fill) >= 4.5, "{theme_id:?}");
+                }
             }
         }
     }

@@ -1705,7 +1705,9 @@ impl Toasts {
             badge.paint(ui, egui::Rect::from_min_size(at, size));
         }
         let mut settings = false;
-        let popover = Popover::new("notification-center", &response).width(CENTER_WIDTH);
+        let popover = Popover::new("notification-center", &response)
+            .gap(theme::MD)
+            .width(CENTER_WIDTH);
         let popover_id = popover.id();
         if std::mem::take(&mut self.open_center) {
             egui::Popup::open_id(ui.ctx(), popover_id);
@@ -1846,89 +1848,104 @@ impl Toasts {
                                 // Rows as tall as their content, so the body follows the title
                                 // as on a card.
                                 ui.spacing_mut().interact_size.y = 0.0;
-                                ui.horizontal(|ui| {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::TOP),
-                                        |ui| {
-                                            if IconButton::new(icon::X, "Dismiss notification")
-                                                .size(Size::Xs)
-                                                .id_salt(("dismiss", e.id))
-                                                .show(ui)
-                                                .clicked()
-                                            {
-                                                gone = Some(e.id);
-                                            }
-                                            let title = ui
-                                                .allocate_ui_with_layout(
-                                                    vec2(ui.available_width(), 0.0),
-                                                    egui::Layout::top_down(egui::Align::Min),
-                                                    |ui| {
-                                                        let mut job =
-                                                            egui::text::LayoutJob::default();
-                                                        job.append(
-                                                            &e.title,
-                                                            0.0,
-                                                            egui::TextFormat::simple(
-                                                                egui::FontId::new(
-                                                                    m.body_size,
-                                                                    theme::semibold(),
-                                                                ),
-                                                                p.text,
-                                                            ),
-                                                        );
-                                                        if e.count > 1 {
-                                                            // How many times it came, in the dim
-                                                            // text after the title.
-                                                            job.append(
-                                                                &format!(
-                                                                    "  {}×",
-                                                                    number_format::in_view(ui)
-                                                                        .integer(i128::from(
-                                                                            e.count
-                                                                        )),
-                                                                ),
-                                                                0.0,
-                                                                egui::TextFormat::simple(
-                                                                    egui::FontId::proportional(
-                                                                        m.meta_size,
-                                                                    ),
-                                                                    p.text_faint,
-                                                                ),
-                                                            );
-                                                        }
-                                                        ui.add(egui::Label::new(job).wrap())
-                                                    },
-                                                )
-                                                .inner;
-                                            painter.text(
-                                                egui::pos2(
-                                                    slot.center().x,
-                                                    title.rect.top() + m.body_size * 0.5,
-                                                ),
-                                                Align2::CENTER_CENTER,
-                                                glyph,
-                                                egui::FontId::proportional(m.icon_toast),
-                                                color,
-                                            );
-                                        },
+                                let mut job = egui::text::LayoutJob::default();
+                                job.append(
+                                    &e.title,
+                                    0.0,
+                                    egui::TextFormat::simple(
+                                        egui::FontId::new(m.body_size, theme::semibold()),
+                                        p.text,
+                                    ),
+                                );
+                                if e.count > 1 {
+                                    // How many times it came, in the dim
+                                    // text after the title.
+                                    job.append(
+                                        &format!(
+                                            "  {}×",
+                                            number_format::in_view(ui).integer(i128::from(e.count)),
+                                        ),
+                                        0.0,
+                                        egui::TextFormat::simple(
+                                            egui::FontId::proportional(m.meta_size),
+                                            p.text_faint,
+                                        ),
                                     );
-                                });
+                                }
                                 let when = super::widgets::relative_time(e.at, now);
                                 let when = match &e.source {
                                     Some(source) => format!("{source}  ·  {when}"),
                                     None => when,
                                 };
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(when).size(m.meta_size).color(p.text_faint),
+                                let time = |ui: &mut Ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&when)
+                                                .size(m.meta_size)
+                                                .color(p.text_faint),
+                                        )
+                                        .wrap(),
                                     )
-                                    .wrap(),
-                                )
-                                .kit_tooltip(super::widgets::full_date(
-                                    e.at,
-                                    local_offset_minutes(e.at),
-                                ))
-                                .show();
+                                    .kit_tooltip(super::widgets::full_date(
+                                        e.at,
+                                        local_offset_minutes(e.at),
+                                    ))
+                                    .show();
+                                };
+                                let mut inline = false;
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::TOP),
+                                    |ui| {
+                                        if IconButton::new(icon::X, "Dismiss notification")
+                                            .size(Size::Xs)
+                                            .id_salt(("dismiss", e.id))
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            gone = Some(e.id);
+                                        }
+                                        // Keep the repository and time together below a long title.
+                                        let available = ui.available_width();
+                                        let title = painter.layout_job(job.clone());
+                                        let stamp = painter.layout_no_wrap(
+                                            when.clone(),
+                                            egui::FontId::proportional(m.meta_size),
+                                            p.text_faint,
+                                        );
+                                        inline = e.source.is_none()
+                                            && title.size().x + stamp.size().x + COLUMN_GAP
+                                                <= available;
+                                        if inline {
+                                            time(ui);
+                                        }
+                                        let label = ui
+                                            .allocate_ui_with_layout(
+                                                vec2(ui.available_width(), 0.0),
+                                                egui::Layout::top_down(egui::Align::Min),
+                                                |ui| ui.add(egui::Label::new(job).wrap()),
+                                            )
+                                            .inner;
+                                        painter.text(
+                                            egui::pos2(
+                                                slot.center().x,
+                                                label.rect.top()
+                                                    + title
+                                                        .rows
+                                                        .first()
+                                                        .map_or(m.body_size * 0.5, |r| {
+                                                            r.rect().center().y
+                                                        }),
+                                            ),
+                                            Align2::CENTER_CENTER,
+                                            glyph,
+                                            egui::FontId::proportional(m.icon_toast),
+                                            color,
+                                        );
+                                    },
+                                );
+                                if !inline {
+                                    time(ui);
+                                }
                                 let body = e.body.trim();
                                 // What the card says (a hint before git's own words), the full
                                 // output in the tooltip.
@@ -4478,7 +4495,45 @@ mod tests {
         assert_eq!(toasts.history.len(), 2);
     }
 
-    /// Git opens a clone with a progress line; the card must say why it failed, not that.
+    #[test]
+    fn a_notification_without_a_repository_keeps_time_beside_a_short_title() {
+        use crate::ui::kit::testkit;
+        for (title, inline) in [
+            ("Update failed", true),
+            (
+                "Could not install the downloaded update in the current installation folder",
+                false,
+            ),
+        ] {
+            let ctx = testkit::ctx();
+            let mut toasts = Toasts::default();
+            toasts.push(&ctx, ToastKind::Error, Topic::Error, title, "denied");
+            let shapes = testkit::frame(&ctx, Vec::new(), |ui| {
+                ui.set_max_width(CENTER_WIDTH);
+                toasts.center(ui);
+            });
+            let bounds = |text: &str| {
+                shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == text => {
+                            Some(t.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let title = bounds(title);
+            let time = bounds("just now");
+            assert!(!title.intersects(time));
+            if inline {
+                assert!(title.y_range().contains(time.center().y) && title.right() <= time.left());
+            } else {
+                assert!(time.top() >= title.bottom());
+            }
+        }
+    }
+
     #[test]
     fn a_long_notification_title_leaves_room_for_its_source_and_time() {
         let ctx = egui::Context::default();

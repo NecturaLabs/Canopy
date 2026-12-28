@@ -945,9 +945,27 @@ pub struct RequestCommentDraft {
     body: String,
 }
 
+/// In a small window the list and the selected request share the same space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestPane {
+    Split,
+    List,
+    Request,
+    Expanded,
+}
+
+impl RequestPane {
+    pub fn showing_request(self) -> bool {
+        matches!(self, Self::Request | Self::Expanded)
+    }
+}
+
 /// Pull or merge requests of the tab's forge.
 #[derive(Debug)]
 pub struct Requests {
+    pub pane: RequestPane,
+    /// Escape returns keyboard focus to the selected row, even if it must scroll into view.
+    pub focus_selected: bool,
     pub filter: StateFilter,
     /// Shared so a frame can hold the list while it mutates the tab, without copying it.
     pub list: Option<Result<Arc<[RequestSummary]>, String>>,
@@ -1043,6 +1061,8 @@ struct LoadedList {
 impl Default for Requests {
     fn default() -> Self {
         Self {
+            pane: RequestPane::Split,
+            focus_selected: false,
             filter: StateFilter::Open,
             list: None,
             shown: None,

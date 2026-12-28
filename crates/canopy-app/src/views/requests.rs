@@ -26,7 +26,7 @@ use crate::request_view::{
     self, ChecksChoice, DraftChoice, RequestDensity, RequestSort, RequestView, ReviewChoice,
     Standing,
 };
-use crate::tab::{RepoTab, credential_refused, host_failed, host_unreachable};
+use crate::tab::{RepoTab, RequestPane, credential_refused, host_failed, host_unreachable};
 use crate::ui::art;
 use crate::ui::kit::avatar::{Avatar, AvatarSize, Person};
 use crate::ui::kit::button::{LinkButton, icon_button_side};
@@ -68,6 +68,9 @@ pub fn show(
     actions: &mut Vec<Action>,
 ) -> Option<(Rect, Id)> {
     state_banner::show(ui, tab, actions);
+    if tab.forge().is_none() || !api_enabled {
+        tab.requests.pane = RequestPane::Split;
+    }
     let Some((_, forge)) = tab.forge().cloned() else {
         if tab.hosting_remote_unavailable() {
             empty(
@@ -128,6 +131,33 @@ pub fn show(
     let deeper = theme::style() == Style::Deeper;
     // Standard sets the list on the chrome tone beside the content; Deeper keeps it on the card.
     let list_ground = if deeper { s.pane } else { s.panel };
+    if ui.available_width() < COMPACT_WIDTH || ui.available_height() < COMPACT_HEIGHT {
+        let r = &mut tab.requests;
+        if r.focus_filter || r.selected.is_none() {
+            r.pane = RequestPane::List;
+        } else if r.pane == RequestPane::Split {
+            r.pane = RequestPane::Request;
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(if r.pane.showing_request() {
+                s.pane
+            } else {
+                list_ground
+            }))
+            .show(ui, |ui| {
+                compact_navigation(ui, tab, kind);
+                if tab.requests.pane.showing_request() {
+                    if let Some(wait) = tab.run_search_if_due() {
+                        ui.ctx().request_repaint_after(wait);
+                    }
+                    detail(ui, tab, kind, actions);
+                } else {
+                    list(ui, tab, kind, list_ground, actions);
+                }
+            });
+        return None;
+    }
+    tab.requests.pane = RequestPane::Split;
     // Deeper: each pane is a card, with half a gutter of ground on its side of the seam.
     let half_gutter = if deeper {
         crate::ui::points_i8(theme::metrics().pane_gutter / 2.0)
@@ -236,6 +266,88 @@ pub fn show(
         ui.ctx().request_repaint();
     }
     Some((rect, handle.id))
+}
+
+/// Below either limit, both panes together leave too little room to read a request.
+const COMPACT_WIDTH: f32 = 640.0;
+const COMPACT_HEIGHT: f32 = 400.0;
+
+/// A compact request starts with the description. Its title stays above the scroller.
+/// Actions reveals the full header, including the branches and review controls.
+fn compact_navigation(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind) {
+    let Some(number) = tab.requests.selected else {
+        return;
+    };
+    let m = theme::metrics();
+    let p = palette(ui.ctx());
+    egui::Frame::NONE
+        .inner_margin(Margin::symmetric(
+            crate::ui::points_i8(theme::SM),
+            crate::ui::points_i8(theme::XS),
+        ))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let mut reading = tab.requests.pane.showing_request();
+                if Segmented::new(&mut reading, &[(false, "List"), (true, "Request")])
+                    .label("Requests pane")
+                    .id_salt("requests-compact-pane")
+                    .size(Size::Sm)
+                    .show(ui)
+                    .changed()
+                {
+                    tab.requests.pane = if reading {
+                        RequestPane::Request
+                    } else {
+                        RequestPane::List
+                    };
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if reading {
+                        let open = tab.requests.pane == RequestPane::Expanded;
+                        if Button::new("Actions")
+                            .icon(if open {
+                                icon::CARET_UP
+                            } else {
+                                icon::CARET_DOWN
+                            })
+                            .size(Size::Sm)
+                            .tooltip("Show or hide branches and review actions")
+                            .show(ui)
+                            .clicked()
+                        {
+                            tab.requests.pane = if open {
+                                RequestPane::Request
+                            } else {
+                                RequestPane::Expanded
+                            };
+                        }
+                    }
+                    if let Some(r) = selected_summary(tab) {
+                        let (glyph, tone, state) = state_style(r);
+                        let title = format!("{} {}", number_text(kind, number), r.title);
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), Size::Sm.height()),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.label(RichText::new(glyph).size(m.icon_md).color(tone.color(p)))
+                                    .kit_tooltip(state)
+                                    .show();
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&title)
+                                            .font(FontId::new(m.body_size, theme::semibold()))
+                                            .color(p.text),
+                                    )
+                                    .truncate(),
+                                )
+                                .kit_tooltip(format!("{state} · {title}"))
+                                .show();
+                            },
+                        );
+                    }
+                });
+            });
+        });
 }
 
 /// The id of the request list's panel, beside the details (its width is kept under it).
@@ -1113,7 +1225,15 @@ fn rows(
         order.len(),
         selected.and_then(|n| order.iter().position(|&i| items[i].number == n)),
     );
-    let scroll_to = scroll_target(&ctx, tab, selected);
+    let mut scroll_to = scroll_target(&ctx, tab, selected);
+    if std::mem::take(&mut tab.requests.focus_selected)
+        && let Some(at) = order
+            .iter()
+            .position(|&i| Some(items[i].number) == selected)
+    {
+        roving.focus(&ctx, at);
+        scroll_to = Some(at);
+    }
     // The bar is always visible and keeps its own lane beside the rows (`solid_scroll`), so the
     // handle never covers a status glyph or a label chip, as in the notification center.
     let out = ui
@@ -1190,6 +1310,9 @@ fn rows(
                                 );
                                 if response.clicked() {
                                     tab.select_request(r.number);
+                                    if tab.requests.pane == RequestPane::List {
+                                        tab.requests.pane = RequestPane::Request;
+                                    }
                                 }
                             }
                             if span.after > 0.0 {
@@ -1931,9 +2054,11 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
     let m = theme::metrics();
     let ground = theme::surfaces(ui.ctx()).pane;
     let selected = tab.requests.selected;
+    let reading = tab.requests.pane == RequestPane::Request;
     reset_detail_scroll(
         ui,
-        selected.map(|number| detail_scroll_scope(&tab.path, kind, tab.forge(), number)),
+        selected
+            .map(|number| detail_scroll_scope(&tab.path, kind, tab.forge(), number).with(reading)),
     );
     let Some(number) = selected else {
         // Its text wraps clear of the pane's edges.
@@ -1966,77 +2091,82 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
         .show(ui, |ui| {
             egui::Frame::new()
                 .inner_margin(Margin::symmetric(
-                    crate::ui::points_i8(theme::XL),
-                    crate::ui::points_i8(theme::LG),
+                    crate::ui::points_i8(if reading { theme::SM } else { theme::XL }),
+                    crate::ui::points_i8(if reading { theme::XS } else { theme::LG }),
                 ))
                 .show(ui, |ui| {
                     ui.set_max_width(ui.available_width().min(theme::MEASURE));
-                    // Header.
-                    let (glyph, tone, state) = state_style(&summary);
-                    ui.horizontal(|ui| {
-                        Badge::new(format!("{glyph} {state}")).tone(tone).show(ui);
-                        ui.label(
-                            RichText::new(number_text(kind, summary.number))
-                                .size(m.subtitle_size)
-                                .color(p.accent),
-                        );
-                        if let Some(d) = &details {
-                            let n = number_format::count(ui, d.comments.len());
+                    if !reading {
+                        let (glyph, tone, state) = state_style(&summary);
+                        ui.horizontal(|ui| {
+                            Badge::new(format!("{glyph} {state}")).tone(tone).show(ui);
                             ui.label(
-                                RichText::new(format!("{} {n}", icon::CHATS))
-                                    .size(m.body_size)
-                                    .color(p.text_dim),
-                            )
-                            .kit_tooltip(format!(
-                                "{n} comment{}",
-                                if d.comments.len() == 1 { "" } else { "s" }
-                            ))
-                            .show();
-                        }
-                    });
-                    ui.add_space(theme::XS);
-                    ui.label(
-                        RichText::new(&summary.title)
-                            .font(theme::heading(m.headline_size))
-                            .color(p.text),
-                    );
-                    ui.add_space(theme::XS);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(&summary.author)
-                                .font(FontId::new(m.body_size, theme::semibold()))
-                                .color(p.text_dim),
-                        );
-                        ui.label(
-                            RichText::new("wants to merge")
-                                .size(m.body_size)
-                                .color(p.text_dim),
-                        );
-                        branch_pill(ui, &visible_name(&summary.source_branch));
-                        ui.label(RichText::new("into").size(m.body_size).color(p.text_dim));
-                        branch_pill(ui, &visible_name(&summary.target_branch));
-                        widgets::wrapped_fact(
-                            ui,
-                            &format!(
-                                "updated {}",
-                                widgets::relative_time(summary.updated_at, now)
-                            ),
-                            m.meta_size,
-                            p.text_faint,
-                        );
-                    });
-                    if !summary.labels.is_empty() {
-                        ui.add_space(theme::XS);
-                        ui.horizontal_wrapped(|ui| {
-                            for l in &summary.labels {
-                                request_label_badge(ui, l, p);
+                                RichText::new(number_text(kind, summary.number))
+                                    .size(m.subtitle_size)
+                                    .color(p.accent),
+                            );
+                            if let Some(d) = &details {
+                                let n = number_format::count(ui, d.comments.len());
+                                ui.label(
+                                    RichText::new(format!("{} {n}", icon::CHATS))
+                                        .size(m.body_size)
+                                        .color(p.text_dim),
+                                )
+                                .kit_tooltip(format!(
+                                    "{n} comment{}",
+                                    if d.comments.len() == 1 { "" } else { "s" }
+                                ))
+                                .show();
                             }
                         });
+                        ui.add_space(theme::XS);
+                        ui.label(
+                            RichText::new(&summary.title)
+                                .font(theme::heading(m.headline_size))
+                                .color(p.text),
+                        );
+                        ui.add_space(theme::XS);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(&summary.author)
+                                    .font(FontId::new(m.body_size, theme::semibold()))
+                                    .color(p.text_dim),
+                            );
+                            ui.label(
+                                RichText::new(match summary.state {
+                                    RequestState::Open => "wants to merge",
+                                    RequestState::Merged | RequestState::Closed => {
+                                        "proposed merging"
+                                    }
+                                })
+                                .size(m.body_size)
+                                .color(p.text_dim),
+                            );
+                            branch_pill(ui, &visible_name(&summary.source_branch));
+                            ui.label(RichText::new("into").size(m.body_size).color(p.text_dim));
+                            branch_pill(ui, &visible_name(&summary.target_branch));
+                            widgets::wrapped_fact(
+                                ui,
+                                &format!(
+                                    "updated {}",
+                                    widgets::relative_time(summary.updated_at, now)
+                                ),
+                                m.meta_size,
+                                p.text_faint,
+                            );
+                        });
+                        if !summary.labels.is_empty() {
+                            ui.add_space(theme::XS);
+                            ui.horizontal_wrapped(|ui| {
+                                for l in &summary.labels {
+                                    request_label_badge(ui, l, p);
+                                }
+                            });
+                        }
+                        ui.add_space(theme::MD);
+                        action_bar(ui, tab, kind, &summary, details.as_deref(), actions);
+                        ui.add_space(theme::LG);
                     }
-                    ui.add_space(theme::MD);
-                    action_bar(ui, tab, kind, &summary, details.as_deref(), actions);
-                    ui.add_space(theme::LG);
-
                     let error = match &tab.requests.details {
                         Some(Err(e)) => Some(e.clone()),
                         _ => None,
@@ -2057,7 +2187,7 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                         }
                         (None, Some(d)) => {
                             details_refresh_failed(ui, tab, number);
-                            body(ui, d, now, actions);
+                            body(ui, d, now, actions, reading);
                             comment_box(ui, tab, number, actions);
                         }
                         (None, None) => {
@@ -2409,8 +2539,7 @@ fn action_bar(
         let methods_width =
             select::fit_width(ui, MergeMethod::ALL.into_iter().map(MergeMethod::label));
         ui.scope(|ui| {
-            // The picker is taller than the buttons: a row starts at its height, so all sit on one line.
-            ui.spacing_mut().interact_size.y = m.control_lg;
+            ui.spacing_mut().interact_size.y = m.control;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(theme::SM, theme::SM);
                 if Button::new("Approve")
@@ -2430,6 +2559,7 @@ fn action_bar(
                 let methods = MergeMethod::ALL.map(|method| (method, method.label()));
                 Select::new(&mut tab.requests.merge_method, &methods)
                     .name("Merge method")
+                    .size(Size::Md)
                     .width(methods_width.min(ui.available_width().max(80.0)))
                     .id_salt("merge-method")
                     .show(ui);
@@ -2672,7 +2802,7 @@ fn summary_stats(d: &RequestDetails, number_format: NumberFormat) -> Vec<Stat> {
     stats
 }
 
-fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
+fn stats(ui: &mut Ui, d: &RequestDetails) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     // Stats: the counts in the dim text, the lines in the added and removed colours.
@@ -2700,7 +2830,14 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
         });
         ui.add_space(theme::MD);
     }
+}
 
+fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>, reading: bool) {
+    let p = palette(ui.ctx());
+    let m = theme::metrics();
+    if !reading {
+        stats(ui, d);
+    }
     // The description, on a ground of its own: its headings are the author's, not Canopy's.
     let ground = egui::Frame::new()
         .fill(p.hover())
@@ -2721,6 +2858,9 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
     });
     ui.add_space(theme::LG);
 
+    if reading {
+        stats(ui, d);
+    }
     let incomplete: Vec<_> = [
         (d.incomplete.checks, "checks"),
         (d.incomplete.reviews, "reviews"),
@@ -3054,6 +3194,18 @@ mod tests {
     }
 
     #[test]
+    fn past_requests_describe_a_proposal_in_the_past() {
+        for state in [RequestState::Closed, RequestState::Merged] {
+            let mut tab = loaded_tab(state);
+            let frame = render(theme::ThemeId::Midnight, SCREEN, |ui| {
+                detail(ui, &mut tab, ForgeKind::GitHub, &mut Vec::new());
+            });
+            assert!(frame.has("proposed merging"), "{:?}", frame.texts);
+            assert!(!frame.has("wants to merge"));
+        }
+    }
+
+    #[test]
     fn changing_requests_resets_detail_scroll_but_a_details_refresh_keeps_it() {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
@@ -3186,7 +3338,7 @@ mod tests {
                 },
                 |ui| {
                     p = Some(palette(ui.ctx()));
-                    body(ui, &d, 0, &mut Vec::new());
+                    body(ui, &d, 0, &mut Vec::new(), false);
                 },
             );
             out.textures_delta.clear();
@@ -3226,7 +3378,7 @@ mod tests {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
                     ..Default::default()
                 },
-                |ui| body(ui, d, 0, &mut Vec::new()),
+                |ui| body(ui, d, 0, &mut Vec::new(), false),
             );
             out.textures_delta.clear();
             let mut texts = Vec::new();
@@ -3291,7 +3443,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 640.0))),
                 ..Default::default()
             },
-            |ui| body(ui, &d, 0, &mut Vec::new()),
+            |ui| body(ui, &d, 0, &mut Vec::new(), false),
         );
         out.textures_delta.clear();
         let (painted, clip) = out
@@ -4338,7 +4490,7 @@ mod tests {
                 .any(|(_, line)| line == "Review required")
         );
         let frame = render(theme::ThemeId::Midnight, SCREEN, |ui| {
-            body(ui, &d, 0, &mut Vec::new());
+            body(ui, &d, 0, &mut Vec::new(), false);
         });
         for words in [
             "Incomplete lists: reviews",
@@ -4375,7 +4527,7 @@ mod tests {
             ]
         );
         for theme in [theme::ThemeId::Midnight, theme::ThemeId::Observatory] {
-            let frame = render(theme, SCREEN, |ui| body(ui, &d, 0, &mut Vec::new()));
+            let frame = render(theme, SCREEN, |ui| body(ui, &d, 0, &mut Vec::new(), false));
             assert!(
                 frame.mentions("Incomplete lists: checks, reviews, comments"),
                 "{:?}",
@@ -5683,6 +5835,90 @@ mod tests {
     }
 
     #[test]
+    fn a_small_pane_shows_the_description_then_restores_the_split_and_draft() {
+        use crate::ui::kit::testkit;
+        let ctx = testkit::ctx();
+        ctx.enable_accesskit();
+        let mut tab = loaded_tab(RequestState::Open);
+        tab.forges = vec![(
+            "origin".into(),
+            canopy_core::forge::Forge::parse("https://github.com/example/project.git", &[])
+                .unwrap(),
+        )];
+        let mut d = details(RequestState::Open);
+        d.body = "First line\n\nSecond line\n\nThird line\n\nFourth line".into();
+        tab.requests.details = Some(Ok(Arc::new(d)));
+        tab.requests.comment = "Keep me".into();
+        let frame = |tab: &mut RepoTab, size, events| {
+            let mut split = false;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    split = show(ui, tab, true, &mut Vec::new()).is_some();
+                },
+            );
+            out.textures_delta.clear();
+            assert_eq!(split, size.x >= 640.0 && size.y >= 400.0);
+            out
+        };
+        let size = vec2(450.0, 166.0);
+        let out = frame(&mut tab, size, Vec::new());
+        assert_eq!(tab.requests.pane, RequestPane::Request);
+        let fourth = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("Fourth line") => {
+                    Some(t.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(fourth.bottom() <= size.y, "{fourth:?}");
+        let click = |tab: &mut RepoTab, name: &str| {
+            let nodes = frame(tab, size, Vec::new())
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes;
+            let rect = nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    node.label()
+                        .filter(|label| label.starts_with(name))
+                        .and_then(|_| node.bounds())
+                })
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let pos = pos2(
+                nectura_ui::to_f32((rect.x0 + rect.x1) / 2.0),
+                nectura_ui::to_f32((rect.y0 + rect.y1) / 2.0),
+            );
+            frame(tab, size, testkit::press(pos));
+            frame(tab, size, testkit::release(pos));
+        };
+        click(&mut tab, "Actions");
+        assert_eq!(tab.requests.pane, RequestPane::Expanded);
+        click(&mut tab, "List");
+        assert_eq!(tab.requests.pane, RequestPane::List);
+        click(&mut tab, "Open pull request #7");
+        assert_eq!(tab.requests.pane, RequestPane::Request);
+        tab.requests.focus_filter = true;
+        frame(&mut tab, size, Vec::new());
+        assert_eq!(tab.requests.pane, RequestPane::List);
+        assert!(!tab.requests.focus_filter);
+        for size in [vec2(480.0, 700.0), vec2(1000.0, 399.0), SCREEN] {
+            frame(&mut tab, size, Vec::new());
+        }
+        assert_eq!(tab.requests.pane, RequestPane::Split);
+        assert_eq!(tab.requests.selected, Some(7));
+        assert_eq!(tab.requests.comment, "Keep me");
+    }
+
+    #[test]
     fn the_list_follows_the_window_until_the_user_sets_a_width() {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
@@ -5724,7 +5960,7 @@ mod tests {
             );
         }
         // In a quarter-screen tile the details keep the larger part.
-        for room in [480.0, 640.0] {
+        for room in [640.0, 650.0] {
             let (list, _) = frame(room, Vec::new(), &mut tab);
             assert!(
                 (LIST_NARROW_MIN - 1.0..room / 2.0 + 1.0).contains(&list.width()),

@@ -33,7 +33,7 @@ Update this table in the same change that adds or alters a feature.
 | Several repositories in tabs; closing or changing a worktree preserves unsent commit messages, conflict edits, request comments and new request text for this session | Done | Yes | Yes | Yes |
 | A tab opened without being shown (a restored session, extra command-line repositories) loads when it is first shown: until then it is a name in the strip, with no repository thread, file watcher, fetch or counts (its tooltip says it is not loaded), and the notices a repository raises when it opens (Git settings that differ from the recommendation, leftover files) wait until it is first shown; the shown tab loads at once, whichever way it becomes the shown one (#62) | Done | ? | ? | ? |
 | Background work is bounded however many tabs are open: at most four automatic fetches run at once (a tab that falls due meanwhile waits for a free slot, longest waiting first; a fetch you start is never held back), and the refreshes file changes cause in tabs that are not shown share two to four runs at a time by the number of cores, while the shown tab always refreshes at once (#62) | Done | ? | ? | ? |
-| Welcome screen with recent repositories | Done | Yes | Yes | Yes |
+| Welcome shows Open, Clone and New above recent repositories. The actions stay visible at double zoom in a 900 × 560 window | Done | Yes | Yes | Yes |
 | Browse a signed-in account’s owned repositories on GitHub.com from Welcome, off by default. Filter loaded repositories, load another page or open the Clone confirmation. Organizations, stars and GitLab are not covered yet | In progress (#80) | ? | ? | ? |
 | Auto refresh (file watcher, window focus) | Done | Yes | Yes | Yes |
 | Submodules: a sidebar section with state, open in a tab, initialize/update, sync, add and confirmed remove; Discard on a submodule's row in Changes goes back to the recorded commit and throws away changes to its tracked files, keeps its untracked files unless Settings → Git → Discard in a submodule says to delete them (a settings file cannot), and refuses to leave a commit on no branch; a submodule's diff lists the commits between its two pointers; pull, checkout and clone bring submodules along (Settings → Git → Update submodules) | In progress (#60) | Yes | Yes | Yes |
@@ -330,6 +330,10 @@ Pinned worktrees keep their request filters in the current tab only. Automatic w
 free-text and author filters only for the same hosting project. The remote choice and saved
 request filters are local and are not exported.
 
+In small windows, choose a row to read the request. Actions shows the branches and review
+controls. Use List or Escape to return to the selected row. Expanding the window restores
+both panes and keeps the selection and draft comment.
+
 Request list icons show lifecycle and draft state. A row leads with the request's number and title
 (`#154 Title`, `!154` for a merge request), which wraps to a second line before it is cut, then the
 author and when it was last updated with the labels at the right, then the first lines of its
@@ -447,7 +451,7 @@ A response with the wrong JSON shape reports its failure location without quotin
 | Feature | Canopy v0.1 | Fork | GitKraken | Sourcetree |
 |---|---|---|---|---|
 | Command palette | Done | Yes | Yes | No |
-| Keyboard shortcuts for common operations | Done | Yes | Yes | Yes |
+| Keyboard shortcuts for common operations and a searchable shortcut sheet that reports when nothing matches | Done | Yes | Yes | Yes |
 | Keyboard cheatsheet and vim-style single-key actions | Done | ? | ? | ? |
 | Settings screen (appearance, Git, integrations, accounts, updates, privacy, keyboard; relative/calendar History dates with English or ISO calendar format) | Done | ? | ? | ? |
 | Compact layouts and 80–200% interface zoom (Ctrl+=, Ctrl+- and Ctrl+0 work in dialogs, Settings and the palette too) | Done to 160%; 200% unreleased (#409) | ? | ? | ? |
