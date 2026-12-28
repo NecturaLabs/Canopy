@@ -39,7 +39,7 @@ use crate::ui::kit::progress::{Skeleton, Spinner};
 use crate::ui::kit::row::{self, Disclosure, ListRow, Roving, RowKind, SectionHeader};
 use crate::ui::kit::select::{self, Select};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
-use crate::ui::kit::surface::{Callout, EmptyAction, EmptyState, InsetBox, NoticeAction};
+use crate::ui::kit::surface::{Callout, EmptyAction, EmptyState, NoticeAction};
 use crate::ui::kit::{self, Button, IconButton, Size, Tone, a11y, paint};
 use crate::ui::theme::{self, Palette, Style, palette};
 use crate::ui::widgets::{self, forge_icon};
@@ -56,12 +56,6 @@ const DETAILS_FAILED: &str = "The request's details could not be loaded";
 const NEEDS_SIGN_IN: &str = "Sign in first: Settings \u{2192} Accounts";
 /// The widest a branch pill in the request header grows before it is cut.
 const BRANCH_PILL_MAX: f32 = 240.0;
-/// The room the merge button and its box's padding need beside the method.
-const MERGE_ROOM: f32 = 130.0;
-/// The padding and edge of the merge controls' box above and below them.
-const INSET_BOX_PAD: i8 = 9;
-/// The room Approve and the gap after it need on that line.
-const APPROVE_ROOM: f32 = 110.0;
 
 /// Shows the requests view. Returns the list panel's rectangle and the id of the handle between
 /// it and the details when they sit side by side, for the content pane's two cards
@@ -1212,7 +1206,7 @@ impl RowLayout {
                 painter.layout_no_wrap(
                     format!("{} {count}", icon::CHATS),
                     small.clone(),
-                    p.fields.comments,
+                    p.text_dim,
                 )
             })
             .filter(|galley| after_checks - comment_badge_width(galley) >= title_least);
@@ -1235,7 +1229,7 @@ impl RowLayout {
         job.wrap.max_width = title_width;
         job.wrap.max_rows = if dense { 1 } else { TITLE_ROWS };
         for (text, color) in [
-            (number_text(kind, r.number), p.fields.number),
+            (number_text(kind, r.number), p.accent),
             (format!(" {}", r.title), Color32::PLACEHOLDER),
         ] {
             job.append(
@@ -1268,9 +1262,9 @@ impl RowLayout {
         meta_job.wrap.max_rows = 1;
         meta_job.wrap.break_anywhere = true;
         for (text, color) in [
-            (r.author.clone(), p.fields.author),
+            (r.author.clone(), p.text_dim),
             ("  ·  ".to_owned(), p.text_faint),
-            (widgets::relative_time(r.updated_at, now), p.fields.time),
+            (widgets::relative_time(r.updated_at, now), p.text_faint),
         ] {
             meta_job.append(
                 &text,
@@ -1442,7 +1436,7 @@ fn row(ui: &mut Ui, r: &RequestSummary, d: RowDraw<'_>) -> Response {
                 painter.galley(
                     pos2(right - size.x, title_y - size.y / 2.0),
                     Arc::clone(comments),
-                    p.fields.comments,
+                    p.text_dim,
                 );
             }
             let title_height = layout.title.size().y;
@@ -1502,15 +1496,6 @@ impl LabelTint {
             // A provider can send any RGB. Do not send it into Palette's permanent ink cache.
             Self::Provider(_) => provider_label_colours(p, hue),
             Self::Name(_) | Self::Count => label_chip_colours(p, hue, ground),
-        }
-    }
-
-    /// A provider's colour can be close to the pane's own: a faint edge keeps the chip a chip.
-    fn outline(self, painter: &Painter, rect: Rect, rounding: CornerRadius, ink: Color32) {
-        const STRENGTH: f32 = 0.25;
-        if matches!(self, Self::Provider(_)) {
-            let edge = egui::Stroke::new(1.0, ink.gamma_multiply(STRENGTH));
-            painter.rect_stroke(rect, rounding, edge, egui::StrokeKind::Inside);
         }
     }
 
@@ -1585,7 +1570,6 @@ impl LabelChips {
             let rect = Rect::from_min_size(pos2(x, y - height / 2.0), vec2(*width, height));
             let rounding = CornerRadius::same(theme::metrics().radius_sm);
             painter.rect_filled(rect, rounding, fill);
-            tint.outline(painter, rect, rounding, ink);
             painter.galley(
                 pos2(x + pad, y - galley.size().y / 2.0),
                 Arc::clone(galley),
@@ -1598,9 +1582,17 @@ impl LabelChips {
 
 /// Keep the same opaque provider tint in the list and on the details pane. The row's
 /// selection and hover overlays remain visible around the chip, not behind its text. The tint is
-/// faint enough for the theme's text to be readable on any colour.
+/// faint enough for the theme's text to be readable on any colour, and one close to the pane's own
+/// is lifted towards the text until the chip shows without an edge around it.
 fn provider_label_colours(p: &Palette, hue: Color32) -> (Color32, Color32) {
-    (theme::over(Palette::badge_fill(hue), p.s().pane), p.text)
+    const SHOWS: f64 = 1.3;
+    let pane = p.s().pane;
+    let tint = theme::over(Palette::badge_fill(hue), pane);
+    let fill = (0u8..=10)
+        .map(|step| theme::mix(tint, p.text, f32::from(step) * 0.02))
+        .find(|c| theme::contrast(*c, pane) >= SHOWS)
+        .unwrap_or(tint);
+    (fill, p.text)
 }
 
 /// Replicate the kit badge's sizing and accessible label without adding external hues to its cache.
@@ -1621,7 +1613,6 @@ fn request_label_badge(ui: &mut Ui, label: &RequestLabel, p: &Palette) {
         // As in the list.
         let rounding = CornerRadius::same(theme::metrics().radius_sm);
         painter.rect_filled(rect, rounding, fill);
-        tint.outline(painter, rect, rounding, ink);
         painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
     }
     chip::label_response(response, &label.name, None);
@@ -1810,14 +1801,14 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                         ui.label(
                             RichText::new(number_text(kind, summary.number))
                                 .size(m.subtitle_size)
-                                .color(p.fields.number),
+                                .color(p.accent),
                         );
                         if let Some(d) = &details {
                             let n = number_format::count(ui, d.comments.len());
                             ui.label(
                                 RichText::new(format!("{} {n}", icon::CHATS))
                                     .size(m.body_size)
-                                    .color(p.fields.comments),
+                                    .color(p.text_dim),
                             )
                             .kit_tooltip(format!(
                                 "{n} comment{}",
@@ -1837,7 +1828,7 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                         ui.label(
                             RichText::new(&summary.author)
                                 .font(FontId::new(m.body_size, theme::semibold()))
-                                .color(p.fields.author),
+                                .color(p.text_dim),
                         );
                         ui.label(
                             RichText::new("wants to merge")
@@ -1854,7 +1845,7 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                                 widgets::relative_time(summary.updated_at, now)
                             ),
                             m.meta_size,
-                            p.fields.time,
+                            p.text_faint,
                         );
                     });
                     if !summary.labels.is_empty() {
@@ -2208,62 +2199,44 @@ fn action_bar(
         let methods_width =
             select::fit_width(ui, MergeMethod::ALL.into_iter().map(MergeMethod::label));
         ui.horizontal_wrapped(|ui| {
-            // On one line, Approve is centred on the merge controls' box; else the box is under it.
-            let beside = ui.available_width() >= APPROVE_ROOM + methods_width + MERGE_ROOM;
-            let margin = if beside {
-                Margin::symmetric(0, INSET_BOX_PAD)
-            } else {
-                Margin {
-                    bottom: crate::ui::points_i8(theme::SM),
-                    ..Margin::ZERO
-                }
-            };
-            let clicked = egui::Frame::NONE
-                .outer_margin(margin)
-                .show(ui, |ui| {
-                    Button::new("Approve")
-                        .icon(icon::CHECK)
-                        .icon_tone(Tone::Success)
-                        .enabled(approve.is_some())
-                        .shortcut(Command::ApproveRequest)
-                        .disabled_reason(approve_reason)
-                        .show(ui)
-                        .clicked()
-                })
-                .inner;
-            if clicked && let Some(action) = approve {
+            ui.spacing_mut().item_spacing = vec2(theme::SM, theme::SM);
+            // The picker is taller than the buttons: the row is its height, so all sit on one line.
+            ui.spacing_mut().interact_size.y = m.control_lg;
+            if Button::new("Approve")
+                .icon(icon::CHECK)
+                .icon_tone(Tone::Success)
+                .enabled(approve.is_some())
+                .shortcut(Command::ApproveRequest)
+                .disabled_reason(approve_reason)
+                .show(ui)
+                .clicked()
+                && let Some(action) = approve
+            {
                 actions.push(action);
             }
-            if !beside {
-                ui.end_row();
+            let methods = MergeMethod::ALL.map(|method| (method, method.label()));
+            Select::new(&mut tab.requests.merge_method, &methods)
+                .name("Merge method")
+                .width(methods_width.min(ui.available_width().max(80.0)))
+                .id_salt("merge-method")
+                .show(ui);
+            let dialog = merge_confirmation(tab, kind, r, d);
+            // Merge leads only when nothing speaks against it.
+            let mut merge = Button::new("Merge…")
+                .icon(icon::GIT_MERGE)
+                .enabled(dialog.is_some())
+                .tooltip("Confirm this merge before it runs")
+                .disabled_reason(blocker.as_ref().map_or(WAIT, |b| b.reason));
+            if risks.is_empty() {
+                merge = merge.primary();
+            } else {
+                merge = merge.icon_tone(Tone::Warning);
             }
-            InsetBox::new().show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let methods = MergeMethod::ALL.map(|method| (method, method.label()));
-                    Select::new(&mut tab.requests.merge_method, &methods)
-                        .name("Merge method")
-                        .width(methods_width.min(ui.available_width().max(80.0)))
-                        .id_salt("merge-method")
-                        .show(ui);
-                    let dialog = merge_confirmation(tab, kind, r, d);
-                    // Merge leads only when nothing speaks against it.
-                    let mut merge = Button::new("Merge…")
-                        .icon(icon::GIT_MERGE)
-                        .enabled(dialog.is_some())
-                        .tooltip("Confirm this merge before it runs")
-                        .disabled_reason(blocker.as_ref().map_or(WAIT, |b| b.reason));
-                    if risks.is_empty() {
-                        merge = merge.primary();
-                    } else {
-                        merge = merge.icon_tone(Tone::Warning);
-                    }
-                    if merge.show(ui).clicked()
-                        && let Some(dialog) = dialog
-                    {
-                        actions.push(Action::OpenDialog(dialog));
-                    }
-                });
-            });
+            if merge.show(ui).clicked()
+                && let Some(dialog) = dialog
+            {
+                actions.push(Action::OpenDialog(dialog));
+            }
         });
         let note = blocker.and_then(|b| b.note).or_else(|| risk_note(&risks));
         if let Some(note) = note {
@@ -2513,8 +2486,7 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>) {
     }
 
     // Description.
-    InsetBox::new().show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    ui.scope(|ui| {
         if d.body.trim().is_empty() {
             ui.label(
                 RichText::new("No description.")
@@ -5769,10 +5741,10 @@ mod tests {
         theme::set_high_contrast(restore_contrast);
     }
 
-    /// Every field of a row is painted in its own token: the number, the author and the age in the
-    /// list, and in the details header those, the labels and the comment count.
+    /// Plain metadata is plain text, in the list and in the details header: only the number has the
+    /// accent and a label its own hue, so the state, the checks and the reviews stand out.
     #[test]
-    fn every_field_of_a_row_and_of_the_header_has_its_own_colour() {
+    fn a_request_keeps_its_colour_for_the_number_its_state_and_its_labels() {
         for theme_id in theme::ThemeId::ALL {
             let ctx =
                 kit::testkit::ctx_with(theme_id, Style::Standard, theme::Density::Comfortable);
@@ -5796,15 +5768,15 @@ mod tests {
             });
             let laid = laid.expect("laid out");
             let title = runs(&laid.title);
-            assert_eq!(title[0], ("#7".to_owned(), p.fields.number), "{theme_id:?}");
+            assert_eq!(title[0], ("#7".to_owned(), p.accent), "{theme_id:?}");
             assert_eq!(
                 title[1].1,
                 Color32::PLACEHOLDER,
                 "the title takes the row's text"
             );
             let meta = runs(laid.meta.as_ref().expect("a meta line"));
-            assert_eq!(meta[0], ("ann".to_owned(), p.fields.author), "{theme_id:?}");
-            assert_eq!(meta[2].1, p.fields.time, "{theme_id:?}");
+            assert_eq!(meta[0], ("ann".to_owned(), p.text_dim), "{theme_id:?}");
+            assert_eq!(meta[1].1, p.text_faint, "{theme_id:?}: the age");
 
             let mut tab = loaded_tab(RequestState::Open);
             tab.requests.details = Some(Ok(Arc::new(RequestDetails {
@@ -5829,15 +5801,11 @@ mod tests {
             let shapes = painted(theme_id, vec2(900.0, 700.0), |ui| {
                 detail(ui, &mut tab, ForgeKind::GitHub, &mut Vec::new());
             });
-            assert_eq!(laid_ink(&shapes, "#7"), p.fields.number, "{theme_id:?}");
-            assert_eq!(
-                laid_ink(&shapes, "Reviewer"),
-                p.fields.author,
-                "{theme_id:?}"
-            );
+            assert_eq!(laid_ink(&shapes, "#7"), p.accent, "{theme_id:?}");
+            assert_eq!(laid_ink(&shapes, "Reviewer"), p.text_dim, "{theme_id:?}");
             assert_eq!(
                 laid_ink(&shapes, &format!("{} 2", icon::CHATS)),
-                p.fields.comments,
+                p.text_dim,
                 "{theme_id:?}"
             );
             let hue = LabelTint::name("bug").hue(p);

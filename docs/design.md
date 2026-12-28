@@ -21,7 +21,7 @@ defined. When a token or component changes, update this document in the same cha
 ## Colour tokens
 
 Every colour is defined in `nectura-ui/src/theme.rs` and nowhere else. A theme is a `Palette`: the colours
-both styles share (text, accents, status, lanes, syntax, request fields, focus, selection, shadows,
+both styles share (text, accents, status, lanes, syntax, focus, selection, shadows,
 scrim, glass) plus two `Surfaces` sets, one per Style. Views read the active set with `theme::surfaces(ctx)` and
 the shared colours with `theme::palette(ctx)`.
 
@@ -142,19 +142,12 @@ tall (`theme::MIN_TARGET`), WCAG 2.5.8's 24 CSS pixels read as 24 points at 100%
 `LinkButton::max_text_width` elides long labels while retaining the whole accessible name; the
 commit header uses it for long author names and provides their full text in a tooltip.
 
-### Request field colours
+### Colour in requests
 
-`Palette::fields` gives each field of a pull or merge request its own colour, so the eye finds the
-number, the author or the age by colour as well as by place: `number` (orange), `author` (teal),
-`time` (steel blue) and `comments` (violet). The title is `text` and the state is its tone's colour
-(`state_style`). The field hues avoid
-the indigo accent, the green, amber and red of status, and each other: every token is 4.5:1 on the
-plain grounds, hover states and selected rows, and at least 7 OKLab points (x100) from the other
-fields and 6 from `text`, `text_dim`, `text_faint` and `accent` (`every_theme_keeps_the_request_fields_apart`;
-3 and 2.5 at high contrast, where every colour is pulled toward the ends of the lightness scale).
-Colour never carries a field alone: each keeps its place on the row, the number its `#` or `!`,
-the comment count its icon and tooltip. The tokens are lifted for high contrast and kept by the
-Custom theme like the syntax colours.
+A request row and the details header keep colour for what it means: the state glyph, the checks and
+reviews, and the labels. The number is `accent`, the title `text`, the author and the comment count
+`text_dim` and the age `text_faint`. Five hues for five fields of plain metadata hid the one red
+check in the list.
 
 Canopy uses the provider's RGB colour when it is valid. The list and details use the same
 opaque tint with ink chosen to meet 4.5:1 contrast; provider colours stay out of the theme's ink
@@ -163,7 +156,7 @@ Different labels can share a colour: the text identifies each label. The overflo
 neutral even when its text matches a label name.
 
 Every pairing (text on every surface and state, labels on every fill end, focus, outlines, lanes,
-syntax, request fields, coloured components, glass over any backdrop) is a test in `theme.rs`, run for every theme
+syntax, coloured components, glass over any backdrop) is a test in `theme.rs`, run for every theme
 in both styles; `Palette::ink` keeps coloured text readable on its own tint.
 
 ### Lane colours
@@ -424,9 +417,9 @@ in the density's metrics:
 - Draft requests use a dim pencil icon in the list, distinct from the green open request icon;
   the full state and branch pair remain available on hover.
 - A request row has no fixed height. Comfortable (the default): the state glyph and `#number title`
-  (medium weight, the number in `fields.number`, the title in `text`, up to two lines, an ellipsis
+  (medium weight, the number in `accent`, the title in `text`, up to two lines, an ellipsis
   only after the second), the checks and review glyphs at the right of the first line, the author
-  (`fields.author`) and age (`fields.time`) in `small_size` with the label chips right-aligned on
+  (`text_dim`) and age (`text_faint`) in `small_size` with the label chips right-aligned on
   that line, and the description in `small_size` `text_dim` (up to
   two lines). A row is at least `request_row_height` and otherwise as tall as its text plus `SM`
   above and below; the list virtualises by the measured heights. Dense: one line, the state glyph,

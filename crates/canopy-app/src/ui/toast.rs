@@ -1424,13 +1424,17 @@ impl Toasts {
     }
 }
 
-/// Where the bell's badge goes: over the button's top right corner, but never outside `clip`,
-/// which would cut it off.
+/// What the bell's badge keeps to the edge of the window and the bar's seam.
+const BADGE_CLEAR: f32 = 3.0;
+
+/// Where the bell's badge goes: over the button's top right corner, clear of the edges of `clip`.
 fn badge_origin(button: egui::Rect, size: egui::Vec2, clip: egui::Rect) -> egui::Pos2 {
     let at = button.right_top() + vec2(-size.x * 0.4, -size.y * 0.3);
     egui::pos2(
-        at.x.min(clip.right() - size.x).max(clip.left()),
-        at.y.min(clip.bottom() - size.y).max(clip.top()),
+        at.x.min(clip.right() - size.x - BADGE_CLEAR)
+            .max(clip.left()),
+        at.y.max(clip.top() + BADGE_CLEAR)
+            .min(clip.bottom() - size.y),
     )
 }
 

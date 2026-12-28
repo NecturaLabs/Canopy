@@ -290,10 +290,13 @@ fn lists_height(st: &canopy_core::WorkingStatus) -> f32 {
     h
 }
 
+/// What a focused field's ring takes outside it.
+const FOCUS_ROOM: f32 = 3.0;
+
 /// Height of the composer as `composer` lays it out, its fields unscrolled.
 fn composer_height(ui: &Ui, tab: &RepoTab) -> f32 {
     let short = ui.ctx().content_rect().height() < 600.0;
-    let mut h = if short { 174.0 } else { 190.0 };
+    let mut h = if short { 170.0 } else { 186.0 };
     if identity_notice(tab.identity.as_ref(), tab.identity_error.is_some()).is_some() {
         h += IDENTITY_NOTICE_HEIGHT;
     }
@@ -1455,6 +1458,9 @@ fn composer(
                 ui.max_rect().min.y - margin,
                 s.border,
             );
+            // The scroll area clips at its top edge, where the subject's focus ring reaches past
+            // the field.
+            ui.add_space(FOCUS_ROOM);
             composer_fields(ui, tab, actions);
         });
     let mut footer_ui = ui.new_child(

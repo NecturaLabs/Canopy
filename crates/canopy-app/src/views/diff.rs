@@ -749,13 +749,16 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                         ) {
                             click_line(line_sel, hunk, h, l, m);
                         }
-                        // Gutter separator, per line so it never crosses a hunk header.
-                        paint::seam_v(
-                            ui.painter(),
-                            origin.x + gutter_w + 2.0,
-                            rect.y_range(),
-                            s.border,
-                        );
+                        // The edge of the numbers, only beside context: a changed line's gutter
+                        // has a tint of its own, and a grey line beside it reads as a stray thread.
+                        if line.kind == LineKind::Context {
+                            paint::seam_v(
+                                ui.painter(),
+                                origin.x + gutter_w,
+                                rect.y_range(),
+                                s.border,
+                            );
+                        }
                     }
                     Row::Pair(h, left, right) => {
                         let hunk = &d.hunks[h];
@@ -1187,9 +1190,11 @@ fn line_cell(
             gutter,
         );
     }
-    if resp.as_ref().is_some_and(egui::Response::hovered) {
+    if !picked && resp.as_ref().is_some_and(egui::Response::hovered) {
         painter.rect_filled(rect, CornerRadius::ZERO, p.hover());
     }
+    // The picked line's wash lies on the change's own tint: its numbers take the main ink there.
+    let number_ink = if picked { p.text } else { p.text_faint };
     if picked {
         painter.rect_filled(rect, CornerRadius::ZERO, p.selected());
         painter.rect_filled(
@@ -1208,7 +1213,7 @@ fn line_cell(
                 Align2::RIGHT_CENTER,
                 n.to_string(),
                 nf.clone(),
-                p.text_faint,
+                number_ink,
             );
         }
         x += num_w;
@@ -1220,7 +1225,7 @@ fn line_cell(
                 Align2::RIGHT_CENTER,
                 n.to_string(),
                 nf,
-                p.text_faint,
+                number_ink,
             );
         }
         x += num_w;
@@ -1354,12 +1359,8 @@ fn hunk_header(
                 format!("Hunk {}: {}", h + 1, hunk.header),
             )
         });
-    // Concept 1's `.hunk`: the accent at about 7%.
-    ui.painter().rect_filled(
-        band,
-        CornerRadius::ZERO,
-        p.accent_tint().gamma_multiply(0.45),
-    );
+    ui.painter()
+        .rect_filled(band, CornerRadius::ZERO, p.hover_strong());
     let coordinates = FontId::monospace(m.small_size);
     let note_font = FontId::proportional(m.small_size);
     let visible_left = visible_x.min;
@@ -1491,32 +1492,27 @@ fn hunk_header(
             // Discard sits apart from Stage so a slip toward one never lands on the other.
             row.add_space(if danger { theme::LG } else { theme::SM });
         }
-        let tone = danger.then_some(Tone::Danger);
         let salt = ("hunk", h, label.as_str());
         let resp = if icon_only {
-            let mut b = IconButton::new(glyph, label.as_str())
+            IconButton::new(glyph, label.as_str())
                 .size(Size::Sm)
-                .id_salt(salt);
-            if let Some(t) = tone {
-                b = b.tone(t);
-            }
-            b.show(&mut row)
+                .id_salt(salt)
+                .show(&mut row)
         } else {
             let tip = if n == 0 && !danger {
                 format!("{label}. {PICK_HINT}")
             } else {
                 label.clone()
             };
-            let mut b = Button::new(label.as_str())
+            // Discard asks first, in red; on the band it is as quiet as the rest, so a page of
+            // hunks is not a page of warnings.
+            Button::new(label.as_str())
                 .ghost()
                 .size(Size::Sm)
                 .icon(glyph)
                 .tooltip(tip)
-                .id_salt(salt);
-            if let Some(t) = tone {
-                b = b.icon_tone(t);
-            }
-            b.show(&mut row)
+                .id_salt(salt)
+                .show(&mut row)
         };
         if resp.clicked() {
             match action {

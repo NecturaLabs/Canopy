@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use egui::{
-    Align2, Color32, CornerRadius, FontFamily, FontId, Galley, Painter, Rect, Response, Sense,
-    Stroke, StrokeKind, Ui, Vec2, Widget, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, CornerRadius, FontFamily, FontId, Galley, Painter, Rect, Response, Sense, Ui,
+    Vec2, Widget, WidgetInfo, WidgetType, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 
@@ -20,23 +20,32 @@ use crate::ui::widgets;
 const CHANGE_RADIUS: u8 = 4;
 const CHANGE_LETTER: f32 = 10.0;
 
-/// A grouped diff total using the same fixed-width font, spacing and inks as the kit chip.
+/// A grouped diff total using the same fixed-width font, spacing and inks as the kit chip. A side
+/// with nothing in it is left out: a red zero draws the eye to a deletion there is none of. An
+/// unchanged file (a rename, a mode) shows `±0`.
 pub(crate) fn diff_counts_galley(ui: &Ui, added: usize, removed: usize) -> Arc<Galley> {
     let p = theme::palette(ui.ctx());
     let format = crate::number_format::in_view(ui);
     let font = FontId::new(theme::metrics().sha_size, FontFamily::Monospace);
     let mut job = egui::text::LayoutJob::default();
     let fmt = |color| egui::TextFormat::simple(font.clone(), color);
-    job.append(
-        &format!("+{}", format.integer(added as i128)),
-        0.0,
-        fmt(p.diff_added),
-    );
-    job.append(
-        &format!("−{}", format.integer(removed as i128)),
-        6.0,
-        fmt(p.diff_removed),
-    );
+    if added > 0 {
+        job.append(
+            &format!("+{}", format.integer(added as i128)),
+            0.0,
+            fmt(p.diff_added),
+        );
+    }
+    if removed > 0 {
+        job.append(
+            &format!("−{}", format.integer(removed as i128)),
+            if added > 0 { 6.0 } else { 0.0 },
+            fmt(p.diff_removed),
+        );
+    }
+    if added == 0 && removed == 0 {
+        job.append("±0", 0.0, fmt(p.text_faint));
+    }
     ui.painter().layout_job(job)
 }
 
@@ -209,7 +218,7 @@ impl RefPill {
 
     /// Fill, ring and label colours ([`Palette::pill`] in the lane's colour): the same for every
     /// kind, a little stronger for the checked-out branch.
-    pub fn colors(&self, p: &Palette) -> (Color32, Color32, Color32) {
+    pub fn colors(&self, p: &Palette) -> (Color32, Option<Color32>, Color32) {
         p.pill(p.lane(self.lane), self.kind == RefKind::CurrentBranch)
     }
 
@@ -278,13 +287,10 @@ impl RefPill {
             vec2(self.chrome_width(ui) + g.size().x, m.ref_pill_height),
         );
         let radius = radius_for(m.pill_radius, m.ref_pill_height);
-        painter.rect(
-            rect,
-            radius,
-            fill,
-            Stroke::new(paint::SEAM, ring),
-            StrokeKind::Inside,
-        );
+        painter.rect_filled(rect, radius, fill);
+        if let Some(ring) = ring {
+            paint::rim(painter, rect, radius, ring);
+        }
         let glyphs = self.glyphs();
         let mut x = rect.left()
             + if glyphs.is_empty() {
@@ -486,7 +492,7 @@ mod tests {
     }
 
     /// Every ref pill shares one tonal design in its lane's colour: the badge surface tinted with
-    /// it and a hairline of it, label and glyph white where white reads and in the lane colour
+    /// it, label and glyph white where white reads and in the lane colour
     /// otherwise; the checked-out branch is tinted more. Label and glyph read at 4.5:1 on the pill
     /// wherever it sits, in either style, and two lanes tell apart.
     #[test]
@@ -521,8 +527,10 @@ mod tests {
                     }
                     assert_eq!(pill.glyph_color(p), ink, "{} {kind:?}", p.name);
                     assert_ne!(fill, p.s().badge, "{} lane {lane}: tinted", p.name);
+                    // A hairline around it only at high contrast, more of the lane than the fill.
+                    assert_eq!(ring.is_some(), p.strict, "{} {kind:?}", p.name);
                     assert!(
-                        distance(ring) > distance(fill),
+                        ring.is_none_or(|ring| distance(ring) > distance(fill)),
                         "{} {kind:?} lane {lane}: the hairline is more of the lane than the fill",
                         p.name
                     );

@@ -247,7 +247,7 @@ fn search_trigger(ui: &mut Ui) -> egui::Response {
                 SearchField::new(&mut nothing)
                     .placeholder("Search commands…")
                     .shortcut(Command::Palette)
-                    .read_only(true)
+                    .launcher()
                     .size(size)
                     .width(m.search_trigger.x)
                     .id_salt("title-search")
@@ -514,6 +514,7 @@ impl Spare {
         let mut button = ToolButton::new(self.glyph, self.label.clone())
             .tooltip(self.tooltip.clone())
             .enabled(self.enabled)
+            .icon_only(self.group == SpareGroup::Places)
             .disabled_reason(self.reason.clone());
         if let Some(badge) = &self.badge {
             button = button.badge(badge.clone());
@@ -803,23 +804,23 @@ struct Shelf {
     full: Option<f32>,
 }
 
-/// Whether tools stand icon over caption (Comfortable), which sets their widths.
-fn stacked() -> bool {
-    theme::metrics().tool_layout == theme::ToolLayout::Stacked
+/// The density's caption size, in whole points: it sets the tools' widths.
+fn caption() -> u8 {
+    crate::ui::saturate_u8(theme::metrics().tool_caption)
 }
 
 impl Shelf {
     fn tool_id(t: &Spare) -> Id {
-        Id::new(("toolbar-tool-width", &t.label, stacked()))
+        Id::new(("toolbar-tool-width", &t.label, caption()))
     }
     fn divider_id() -> Id {
-        Id::new(("toolbar-divider-width", stacked()))
+        Id::new(("toolbar-divider-width", caption()))
     }
     fn badge_id() -> Id {
-        Id::new(("toolbar-badge-width", stacked()))
+        Id::new(("toolbar-badge-width", caption()))
     }
     fn more_id() -> Id {
-        Id::new(("toolbar-more-width", stacked()))
+        Id::new(("toolbar-more-width", caption()))
     }
 
     /// Lays out `tools` after `fixed` points of the bar, up to `end`; `badge` asks for the Local
@@ -903,7 +904,6 @@ impl Shelf {
 fn local_status(ui: &mut Ui) {
     let m = theme::metrics();
     let p = palette(ui.ctx());
-    let stacked = m.tool_layout == theme::ToolLayout::Stacked;
     let glyph = ui.painter().layout_no_wrap(
         icon::CLOUD_SLASH.to_owned(),
         theme::icon_font(m.icon_tool, false),
@@ -914,34 +914,15 @@ fn local_status(ui: &mut Ui) {
         egui::FontId::new(m.tool_caption, theme::medium()),
         p.text_dim,
     );
-    let width = if stacked {
-        glyph.size().x.max(caption.size().x)
-    } else {
-        glyph.size().x + m.tool_gap + caption.size().x
-    } + 2.0 * m.tool_pad;
+    let width = glyph.size().x + m.tool_gap + caption.size().x + 2.0 * m.tool_pad;
     let (rect, response) = ui.allocate_exact_size(vec2(width, m.tool_height), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "Local only"));
-    let (glyph_pos, caption_pos) = if stacked {
-        let top = rect.center().y - (glyph.size().y + m.tool_gap + caption.size().y) / 2.0;
-        (
-            pos2(rect.center().x - glyph.size().x / 2.0, top),
-            pos2(
-                rect.center().x - caption.size().x / 2.0,
-                top + glyph.size().y + m.tool_gap,
-            ),
-        )
-    } else {
-        (
-            pos2(
-                rect.left() + m.tool_pad,
-                rect.center().y - glyph.size().y / 2.0,
-            ),
-            pos2(
-                rect.left() + m.tool_pad + glyph.size().x + m.tool_gap,
-                rect.center().y - caption.size().y / 2.0,
-            ),
-        )
-    };
+    let left = rect.left() + m.tool_pad;
+    let glyph_pos = pos2(left, rect.center().y - glyph.size().y / 2.0);
+    let caption_pos = pos2(
+        left + glyph.size().x + m.tool_gap,
+        rect.center().y - caption.size().y / 2.0,
+    );
     ui.painter().galley(glyph_pos, glyph, p.text_dim);
     ui.painter().galley(caption_pos, caption, p.text_dim);
     response
@@ -2194,8 +2175,11 @@ mod tests {
                     .into_iter()
                     .chain(REMOTE.into_iter().filter(|_| width < REMOTE_OVERFLOW_WIDTH))
                 {
+                    // The places are icons, named by their tooltip.
+                    let icon_only = matches!(label, "Terminal" | "Files");
                     let shown = on_bar(label)
-                        && text_rect(&shapes, label).is_some_and(|r| r.right() <= width + 0.5);
+                        && (icon_only
+                            || text_rect(&shapes, label).is_some_and(|r| r.right() <= width + 0.5));
                     let in_menu = listed.iter().any(|n| named(n, label));
                     assert!(
                         shown != in_menu,
@@ -2289,7 +2273,8 @@ mod tests {
             }
             shapes.iter().any(|c| find(&c.shape, text))
         };
-        let wide = bar(1240.0);
+        // Everything fits a 1280 point window, a common laptop's.
+        let wide = bar(1280.0);
         assert!(painted(&wide, "Changes") && painted(&wide, "Local only"));
         let narrow = bar(560.0);
         assert!(
@@ -2301,7 +2286,7 @@ mod tests {
             "the other views give up theirs"
         );
         assert!(!painted(&narrow, "Local only"), "the badge goes");
-        let wide = bar(1240.0);
+        let wide = bar(1280.0);
         assert!(painted(&wide, "Changes") && painted(&wide, "Local only"));
     }
     /// F1: with Tooltips at the default Helpful, resting the pointer on the toolbar's Fetch and

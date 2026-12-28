@@ -1344,12 +1344,14 @@ impl Version<'_> {
             if self.below {
                 paint::seam_h(ui.painter(), strip.x_range(), strip.top() + 0.5, s.border);
             }
-            paint::seam_h(
-                ui.painter(),
-                strip.x_range(),
-                strip.bottom() - 0.5,
-                s.border,
-            );
+            if p.strict {
+                paint::seam_h(
+                    ui.painter(),
+                    strip.x_range(),
+                    strip.bottom() - 0.5,
+                    s.border,
+                );
+            }
             let mut row = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(strip.shrink2(vec2(BLOCK_PAD, 0.0)))
@@ -1477,7 +1479,7 @@ fn conflict_block(ui: &mut Ui, r: &mut Resolver, k: usize, region: &ConflictRegi
     let edge = if focused && count > 1 {
         p.accent
     } else {
-        s.edge
+        s.border
     };
     let radius = theme::metrics().radius;
     let inner = radius.saturating_sub(1);

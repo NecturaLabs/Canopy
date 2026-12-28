@@ -725,6 +725,7 @@ pub fn show(
                                     },
                                 );
                                 page.section(ui, page.screen.section);
+                                drop_last_seam(ui);
                                 if wait_for_hosting && page.screen.facts.repo.facts.is_some() {
                                     ui.ctx().request_repaint();
                                 }
@@ -1403,7 +1404,11 @@ fn navigation(ui: &mut Ui, rect: Rect, radius: u8, screen: &mut SettingsScreen, 
                 let (glyph, label) = section.label();
                 if section == Section::Repository(RepositorySection::Overview) {
                     ui.add_space(theme::LG);
-                    column_label(ui, REPO_SCOPE);
+                    ui.horizontal(|ui| {
+                        // In line with the rows' icons.
+                        ui.add_space(theme::SM + 2.0);
+                        column_label(ui, REPO_SCOPE);
+                    });
                     ui.add_space(theme::XS);
                 }
                 let name = section_name(section, label);
@@ -2246,10 +2251,28 @@ fn row_end(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, paint::SEAM), Sense::hover());
     // It ends where the rows' controls do.
     let line = rect.left()..=rect.right() - PAGE_GUTTER;
-    paint::seam_h(ui.painter(), line.into(), rect.center().y, s.border);
+    let ppp = ui.ctx().pixels_per_point();
+    let mut y = rect.center().y;
+    let stroke = Stroke::new(paint::edge(), s.border);
+    stroke.round_center_to_pixel(ppp, &mut y);
+    let shape = ui.painter().add(egui::Shape::hline(line, y, stroke));
     ui.add_space(theme::SM);
-    let at = (ui.ctx().cumulative_pass_nr(), ui.cursor().min.y);
+    let at = (ui.ctx().cumulative_pass_nr(), ui.cursor().min.y, shape);
     ui.data_mut(|d| d.insert_temp(last_seam_id(), at));
+}
+
+/// Takes the seam under the last row away when nothing follows that row in its group: a line
+/// parts two rows, and under the last one it parts nothing. Whether there was one right above.
+fn drop_last_seam(ui: &Ui) -> bool {
+    let last = ui.data(|d| d.get_temp::<(u64, f32, egui::layers::ShapeIdx)>(last_seam_id()));
+    let Some((pass, y, shape)) = last else {
+        return false;
+    };
+    let here = pass == ui.ctx().cumulative_pass_nr() && (y - ui.cursor().min.y).abs() < 1.0;
+    if here {
+        ui.painter().set(shape, egui::Shape::Noop);
+    }
+    here
 }
 
 /// Where the last row's seam left the cursor, so a group gap right after it adds nothing.
@@ -2502,6 +2525,9 @@ fn heading(ui: &mut Ui, text: &str) {
 
 fn heading_now(ui: &mut Ui, text: &str) {
     ui.add_space(theme::XS);
+    if drop_last_seam(ui) {
+        ui.add_space(theme::SM);
+    }
     let label = column_label(ui, text);
     if Filter::get(ui.ctx()).reveal == Some(text) {
         label.scroll_to_me_animation(Some(Align::TOP), egui::style::ScrollAnimation::none());
@@ -2509,15 +2535,12 @@ fn heading_now(ui: &mut Ui, text: &str) {
     ui.add_space(theme::MD);
 }
 
-/// Space before a group heading after something that is not a row: none right after a row,
-/// whose seam already parts it from the heading (every heading then stands the same distance
-/// below the divider), and none while searching, where the row above ends in a seam.
+/// Space before a group heading. The row above it loses its seam, whose room is most of the gap;
+/// none while searching, where the row above ends in a seam.
 fn group_gap(ui: &mut Ui, space: f32) {
-    let pass = ui.ctx().cumulative_pass_nr();
-    let after_row = ui
-        .data(|d| d.get_temp::<(u64, f32)>(last_seam_id()))
-        .is_some_and(|(at, y)| at == pass && (y - ui.cursor().min.y).abs() < 0.5);
-    if !after_row && !Filter::searching(ui.ctx()) {
+    if drop_last_seam(ui) {
+        ui.add_space(theme::SM);
+    } else if !Filter::searching(ui.ctx()) {
         ui.add_space(space);
     }
 }
@@ -3380,19 +3403,18 @@ fn miniature(painter: &egui::Painter, rect: Rect, tp: &Palette, s: &Surfaces) {
     let branch = Stroke::new(m.graph_edge, tp.lane(1));
     painter.add(CubicBezierShape::from_points_stroke(
         [
-            at(74.0, 20.0),
-            at(74.0, 26.0),
-            at(86.0, 26.0),
-            at(86.0, 32.0),
+            at(74.0, 14.0),
+            at(80.6, 14.0),
+            at(86.0, 20.0),
+            at(86.0, 28.0),
         ],
         false,
         Color32::TRANSPARENT,
         branch,
     ));
-    painter.line_segment([at(86.0, 32.0), at(86.0, 50.0)], branch);
+    painter.line_segment([at(86.0, 28.0), at(86.0, 50.0)], branch);
     for (x, y, lane) in [(74.0, 14.0, 0), (86.0, 40.0, 1)] {
         let c = at(x, y);
-        painter.circle_filled(c, m.graph_node_r + m.graph_ring, s.pane);
         painter.circle_filled(c, m.graph_node_r, tp.lane(lane));
     }
     bar(98.0, 12.0, 78.0, 3.0, tp.text);

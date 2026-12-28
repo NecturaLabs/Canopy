@@ -1,6 +1,6 @@
-//! The history graph row painter (design spec 4.23): nodes on a ring of the row's own background,
-//! hollow merges, the HEAD halo, a dashed WIP node, and edges that are straight within a lane and
-//! leave and enter vertically between lanes. The theme's graph style (`Design::graph`) picks the
+//! The history graph row painter (design spec 4.23): nodes strung on unbroken lines, hollow
+//! merges, a ring around the checked-out commit, a dashed WIP node, and edges that are straight
+//! within a lane and bend once between a node and another lane. The theme's graph style (`Design::graph`) picks the
 //! node shape (dot, ring, square, diamond), scales nodes and lines, and draws the edges between
 //! lanes as cubics, metro corners or circuit diagonals.
 //!
@@ -66,10 +66,10 @@ pub fn column_width(count: u16) -> f32 {
 /// How a row's node and edges are marked beyond its layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Marks {
-    /// The opaque background of the row (pane, or hover, zebra or selection over it): the node's
-    /// ring and a merge's hollow take it, so the ring always matches the row.
+    /// The opaque background of the row (pane, or hover, zebra or selection over it): a merge's
+    /// hollow and the gap inside HEAD's ring take it, so they always match the row.
     pub ground: Color32,
-    /// The checked-out commit: a halo behind the node.
+    /// The checked-out commit: a ring around the node.
     pub head: bool,
     /// The uncommitted-changes row at the top: a dashed hollow node in `text_faint` with dashed
     /// edges.
@@ -104,6 +104,20 @@ fn anchor(rect: Rect, lanes: Lanes, lane: u16, end: LineEnd) -> Pos2 {
 pub fn edge_points(a: Pos2, b: Pos2) -> [Pos2; 4] {
     let my = f32::midpoint(a.y, b.y);
     [a, pos2(a.x, my), pos2(b.x, my), b]
+}
+
+/// The one bend between a node at `node` and another lane at `far`, the row's edge: it leaves the
+/// node sideways and is vertical where the next row takes it over, so a branch or merge reads as a
+/// single sweep.
+pub fn bend_points(node: Pos2, far: Pos2) -> [Pos2; 4] {
+    // The handle of a quarter ellipse.
+    const HANDLE: f32 = 0.55;
+    [
+        node,
+        pos2(node.x + (far.x - node.x) * HANDLE, node.y),
+        pos2(far.x, far.y + (node.y - far.y) * HANDLE),
+        far,
+    ]
 }
 
 /// The points of an edge from `a` to `b` in `curve`, for a theme whose lanes are `pitch` apart:
@@ -203,8 +217,13 @@ pub fn paint_row(painter: &Painter, rect: Rect, lanes: Lanes, row: &GraphRow, ma
         if s.from_lane == s.to_lane {
             painter.line_segment([a, b], Stroke::new(width, color));
         } else if curve == Curve::Smooth {
+            let points = match (s.from, s.to) {
+                (LineEnd::Mid, _) => bend_points(a, b),
+                (_, LineEnd::Mid) => bend_points(b, a),
+                _ => edge_points(a, b),
+            };
             painter.add(CubicBezierShape::from_points_stroke(
-                edge_points(a, b),
+                points,
                 false,
                 Color32::TRANSPARENT,
                 PathStroke::new(width, color),
@@ -284,26 +303,22 @@ fn paint_node(
     let r = m.graph_node_r * style.node_scale;
     let line = m.graph_merge_stroke * style.line_scale;
     let color = p.lane(row.color);
-    if marks.head {
-        painter.circle_filled(
-            c,
-            r + m.graph_head_halo * style.node_scale,
-            Palette::tint(color, m.graph_head_halo_alpha),
-        );
-    }
     let shape = Polygon {
         shape: node,
         c,
         r,
         corner: f32::from(m.radius_sm) / 2.0,
     };
-    match node {
-        NodeShape::Dot | NodeShape::Ring => {
-            painter.circle_filled(c, r + m.graph_ring, marks.ground);
-        }
-        NodeShape::Square | NodeShape::Diamond => {
-            shape.paint(painter, m.graph_ring, marks.ground, Stroke::NONE);
-        }
+    if marks.head {
+        // The lines stop at the ring: its gap is the row's own ground.
+        let reach = if node == NodeShape::Diamond {
+            1.25
+        } else {
+            1.0
+        };
+        let width = m.graph_head_ring * style.line_scale;
+        let ring = r * reach + (m.graph_head_gap + width / 2.0) * style.node_scale;
+        painter.circle(c, ring, marks.ground, Stroke::new(width, color));
     }
     if marks.wip {
         let stroke = Stroke::new(m.graph_merge_stroke, p.text_faint);
@@ -471,8 +486,8 @@ mod tests {
     fn lanes_follow_the_density() {
         let _ = ctx();
         let l = Lanes::new(3);
-        assert_eq!((l.x0, l.pitch), (18.0, 14.0));
-        assert_eq!(l.x(100.0, 2), 100.0 + 18.0 + 28.0);
+        assert_eq!((l.x0, l.pitch), (18.0, 16.0));
+        assert_eq!(l.x(100.0, 2), 100.0 + 18.0 + 32.0);
         assert_eq!(column_width(1), 76.0);
         theme::with_look(Style::Standard, Density::Dense, || {
             let l = Lanes::new(3);
@@ -516,12 +531,30 @@ mod tests {
             .collect()
     }
 
+    /// A bend leaves its node sideways and meets the next row vertically, both ways round.
+    #[test]
+    fn a_bend_leaves_the_node_sideways() {
+        for far in [pos2(26.0, 28.0), pos2(26.0, 0.0), pos2(-6.0, 28.0)] {
+            let node = pos2(10.0, 14.0);
+            let [a, c1, c2, b] = bend_points(node, far);
+            assert_eq!((a, b), (node, far));
+            assert!(
+                (c1.y - node.y).abs() < 0.01 && (c1.x - node.x).abs() > 4.0,
+                "{far:?}"
+            );
+            assert!(
+                (c2.x - far.x).abs() < 0.01 && (c2.y - far.y).abs() > 4.0,
+                "{far:?}"
+            );
+        }
+    }
+
     #[test]
     #[expect(
         clippy::disallowed_methods,
         reason = "a test ground colour, not one of the theme's"
     )]
-    fn nodes_are_rings_of_the_row_ground() {
+    fn a_node_is_solid_a_merge_hollow_and_head_ringed() {
         let p = theme::ThemeId::Midnight.palette();
         let ground = Color32::from_rgb(1, 2, 3);
         let row = GraphRow {
@@ -534,18 +567,16 @@ mod tests {
         let lane = p.lane(2);
         assert_eq!(
             circles(&row, Marks::new(ground)),
-            vec![
-                (6.2, ground, Color32::TRANSPARENT),
-                (4.2, lane, Color32::TRANSPARENT)
-            ]
+            vec![(4.2, lane, Color32::TRANSPARENT)],
+            "the line runs unbroken into the node"
         );
         let merge = GraphRow {
             is_merge: true,
             ..row
         };
         let hollow = circles(&merge, Marks::new(ground));
-        assert_eq!(hollow[1].1, ground, "a merge is hollow");
-        assert_eq!(hollow[1].2, lane);
+        assert_eq!(hollow[0].1, ground, "a merge is hollow");
+        assert_eq!(hollow[0].2, lane);
         let head = circles(
             &merge,
             Marks {
@@ -553,9 +584,9 @@ mod tests {
                 ..Marks::new(ground)
             },
         );
-        assert_eq!(head.len(), 3, "halo, ring, hollow node");
-        assert!((head[0].0 - (4.2 + 5.2)).abs() < 1e-4);
-        assert_eq!(head[0].1, Palette::tint(lane, 61));
+        assert_eq!(head.len(), 2, "ring, hollow node");
+        assert!((head[0].0 - (4.2 + 2.0 + 1.75 / 2.0)).abs() < 1e-4);
+        assert_eq!((head[0].1, head[0].2), (ground, lane));
     }
 
     /// Edges between lanes leave and enter vertically in every curve style, and keep to their
@@ -626,12 +657,12 @@ mod tests {
     /// polygons, and a merge stays hollow in every shape.
     #[test]
     fn nodes_take_the_chosen_shape() {
-        assert_eq!(node_shapes(NodeShape::Dot, false), (2, 0, 0));
-        assert_eq!(node_shapes(NodeShape::Ring, false), (2, 0, 0));
-        assert_eq!(node_shapes(NodeShape::Square, false), (0, 2, 0));
-        assert_eq!(node_shapes(NodeShape::Square, true), (0, 2, 0));
-        assert_eq!(node_shapes(NodeShape::Diamond, false), (0, 0, 2));
-        assert_eq!(node_shapes(NodeShape::Diamond, true), (0, 0, 2));
+        assert_eq!(node_shapes(NodeShape::Dot, false), (1, 0, 0));
+        assert_eq!(node_shapes(NodeShape::Ring, false), (1, 0, 0));
+        assert_eq!(node_shapes(NodeShape::Square, false), (0, 1, 0));
+        assert_eq!(node_shapes(NodeShape::Square, true), (0, 1, 0));
+        assert_eq!(node_shapes(NodeShape::Diamond, false), (0, 0, 1));
+        assert_eq!(node_shapes(NodeShape::Diamond, true), (0, 0, 1));
     }
 
     #[test]
