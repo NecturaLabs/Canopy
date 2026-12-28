@@ -368,6 +368,127 @@ pub fn read_direct(dir: &Path, scope: Scope, query: Query<'_>) -> Result<Vec<Ent
     read_scoped(dir, Some(scope), false, query, false)
 }
 
+/// Every entry of some configuration sections, read by one git process. Each key is then looked
+/// up as `git config --get` answers it, without starting git again.
+pub struct Listing {
+    dir: PathBuf,
+    global: bool,
+    sections: &'static [&'static str],
+    entries: Vec<Entry>,
+}
+
+/// Without the values: a remote's URL can carry a credential.
+impl std::fmt::Debug for Listing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Listing")
+            .field("dir", &self.dir)
+            .field("global", &self.global)
+            .field("sections", &self.sections)
+            .field("entries", &self.entries.len())
+            .finish()
+    }
+}
+
+impl Listing {
+    /// Reads `sections` (lower-case names, such as `fetch`) of the repository's configuration, or
+    /// of the global one alone. Only those are read, so credentials other sections hold
+    /// (`http.<url>.extraHeader`) stay out of memory. Blocking: it runs git.
+    pub fn read(dir: &Path, global: bool, sections: &'static [&'static str]) -> Result<Self> {
+        let pattern = format!(r"^({})\.", sections.join("|"));
+        Ok(Self {
+            dir: dir.to_owned(),
+            global,
+            sections,
+            entries: read(dir, global, Query::Matching(&pattern))?,
+        })
+    }
+
+    /// The folder git read it in.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Whether it holds the global configuration alone.
+    pub(crate) fn is_global(&self) -> bool {
+        self.global
+    }
+
+    /// Every entry, in git's reading order.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// The value in force (git's last) with its scope and origin, spelled as written: `None` for
+    /// a key without `=`.
+    pub fn get(&self, key: &str) -> Option<Entry> {
+        self.of(key).next_back()
+    }
+
+    /// The value in force as `git config --type=bool` prints it. Git converts every value of the
+    /// key, so one it refuses is an error even where a later one would apply. The usual
+    /// spellings are read here; git judges the others, in its own words.
+    pub fn get_bool(&self, key: &str) -> Result<Option<Entry>> {
+        let mut last = None;
+        for entry in self.of(key) {
+            let Some(value) = plain_bool(entry.value.as_deref()) else {
+                return read_bool(&self.dir, self.global, key);
+            };
+            last = Some(Entry {
+                value: Some(value.to_string()),
+                ..entry
+            });
+        }
+        Ok(last)
+    }
+
+    fn of<'a>(&'a self, key: &'a str) -> impl DoubleEndedIterator<Item = Entry> + 'a {
+        debug_assert!(
+            self.sections.iter().any(|section| key
+                .split_once('.')
+                .is_some_and(|(asked, _)| asked.eq_ignore_ascii_case(section))),
+            "{key} is in none of the sections read"
+        );
+        self.entries
+            .iter()
+            .filter(move |entry| same_key(&entry.key, key))
+            .map(move |entry| Entry {
+                key: key.to_owned(),
+                ..entry.clone()
+            })
+    }
+}
+
+/// Whether two spellings name one key: the section and the variable ignore case, the subsection
+/// between them (a remote or branch name) does not.
+fn same_key(a: &str, b: &str) -> bool {
+    let parts = |key: &str| {
+        let (section, rest) = key.split_once('.')?;
+        let (subsection, variable) = match rest.rsplit_once('.') {
+            Some((subsection, variable)) => (Some(subsection.to_owned()), variable),
+            None => (None, rest),
+        };
+        Some((
+            section.to_ascii_lowercase(),
+            subsection,
+            variable.to_ascii_lowercase(),
+        ))
+    };
+    parts(a).is_some_and(|key| parts(b) == Some(key))
+}
+
+/// The usual spellings of a git boolean; a key without `=` (`None`) is true. `None` for anything
+/// else, such as `2` or `1k`, which only git judges.
+pub fn plain_bool(value: Option<&str>) -> Option<bool> {
+    let Some(value) = value else {
+        return Some(true);
+    };
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" | "1" => Some(true),
+        "false" | "no" | "off" | "0" | "" => Some(false),
+        _ => None,
+    }
+}
+
 fn read_scoped(
     dir: &Path,
     scope: Option<Scope>,
@@ -503,6 +624,57 @@ mod tests {
             parse(b"", Query::Get("a.b"), true, Path::new("/repo")),
             Vec::<Entry>::new()
         );
+    }
+
+    /// The listing answers each key as `git config --get` does, booleans included.
+    #[test]
+    fn a_listing_answers_as_git_does() {
+        isolate_git!(a_listing_answers_as_git_does);
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path();
+        cli::run(dir, &["init", "-q", "-b", "main"]).expect("init");
+        let config = dir.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).expect("config");
+        text.push_str(
+            "[a]\n\timplicit\n\tempty =\n\ttwice = no\n\ttwice = YES\n\tnumber = 2\n\tzero = 0x0\n\
+             \tunit = 1k\n\tword = maybe\n\tmixed = maybe\n\tmixed = true\n\toctal = 08\n\
+             \tlines = \"one\\ntwo\"\n[a \"Sub.B\"]\n\tKey = 1\n[a \"sub.b\"]\n\tkey = off\n\
+             [other]\n\tsecret = x\n",
+        );
+        std::fs::write(&config, text).expect("config");
+        let listing = Listing::read(dir, false, &["a"]).expect("listing");
+        assert!(listing.entries().iter().all(|e| e.key.starts_with("a.")));
+        for key in [
+            "a.implicit",
+            "a.empty",
+            "a.twice",
+            "a.number",
+            "a.zero",
+            "a.unit",
+            "a.word",
+            "a.mixed",
+            "a.octal",
+            "a.lines",
+            "A.Sub.B.key",
+            "a.sub.b.KEY",
+            "a.absent",
+        ] {
+            let mut read = listing.get(key);
+            // `--get` prints a key without `=` as an empty value.
+            if let Some(entry) = &mut read {
+                entry.value.get_or_insert_default();
+            }
+            let asked = super::read(dir, false, Query::Get(key)).expect("read");
+            assert_eq!(read, asked.last().cloned(), "{key}");
+            assert_eq!(
+                listing.get_bool(key).map_err(|e| e.to_string()),
+                read_bool(dir, false, key).map_err(|e| e.to_string()),
+                "{key} as a boolean"
+            );
+        }
+        listing
+            .get_bool("a.word")
+            .expect_err("git refuses the word");
     }
 
     #[test]
