@@ -2107,7 +2107,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| outcome = show(ui.ctx(), "edit", form, Some(&tab)),
+                |ui| outcome = show(ui.ctx(), &tab.path, form, Some(&tab)),
             );
             output.textures_delta.clear();
             let tree = output.platform_output.accesskit_update.expect("a tree");
