@@ -116,6 +116,8 @@ const AVATAR_GAP: f32 = 8.0;
 /// The shortest the details pane gets below the table; a window without room for it and the
 /// table shows one of them at a time.
 const DETAIL_MIN: f32 = 290.0;
+/// How far from fitting the open diff the details pane may be before it changes its height.
+const STEADY: f32 = 64.0;
 /// The shortest the details pane can be dragged: its header and a few lines of the diff.
 const DETAIL_DRAG_MIN: f32 = 160.0;
 
@@ -285,9 +287,17 @@ pub fn show(
         // their way, a commit with no files, an error) the pane keeps the height it has: a click
         // must not show the pane at another height for the frames before the diff arrives.
         let default_height = match &tab.diff {
-            Some(d) => diff::inspector_height(d, fallback)
-                .max(natural)
-                .min(detail_max),
+            Some(d) => {
+                let fitted = diff::inspector_height(d, fallback)
+                    .max(natural)
+                    .min(detail_max);
+                // The list must hold still while the arrows walk through it: the pane stays as it
+                // is for a diff that nearly fits, and moves for one that leaves it half empty.
+                previous_default
+                    .filter(|height| (natural..=detail_max).contains(height))
+                    .filter(|height| (height - fitted).abs() <= STEADY)
+                    .unwrap_or(fitted)
+            }
             None => {
                 previous_default.map_or(fallback, |previous| previous.clamp(detail_min, detail_max))
             }
@@ -3419,6 +3429,35 @@ mod tests {
             "a loaded short diff must reclaim the automatic empty pane space: {:?}",
             panel.size()
         );
+    }
+
+    /// Walking through commits of a few lines more or less keeps the divider where it is; one
+    /// with a much longer diff moves it.
+    #[test]
+    fn the_divider_holds_still_for_diffs_of_similar_length() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let (mut tab, _dir) = populated_tab(&ctx);
+        let long = std::sync::Arc::clone(tab.diff.as_ref().expect("fixture diff"));
+        let size = vec2(2560.0, 1440.0);
+        let mut top_with = |lines: usize| {
+            let mut diff = (*long).clone();
+            diff.hunks[0].lines.truncate(lines);
+            tab.diff = Some(std::sync::Arc::new(diff));
+            (0..4)
+                .map(|_| details_top(&ctx, &mut tab, size))
+                .last()
+                .unwrap_or(f32::NAN)
+        };
+        let resting = top_with(8);
+        for lines in [10, 7, 9, 8] {
+            let now = top_with(lines);
+            assert!(
+                (now - resting).abs() < 0.1,
+                "{lines} lines: {resting} -> {now}"
+            );
+        }
     }
 
     /// The top of the details pane after one frame of History at `size`.

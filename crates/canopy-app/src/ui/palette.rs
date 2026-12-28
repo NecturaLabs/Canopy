@@ -87,6 +87,31 @@ fn score_lower(query: &[char], text_lower: &[char]) -> Option<i32> {
     Some(score - i32::try_from(text_lower.len()).unwrap_or(i32::MAX) / 4)
 }
 
+/// What finding the typed words as they stand adds to a score, at the start of a word and inside
+/// one: more than scattered letters can gather, so "merge" lists what merges before "check out
+/// origin/release/1.0", which only has the letters.
+const PHRASE_AT_WORD: i32 = 1000;
+const PHRASE: i32 = 500;
+
+/// The bonus of `text` for holding `phrase` whole; both are lowercase.
+fn phrase_bonus(phrase: &[char], text: &[char]) -> i32 {
+    if phrase.is_empty() {
+        return 0;
+    }
+    text.windows(phrase.len())
+        .enumerate()
+        .filter(|(_, found)| *found == phrase)
+        .map(|(at, _)| {
+            if at == 0 || !text[at - 1].is_alphanumeric() {
+                PHRASE_AT_WORD
+            } else {
+                PHRASE
+            }
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// Entries shown at most.
 const MAX_SHOWN: usize = 60;
 
@@ -143,6 +168,7 @@ fn card_layer() -> LayerId {
 /// The best `MAX_SHOWN` matches of `query` among `haystacks`, best first (ties in entry order).
 fn rank(query: &str, haystacks: &[(Vec<char>, Vec<char>)]) -> Vec<(i32, usize)> {
     let q = query_chars(query);
+    let phrase: Vec<char> = query.trim().to_lowercase().chars().collect();
     let mut ranked: Vec<(i32, usize)> = haystacks
         .iter()
         .enumerate()
@@ -150,8 +176,9 @@ fn rank(query: &str, haystacks: &[(Vec<char>, Vec<char>)]) -> Vec<(i32, usize)> 
             if query.is_empty() {
                 return Some((0, i));
             }
-            let a = score_lower(&q, label);
-            let b = score_lower(&q, both).map(|s| s - 5);
+            let a = score_lower(&q, label).map(|s| s + phrase_bonus(&phrase, label));
+            // A word of the detail (the group) counts half, so the entries named for it lead.
+            let b = score_lower(&q, both).map(|s| s + phrase_bonus(&phrase, both) / 2 - 5);
             a.max(b).map(|s| (s, i))
         })
         .collect();
@@ -528,14 +555,20 @@ mod tests {
         ]
     }
 
-    /// The ranking the palette used to compute every frame.
+    /// The ranking worked out from the entries themselves, without what the palette keeps.
     fn reference(query: &str, entries: &[Entry]) -> Vec<(i32, usize)> {
         let mut ranked: Vec<(i32, usize)> = entries
             .iter()
             .enumerate()
             .filter_map(|(i, e)| {
-                let a = fuzzy_score(query, &e.label);
-                let b = fuzzy_score(query, &format!("{} {}", e.detail, e.label)).map(|s| s - 5);
+                let phrase: Vec<char> = query.trim().to_lowercase().chars().collect();
+                let bonus = |text: &str| {
+                    let lower: Vec<char> = text.to_lowercase().chars().collect();
+                    phrase_bonus(&phrase, &lower)
+                };
+                let both = format!("{} {}", e.detail, e.label);
+                let a = fuzzy_score(query, &e.label).map(|s| s + bonus(&e.label));
+                let b = fuzzy_score(query, &both).map(|s| s + bonus(&both) / 2 - 5);
                 a.max(b).map(|s| (s, i))
             })
             .collect();
@@ -667,6 +700,37 @@ mod tests {
         let b = fuzzy_score("nb", "Unbind").expect("match");
         assert!(a > b, "{a} <= {b}");
         assert_eq!(fuzzy_score("", "anything"), Some(0));
+    }
+
+    /// The typed word itself comes before entries that only hold its letters, and at the start of
+    /// a word before the middle of one.
+    #[test]
+    fn a_typed_word_ranks_above_its_scattered_letters() {
+        let labels = [
+            "Check out origin/release/1.0",
+            "Submerge",
+            "Clean up merged branches…",
+            "Merge a branch…",
+        ];
+        let haystacks: Vec<_> = labels
+            .iter()
+            .map(|label| {
+                let lower: Vec<char> = label.to_lowercase().chars().collect();
+                (lower.clone(), lower)
+            })
+            .collect();
+        let order = |query: &str| -> Vec<&str> {
+            rank(query, &haystacks)
+                .into_iter()
+                .map(|(_, i)| labels[i])
+                .collect()
+        };
+        assert_eq!(
+            order("merge"),
+            ["Merge a branch…", "Clean up merged branches…", "Submerge"]
+        );
+        // Letters alone still find an entry.
+        assert_eq!(order("cor"), ["Check out origin/release/1.0"]);
     }
 
     /// F13: when more entries follow than fit, the list ends half way into one, so the fade
