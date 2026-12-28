@@ -2513,8 +2513,8 @@ mod tests {
                 out.drop_without_applying_deltas();
                 out = run(&mut app, Vec::new());
             }
-            // The oldest has no card any more, only a row with its title.
-            let more = at(&out, "Push failed 0").expect("the folded row");
+            // The older ones have no card any more, only the button that counts them.
+            let more = at(&out, "3 more").expect("the folded card");
             for events in [
                 crate::ui::kit::testkit::press(more),
                 crate::ui::kit::testkit::release(more),

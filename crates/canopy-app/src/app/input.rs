@@ -237,6 +237,7 @@ impl CanopyApp {
                 } else if let Some(tab) = self.tab()
                     && tab.view == View::Changes
                 {
+                    tab.changes_layout.focus_file = tab.changes_layout.can_go_back();
                     tab.changes_layout.pane = ChangesPane::Files;
                 } else if let Some(tab) = self.tab()
                     && tab.view == View::History
@@ -562,6 +563,9 @@ impl CanopyApp {
                     .get_mut(self.active)
                     .filter(|t| {
                         t.view == View::Changes
+                            // A choice is never made on a conflict that is not on screen.
+                            && (!t.changes_layout.compact
+                                || t.changes_layout.pane == ChangesPane::Diff)
                             && t.file.as_ref().zip(t.resolver.as_ref()).is_some_and(
                                 |(file, resolver)| {
                                     file.conflicted && file.entry.path == resolver.path
@@ -1621,5 +1625,54 @@ mod tests {
             ),
             "{actions:?}"
         );
+    }
+
+    /// In a very small window a conflict key does nothing while the conflicts are not on screen.
+    #[test]
+    fn conflict_keys_wait_for_the_conflicts_to_be_on_screen() {
+        let mut app = test_app();
+        let mut snap = canopy_core::RepoSnapshot::default();
+        let entry = canopy_core::FileEntry {
+            path: "a.rs".into(),
+            old_path: None,
+            kind: canopy_core::ChangeKind::Modified,
+            additions: 1,
+            deletions: 0,
+            lfs: false,
+            old_mode: None,
+            new_mode: None,
+        };
+        snap.status.conflicted = vec![entry.clone()];
+        let mut tab = test_tab(snap);
+        tab.view = View::Changes;
+        tab.file = Some(crate::tab::FileSelection {
+            source: canopy_core::DiffSource::Unstaged,
+            entry,
+            conflicted: true,
+        });
+        let mut resolver = crate::tab::Resolver::new("a.rs".into());
+        let text = "<<<<<<< HEAD\none\n=======\ntwo\n>>>>>>> topic\n";
+        let file = canopy_core::ConflictFile::parse(text);
+        resolver.reload(
+            Some(canopy_core::ConflictKind::BothModified),
+            Ok(std::sync::Arc::new(file)),
+        );
+        tab.resolver = Some(resolver);
+        tab.changes_layout.compact = true;
+        app.tabs.push(tab);
+        let ready = |app: &CanopyApp| {
+            app.tabs[0]
+                .resolver
+                .as_ref()
+                .is_some_and(crate::tab::Resolver::is_ready)
+        };
+        run(&mut app, Command::TakeOurs);
+        assert!(!ready(&app), "the files are on screen, not the conflicts");
+        app.tabs[0].changes_layout.pane = ChangesPane::Diff;
+        run(&mut app, Command::TakeOurs);
+        assert!(ready(&app));
+        run(&mut app, Command::Dismiss);
+        assert_eq!(app.tabs[0].changes_layout.pane, ChangesPane::Files);
+        assert!(app.tabs[0].changes_layout.focus_file);
     }
 }

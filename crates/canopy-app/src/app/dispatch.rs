@@ -245,6 +245,7 @@ impl CanopyApp {
                 }
                 Action::BlameFile => {
                     if let Some(tab) = self.tab() {
+                        tab.changes_layout.pane = crate::tab::ChangesPane::Diff;
                         tab.blame_file();
                     }
                 }

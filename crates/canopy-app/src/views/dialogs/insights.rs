@@ -173,7 +173,7 @@ fn authors(ui: &mut Ui, authors: &[canopy_core::AuthorActivity], format: NumberF
                         Avatar::new(Person::new(&author.name, &author.email))
                             .size(AvatarSize::Row)
                             .show(ui);
-                        ui.label(&author.name);
+                        ui.add(egui::Label::new(&author.name).truncate());
                         ui.add(
                             egui::Label::new(
                                 RichText::new(&author.email)

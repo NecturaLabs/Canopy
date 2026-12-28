@@ -210,6 +210,8 @@ pub enum ChangesPane {
 pub struct ChangesLayout {
     pub compact: bool,
     pub pane: ChangesPane,
+    /// Gives the open file's row the keyboard once: Escape leads back to it.
+    pub focus_file: bool,
 }
 
 impl ChangesLayout {
@@ -1227,6 +1229,31 @@ pub struct SnapIndex {
     pub bisect_checkout_in_history: bool,
     /// The first bad commit a bisect found has a row in the loaded History.
     pub bisect_result_in_history: bool,
+    /// While there are conflicts, the graph colour of every loaded branch tip, by the name a conflict
+    /// marker gives it (`main`, `origin/main`).
+    pub tip_colors: std::collections::HashMap<String, u16>,
+}
+
+/// [`SnapIndex::tip_colors`]; a local branch wins over a remote one of the same name.
+fn tip_colors(s: &RepoSnapshot) -> std::collections::HashMap<String, u16> {
+    if s.status.conflicted.is_empty() {
+        return std::collections::HashMap::new();
+    }
+    let colors: std::collections::HashMap<_, _> = s
+        .commits
+        .iter()
+        .zip(&s.graph)
+        .map(|(commit, row)| (commit.oid, row.color))
+        .collect();
+    let remote = s
+        .remote_branches
+        .iter()
+        .map(|b| (format!("{}/{}", b.remote, b.branch), b.target));
+    let local = s.branches.iter().map(|b| (b.name.clone(), b.target));
+    remote
+        .chain(local)
+        .filter_map(|(name, tip)| Some((name, *colors.get(&tip?)?)))
+        .collect()
 }
 
 impl SnapIndex {
@@ -1255,6 +1282,7 @@ impl SnapIndex {
             bisect_result_in_history: s.state == canopy_core::RepoState::Bisect
                 && matches!(&s.bisect, Some(canopy_core::BisectView::FirstBad(result))
                     if s.commits.iter().any(|row| row.oid == result.oid)),
+            tip_colors: tip_colors(s),
         };
         index.update_submodules(s);
         index

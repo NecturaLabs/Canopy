@@ -459,7 +459,7 @@ in the density's metrics:
   whole-app density (Settings, Appearance, Density) sets metrics, radii and type size for every
   view and is stored on its own (`Settings::request_density`, `Settings, Appearance, Request list`;
   default Comfortable), so Dense text in a Comfortable app and the other way round are both valid.
-  The request details header uses the same field colours and label tints as the list.
+  The request details header uses the same text colours and label tints as the list.
 - The list's header holds the filter field (`SearchField`, the Filter command's chord as its
   keycap) with a funnel `IconButton` (active while a filter other than the text is set, named
   "Filters: N on") and a sort `IconButton` (a menu with the current choice checked). The funnel's
@@ -1011,8 +1011,8 @@ the last picture, and an author without a picture keeps initials (never a genera
 Overlay cards (glass with Translucent surfaces on) share a bottom-right stack, at most 408 points
 wide and 30% of the height above the status bar tall (`STACK_SHARE`; one card always shows).
 Notices with something to do lead the stack, then the newest; those that do not fit become one row
-each under it, with their glyph and title, that opens the notification center (in a window under 480
-points tall one "2 more" button, with the danger glyph while a failure is among them). A view's row
+each under it, with their glyph and title, that opens the notification center (one "2 more" button,
+with the danger glyph while a failure is among them, where a row each would pass the 30%). A view's row
 of actions at the bottom of the window (the resolver's Save as resolved) stays clear: the stack rises `LG` above it while it shows
 (`ui::toast::keep_clear`). Every card has one layout in every theme, padded `toast_pad` (tighter in
 Dense) and shaped like the other floating layers of the style: the kind's glyph (`icon_toast`,
@@ -1239,8 +1239,8 @@ for a problem, announced as "Note on …" or "Warning on …". Beside a help mar
 set apart (`HelpMark::apart`): drawn in `accent`, a further `XS` from the "?", so the two never look
 alike; it never adds a line under the help, and
 an action it suggests is a ghost button among the row's controls. Settings → Keyboard shows one key column of the cheatsheet's
-keycaps with the descriptions on a shared edge. A selected theme card has an accent ring, a halo
-and a tick; hover is a neutral hairline. Cards fill the row in whole columns and reflow with the
+keycaps with the descriptions on a shared edge. A selected theme card has an accent ring, a tinted
+fill and a tick; hover is a neutral hairline. Cards fill the row in whole columns and reflow with the
 width, using a 180-point minimum so the theme name and Recommended/Dark/Light caption stay apart. Text-field placeholders are italic and faint, and fields in a section share one width.
 Long paths in settings are cut in the middle with the whole path in a tooltip.
 

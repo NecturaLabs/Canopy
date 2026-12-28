@@ -590,7 +590,7 @@ fn card_height(ctx: &egui::Context, width: f32, body: Option<&str>, decision: bo
     m.toast_pad.sum().y + text.max(m.icon_toast)
 }
 
-/// How tall what stands for `folded` cards is: a row for each in a window tall enough, else the
+/// How tall what stands for `folded` cards is: a row for each where they fit ([`names_fit`]), else the
 /// "N more" button's card. With the room around either in its card.
 fn fold_height(folded: usize, named: bool) -> f32 {
     let m = theme::metrics();
@@ -601,8 +601,6 @@ fn fold_height(folded: usize, named: bool) -> f32 {
     };
     content + 2.0 * FOLD_PAD
 }
-/// A window at least this tall names the cards that do not fit, instead of counting them.
-const NAMED_FOLD_HEIGHT: f32 = 480.0;
 const FOLD_PAD: f32 = 3.0;
 
 /// The first `limit` characters of `text`, back to the last space when that keeps most of
@@ -1417,13 +1415,16 @@ impl Toasts {
         // The cards with something to do come first, each part newest first.
         let mut order: Vec<usize> = (0..self.items.len()).rev().collect();
         order.sort_by_key(|&index| !asks(&self.items[index]));
-        let heights = order.iter().map(|&index| {
-            let t = &self.items[index];
-            card_height(ctx, width, texts[index].as_deref(), asks(t))
-        });
+        let heights: Vec<f32> = order
+            .iter()
+            .map(|&index| {
+                let t = &self.items[index];
+                card_height(ctx, width, texts[index].as_deref(), asks(t))
+            })
+            .collect();
         let cap = (room_above_status_bar(screen.height()) - lift) * STACK_SHARE;
-        let named = screen.height() >= NAMED_FOLD_HEIGHT;
-        let shown = cards_that_fit(heights, cap, named);
+        let named = names_fit(&heights, cap);
+        let shown = cards_that_fit(heights.into_iter(), cap, named);
         let (shown, folded) = order.split_at(shown);
         for (index, t) in self.items.iter_mut().enumerate() {
             t.folded = folded.contains(&index);
@@ -1608,6 +1609,14 @@ fn cards_that_fit(heights: impl ExactSizeIterator<Item = f32>, cap: f32, named: 
         }
     }
     count
+}
+
+/// Whether the first card and a row for each of the others stay within `cap`. More of them are
+/// counted, not named: a card and its rows would cover the work under them.
+fn names_fit(heights: &[f32], cap: f32) -> bool {
+    heights.split_first().is_none_or(|(first, rest)| {
+        rest.is_empty() || first + theme::SM + fold_height(rest.len(), true) <= cap
+    })
 }
 
 /// The cards that do not fit, by name under the ones that do: each opens the notification center,
@@ -2720,14 +2729,16 @@ mod tests {
     /// center, where every one of them is.
     #[test]
     fn older_cards_fold_into_rows_that_open_the_center() {
-        for (size, folded) in [
-            (vec2(900.0, 560.0), "Push failed 1"),
-            (vec2(1440.0, 900.0), "Push failed 1"),
-            (vec2(1440.0, 1100.0), "Push failed 0"),
-            (vec2(450.0, 280.0), "2 more"),
+        for (size, count, folded) in [
+            (vec2(900.0, 560.0), 3, "2 more"),
+            (vec2(1440.0, 900.0), 3, "Push failed 1"),
+            (vec2(1440.0, 900.0), 5, "Push failed 3"),
+            (vec2(1440.0, 1100.0), 3, "Push failed 0"),
+            (vec2(1280.0, 490.0), 5, "4 more"),
+            (vec2(450.0, 280.0), 3, "2 more"),
         ] {
             let ctx = themed();
-            let mut toasts = long_errors(&ctx, 3);
+            let mut toasts = long_errors(&ctx, count);
             let mut output = frame_with_bell(&ctx, &mut toasts, size, 1.0, Vec::new());
             for n in 1..4 {
                 output.drop_without_applying_deltas();
@@ -2737,21 +2748,25 @@ mod tests {
             let stack = ctx
                 .memory(|m| m.area_rect(Id::new("notifications")))
                 .expect("the stack");
-            let share = stack.area() / (size.x * size.y);
-            let small = size.y < 400.0;
-            assert!(share <= 0.3 || small, "{share} of {size:?}");
+            let share = stack.height() / size.y;
+            let named = !folded.ends_with("more");
+            // A card has the height it needs; the button beside it is one row.
             assert!(
-                text_at(&output, "Push failed 2").is_some(),
+                share <= if named { 0.3 } else { 0.34 } || size.y < 400.0,
+                "{share} of {size:?}"
+            );
+            assert!(
+                text_at(&output, &format!("Push failed {}", count - 1)).is_some(),
                 "the newest leads"
             );
             assert_eq!(
                 text_at(&output, "Push failed 0").is_some(),
-                !small,
+                named,
                 "the oldest is named where there is room"
             );
             assert!(toasts.items[0].folded, "the oldest folds first");
             let button = text_at(&output, folded).expect("the folded card");
-            assert_eq!(toasts.items.len(), 3, "folded is not gone");
+            assert_eq!(toasts.items.len(), count, "folded is not gone");
             for events in [
                 crate::ui::kit::testkit::press(button),
                 crate::ui::kit::testkit::release(button),
@@ -2762,7 +2777,7 @@ mod tests {
                 output = frame_with_bell(&ctx, &mut toasts, size, 1.6, events);
             }
             assert!(toasts.center_open, "the button opens the center");
-            assert_eq!(toasts.history.len(), 3);
+            assert_eq!(toasts.history.len(), count);
             assert!(text_at(&output, "Notifications").is_some());
             output.drop_without_applying_deltas();
         }

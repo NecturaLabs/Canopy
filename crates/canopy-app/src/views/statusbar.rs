@@ -18,6 +18,15 @@ use crate::views::dialogs::Dialog;
 use crate::views::settings_screen::Section;
 use crate::worker::Op;
 
+/// One side of a branch's count against its upstream, with its arrow; nothing when there is none.
+fn sync_count(arrow: char, n: usize, shown: &str) -> String {
+    if n > 0 {
+        format!("{arrow}{shown}")
+    } else {
+        String::new()
+    }
+}
+
 /// Room between the status bar's items, and at its ends.
 const ITEM_GAP: f32 = 14.0;
 const END_PAD: f32 = 10.0;
@@ -144,22 +153,20 @@ fn left(ui: &mut Ui, tab: Option<&RepoTab>, bar_width: f32, actions: &mut Vec<Ac
                         let ahead = crate::number_format::count(ui, b.ahead);
                         let behind = crate::number_format::count(ui, b.behind);
                         let spoken = format!("{ahead} ahead, {behind} behind {u}");
-                        // Only the side there is something on.
-                        let counts: Vec<String> =
-                            [(b.ahead, '↑', &ahead), (b.behind, '↓', &behind)]
-                                .into_iter()
-                                .filter(|(n, ..)| *n > 0)
-                                .map(|(_, arrow, shown)| format!("{arrow}{shown}"))
-                                .collect();
-                        let before = format!("{}  ", counts.join(" "));
+                        let up = sync_count('↑', b.ahead, &ahead);
+                        let down = sync_count('↓', b.behind, &behind);
+                        let gap = if up.is_empty() || down.is_empty() {
+                            ""
+                        } else {
+                            " "
+                        };
+                        let before = format!("{up}{gap}{down}  ");
                         let (shown, cut) = fit(ui, &font, upstream_max, &before, u, "");
                         // What waits to be pushed has the accent, as in the tab and on Push; the rest
                         // is no link and does not look like one.
-                        let up = format!("↑{ahead}");
                         let rest = shown.strip_prefix(&up).unwrap_or(&shown).to_owned();
-                        let up_color = if b.ahead > 0 { p.accent } else { p.text_dim };
                         let mut text = egui::text::LayoutJob::default();
-                        for (part, color) in [(up, up_color), (rest, p.text_dim)] {
+                        for (part, color) in [(up, p.accent), (rest, p.text_dim)] {
                             text.append(&part, 0.0, egui::TextFormat::simple(font.clone(), color));
                         }
                         let label = spoken_label(ui, text, &spoken);
@@ -717,6 +724,56 @@ mod tests {
             assert!(
                 spoken.iter().any(|l| l.starts_with(wanted)),
                 "{wanted:?} not in {spoken:?}"
+            );
+        }
+    }
+
+    /// Only the side there is something on is counted.
+    #[test]
+    fn the_sync_count_leaves_a_zero_side_out() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        for (ahead, behind, wanted) in [
+            (0, 2, "↓2  origin/main"),
+            (3, 0, "↑3  origin/main"),
+            (3, 2, "↑3 ↓2  origin/main"),
+        ] {
+            let mut snap = canopy_core::RepoSnapshot::default();
+            snap.head.branch = Some("main".into());
+            snap.branches.push(canopy_core::BranchInfo {
+                name: "main".into(),
+                is_head: true,
+                upstream: Some("origin/main".into()),
+                ahead,
+                behind,
+                target: None,
+                worktree: None,
+            });
+            let tab = crate::app::test_tab(snap);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                show(
+                    ui,
+                    Some(&tab),
+                    "git version 2.53.0",
+                    &UpdateState::default(),
+                    &InstallState::default(),
+                    &mut Toasts::default(),
+                    &mut Vec::new(),
+                );
+            });
+            out.textures_delta.clear();
+            let painted: Vec<String> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                painted.iter().any(|t| t == wanted),
+                "{wanted} not in {painted:?}"
             );
         }
     }

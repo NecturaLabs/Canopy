@@ -86,6 +86,8 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
     {
         tab.focus_summary = false;
         tab.blur_composer = false;
+        // The next change starts at the list, not at the pane the last one ended on.
+        tab.changes_layout.pane = ChangesPane::Files;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(s.pane))
             .show(ui, |ui| clean_home(ui, tab, &snap, actions));
@@ -303,6 +305,12 @@ fn one_pane(
     };
     match tab.changes_layout.pane {
         ChangesPane::Files => page(ui, "changes-files", &mut |ui| {
+            if snap.status_unavailable.is_none() && snap.status.is_clean() {
+                ui.label(
+                    RichText::new("No changes to add to the commit you are amending.")
+                        .color(palette(ui.ctx()).text_faint),
+                );
+            }
             let mut flip = list_motion(ui, tab);
             lists(ui, tab, snap, actions, &mut flip);
             flip.end(ui, |key| listed(&snap.status, key));
@@ -465,7 +473,16 @@ fn list_header(
     let m = theme::metrics();
     let size = vec2(ui.available_width(), m.section_header_height);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
+    let spoken = match kind {
+        // The badge says its own number.
+        HeaderCount::Conflicts => title.to_owned(),
+        HeaderCount::Plain => format!(
+            "{title}, {} {}",
+            crate::number_format::count(ui, count),
+            if count == 1 { "file" } else { "files" }
+        ),
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
     let cy = rect.center().y;
     let name = commit_detail::list_title(ui, title);
     let after = rect.left() + PAD + name.size().x + theme::SM;
@@ -941,6 +958,7 @@ fn clean_home(
         Some(EmptyAction::Primary) => actions.push(action),
         Some(EmptyAction::Link) => {
             tab.amend = true;
+            tab.changes_layout.pane = ChangesPane::Commit;
             if tab.message_is_unwritten() {
                 actions.push(Action::PrefillAmend);
             }
@@ -1280,6 +1298,9 @@ fn list(
                 action,
             )
         });
+        if selected && std::mem::take(&mut tab.changes_layout.focus_file) {
+            resp.request_focus();
+        }
         // Several files are selected and this is one of them: the menu stages them all.
         let group = Some(tab.stage_targets())
             .filter(|t| which == List::Unstaged && t.len() > 1 && t.contains(&f.path));
@@ -1292,6 +1313,8 @@ fn list(
         };
         if acted || resp.double_clicked() {
             if conflicted {
+                // Only a very small window has panes to go to.
+                tab.changes_layout.pane = ChangesPane::Diff;
                 tab.select_file(FileSelection {
                     source,
                     entry: f.clone(),
@@ -1342,6 +1365,7 @@ fn list(
             };
             if first.show(m.ui).clicked() {
                 if conflicted {
+                    tab.changes_layout.pane = ChangesPane::Diff;
                     tab.select_file(FileSelection {
                         source,
                         entry: f.clone(),
@@ -4602,5 +4626,109 @@ mod tests {
             .checked_sub(past)
             .map(|at| ("4493e18".into(), at));
         assert!(!says(&mut tab), "it is over after a moment");
+    }
+
+    /// Draws Changes in a very small window, once for each of `events`; what is spoken at the end.
+    fn small_frames(
+        ctx: &egui::Context,
+        tab: &mut RepoTab,
+        events: impl IntoIterator<Item = Vec<egui::Event>>,
+    ) -> Vec<(String, Rect)> {
+        ctx.enable_accesskit();
+        let mut tree = None;
+        for events in events.into_iter().chain([Vec::new(), Vec::new()]) {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(450.0, 280.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                show(ui, tab, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+            tree = out.platform_output.accesskit_update;
+        }
+        let point = |x, y| pos2(nectura_ui::to_f32(x), nectura_ui::to_f32(y));
+        tree.expect("an accessible tree")
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| {
+                let b = n.bounds()?;
+                let name = n.label().or_else(|| n.value())?.to_owned();
+                Some((
+                    name,
+                    Rect::from_min_max(point(b.x0, b.y0), point(b.x1, b.y1)),
+                ))
+            })
+            .collect()
+    }
+
+    fn place_of(nodes: &[(String, Rect)], name: &str) -> egui::Pos2 {
+        let found = nodes.iter().find(|(n, _)| n == name);
+        found
+            .unwrap_or_else(|| panic!("{name} in {nodes:?}"))
+            .1
+            .center()
+    }
+
+    /// In a very small window the button on a conflicted file's row leads to its conflicts, as a
+    /// click on the row does.
+    #[test]
+    fn resolve_conflicts_opens_the_file_in_a_very_small_window() {
+        use crate::ui::kit::testkit::{ctx, press, release};
+
+        let ctx = ctx();
+        let mut tab = conflicted_tab(
+            canopy_core::RepoState::Merge,
+            canopy_core::ConflictKind::BothModified,
+            Ok(CONFLICT),
+        );
+        tab.changes_layout.pane = ChangesPane::Files;
+        let nodes = small_frames(&ctx, &mut tab, []);
+        let at = place_of(&nodes, "Resolve conflicts… src/retry.rs");
+        small_frames(&ctx, &mut tab, [press(at), release(at)]);
+        assert_eq!(tab.changes_layout.pane, ChangesPane::Diff);
+    }
+
+    /// Amending from the clean page leads to the commit form, also where it has a pane of its own;
+    /// the list of files says why it is empty.
+    #[test]
+    fn amending_from_the_clean_page_shows_the_form_in_a_very_small_window() {
+        use crate::ui::kit::testkit::{ctx, press, release};
+
+        let ctx = ctx();
+        let mut snap = canopy_core::RepoSnapshot::default();
+        snap.head.oid = canopy_core::Oid::from_bytes(&[1; 20]).ok();
+        snap.head.branch = Some("main".into());
+        let mut tab = crate::app::test_tab(snap);
+        tab.changes_layout.pane = ChangesPane::Commit;
+        let nodes = small_frames(&ctx, &mut tab, []);
+        assert_eq!(
+            tab.changes_layout.pane,
+            ChangesPane::Files,
+            "a clean tree starts over"
+        );
+        let at = place_of(&nodes, "Amend last commit");
+        let nodes = small_frames(&ctx, &mut tab, [press(at), release(at)]);
+        assert!(tab.amend);
+        place_of(&nodes, "Commit subject");
+        tab.changes_layout.pane = ChangesPane::Files;
+        let nodes = small_frames(&ctx, &mut tab, []);
+        place_of(&nodes, "No changes to add to the commit you are amending.");
+    }
+
+    /// Escape leads back to the open file's row, which has the keyboard again; the lists say how
+    /// many files they hold.
+    #[test]
+    fn going_back_to_the_files_gives_the_open_row_the_keyboard() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let mut tab = crate::app::test_tab(unstaged_snapshot());
+        let nodes = small_frames(&ctx, &mut tab, []);
+        assert!(ctx.memory(egui::Memory::focused).is_none());
+        place_of(&nodes, "Unstaged, 1 file");
+        tab.changes_layout.focus_file = true;
+        small_frames(&ctx, &mut tab, []);
+        assert!(ctx.memory(egui::Memory::focused).is_some());
+        assert!(!tab.changes_layout.focus_file, "once");
     }
 }

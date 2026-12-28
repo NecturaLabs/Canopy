@@ -94,27 +94,14 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
 /// The graph colours of the branches the two sides come from, as History draws them; none for a side
 /// that is a commit or a stash, or a branch whose commit is not loaded.
 fn side_lanes(tab: &RepoTab, current: Option<&str>) -> [Option<u16>; 2] {
-    let Some((snap, file)) = tab.snap.as_deref().zip(
-        tab.resolver
-            .as_ref()
-            .and_then(|r| r.file.as_ref()?.as_ref().ok()),
-    ) else {
+    let file = tab.resolver.as_ref().and_then(|r| r.file.as_ref());
+    let Some(region) = file
+        .and_then(|file| file.as_ref().ok())
+        .and_then(|file| file.regions().next())
+    else {
         return [None; 2];
     };
-    let Some(region) = file.regions().next() else {
-        return [None; 2];
-    };
-    let lane = |name: &str| {
-        let local = snap.branches.iter().find(|b| b.name == name);
-        let remote = || {
-            let (remote, branch) = name.split_once('/')?;
-            let is = |b: &&canopy_core::RemoteBranchInfo| b.remote == remote && b.branch == branch;
-            snap.remote_branches.iter().find(is)?.target
-        };
-        let tip = local.and_then(|b| b.target).or_else(remote)?;
-        let row = snap.commits.iter().position(|c| c.oid == tip)?;
-        Some(snap.graph.get(row)?.color)
-    };
+    let lane = |name: &str| tab.snap_index.tip_colors.get(name).copied();
     [
         lane(side_label(&region.ours_label, &Choice::Ours, current)),
         lane(side_label(&region.theirs_label, &Choice::Theirs, current)),
