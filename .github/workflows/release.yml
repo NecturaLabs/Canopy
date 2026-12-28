@@ -17,8 +17,8 @@
 # app-updates' main branch, and also points `beta.json` at the same build unless the beta channel
 # already offers a newer one.
 #
-# The experimental targets (`platforms`) build alongside in `build-experimental`, which may fail:
-# the release and the feed wait for it and are published from the required builds plus the
+# A target marked `"experimental":true` in `platforms` (none is now) builds alongside in
+# `build-experimental`, which may fail: the release and the feed wait for it and are published from the required builds plus the
 # experimental archives that built. Both releases are immutable (repository setting): each is
 # created as a draft, gets every file, and only then is published, after which nothing can be
 # added, changed or removed and its tag cannot move.
@@ -130,10 +130,10 @@ jobs:
 
   # The platforms to build follow the same repository variables as CI's test job: Linux unless
   # CI_LINUX is '0', macOS and Windows only when CI_MACOS or CI_WINDOWS is '1'. Ubuntu 22.04
-  # keeps the glibc requirement at 2.35; aarch64 Linux (cross-compiled on the same runner) and
-  # Intel macOS (cross-compiled on Apple silicon)
-  # are experimental: they build in a job of their own that may fail; the release waits for it and
-  # ships the archives that built.
+  # keeps the glibc requirement at 2.35. aarch64 Linux is cross-compiled on the same runner and
+  # Intel macOS on Apple silicon; native-targets.yml tests both on their own processors. A target
+  # marked "experimental":true builds in a job of its own that may fail; the release waits for it
+  # and ships the archives that built.
   platforms:
     name: Platforms
     runs-on: ubuntu-latest
@@ -150,10 +150,10 @@ jobs:
         run: |
           linux='[
             {"os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","archive":"tar.gz"},
-            {"os":"ubuntu-22.04","target":"aarch64-unknown-linux-gnu","archive":"tar.gz","experimental":true}]'
+            {"os":"ubuntu-22.04","target":"aarch64-unknown-linux-gnu","archive":"tar.gz"}]'
           macos='[
             {"os":"macos-latest","target":"aarch64-apple-darwin","archive":"tar.gz"},
-            {"os":"macos-latest","target":"x86_64-apple-darwin","archive":"tar.gz","experimental":true}]'
+            {"os":"macos-latest","target":"x86_64-apple-darwin","archive":"tar.gz"}]'
           windows='[
             {"os":"windows-latest","target":"x86_64-pc-windows-msvc","archive":"zip"}]'
           on=()
@@ -467,6 +467,21 @@ jobs:
           path: notes
       - name: Add the installers
         run: cp packaging/install.sh packaging/install.ps1 dist/
+      # .deb, .rpm, AppImage and the AUR recipe, from the archives above.
+      - name: Make the Linux packages
+        if: steps.state.outputs.published != 'true'
+        env:
+          BUILD: ${{ needs.identity.outputs.build }}
+        run: |
+          shopt -s nullglob
+          archives=(dist/canopy-build-*-unknown-linux-gnu.tar.gz)
+          if (( ${#archives[@]} == 0 )); then exit 0; fi
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends rpm squashfs-tools
+          made=$(mktemp -d)
+          python3 packaging/linux/package.py "${archives[@]}" --date "$(git show -s --format=%cs HEAD)" --output "$made"
+          tar -czf "$made/canopy-build-$BUILD-aur.tar.gz" -C "$made" aur
+          cp "$made"/canopy-build-* dist/
       - name: Checksums
         run: cd dist && sha256sum -- * > SHA256SUMS
       # The published files and installers must be exactly the ones the release lists.

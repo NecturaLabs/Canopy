@@ -6,7 +6,7 @@
 # release tooling and PR commit self-tests, the licence notices check, the documentation check,
 # the site check, the vendored-crate check, the hidden-window stall check (Linux, when its tools
 # are installed), the installer test (Linux and macOS), and ShellCheck and cargo-deny when they
-# are installed. CI also tests on macOS and Windows; nothing in CI runs install.ps1.
+# are installed. CI also tests on macOS and Windows; packaging/test-install.ps1 tests install.ps1 there.
 # Run it before every commit; it must pass before a change is considered done.
 set -euo pipefail
 
@@ -63,7 +63,7 @@ step "stress report regressions (synthetic logs only)"
 python3 -B tools/test-stress-report.py
 
 step "Debian package builder regressions"
-python3 -B -m unittest discover -s packaging/linux/deb
+python3 -B -m unittest discover -s packaging/linux
 
 step "mock hosting server regressions (loopback only)"
 python3 -B tools/test-mock-hosting.py
@@ -76,6 +76,12 @@ python3 tools/notices.py --check
 # LICENSES/ (REUSE layout, which licence scanners look for) holds the root licence texts unchanged.
 cmp LICENSE-MIT LICENSES/MIT.txt
 cmp LICENSE-APACHE LICENSES/Apache-2.0.txt
+if command -v reuse >/dev/null; then
+  step "reuse lint"
+  reuse lint --lines
+else
+  printf '\n(reuse not installed; CI runs it)\n'
+fi
 
 step "tools/check-docs.py"
 python3 tools/check-docs.py
@@ -97,7 +103,7 @@ case "$(uname -s)" in
     sh packaging/test-install.sh >/dev/null
     ;;
   *)
-    # install.sh is for Linux and macOS; nothing runs install.ps1 here or in CI.
+    # install.sh is for Linux and macOS; CI tests install.ps1 on Windows (packaging/test-install.ps1).
     printf '\n(packaging/test-install.sh runs on Linux and macOS only; skipped here)\n'
     ;;
 esac
@@ -113,6 +119,7 @@ fi
 if command -v cargo-deny >/dev/null; then
   step "cargo deny check"
   cargo deny check
+  cargo deny --manifest-path fuzz/Cargo.toml check
 else
   printf '(cargo-deny not installed; CI runs it)\n'
 fi

@@ -109,7 +109,7 @@ adding a dependency.
   `tools/stall-check.py` (a hidden window must keep answering its compositor; Linux, skipped
   without a C compiler, `pkg-config` and `libwayland-server`), `packaging/test-install.sh` on Linux
   and macOS,
-  and `shellcheck` and `cargo deny check` only when installed. CI runs the docs check on every
+  and `reuse lint`, `shellcheck` and `cargo deny check` only when installed. CI runs the docs check on every
   push; the rest is skipped only when everything changed since the last commit CI passed is
   documentation (Markdown and `docs/`, except `CHANGELOG.md` and `docs/legal/`, which the app
   embeds) or the landing site (`site/`), or when CI already passed on a commit with the same tree

@@ -58,6 +58,11 @@ allow = ["CDLA-Permissive-2.0"]
 crate = "webpki-root-certs"
 allow = ["CDLA-Permissive-2.0"]
 
+# The fuzzing engine (fuzz/), which is never part of what is shipped.
+[[licenses.exceptions]]
+crate = "libfuzzer-sys"
+allow = ["NCSA"]
+
 # Workspace crates are unpublished (`publish = false`); their own licence is MIT OR Apache-2.0.
 [licenses.private]
 ignore = true

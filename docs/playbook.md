@@ -239,14 +239,13 @@ interruption during a live swap.
   channel=beta -f dry-run=false`): no dry run first. Nothing is committed to `main`; the tag is `build-<n>`. It can
   be dispatched right after a merge: it waits for main's CI run (under a minute when the merged
   branch was up to date with `main`, since that run reuses the branch's).
-- The experimental builds (aarch64 Linux, Intel macOS) may fail without failing the release: it
-  waits for them (20 minute limit; build 1116 was once stuck for an hour on a hung aarch64 job,
-  #144) and ships the archives that built. Releases are immutable in Canopy and app-updates: each
+- Every target is required: a failed build stops the release. One marked `"experimental":true` in
+  `release.yml` (none is now) may fail; the release waits up to 20 minutes for it. Releases are immutable in Canopy and app-updates: each
   is a draft until every file is attached, and nothing can be added after it is published.
-- The **Linux ARM64 validation** workflow, started by hand, checks the runner's architecture and
-  Rust host, runs the workspace tests, launches Canopy on the test compositor and runs the
-  installer's disposable fixture. It is a native ARM64 runner check, not a release gate.
-  Linux ARM64 and Intel macOS remain experimental release targets.
+- The **Native targets** workflow runs the workspace tests and the installer's fixture on Linux
+  arm64 and Intel macOS, which the release cross-compiles for: on a promotion pull request to
+  `main`, every week and by hand. On Linux it also launches Canopy on the test compositor. Its jobs
+  are not required checks: look at them before merging a promotion.
 - `NecturaLabs/app-updates` (public) holds `canopy/latest.json`, `beta.json`, `install.sh`,
   `install.ps1` and the releases `canopy-build-<n>`. The build each channel serves is the `version`
   in its manifest: `gh api -H 'Accept: application/vnd.github.raw'

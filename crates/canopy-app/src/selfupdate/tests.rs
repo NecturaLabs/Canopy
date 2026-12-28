@@ -96,6 +96,81 @@ fn unpacks_files_and_folders_under_the_top_folder() {
     }
 }
 
+/// Writes the checksum that belongs to every header of `tar`, as far as they can be followed.
+fn fix_checksums(tar: &mut [u8]) {
+    const BLOCK: usize = 512;
+    let mut at = 0;
+    while let Some(block) = tar.get_mut(at..at + BLOCK) {
+        if block.iter().all(|&b| b == 0) {
+            return;
+        }
+        let mut header = tar::Header::new_gnu();
+        header.as_mut_bytes().copy_from_slice(block);
+        header.set_cksum();
+        block.copy_from_slice(header.as_bytes());
+        let size = header.entry_size().unwrap_or(0);
+        let size = usize::try_from(size).unwrap_or(usize::MAX);
+        at = at
+            .saturating_add(BLOCK)
+            .saturating_add(size.div_ceil(BLOCK).saturating_mul(BLOCK));
+        if at > tar.len() {
+            return;
+        }
+    }
+}
+
+/// The path and kind of every entry of `tar` that can be read.
+fn entries(tar: &[u8]) -> Vec<(Vec<u8>, u8)> {
+    tar::Archive::new(tar)
+        .entries()
+        .expect("entries")
+        .map_while(Result::ok)
+        .map(|e| {
+            (
+                e.path_bytes().into_owned(),
+                e.header().entry_type().as_byte(),
+            )
+        })
+        .collect()
+}
+
+/// However an archive is damaged, unpacking it writes nothing outside its folder.
+#[test]
+fn no_damaged_archive_writes_outside_its_folder() {
+    let good = archive(&[
+        file("top/canopy", "#!/bin/sh\n"),
+        file("top/legal/privacy.md", "p"),
+    ]);
+    let mut tar = Vec::new();
+    flate2::read::GzDecoder::new(&*good)
+        .read_to_end(&mut tar)
+        .expect("tar");
+    let untouched = entries(&tar);
+    let mut misled = 0;
+    for (round, mut bytes) in crate::mangled::mangled(&tar, 400) {
+        // The headers are what decides where a file goes: damaged before compression, and with a
+        // checksum that fits again, else every one of them is refused before its path is read.
+        fix_checksums(&mut bytes);
+        misled += usize::from(entries(&bytes).iter().any(|e| !untouched.contains(e)));
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&bytes).expect("gzip");
+        let (dir, _result) = unpack_bytes(&gz.finish().expect("gzip"), "top");
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .expect("the folder around it")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a.tar.gz", "x"], "round {round}");
+        for entry in fs::read_dir(dir.path().join("x")).expect("the destination") {
+            assert_eq!(entry.expect("entry").file_name(), "top", "round {round}");
+        }
+    }
+    assert!(
+        misled > 50,
+        "only {misled} rounds named another path or kind"
+    );
+}
+
 #[test]
 fn unsafe_archives_are_refused() {
     let cases: Vec<(&str, Vec<Item>)> = vec![

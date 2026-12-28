@@ -83,14 +83,19 @@ tagged `canopy-build-<number>`. Nothing, in the scripts, the docs or the app, us
      `AllowAutoRedirect` off, at most five) and refuses any hop that is not HTTPS, because Windows
      PowerShell 5.1 would follow one to plain HTTP. On 5.1 it asks for TLS 1.2 and puts the
      process setting back when it ends.
-4. Unpack into a staging folder inside the install folder, then swap in two phases: move the old
+4. Refuse an archive that holds a link or a special file (Canopy's never do) or, on Windows, names
+   a place outside its own folder. Unpack into a staging folder inside the install folder, then swap in two phases: move the old
    entries aside into `.previous.*`, then the new ones in. A failure, or Ctrl+C (the cleanup trap
    on Linux and macOS, `finally` on Windows), undoes exactly the phase reached: it never deletes
    an old entry, removes only names that came from the staging folder, and never moves an old
    entry over an existing name. If something cannot be put back, it says where the rest is. A
    first install that fails leaves nothing, not even the parent folders it created (such as
-   `~/.local/opt`); a pre-existing empty folder is left empty and unclaimed. The receipt is
-   written only once the swap succeeded.
+   `~/.local/opt`); a pre-existing empty folder is left empty and unclaimed. On a first install the
+   receipt is written before the first new file goes in, while the swap can still be undone, so a
+   run cut short at any moment leaves a folder the next run carries on from. Its lock, staging and
+   backup folders do not count as somebody else's files. Once the new version is in place, the
+   `.previous.*` folders of runs that were killed are removed when they hold the installer's own
+   entries and nothing else.
 5. Register the app with the desktop (below), print where everything went, and report whether
    `git` and `git-lfs` are on `PATH` with an install hint for the system. They never install git,
    never run what they downloaded, and never use `sudo` or administrator rights.
@@ -127,8 +132,8 @@ install folder, a desktop entry carrying `X-Canopy-Install-Dir`, icons identical
 ones, the shortcut targeting the installed exe). In the folder it removes only the installer's
 own entries (Linux: `bin`, `share`, `legal`, `LICENSE`, `README.md`, `VERSION`, `uninstall.sh`,
 `.canopy-install`; Windows: `canopy.exe`, `README.md`, `LICENSE`, `legal`, `VERSION`,
-`uninstall.ps1`, `.canopy-install`; both: leftover `.staging.*`, `.previous.*` and `.lock`), then
-the folder if that left it empty; otherwise it keeps the folder and lists what is in it. `--purge`
+`uninstall.ps1`, `.canopy-install`; both: leftover `.staging.*` and `.lock`, and `.previous.*` folders that hold nothing but those
+entries), then the folder if that left it empty; otherwise it keeps the folder and lists what is in it. `--purge`
 also deletes Canopy's settings, logs and caches after asking (or with `--yes`), following the
 rules below. Canopy saves no token and uses no system keychain: hosting access is the sign-in of
 the GitHub and GitLab CLIs, which they keep themselves (`gh auth logout`, `glab auth logout`).
@@ -142,7 +147,9 @@ the GitHub and GitLab CLIs, which they keep themselves (`gh auth logout`, `glab 
 | Windows | `%LOCALAPPDATA%\Programs\Canopy\`: `canopy.exe`, `README.md`, `LICENSE`, `legal\`, `VERSION`, `uninstall.ps1`, `.canopy-install`. A relative `CANOPY_INSTALL_DIR` is relative to PowerShell's current location | Start Menu shortcut `Canopy.lnk`; `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.necturalabs.Canopy`; the folder appended to the user `PATH` (`-NoPath` skips it; removed on uninstall only if the installer added it) |
 
 `uninstall.sh` and `uninstall.ps1` are copies of the installer; run under that name they
-uninstall the folder they sit in.
+uninstall the folder they sit in. An installer run from a file copies itself. One piped into the
+shell downloads the copy attached to the release it installs and keeps it only when its checksum is
+the one in that release's `SHA256SUMS`; otherwise it says that it could not save the uninstaller.
 
 ### Canopy's data folders and `--purge`
 
@@ -194,6 +201,13 @@ Run `pwsh -NoProfile -File packaging/test-purge-confirmation.ps1` to check Windo
 confirmation with in-memory fixtures. The test runs on Linux too; it does not replace a native
 Windows uninstall check.
 
+`packaging/test-install.ps1` does for `install.ps1` what the next paragraph says of the shell
+script: install as text and as a file, reinstall, upgrade with a file of the user's in the folder,
+refused checksums and archives, a locked file, leftovers of killed runs, a tampered uninstaller,
+uninstall, `-NoPath`, another folder and purge. It writes the current user's Start Menu, Apps &
+features and `PATH`, so it refuses to run outside CI unless told that the machine is disposable. CI
+runs it under Windows PowerShell 5.1 and PowerShell 7.
+
 `packaging/test-install.sh` builds fake releases with a dummy `canopy`, serves them with
 `python3 -m http.server` on 127.0.0.1 and runs the installer in a temporary `HOME` through the
 test-only `CANOPY_INSTALL_BASE_URL`. The scripts accept that only as `http://127.0.0.1:<port>`
@@ -220,29 +234,21 @@ temporary folders. The Windows CI job runs the same test with Windows PowerShell
 installer and exercises the swap helpers, without running the installer or touching Start Menu,
 registry or PATH entries.
 
-CI does not run the full Windows installer. The former Windows smoke checks covered parsing with
-Windows PowerShell 5.1 and PowerShell 7, arguments, rejected test feeds, unchanged Start Menu,
-Apps & features and user `PATH` entries, and cleanup after `iex`. They did not test a successful
-install or upgrade. Windows installer hardening and native verification are still open
-([#39](https://github.com/NecturaLabs/Canopy/issues/39) and
-[#70](https://github.com/NecturaLabs/Canopy/issues/70)).
-
 ## Release archives
 
 `.github/workflows/release.yml` builds `canopy-build-<number>-<target>.tar.gz` (Linux, macOS) or
 `.zip` (Windows), each holding one folder `canopy-build-<number>-<target>/` with `README.md`,
 `LICENSE`, `legal/` and:
 
-- Linux (`x86_64-unknown-linux-gnu`; `aarch64-unknown-linux-gnu` cross-compiled, experimental):
+- Linux (`x86_64-unknown-linux-gnu`; `aarch64-unknown-linux-gnu` cross-compiled):
   `canopy`, the desktop entry, the metainfo, and `io.necturalabs.Canopy.png`.
-- macOS (`aarch64-apple-darwin`; `x86_64-apple-darwin` cross-compiled, experimental):
+- macOS (`aarch64-apple-darwin`; `x86_64-apple-darwin` cross-compiled):
   `Canopy.app`, ad-hoc signed, not notarised. The installer downloads with curl, so Gatekeeper
   does not quarantine it; an archive downloaded in a browser is blocked the first time it opens,
   until Open Anyway is chosen in System Settings → Privacy & Security.
 - Windows (`x86_64-pc-windows-msvc`): `canopy.exe`.
 
-An experimental build may fail without holding back the release; the installer then reports
-that the platform has no build. Releases are immutable: every file is attached before a release
+Every target is required: a build that fails stops the release. Releases are immutable: every file is attached before a release
 is published, and none can be changed afterwards. The release also attaches `install.sh`,
 `install.ps1`, `toolchain.txt` and `SHA256SUMS`. A stable release commits the two scripts to
 `canopy/` in app-updates next to `latest.json`. Beta builds never replace them.
@@ -269,39 +275,36 @@ compiled in without HTTPS or SSH, so there is no OpenSSL or libssh2 dependency. 
 from Finder sees only the system `PATH` (`/usr/bin`), so on macOS it finds the Xcode Command Line
 Tools' git there.
 
-## Local Debian package prototype
+## Linux packages
 
-`packaging/linux/deb/build.py` builds an amd64 `.deb` without uploading or installing it.
-Use a clean checkout of a `build-N` tag, including the component submodule, and the release notes
-for that build. The build needs Python 3.9 or later, the Rust toolchain, the locked crate sources
-in Cargo's cache, and `dpkg-dev` on a Debian-family system with its normal package database.
+`packaging/linux/package.py` turns the Linux release archives into packages, without compiling
+anything: each holds the program its archive holds, so what was tested is what ships (ADR 0030).
 
 ```sh
-python3 packaging/linux/deb/build.py \
-  --build "$BUILD_NUMBER" --commit "$(git rev-parse HEAD)" --date "$RELEASE_DATE" \
-  --notes "$RELEASE_NOTES" --output "$SCRATCH/canopy-${BUILD_NUMBER}_amd64.deb"
+python3 packaging/linux/package.py canopy-build-N-x86_64-unknown-linux-gnu.tar.gz \
+  --date "$(date -u +%F)" --output "$SCRATCH"     # --kind deb|rpm|appimage|aur for one of them
 ```
 
-The build disables Canopy's in-app updater and uses the build number as the Debian package
-version. `dpkg-shlibdeps` sets the linked library dependencies. The package also requires the
-graphics libraries Canopy opens at runtime for X11 and Wayland. glibc 2.35 is the minimum; the
-binary may require a newer version. Build on the oldest distribution you plan to support. If
-shared-library dependency metadata is missing, the script stops without writing a package.
+| Package | For | Install, update, remove |
+|---|---|---|
+| `canopy-build-N-amd64.deb`, `-arm64.deb` | Debian 12, Ubuntu 22.04 and newer | `sudo apt install ./FILE`; again with a newer file; `sudo apt remove canopy` |
+| `canopy-build-N-x86_64.rpm`, `-aarch64.rpm` | Fedora, openSUSE | `sudo dnf install ./FILE` or `sudo zypper install --allow-unsigned-rpm ./FILE`; again with a newer file; `sudo dnf remove canopy` |
+| `canopy-build-N-x86_64.AppImage`, `-aarch64.AppImage` | Any distribution with glibc 2.35 and `git` | `chmod +x FILE` and run it; download a newer one; delete the file |
+| `canopy-build-N-aur.tar.gz` | Arch Linux | `makepkg -si` in the unpacked `aur` folder. `canopy-bin` is not on the AUR yet: uploading it needs NecturaLabs' AUR account |
 
-The package stages its application under `/usr` without install or uninstall scripts. Inspect
-it with `dpkg-deb --info` and `dpkg-deb --contents`. For a local trial, use a disposable Debian
-or Ubuntu system and install the package with its package manager. A desktop entry from the
-one-line installer in `~/.local/share/applications` still takes precedence over the system entry
-while both copies are installed.
+It needs `dpkg-deb`, `rpmbuild` and `mksquashfs`, and downloads the AppImage runtime by its
+checksum. The same archive and date always give the same bytes. `release.yml` attaches every package
+to the release and lists it in `SHA256SUMS`; `linux-packages.yml` makes them from the published
+build and installs, starts and removes each on its distribution.
 
-Run the package tests with `python3 -m unittest discover -s packaging/linux/deb -v`.
-The prototype is not part of the release workflow. Before distributing packages, choose the
-release channel and check clean installation, update, removal and desktop launch on the systems
-the package will support.
+A package carries `usr/lib/canopy/package`, which names its kind. Canopy reads it when it starts and
+then checks for no updates: Settings → Updates says who updates it. Removing a package leaves the
+data folders below alone. A copy from the one-line installer can live beside a package; its desktop
+entry in `~/.local/share/applications` and its command in `~/.local/bin` come first until it is
+uninstalled.
 
 ## Planned
 
-Tracked in GitHub Issues ([#95](https://github.com/NecturaLabs/Canopy/issues/95), [#97](https://github.com/NecturaLabs/Canopy/issues/97)): Flatpak (Flathub manifest with `--filesystem=home` and host `git`
-via `flatpak-spawn` or a bundled git), AUR (`canopy-bin` and a source package), published
-`.deb` builds, `.rpm` with `cargo-generate-rpm`, AppImage, a signed and notarised macOS app, and a
-signed Windows binary.
+Tracked in GitHub Issues ([#97](https://github.com/NecturaLabs/Canopy/issues/97)): a Flatpak, which needs
+`git`, its helpers and the askpass program to run outside the sandbox, `canopy-bin` on the AUR, a
+signed and notarised macOS app, and a signed Windows binary.

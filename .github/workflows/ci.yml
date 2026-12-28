@@ -179,6 +179,15 @@ jobs:
         if: runner.os == 'Windows' && matrix.shard == 1
         shell: powershell
         run: .\packaging\test-purge-confirmation.ps1
+      # The real installer on this throwaway machine, under both PowerShells people have.
+      - name: Windows installer, Windows PowerShell 5.1
+        if: runner.os == 'Windows' && matrix.shard == 1
+        shell: powershell
+        run: .\packaging\test-install.ps1
+      - name: Windows installer, PowerShell 7
+        if: runner.os == 'Windows' && matrix.shard == 1
+        shell: pwsh
+        run: .\packaging\test-install.ps1
       # The runner's D: is faster than its C:, where the temporary folder is. That folder has a short
       # 8.3 name (`RUNNER~1`), which some tests are there to cover, so this one gets one as well.
       - name: Keep the tests' temporary files on the faster disk
@@ -326,7 +335,7 @@ jobs:
           python3 -B tools/test-mock-hosting.py
       - name: Debian package builder tests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && needs.changes.outputs.code == 'true' }}
-        run: python3 -B -m unittest discover -s packaging/linux/deb
+        run: python3 -B -m unittest discover -s packaging/linux
       # A pinned, checksum-verified ShellCheck, so every runner reports the same findings.
       # packaging/ is held to every rule; tools/ to warnings and errors.
       - name: ShellCheck
@@ -375,6 +384,10 @@ jobs:
           # LICENSES/ holds the root licence texts unchanged (REUSE layout for licence scanners).
           cmp LICENSE-MIT LICENSES/MIT.txt
           cmp LICENSE-APACHE LICENSES/Apache-2.0.txt
+      # Every file states its copyright and licence, itself or in REUSE.toml.
+      - name: REUSE licence metadata
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: pipx run --spec reuse==6.2.0 reuse lint
       # A prebuilt binary rather than the cargo-deny container action.
       - id: deny
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
@@ -383,4 +396,8 @@ jobs:
           tool: cargo-deny
       - name: cargo deny check
         if: ${{ !cancelled() && steps.deny.outcome == 'success' }}
-        run: cargo deny check
+        run: |
+          cargo deny check
+          # The fuzz targets have a lock file of their own. Only what is about each crate: most of
+          # deny.toml's exceptions are for crates they do not use.
+          cargo deny --manifest-path fuzz/Cargo.toml check

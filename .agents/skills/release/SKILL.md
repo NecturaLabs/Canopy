@@ -103,12 +103,8 @@ same feed release) unless beta already offers a newer build.
      Ubuntu's aarch64 GCC, same glibc check); macOS is
      `aarch64-apple-darwin` and `x86_64-apple-darwin` (cross-compiled on the Apple silicon
      runner); Windows is `x86_64-pc-windows-msvc`. Every build runs on a GitHub-hosted runner
-     with a job-local toolchain. The
-     two cross-compiled targets are `experimental`: they build in a job of their own (20 minute
-     limit once a runner starts it) that may fail, so a failure or a hang never holds back the
-     release beyond that limit; a job still queued for a runner holds it until it runs (there is
-     no switch for the experimental targets alone). Publishing waits for it and ships the archives that built, warning about each target
-     that did not; the installer reports that platform as having no build;
+     with a job-local toolchain. Every
+     target is required: one failed build stops the release;
    - publishes both releases (here and the feed's in app-updates) as drafts, attaches every file,
      then publishes them: both repositories have immutable releases on, so a published release's
      files and tag can never change;
@@ -140,11 +136,10 @@ same feed release) unless beta already offers a newer build.
 ## Verify
 
 - The Create release run and the Release run it started both succeeded (`gh run view <id>`).
-  Every job is green except possibly an experimental build (allowed to fail).
+  Every job is green.
 - `git fetch --tags` locally; the tag `build-<number>` is on the commit you meant to release.
 - `gh release view build-<number>` lists one archive per target built (two for Linux, two for macOS,
-  one for Windows, for the platforms that were on; one fewer for each experimental build that
-  failed: check why), `install.sh`,
+  one for Windows, for the platforms that were on), `install.sh`,
   `install.ps1`, `toolchain.txt` (its `rustc` version is the one in `rust-toolchain.toml` at the tag) and
   `SHA256SUMS`; the notes match
   `tools/release.py notes build-<number>`; `gh release view build-<number> --json isPrerelease`
@@ -172,8 +167,6 @@ same feed release) unless beta already offers a newer build.
   channel=stable|beta`). Do not run Create release again: it would stop, since HEAD is a tagged
   build. Release refuses a tag whose number is not the commit count of its commit, or whose
   commit is not on `main`.
-- An experimental build failed or ran out of time: the release is out without it, and an
-  immutable release cannot take it later. It ships with the next build.
 - A publish job failed: rerun the failed jobs (`gh run rerun <id> --failed`). A release still a
   draft is completed; one already published is left exactly as it is (immutable) and the job goes
   on to the steps after it, such as the feed manifest. Rerun within 3 days: the run's artifacts

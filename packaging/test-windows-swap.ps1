@@ -7,7 +7,7 @@ $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($installer, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { throw ($errors -join [Environment]::NewLine) }
-foreach ($name in @('Assert-SwapEntry', 'Get-SwapEntry', 'Assert-SwapDirectory', 'Move-SwapEntry', 'Move-Entries', 'Undo-Swap', 'Clear-PreviousSwap')) {
+foreach ($name in @('Assert-SwapEntry', 'Get-SwapEntry', 'Assert-SwapDirectory', 'Move-SwapEntry', 'Move-Entries', 'Undo-Swap', 'Clear-PreviousSwap', 'Clear-StalePrevious', 'Invoke-Swap', 'Undo-InstallSwap')) {
     $definition = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -98,6 +98,31 @@ try {
     Assert-Text (Join-Path $success 'canopy.exe') 'new application'
     Assert-Text (Join-Path $success 'sidecar.txt') 'unrelated'
     Assert-Text (Join-Path $older 'retained.txt') 'older recovery file'
+    # The receipt is part of the swap: written while it can still be undone, and gone when it is.
+    foreach ($cut in @($false, $true)) {
+        $first = Join-Path $fixture "first-install-$cut"
+        $new = Join-Path $fixture "first-incoming-$cut"
+        $aside = Join-Path $first '.previous.this-swap'
+        New-Item -ItemType Directory -Path $first, $new, $aside | Out-Null
+        Put $new 'canopy.exe' 'new application'
+        Put $new VERSION '7'
+        $swap = @{ Phase = ''; Claimed = $false; Moved = (New-Object 'Collections.Generic.List[string]') }
+        function Write-Receipt([string]$Root, [hashtable]$Values) {
+            if ($swap.Phase -ne 'in' -or $swap.Moved.Count) { throw 'The receipt must be written before the first file goes in.' }
+            Put $Root '.canopy-install' "root=$($Values.root) version=$($Values.version)"
+            if ($cut) { throw 'cut short' }
+        }
+        try { Invoke-Swap $first $new $aside '7' $swap } catch { if ($_.Exception.Message -ne 'cut short') { throw } }
+        if ($cut) {
+            if ($swap.Phase -ne 'in') { throw 'A swap cut short must say which phase to undo.' }
+            if (-not (Undo-InstallSwap $first $aside $swap)) { throw 'Nothing stood in the way of undoing this swap.' }
+            if (Get-ChildItem -LiteralPath $first -Force) { throw 'An undone first install must leave its folder empty.' }
+        } else {
+            if ($swap.Phase -ne '') { throw 'A finished swap has no phase to undo.' }
+            Assert-Text (Join-Path $first '.canopy-install') "root=$first version=7"
+            Assert-Text (Join-Path $first 'canopy.exe') 'new application'
+        }
+    }
     if ($env:OS -eq 'Windows_NT') {
         # Windows refuses a rename when an open reader did not share deletion.
         # Cover one confirmed move in each phase before the actual sharing error.

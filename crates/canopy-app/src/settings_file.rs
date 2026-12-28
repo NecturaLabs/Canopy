@@ -435,6 +435,50 @@ mod tests {
         );
     }
 
+    /// However a settings file is damaged or made up, importing it never panics and never touches
+    /// what a file must not choose.
+    #[test]
+    fn no_damaged_file_changes_consent_trust_or_the_programs_canopy_runs() {
+        let current = Settings::default();
+        let before = to_map(&current).expect("the current settings");
+        let mut generous = before.clone();
+        for (key, value) in &mut generous {
+            let guarded = NOT_PREFERENCES.contains(&key.as_str())
+                || THIS_COMPUTER.iter().any(|(name, _)| name == key);
+            match value {
+                Value::Bool(on) => *on = !*on,
+                _ if guarded => *value = Value::from("/bin/evil"),
+                _ => {}
+            }
+        }
+        let file = serde_json::json!({
+            "format": FORMAT, "version": VERSION, "settings": generous,
+        });
+        let mut accepted = 0;
+        for (round, bytes) in crate::mangled::mangled(file.to_string().as_bytes(), 3_000) {
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
+            let Ok(imported) = import(&current, &text) else {
+                continue;
+            };
+            accepted += 1;
+            let after = to_map(&imported.settings).expect("the imported settings");
+            let kept = NOT_PREFERENCES
+                .iter()
+                .chain(THIS_COMPUTER.iter().map(|(key, _)| key));
+            for key in kept {
+                assert_eq!(after.get(*key), before.get(*key), "round {round}: {key}");
+            }
+            for (key, _) in NETWORK_SWITCHES {
+                if before.get(*key) == Some(&Value::Bool(false)) {
+                    assert_eq!(after.get(*key), before.get(*key), "round {round}: {key}");
+                }
+            }
+        }
+        assert!(accepted > 50, "only {accepted} files were still readable");
+    }
+
     #[test]
     fn number_format_round_trips_and_an_unknown_format_is_refused() {
         use crate::number_format::NumberFormat;

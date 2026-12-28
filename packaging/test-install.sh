@@ -78,9 +78,11 @@ sha() {
     fi
 }
 
-# Writes the SHA256SUMS of release folder $1.
+# Writes the SHA256SUMS of release folder $1
+# and attaches the installer to it, as a release does.
 write_sums() {
-    for f in "$1"/*.tar.gz; do
+    cp "$installer" "$1/install.sh"
+    for f in "$1"/*.tar.gz "$1/install.sh"; do
         printf '%s  %s\n' "$(sha "$f")" "${f##*/}"
     done >"$1/SHA256SUMS"
 }
@@ -481,6 +483,114 @@ edited" ]
     check "no leftovers after the interrupt" no_leftovers "$opt"
     publish latest 103
 
+    echo "== leftovers of killed upgrades"
+    mkdir -p "$opt/.previous.dead/bin" "$opt/.previous.mixed/bin"
+    echo old >"$opt/.previous.dead/VERSION"
+    echo "my notes" >"$opt/.previous.mixed/notes.txt"
+    run_status
+    check "install exits 0" [ "$status" = 0 ]
+    check "a backup of Canopy's files alone is removed" [ ! -e "$opt/.previous.dead" ]
+    check "one with a file of the user's is kept" [ "$(cat "$opt/.previous.mixed/notes.txt" 2>/dev/null)" = "my notes" ]
+    check "and named" out_has ".previous.mixed holds files that are not Canopy's"
+    rm -rf "$opt/.previous.mixed"
+    mkdir -p "$opt/.previous.odd" "$opt/.previous.stuck/share/locked" "$opt/.staging.dead"
+    echo "mine too" >"$opt/.previous.odd/README.md VERSION"
+    echo old >"$opt/.previous.stuck/share/locked/file"
+    chmod 555 "$opt/.previous.stuck/share/locked"
+    run_status
+    check "a backup that cannot be removed is no failure" [ "$status" = 0 ]
+    check "it is named" out_has "could not remove $opt/.previous.stuck"
+    check "a file whose name joins two of Canopy's is kept" [ -f "$opt/.previous.odd/README.md VERSION" ]
+    check "a killed run's staging folder is removed" [ ! -e "$opt/.staging.dead" ]
+    chmod 755 "$opt/.previous.stuck/share/locked"
+    rm -rf "$opt/.previous.stuck" "$opt/.previous.odd"
+
+    echo "== an archive with a link"
+    for kind in symbolic hard; do
+        make_release 106
+        d=$tmp/build/canopy-build-106-$target
+        if [ "$kind" = symbolic ]; then ln -s "$home" "$d/legal/elsewhere"; else ln "$d/LICENSE" "$d/legal/same"; fi
+        tar -czf "$srv/releases/download/canopy-build-106/canopy-build-106-$target.tar.gz" -C "$tmp/build" "canopy-build-106-$target"
+        publish latest 106
+        run_status
+        check "an archive with a $kind link is refused" [ "$status" != 0 ]
+        check "it says why ($kind)" out_has "holds a link or a special file"
+        check "nothing changed ($kind)" [ "$("$link")" = "canopy 103 (fake)" ]
+        check "no leftovers ($kind)" no_leftovers "$opt"
+    done
+    publish latest 103
+
+    echo "== a first install killed right after the swap"
+    # The first removal of the empty backup folder comes right after the swap; -9 leaves no cleanup.
+    home_was=$home
+    home=$tmp/home-killed
+    mkdir -p "$home" "$tmp/rm-kill"
+    cat >"$tmp/rm-kill/rm" <<EOF
+#!/bin/sh
+case "\$*" in *"/.previous."*) kill -9 "\$PPID"; exit 0 ;; esac
+exec "$(command -v rm)" "\$@"
+EOF
+    chmod 755 "$tmp/rm-kill/rm"
+    run_path=$tmp/rm-kill:/usr/local/bin:/usr/bin:/bin
+    run_status
+    run_path=/usr/local/bin:/usr/bin:/bin
+    check "the install was killed" [ "$status" = 137 ]
+    check "Canopy is in place" [ -x "$home/.local/opt/canopy/bin/canopy" ]
+    check "with its receipt" grep -qxF "root=$home/.local/opt/canopy" "$home/.local/opt/canopy/.canopy-install"
+    rm -rf "$home/.local/opt/canopy/.lock"
+    run_status
+    check "the next run finishes the install" [ "$status" = 0 ]
+    check "the next run finishes the install (2)" [ -L "$home/.local/bin/canopy" ]
+    home=$home_was
+
+    echo "== a first install killed while the files move in, and one killed while it downloads"
+    home=$tmp/home-cut
+    for moment in moving downloading; do
+        rm -rf "$home"
+        mkdir -p "$home" "$tmp/cut-$moment"
+        case $moment in
+            moving) tool=mv match='*"/new/legal"*' ;;
+            *) tool=curl match='*"canopy-build-103-"*' ;;
+        esac
+        cat >"$tmp/cut-$moment/$tool" <<EOF
+#!/bin/sh
+case "\$*" in $match) kill -9 "\$PPID"; exit 0 ;; esac
+exec "$(command -v $tool)" "\$@"
+EOF
+        chmod 755 "$tmp/cut-$moment/$tool"
+        run_path=$tmp/cut-$moment:/usr/local/bin:/usr/bin:/bin
+        run_status
+        run_path=/usr/local/bin:/usr/bin:/bin
+        check "the install was killed ($moment)" [ "$status" = 137 ]
+        run_status
+        check "the next run installs ($moment)" [ "$status" = 0 ]
+        check "Canopy runs ($moment)" [ "$("$home/.local/bin/canopy")" = "canopy 103 (fake)" ]
+        check "nothing of the killed run is left ($moment)" no_leftovers "$home/.local/opt/canopy"
+    done
+
+    echo "== a first install killed right after it placed the icon"
+    rm -rf "$home"
+    mkdir -p "$home"
+    # shellcheck disable=SC2016 # the installer's own text
+    sed 's|^    link_command "$ROOT/bin/canopy" "$tmp_receipt"$|    kill -9 "$$"|' "$installer" >"$tmp/install-cut-icon.sh"
+    run_raw CANOPY_INSTALL_BASE_URL="$base" "$SH" "$tmp/install-cut-icon.sh"
+    check "the install was killed (icon)" [ "$status" = 137 ]
+    run_status
+    check "the next run finishes (icon)" [ "$status" = 0 ]
+    run_raw "$SH" "$home/.local/opt/canopy/uninstall.sh"
+    check "uninstall takes the icon along" [ -z "$(find "$home" -name 'io.necturalabs.Canopy.*')" ]
+    home=$home_was
+
+    echo "== a first install whose last step fails"
+    home=$tmp/home-unclaimed
+    mkdir -p "$home"
+    sed '/^swap_in()/,/^}/s|^    SWAP_PHASE=$|    false \|\| { swap_abort; return 1; }\n&|' "$installer" >"$tmp/install-late-failure.sh"
+    run_raw CANOPY_INSTALL_BASE_URL="$base" "$SH" "$tmp/install-late-failure.sh"
+    check "it fails" [ "$status" != 0 ]
+    check "after the swap" out_has "the previous one was kept"
+    check "and leaves nothing behind" [ -z "$(find "$home" -mindepth 1)" ]
+    home=$home_was
+
     echo "== pinned older version"
     run_status --version 102
     check "--version exits 0" [ "$status" = 0 ]
@@ -704,7 +814,18 @@ edited" ]
     echo "== installer piped into sh, then --uninstall --purge"
     run_raw CANOPY_INSTALL_BASE_URL="$base" "$SH" -s -- <"$installer"
     check "piped install exits 0" [ "$status" = 0 ]
-    check "uninstall.sh fetched from the feed" cmp -s "$installer" "$opt/uninstall.sh"
+    check "uninstall.sh fetched from the release" cmp -s "$installer" "$opt/uninstall.sh"
+    # A copy that is not the one the release's checksum list names is never kept.
+    printf '#!/bin/sh\n# canopy-installer (tampered)\nexit 0\n' >"$srv/releases/download/canopy-build-103/install.sh"
+    cp "$srv/releases/download/canopy-build-103/install.sh" "$srv/canopy/install.sh"
+    run_raw CANOPY_INSTALL_BASE_URL="$base" "$SH" -s -- <"$installer"
+    check "a tampered uninstaller does not stop the install" [ "$status" = 0 ]
+    check "a tampered uninstaller is not saved" [ ! -e "$opt/uninstall.sh" ]
+    check "and the user is told" out_has "could not save uninstall.sh"
+    cp "$installer" "$srv/releases/download/canopy-build-103/install.sh"
+    cp "$installer" "$srv/canopy/install.sh"
+    run_raw CANOPY_INSTALL_BASE_URL="$base" "$SH" -s -- <"$installer"
+    check "the next install saves it again" cmp -s "$installer" "$opt/uninstall.sh"
     touch "$home/.config/canopy/.canopy-data"
     echo "settings" >"$home/.config/canopy/settings.toml"
     mkdir -p "$home/.cache/canopy" "$home/.local/state"

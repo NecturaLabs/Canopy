@@ -258,7 +258,7 @@ fn conflict_segments<'a>(
         _ => true,
     };
     let mut k = 0;
-    let segments = file.segments.iter().filter(move |_| wanted);
+    let segments = file.segments().iter().filter(move |_| wanted);
     segments.map(move |segment| {
         let lines = conflict_lines(which, segment, k, edits);
         k += usize::from(matches!(segment, Segment::Conflict(_)));

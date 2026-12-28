@@ -146,8 +146,7 @@ the release-asset pattern in `app.js` before the page uses it.
 - The installer notes on the page come from the published `install.sh` and `install.ps1`
   themselves: per-user folders, no `sudo` or administrator rights, the SHA-256
   check against the manifest, upgrading by running it again, the uninstaller it leaves behind and
-  the git 2.30 requirement. Read them again before changing those lines. The arm64 Linux archive
-  is marked experimental, as the Release workflow builds it.
+  the git 2.30 requirement. Read them again before changing those lines.
 - The themes section names Midnight, Daylight, Observatory, the Custom theme and the High
   contrast switch, from `docs/features.md`. Midnight, Daylight, Observatory (`m-observatory`,
   `--theme observatory`, the hero's Themes view) and Custom (`m-custom`, `d-custom`: accent hue
