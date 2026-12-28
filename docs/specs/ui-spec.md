@@ -189,14 +189,20 @@ Scale 1x-2x is handled by egui's pixels_per_point. Use integer point sizes (frac
 - Paths truncate the directory part, never the filename.
 - Ref pills collapse to `+N` (already in `design.md`).
 
-## Risks and questions raised by the proposal
+## Questions the proposal raised, and their answers
 
-- Is a derived Inter font acceptable, or should tabular figures stay mono-only? (OFL check, see above.)
-- Is the owner willing to allow a small `unsafe`-bearing crate for Windows and macOS reduce-motion detection? Otherwise Windows falls back to the setting alone.
-- Flat primary buttons contradict `design.md`'s "primary = accent gradient". This needs owner sign-off, along with updating `docs/design.md`.
-- A `control_border` at 3:1 is visually heavier than the current hairline. Review it in screenshots, dark and light, across all seven themes.
-- Optional: a "Corner style" setting (Sharp/Soft) for the Omarchy look.
-- egui does not tell keyboard focus from mouse focus, so the `keyboard_nav` flag is app code. Whether a click gives a button focus in egui 0.36 is unverified.
+[Design system](../design.md) is the standard (decision 1 of
+[#65](https://github.com/NecturaLabs/Canopy/issues/65), 2026-10-14). These answers record what it
+and the code do, checked on 2026-12-28.
+
+| Question | Answer |
+|---|---|
+| A derived Inter font for tabular figures? | No. Digits that must line up (counts in badges, commit ids, line numbers) are set in the monospaced font. |
+| An `unsafe` crate to detect reduced motion on Windows and macOS? | No. `platform::prefers_reduced_motion` asks the system's own tools off the UI thread: the desktop portal on Linux, `defaults` on macOS and a PowerShell query on Windows. |
+| Flat primary buttons? | Neither flat nor a gradient: Primary and Danger are tonal, with no accent gradient. |
+| A `control_border` at 3:1? | Yes, as a palette token of every theme. |
+| A Sharp or Soft corner setting? | No setting of its own. Appearance → Style offers Standard and Deeper, and Deeper has the tighter corners. |
+| Telling keyboard focus from mouse focus? | `kit::focus_visible` does: a focus ring shows after a key press and goes with the next pointer press. |
 
 ## Sources
 

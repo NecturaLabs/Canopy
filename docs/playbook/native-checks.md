@@ -229,11 +229,18 @@ Use only disposable repositories, keys and passwords.
   repository. Require fixture credentials and put Git's credential store in the scratch
   folder. Fetch with a wrong password, cancel at a fresh prompt, retry with the correct
   password, then fetch again to check that Git reuses its helper without prompting.
-- For the OpenSSH key reader, use a disposable encrypted key and a local Git fixture that
-  runs `ssh-keygen -y` in place of Fetch. Keep the app's askpass environment so the real key
-  reader requests the passphrase. Test wrong, cancelled and correct replies. Repeat with
-  an external `SSH_ASKPASS` program that supplies only the fixture passphrase and records
-  that it was called. This tests the helper, not a connection to an SSH server.
+- For SSH, run an unprivileged `sshd` on `127.0.0.1` and a high port, with its own host key,
+  `AuthorizedKeysFile` and `StrictModes no`, and a passphrase on the fixture's key. In the fixture
+  repository set `core.sshCommand` to `ssh -F none -i <key> -o IdentitiesOnly=yes
+  -o UserKnownHostsFile=<file> -p <port>`. With no known-hosts file, Fetch asks about the host first:
+  decline (nothing may be written), accept, then give a wrong and the right passphrase, and Cancel.
+- For ssh's confirmation, add `-o AddKeysToAgent=ask -o IdentityAgent=<socket>` and start a
+  throwaway `ssh-agent -a <socket>`: after the passphrase, ssh asks before it adds the key.
+- For ssh's notice, use a key of type `ed25519-sk` and `-o SecurityKeyProvider=<library>`, where the
+  library is a stand-in whose `sk_enroll` returns fixed bytes and whose `sk_sign` waits and fails.
+  The notice shows while it waits.
+- Search the whole scratch home, the temporary folder and the app's output for every secret typed,
+  at each log detail.
 
 On December 17, 2026, on Linux `dev` at `8df64c7` (Git 2.56.1, OpenSSH 10.0p2),
 the HTTPS password was masked, refusal and cancellation produced separate messages,
@@ -241,11 +248,11 @@ and the helper handled the second authenticated Fetch without a dialog. Both Nor
 and Detailed logs and the saved session and settings files were checked for the fixture
 passwords; neither password appeared. The remote URL held no credential.
 
-The OpenSSH key reader opened Canopy's **Unlock SSH key** dialog, failed on an incorrect
-or cancelled reply, and succeeded after a retry with the right passphrase. With an
-external helper set, it used that helper and showed no Canopy dialog. The fixture
-passphrase did not appear in the Detailed logs or settings. Host-key acceptance and
-the SSH confirmation and notice prompts were not verified by this run.
+On December 28, 2026 (build 2864, `2f8836c`, Git 2.53.0, OpenSSH 10.2p1), the SSH steps passed.
+The dialog's fingerprint was the server's, and declining wrote no known-hosts file. ssh asked again
+after each wrong passphrase, as in a terminal. The confirmation and the notice both reached Canopy.
+None of the secrets typed for SSH and HTTPS was in any file at Normal, Detailed or Everything. An
+external `SSH_ASKPASS` program was checked on December 17 and is used instead of Canopy's dialog.
 
 ## Local git-flow setup, update and finish
 
