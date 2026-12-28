@@ -64,9 +64,9 @@ current and incoming branch text.
    the first region, then **Save progress**. Compare the complete file against the expected
    partial result: the first choice is written and the second conflict block remains intact.
    Run `git ls-files -u -- <file>` again; all three entries should match the saved output.
-2. Choose **Accept incoming** in the remaining region, then **Save resolved file**.
+2. Choose **Accept incoming** in the remaining region, then **Mark resolved**.
    Compare the file and `git show :<file>` against the expected result. `git ls-files -u`
-   should be empty. Conclude the merge and confirm it has two parents and leaves a clean tree.
+   should be empty. Choose **Commit merge** and confirm it has two parents and leaves a clean tree.
 
 On December 17, 2026, this passed in the Linux app on `main` (`c02ce269`, Midnight and Daylight)
 and `dev` (`8df64c7`, Midnight).
@@ -171,7 +171,7 @@ In a disposable profile (not your own Git config), enable commit signing, pick S
 as the signing format, and set a fixture signing key. Set global `pull.rebase=true`,
 `pull.ff=false`, and `push.default=upstream`, with `push.default=current` in the
 fixture repository. Open **Settings → Git**. Check that **Use recommended** is
-hidden until **Edit my git config** is on. Open the confirmation, cancel, and
+hidden until **Edit my Git config** is on. Open the confirmation, cancel, and
 compare the Git config files before opening it again and applying the changes.
 
 On Linux in Midnight and Daylight at `8df64c7` (Git 2.56.1), Cancel left the
@@ -191,7 +191,7 @@ then make a bare mirror of it whose `dev` is `8df64c7` and use the mirror as `or
 records `3d71b00`. No account is needed.
 
 Use a fresh copy for each action. Start it at `26ca43a` on a scratch branch tracking `origin/dev`,
-with a local `dev` at `8df64c7` and the child at `3d71b00`. Turn off **Follow my git config** so
+with a local `dev` at `8df64c7` and the child at `3d71b00`. Turn off **Follow my Git config** so
 the app's **Update submodules** switch decides. For checkout, double-click `dev` in the sidebar.
 After each action compare the child's HEAD with the parent's recorded gitlink.
 
@@ -250,10 +250,10 @@ the SSH confirmation and notice prompts were not verified by this run.
 ## Local git-flow setup, update and finish
 
 Use the private Xvfb setup with a disposable repository that has one commit on `main`. In
-the command palette, choose **Flow: Set up git-flow…** with the default branches. Check that
-`develop` starts at the same commit as `main`. Choose **Flow: Start…**, keep **Feature** and
+the command palette, choose **Set up git-flow…** with the default branches. Check that
+`develop` starts at the same commit as `main`. Choose **Start a git-flow branch…**, keep **Feature** and
 `develop` as the base, and name the feature `qa/ready`. History's sidebar shows it under
-`feature → qa`. Add a commit, then use **Flow: Finish…** with branch deletion on and squash
+`feature → qa`. Add a commit, then use **Finish a git-flow branch…** with branch deletion on and squash
 and rebase off. Verify that `develop` is now checked out at the exact feature tip, the feature
 ref is gone, `main` has not moved, and the worktree is clean.
 
