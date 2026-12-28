@@ -625,6 +625,45 @@ mod tests {
         assert_eq!(ours, by_hand(&repo, base, tip, &todo, text));
     }
 
+    /// A finished commit edit is undone in one step, uncommitted changes and all, also when it
+    /// stopped on the way.
+    #[test]
+    fn a_finished_commit_edit_is_undone() {
+        isolate_git!(a_finished_commit_edit_is_undone);
+        for stops in [false, true] {
+            let (_dir, repo, base, c) = fixture();
+            write(&repo, "a", "not committed\n");
+            let first = if stops {
+                PlanAction::Edit
+            } else {
+                PlanAction::Pick
+            };
+            let plan = rows(&[
+                (first, c[1]),
+                (PlanAction::Drop, c[2]),
+                (PlanAction::Pick, c[0]),
+                (PlanAction::Pick, c[4]),
+                (PlanAction::Pick, c[3]),
+            ]);
+            let mut before = repo.before(crate::undo::Change::Integrate).expect("before");
+            run(&repo, base, &plan, &[]).expect("the plan runs");
+            if stops {
+                assert_eq!(repo.undo_step(&before), None, "stopped to edit");
+                before = repo.before(crate::undo::Change::Integrate).expect("before");
+                repo.continue_or_abort(RepoState::Rebase, false)
+                    .expect("continue");
+            }
+            assert_ne!(repo.head().expect("head").oid, Some(c[4]));
+            let step = repo.undo_step(&before).expect("can be undone");
+            repo.undo(&step).expect("undo");
+            let head = repo.head().expect("head");
+            assert_eq!(head.branch.as_deref(), Some("main"));
+            assert_eq!(head.oid, Some(c[4]), "the old tip");
+            let text = std::fs::read_to_string(repo.workdir().join("a")).expect("file");
+            assert_eq!(text, "not committed\n");
+        }
+    }
+
     #[test]
     fn each_message_reaches_its_own_commit_with_its_comment_like_lines() {
         isolate_git!(each_message_reaches_its_own_commit_with_its_comment_like_lines);
