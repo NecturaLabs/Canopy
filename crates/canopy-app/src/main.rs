@@ -26,6 +26,8 @@ mod platform;
 mod read_limit;
 mod rebase_editor;
 mod repo_config;
+#[cfg(test)]
+mod request_sync;
 mod request_view;
 mod selfupdate;
 mod settings;
