@@ -4698,7 +4698,7 @@ mod tests {
         let (worker, _, _) = Worker::detached();
         let mut tab =
             RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
-        let file = |path: &str| canopy_core::FileEntry {
+        let file = |path: &str| FileEntry {
             path: path.into(),
             ..open_unstaged_file().entry
         };
