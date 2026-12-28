@@ -73,7 +73,7 @@ impl PullMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PullChoice {
     pub mode: PullMode,
-    /// Follow my git config: pull with what `branch.<name>.rebase`, `pull.rebase` or `pull.ff`
+    /// Follow my Git config: pull with what `branch.<name>.rebase`, `pull.rebase` or `pull.ff`
     /// ask for, and with `mode` only when they ask for nothing.
     pub follow_config: bool,
 }
@@ -557,11 +557,11 @@ pub struct Settings {
     pub reduce_motion: Option<bool>,
 
     // Git.
-    /// Follow my git config: where the user's git configuration sets one of the git choices
+    /// Follow my Git config: where the user's git configuration sets one of the git choices
     /// below (the pull strategy among them), it decides; each choice here applies where it sets
     /// none. On by default.
     pub follow_git_config: bool,
-    /// Edit my git config: Settings may write the git configuration (the editor's values and
+    /// Edit my Git config: Settings may write the git configuration (the editor's values and
     /// Use recommended). Off by default: Canopy passes its choices to each git command and never
     /// needs a value written. A permission, not a git choice, so Use recommended leaves it.
     pub edit_git_config: bool,
@@ -1661,7 +1661,7 @@ mod tests {
         assert_eq!(s.initial_branch(), "main");
     }
 
-    /// Canopy's own choices (Settings → Git with Follow my git config off) are the recommendations
+    /// Canopy's own choices (Settings → Git with Follow my Git config off) are the recommendations
     /// of ADR 0024's audit: for every git key that has a Canopy choice, what `Settings::default`
     /// says is the value `Setting::recommendation_for` gives. Line endings and signing have no
     /// Canopy choice: Canopy leaves them to git. Update submodules is on while git's own

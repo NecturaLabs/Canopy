@@ -56,12 +56,12 @@ impl ConfigScope {
     /// Where the user sets it, in words for a message.
     pub fn label(self) -> &'static str {
         match self {
-            Self::System => "system git config",
-            Self::Global => "your global git config",
+            Self::System => "system Git config",
+            Self::Global => "your global Git config",
             Self::Local => "repository",
             Self::Worktree => "this worktree",
             Self::Command => "command line or environment",
-            Self::Other => "git config",
+            Self::Other => "Git config",
         }
     }
 }

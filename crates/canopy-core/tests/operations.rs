@@ -3053,7 +3053,7 @@ fn pull_config_names_the_setting_its_value_and_where_it_is_set() {
     assert!(source.file.as_ref().is_some_and(|f| f.is_absolute()));
     assert_eq!(
         config.describe().as_deref(),
-        Some("pull.rebase=merges (your global git config)")
+        Some("pull.rebase=merges (your global Git config)")
     );
 
     // The repository's own value is read after the global one and wins.

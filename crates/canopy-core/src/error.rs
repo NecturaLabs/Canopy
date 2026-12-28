@@ -23,7 +23,7 @@ pub enum Error {
     },
 
     /// The `git` executable could not be started.
-    #[error("could not run git ({0}); is git installed and on PATH?")]
+    #[error("could not run Git ({0}); is it installed and on PATH?")]
     GitMissing(#[source] std::io::Error),
 
     /// The path is not inside a Git repository.
