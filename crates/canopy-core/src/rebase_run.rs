@@ -32,6 +32,8 @@ const PLAN_DIR: &str = "canopy-rebase";
 const GIT_STATE_DIR: &str = "rebase-merge";
 /// The file name git gives a sequence editor.
 const TODO_FILE: &str = "git-rebase-todo";
+/// The file name git gives the editor of a commit's message.
+const MESSAGE_FILE: &str = "COMMIT_EDITMSG";
 /// The branch and tip a plan was made for, in git's `rebase-merge` and in Canopy's folder.
 const HEAD_NAME: &str = "head-name";
 const ORIG_HEAD: &str = "orig-head";
@@ -71,8 +73,8 @@ pub fn set_rebase_editor(editor: Option<RebaseEditor>) {
 ///
 /// The sequence is handed over only when git is rebasing the branch and tip the plan was made for;
 /// an error makes git give up before it changes anything. A message the plan does not name loses
-/// only the comments git put in it. A file outside this worktree's Git directory (a hook that
-/// commits somewhere else inherits the editor) is left alone.
+/// only the comments git put in it, and so does the message of a commit in another repository (a
+/// hook that makes one inherits the editor and the settings). No other file is changed.
 pub fn edit_rebase_file(plan: &Path, file: &Path) -> Result<()> {
     let git_dir = plan
         .parent()
@@ -92,7 +94,16 @@ pub fn edit_rebase_file(plan: &Path, file: &Path) -> Result<()> {
         std::fs::write(state.join(PLAN_MARK), "")?;
         return Ok(());
     }
-    if !(within(git_dir) || within(&state)) || !state.join(PLAN_MARK).is_file() {
+    if !state.join(PLAN_MARK).is_file() {
+        return Ok(());
+    }
+    let comment = std::fs::read(plan.join(PLAN_COMMENT))?;
+    if !(within(git_dir) || within(&state)) {
+        if file.file_name() == Some(OsStr::new(MESSAGE_FILE))
+            && let Some(text) = without_comments(&std::fs::read(file)?, &comment)
+        {
+            std::fs::write(file, text)?;
+        }
         return Ok(());
     }
     let done = std::fs::read_to_string(state.join("done"))?;
@@ -108,9 +119,9 @@ pub fn edit_rebase_file(plan: &Path, file: &Path) -> Result<()> {
             return Ok(());
         }
     }
-    let comment = std::fs::read(plan.join(PLAN_COMMENT))?;
     if let Some(text) = without_comments(&std::fs::read(file)?, &comment) {
-        std::fs::write(file, original_of(plan, &text)?.unwrap_or(text))?;
+        let original = original_of(plan, current, &text, &comment)?;
+        std::fs::write(file, original.unwrap_or(text))?;
     }
     Ok(())
 }
@@ -141,12 +152,27 @@ fn without_blank_ends(text: &[u8]) -> &[u8] {
     text.get(start..end).unwrap_or_default()
 }
 
-/// The message one of the plan's commits had, byte for byte, when `text` is that message but for
-/// the white space around it.
-fn original_of(plan: &Path, text: &[u8]) -> Result<Option<Vec<u8>>> {
-    for entry in std::fs::read_dir(plan.join(PLAN_ORIGINALS))? {
-        let original = std::fs::read(entry?.path())?;
-        if without_blank_ends(&original) == without_blank_ends(text) {
+/// The message a commit of this rebase had, byte for byte, when `text` is that message but for
+/// lines that look like git's comments and the white space around it. `current`, the commit git is
+/// at, goes first: two messages may differ in no more than that.
+fn original_of(
+    plan: &Path,
+    current: Option<Oid>,
+    text: &[u8],
+    comment: &[u8],
+) -> Result<Option<Vec<u8>>> {
+    let dir = plan.join(PLAN_ORIGINALS);
+    let own = current
+        .map(|oid| dir.join(oid.to_string()))
+        .filter(|path| path.is_file());
+    let others = std::fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    for path in own
+        .into_iter()
+        .chain(others.iter().map(std::fs::DirEntry::path))
+    {
+        let original = std::fs::read(path)?;
+        let bare = without_comments(&original, comment).unwrap_or_else(|| original.clone());
+        if without_blank_ends(&bare) == without_blank_ends(text) {
             return Ok(Some(original));
         }
     }
@@ -249,6 +275,16 @@ impl Repo {
             .filter(|c| {
                 COMMENT_CHARS.contains(c) && dir.join(GIT_STATE_DIR).join(PLAN_MARK).is_file()
             });
+        if comment.is_some()
+            && let Some(head) = self.head()?.oid
+        {
+            // A message written at an Edit stop counts like the ones the commits came with.
+            let message = self.git().find_commit(head)?;
+            std::fs::write(
+                plan.join(PLAN_ORIGINALS).join(head.to_string()),
+                message.message_raw_bytes(),
+            )?;
+        }
         let result = match comment {
             Some(comment) => self.planned_rebase(&plan, comment, &[flag]),
             None => self.rebase_cmd(&[flag]),
@@ -273,6 +309,8 @@ impl Repo {
             // Any other cleanup also rewrites the messages of commits that are only picked. The
             // editor takes out git's comments instead.
             "commit.cleanup=verbatim".to_owned(),
+            // Verbose commits put the diff below a mark that only a cleanup looks for.
+            "commit.verbose=false".to_owned(),
         ];
         let mut all = Vec::new();
         for setting in &settings {
@@ -719,6 +757,7 @@ mod tests {
     fn an_edit_step_stops_and_the_plan_goes_on_after_it() {
         isolate_git!(an_edit_step_stops_and_the_plan_goes_on_after_it);
         let (_dir, repo, base, c) = fixture();
+        git(&repo, &["config", "commit.verbose", "true"]);
         let plan = rows(&[
             (PlanAction::Edit, c[0]),
             (PlanAction::Pick, c[1]),
@@ -735,6 +774,10 @@ mod tests {
             .expect("continue");
         assert_eq!(repo.state(), RepoState::Clean);
         assert_eq!(git(&repo, &["show", "HEAD~4:a"]), "changed\n");
+        assert_eq!(
+            git(&repo, &["log", "-1", "--format=%B", "HEAD~4"]),
+            format!("{}\n", messy("a"))
+        );
         assert_eq!(
             git(&repo, &["log", "-1", "--format=%B"]),
             "after the stop\n\n"
@@ -819,6 +862,7 @@ mod tests {
         isolate_git!(a_kept_commit_has_its_exact_message_after_conflicts);
         let (_dir, repo, ..) = fixture();
         // Whatever the configuration says about a new commit's message.
+        git(&repo, &["config", "commit.verbose", "2"]);
         for cleanup in ["whitespace", "verbatim", "strip", "scissors", "default"] {
             git(&repo, &["config", "commit.cleanup", cleanup]);
             let base = commit(&repo, "line", "0\n", "line");
@@ -932,13 +976,19 @@ mod tests {
         run(&repo, base, &plan, &drafts).unwrap_err();
         // A hook that commits in another repository inherits the editor.
         let elsewhere = dir.path().join("COMMIT_EDITMSG");
-        std::fs::write(&elsewhere, "theirs\n# comment\n").expect("file");
+        let theirs = "theirs\n# comment\n";
+        std::fs::write(&elsewhere, theirs).expect("file");
         let plan = repo.git().path().join(PLAN_DIR);
-        edit_rebase_file(&plan, &elsewhere).expect("left alone");
+        edit_rebase_file(&plan, &elsewhere).expect("not the planned message");
         assert_eq!(
             std::fs::read_to_string(&elsewhere).expect("file"),
-            "theirs\n# comment\n"
+            "theirs\n",
+            "as git's own cleanup would leave it"
         );
+        let other = dir.path().join("notes");
+        std::fs::write(&other, theirs).expect("file");
+        edit_rebase_file(&plan, &other).expect("left alone");
+        assert_eq!(std::fs::read_to_string(&other).expect("file"), theirs);
         let ours = repo.git().path().join("COMMIT_EDITMSG");
         edit_rebase_file(&plan, &ours).expect("edited");
         assert_eq!(std::fs::read_to_string(&ours).expect("file"), "planned\n");
@@ -982,5 +1032,64 @@ mod tests {
             ]);
             run(&repo, base, &plan, &[]).expect("nor is a dangling link");
         }
+    }
+
+    #[test]
+    fn a_message_written_at_an_edit_stop_survives_a_later_conflict() {
+        isolate_git!(a_message_written_at_an_edit_stop_survives_a_later_conflict);
+        let (_dir, repo, ..) = fixture();
+        let base = commit(&repo, "line", "0\n", "line");
+        let one = commit(&repo, "line", "1\n", "one\n");
+        let two = commit(&repo, "line", "2\n", "two\n");
+        let plan = rows(&[(PlanAction::Edit, one), (PlanAction::Fixup, two)]);
+        run(&repo, base, &plan, &[]).expect("the stop");
+        write(&repo, "line", "changed\n");
+        let written = "one\n\n# Heading\n\ntext  \n\n";
+        git(&repo, &["add", "line"]);
+        git(
+            &repo,
+            &[
+                "commit",
+                "-q",
+                "--amend",
+                "--cleanup=verbatim",
+                "-m",
+                written,
+            ],
+        );
+        repo.continue_or_abort(RepoState::Rebase, false)
+            .unwrap_err();
+        write(&repo, "line", "2\n");
+        git(&repo, &["add", "line"]);
+        repo.continue_or_abort(RepoState::Rebase, false)
+            .expect("continue");
+        assert_eq!(repo.state(), RepoState::Clean);
+        assert_eq!(
+            git(&repo, &["log", "-1", "--format=%B%x00"]),
+            format!("{written}\0\n")
+        );
+    }
+
+    #[test]
+    fn messages_that_differ_only_around_the_text_stay_with_their_commits() {
+        isolate_git!(messages_that_differ_only_around_the_text_stay_with_their_commits);
+        let (_dir, repo, ..) = fixture();
+        let base = commit(&repo, "line", "0\n", "line");
+        let one = commit(&repo, "line", "1\n", "same\n");
+        let two = commit(&repo, "line", "2\n", "same\n\n\n");
+        let plan = rows(&[(PlanAction::Pick, two), (PlanAction::Pick, one)]);
+        run(&repo, base, &plan, &[]).unwrap_err();
+        for text in ["2\n", "1\n"] {
+            write(&repo, "line", text);
+            git(&repo, &["add", "line"]);
+            let _ = repo.continue_or_abort(RepoState::Rebase, false);
+        }
+        assert_eq!(
+            git(
+                &repo,
+                &["log", "--reverse", "--format=%B%x00", &format!("{base}..")]
+            ),
+            "same\n\n\n\0\nsame\n\0\n"
+        );
     }
 }

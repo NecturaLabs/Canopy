@@ -17,7 +17,7 @@ use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use egui::text::CharIndex;
 use egui::{TextBuffer, Ui};
 
-use super::{DialogWidth, KitDialog, Outcome, answer, note, working};
+use super::{DialogWidth, KitDialog, Outcome, note, working};
 use crate::action::Action;
 use crate::tab::RepoTab;
 use crate::ui::kit::chip::Badge;
@@ -105,9 +105,13 @@ impl ReviewRangeForm {
 
     fn plan_sample(&mut self) {
         if self.sample
-            && let Some(CommitRange::Ready(rows, _)) = &self.result
+            && let Some(result) = &self.result
         {
             self.sample = false;
+            // A range that cannot be edited (a merge) says why, without a plan.
+            let CommitRange::Ready(rows, _) = result else {
+                return;
+            };
             let mut plan = start_plan(rows);
             if let [_, .., b, c, d] = plan.as_mut_slice() {
                 std::mem::swap(b, c);
@@ -246,6 +250,10 @@ pub(super) fn show(
             }
         })
         .show(ctx);
+    // Before anything else: an answer that arrives with the click on Cancel starts nothing.
+    if result == DialogResult::Cancel {
+        return Outcome::Close;
+    }
     // Asked again: the body may have changed the plan or a message in this very frame, which
     // ends a check of what it was before.
     let _ = form.sync_readiness();
@@ -255,8 +263,8 @@ pub(super) fn show(
             op: Op::EditCommits(Box::new(input)),
         }]);
     }
-    let Some(tab) = tab.filter(|_| result != DialogResult::Cancel) else {
-        return answer(result, || Outcome::Keep);
+    let Some(tab) = tab else {
+        return Outcome::Keep;
     };
     if let Some(requested) = requested {
         match requested {
@@ -615,7 +623,7 @@ fn plan_body(
         let message = match problem {
             PlanError::FoldWithoutTarget => "Put a commit you’re keeping before Squash or Fixup.",
             PlanError::NoSurvivingCommit => "The plan needs at least one commit to keep.",
-            _ => "This plan no longer matches the reviewed range. Discard it and plan again.",
+            _ => "This plan no longer matches the commits. Start over.",
         };
         Callout::new(Tone::Warning, message).show(ui);
     }
@@ -623,6 +631,7 @@ fn plan_body(
         && !summary.proven_upstream.is_empty()
     {
         let count = summary.proven_upstream.len();
+        let noun = if count == 1 { "commit" } else { "commits" };
         let ids = summary
             .proven_upstream
             .iter()
@@ -642,7 +651,7 @@ fn plan_body(
         Callout::new(
                 Tone::Warning,
                 format!(
-                    "{count} already on the upstream, as last fetched: {shown}{other}. The branch will diverge from it, and the next push has to be a force push with lease."
+                    "{count} {noun} already on the upstream, as last fetched: {shown}{other}. The branch will diverge from it, and the next push has to be a force push with lease."
                 ),
             )
             .show(ui);
@@ -2166,6 +2175,14 @@ mod tests {
         reply
             .try_send(crate::worker::RebaseReadinessOutcome::Checked(Ok(())))
             .expect("an answer");
+        // The answer and Esc in one frame: Esc wins.
+        let mut answered = form.clone();
+        let esc = crate::ui::kit::testkit::key(egui::Key::Escape);
+        assert!(matches!(frame(&mut answered, esc).0, Outcome::Close));
+        // (The copy took the answer.)
+        reply
+            .try_send(crate::worker::RebaseReadinessOutcome::Checked(Ok(())))
+            .expect("the answer again");
         let (Outcome::Run(actions), _) = frame(&mut form, Vec::new()) else {
             panic!("a plan that passed starts");
         };
