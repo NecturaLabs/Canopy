@@ -125,10 +125,11 @@ class ReleaseGateTests(unittest.TestCase):
         bash = shutil.which("bash")
         self.assertIsNotNone(bash)
         with tempfile.TemporaryDirectory() as temp:
-            # Keep credentials out of the subprocess and make external commands unavailable.
+            # Keep credentials out of the subprocess and make external commands unavailable. With a
+            # socket as its stdin, bash takes itself for a remote shell and reads ~/.bashrc.
             result = subprocess.run(
                 [bash, "-eu", "-c", script],
-                cwd=temp,
+                cwd=temp, stdin=subprocess.DEVNULL,
                 env={"PATH": temp, "APP_UPDATES_TOKEN": ""},
                 text=True, capture_output=True, check=False, timeout=10,
             )
@@ -258,13 +259,59 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertGreater(scanned, 50)
         self.assertGreaterEqual(needing, 10)
 
+    def test_the_warmed_caches_are_the_ones_ci_restores(self):
+        # rust-cache names a cache after the job id, the runner and the CARGO_* environment. One
+        # that differs is never found, and nothing fails: CI only gets slow again.
+        def environment(workflow):
+            text = (ROOT / ".github/workflows" / workflow).read_text()
+            block = re.search(r"(?m)^env:\n((?:  .*\n)+)", text)[1]
+            return re.findall(r"(?m)^  (\w+): (.+)$", block)
+
+        def runners(text):
+            # The shards of one platform share its cache.
+            text = re.sub(r", shard: \d+ \}", " }", text)
+            return set(re.findall(r"(?m)^    runs-on: (.+)$|^          - (\{ os: .+\})$", text))
+
+        def options(text):
+            # The packages and features of the job's first cargo command, which decide what is built.
+            text = re.sub(r"(?m)^ *#.*\n", "", text)
+            command = re.search(r"cargo (?:\+\S+ )?(?:test|nextest run|clippy|check) ([^\n]*)", text)[1]
+            command = re.split(r" -- | --partition ", command)[0].split()
+            return [option for option in command if option not in ("--no-run", "--no-fail-fast")]
+
+        warm = (ROOT / ".github/workflows/warm-caches.yml").read_text()
+        self.assertEqual(environment("warm-caches.yml"), environment("ci.yml"))
+        jobs = re.findall(r"(?m)^  ([\w-]+):\s*$", warm.split("\njobs:\n", 1)[1])
+        self.assertEqual(jobs, ["clippy", "test", "msrv"])
+        for name in jobs:
+            with self.subTest(job=name):
+                ours, ci = job("warm-caches.yml", name), job("ci.yml", name)
+                self.assertEqual(runners(ours), runners(ci))
+                self.assertEqual(options(ours), options(ci), "delete dev's caches too: docs/playbook.md")
+                for text in (ours, ci):
+                    self.assertNotRegex(text, r"(?m)^    env:", "a job's own env changes the cache")
+                    setup = text.split("uses: ./.github/actions/setup-rust\n", 1)[1]
+                    self.assertFalse(setup.lstrip(" ").startswith("with:"), "an input changes the cache")
+
+    def test_the_windows_shards_cover_every_test(self):
+        # A missing shard would drop its share of the tests and leave the Tests check green.
+        test = job("ci.yml", "test")
+        rows = re.findall(r"(?m)^          - \{ os: (\w+), .*?(?:shard: (\d+) )?\}$", test)
+        shards = [int(shard) for os_name, shard in rows if os_name == "Windows"]
+        self.assertEqual(shards, list(range(1, len(shards) + 1)))
+        self.assertEqual([row for row in rows if row[0] != "Windows"], [("Linux", ""), ("macOS", "")])
+        self.assertEqual(re.findall(r"format\('[^']*/(\d+)', matrix\.shard\)", test), [str(len(shards))] * 2)
+        self.assertIn('--partition "slice:$SHARD"', test)
+
     def test_the_msrv_job_checks_the_workspace_rust_version(self):
         manifest = (ROOT / "Cargo.toml").read_text()
         rust_version = re.search(r'(?m)^rust-version\s*=\s*"([^"]+)"', manifest)[1]
-        msrv = job("ci.yml", "msrv")
-        versions = re.findall(r"(?:\+|toolchain install |RUSTUP_TOOLCHAIN=|on Rust )(\d+\.\d+(?:\.\d+)?)", msrv)
-        self.assertGreaterEqual(len(versions), 5, versions)
-        self.assertEqual(set(versions), {rust_version})
+        for workflow, mentions in (("ci.yml", 5), ("warm-caches.yml", 2)):
+            with self.subTest(workflow=workflow):
+                msrv = job(workflow, "msrv")
+                versions = re.findall(r"(?:\+|toolchain install |RUSTUP_TOOLCHAIN=|on Rust )(\d+\.\d+(?:\.\d+)?)", msrv)
+                self.assertGreaterEqual(len(versions), mentions, versions)
+                self.assertEqual(set(versions), {rust_version})
 
     def test_dependabot_commit_prefixes_decide_which_updates_are_releasable(self):
         # tools/release.py releases build(deps) (a new compiler changes the shipped binaries, as a
