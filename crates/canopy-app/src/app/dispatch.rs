@@ -2038,6 +2038,11 @@ mod tests {
         assert_eq!(window_theme(true, false, true), Dark);
         assert_eq!(window_theme(true, true, false), Dark);
         assert_eq!(window_theme(false, true, false), Light);
+        // What egui heard before is good at launch, and old once the window had its own mode.
+        assert!(!misses_changes(None, true));
+        assert!(misses_changes(Some(Dark), true) && misses_changes(Some(Light), true));
+        assert!(!misses_changes(Some(SystemDefault), true));
+        assert!(!misses_changes(Some(Dark), false));
     }
 
     /// macOS announced nothing while the window had a mode of its own. Turning Match system on

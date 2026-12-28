@@ -310,6 +310,33 @@ mod tests {
             child.wait().expect("reaped");
         }
 
+        /// Ctrl-C in a terminal goes to every process in the foreground group.
+        #[test]
+        fn an_interrupt_leaves_the_shell_to_end_the_program() {
+            let dir = tempfile::tempdir().expect("scratch");
+            let pid = dir.path().join("pid");
+            let mut child = listener(&pid);
+            wait_until("it starts", || {
+                std::fs::read_to_string(&pid).is_ok_and(|text| text.ends_with('\n'))
+            });
+            let shell = child.id().to_string();
+            for signal in ["-INT", "-QUIT"] {
+                let mut kill = while_canopy_runs(&["kill", signal, &shell]).expect("sh");
+                let mut said = String::new();
+                let mut output = kill.stdout.take().expect("output");
+                std::io::Read::read_to_string(&mut output, &mut said).expect("it ends");
+                drop(kill.stdin.take());
+                kill.wait().expect("reaped");
+            }
+            assert!(
+                child.try_wait().expect("status").is_none(),
+                "the shell stays"
+            );
+            drop(child.stdin.take());
+            wait_until("it ends", || gone(&pid));
+            child.wait().expect("reaped");
+        }
+
         #[test]
         fn one_program_runs_while_wanted_and_none_after() {
             static MONITOR: Mutex<Monitor> = Mutex::new(Monitor::new());

@@ -1029,7 +1029,12 @@ impl CanopyApp {
         let follow = self.settings.match_system && self.system == SystemMode::Live;
         if follow != self.following_system {
             self.following_system = follow;
-            self.seen_system = None;
+            // Not announced when it may be old: the system is asked, and the window tells more.
+            self.seen_system = if misses_changes(self.window_theme, cfg!(target_os = "macos")) {
+                ctx.system_theme()
+            } else {
+                None
+            };
             if follow {
                 self.ask_system(ctx);
             } else {
@@ -1296,6 +1301,12 @@ fn window_theme(dark: bool, following: bool, macos: bool) -> egui::SystemTheme {
         (false, true) => egui::SystemTheme::Dark,
         (false, false) => egui::SystemTheme::Light,
     }
+}
+
+/// Whether the mode the toolkit last reported may be old: macOS announces no change to a window
+/// that has a mode of its own.
+fn misses_changes(window_theme: Option<egui::SystemTheme>, macos: bool) -> bool {
+    macos && window_theme.is_some_and(|theme| theme != egui::SystemTheme::SystemDefault)
 }
 
 /// The modes to set, in order, to leave the window at `wanted`. Handing the window back to the

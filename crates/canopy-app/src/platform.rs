@@ -478,7 +478,9 @@ pub fn prefers_dark() -> Option<bool> {
         }
         let mut gsettings = Command::new("gsettings");
         gsettings.args(["get", "org.gnome.desktop.interface", "color-scheme"]);
-        output_within(gsettings, QUERY_TIMEOUT).and_then(|out| parse_gsettings_scheme(&out))
+        let gnome = std::env::var("XDG_CURRENT_DESKTOP")
+            .is_ok_and(|names| names.split(':').any(|name| name == "GNOME"));
+        output_within(gsettings, QUERY_TIMEOUT).and_then(|out| parse_gsettings_scheme(&out, gnome))
     }
     #[cfg(target_os = "macos")]
     {
@@ -527,7 +529,9 @@ pub fn while_canopy_runs(program: &[&str]) -> Option<std::process::Child> {
     let mut cmd = Command::new("sh");
     cmd.args([
         "-c",
-        "\"$@\" & exec >/dev/null; read -r _; kill $! 2>/dev/null; wait",
+        // Ctrl-C in the terminal Canopy was started from reaches the shell too, but not the
+        // program, which a shell shields from it: the shell stays to end it.
+        "trap '' INT QUIT; \"$@\" & exec >/dev/null; read -r _; kill $! 2>/dev/null; wait",
         "sh",
     ]);
     cmd.args(program);
@@ -590,12 +594,14 @@ fn scheme_is_dark(value: &str) -> Option<bool> {
     }
 }
 
-/// `'prefer-dark'`, `'prefer-light'` or `'default'` (GNOME's Light style) for `color-scheme`.
+/// `'prefer-dark'`, `'prefer-light'` or `'default'` for `color-scheme`. The last is GNOME's Light
+/// style, and says nothing on another desktop, where the key is only unset.
 #[cfg(any(target_os = "linux", test))]
-fn parse_gsettings_scheme(out: &str) -> Option<bool> {
+fn parse_gsettings_scheme(out: &str, gnome: bool) -> Option<bool> {
     match out.trim().trim_matches('\'') {
         "prefer-dark" => Some(true),
-        "prefer-light" | "default" => Some(false),
+        "prefer-light" => Some(false),
+        "default" if gnome => Some(false),
         _ => None,
     }
 }
@@ -953,10 +959,12 @@ mod tests {
         // GNOME's Light style reports no preference.
         assert_eq!(parse_portal_scheme("(<uint32 0>,)"), Some(false));
         assert_eq!(parse_portal_scheme("Error: no such key"), None);
-        assert_eq!(parse_gsettings_scheme("'prefer-dark'\n"), Some(true));
-        assert_eq!(parse_gsettings_scheme("'prefer-light'"), Some(false));
-        assert_eq!(parse_gsettings_scheme("'default'"), Some(false));
-        assert_eq!(parse_gsettings_scheme("No such key"), None);
+        assert_eq!(parse_gsettings_scheme("'prefer-dark'\n", true), Some(true));
+        assert_eq!(parse_gsettings_scheme("'prefer-light'", true), Some(false));
+        assert_eq!(parse_gsettings_scheme("'default'", true), Some(false));
+        assert_eq!(parse_gsettings_scheme("No such key", true), None);
+        assert_eq!(parse_gsettings_scheme("'default'", false), None);
+        assert_eq!(parse_gsettings_scheme("'prefer-dark'", false), Some(true));
     }
 
     #[test]
