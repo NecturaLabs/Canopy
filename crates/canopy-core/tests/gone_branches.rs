@@ -7,6 +7,8 @@
     reason = "helpers outside #[test] functions may panic too: that is a failed test"
 )]
 
+#[path = "support/prepared.rs"]
+mod prepared;
 mod support;
 
 use std::ffi::OsStr;
@@ -62,20 +64,56 @@ fn commit(p: &Path, file: &str, message: &str) {
 /// `alive` is merged and still on the remote, and `local-only` is merged and has no upstream.
 /// `main` is checked out.
 fn scenario(root: &Path) -> PathBuf {
+    let work = scenario_without_worktree(root);
+    add_worktree(root, &work);
+    work
+}
+
+/// A copy in `root` of the [`scenario_without_worktree`] in `template`, made a whole [`scenario`]:
+/// a worktree records where it is, so each copy adds its own.
+fn copy_scenario(template: &Path, root: &Path) -> PathBuf {
+    prepared::copy_dir(template, root);
+    let work = root.join("work");
+    let remote = root.join("remote.git");
+    git(
+        &work,
+        &["remote", "set-url", "origin", &remote.to_string_lossy()],
+    );
+    add_worktree(root, &work);
+    work
+}
+
+fn add_worktree(root: &Path, work: &Path) {
+    let worktree = root.join("elsewhere-wt");
+    git(
+        work,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            &worktree.to_string_lossy(),
+            "elsewhere",
+        ],
+    );
+}
+
+/// The [`scenario`] with `elsewhere` not checked out yet.
+fn scenario_without_worktree(root: &Path) -> PathBuf {
     let remote = root.join("remote.git");
     fs::create_dir(&remote).expect("mkdir");
     git(&remote, &["init", "-q", "--bare", "-b", "main"]);
     let work = root.join("work");
     fs::create_dir(&work).expect("mkdir");
     git(&work, &["init", "-q", "-b", "main"]);
-    for (key, value) in [
-        ("user.name", "Ada Lovelace"),
-        ("user.email", "ada@example.com"),
-        ("commit.gpgsign", "false"),
-        ("core.autocrlf", "false"),
-    ] {
-        git(&work, &["config", key, value]);
-    }
+    prepared::configure(
+        &work,
+        &[
+            ("user.name", "Ada Lovelace"),
+            ("user.email", "ada@example.com"),
+            ("commit.gpgsign", "false"),
+            ("core.autocrlf", "false"),
+        ],
+    );
     git(
         &work,
         &["remote", "add", "origin", &remote.to_string_lossy()],
@@ -100,16 +138,6 @@ fn scenario(root: &Path) -> PathBuf {
         git(&work, &["push", "-q", "-u", "origin", name]);
     }
     git(&work, &["branch", "--no-track", "local-only", "main"]);
-    git(
-        &work,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            &root.join("elsewhere-wt").to_string_lossy(),
-            "elsewhere",
-        ],
-    );
     git(
         &remote,
         &[
@@ -279,6 +307,9 @@ fn nothing_goes_when_the_setting_is_off() {
 #[test]
 fn the_git_configuration_decides_whether_the_fetch_pruned() {
     isolate_git!(the_git_configuration_decides_whether_the_fetch_pruned);
+    prepared::finish_housekeeping_first();
+    let template = tempfile::tempdir().expect("tempdir");
+    scenario_without_worktree(template.path());
     for (fetch_prune, remote_prune, follow, prune, expect_removed) in [
         (Some("false"), None, true, true, false),
         (Some("false"), Some("true"), true, false, true),
@@ -289,12 +320,12 @@ fn the_git_configuration_decides_whether_the_fetch_pruned() {
         (Some("true"), Some("true"), false, false, false),
     ] {
         let root = tempfile::tempdir().expect("tempdir");
-        let work = scenario(root.path());
+        let work = copy_scenario(template.path(), root.path());
         if let Some(value) = fetch_prune {
-            git(&work, &["config", "fetch.prune", value]);
+            prepared::configure(&work, &[("fetch.prune", value)]);
         }
         if let Some(value) = remote_prune {
-            git(&work, &["config", "remote.origin.prune", value]);
+            prepared::configure(&work, &[("remote.origin.prune", value)]);
         }
         let repo = open(&work);
         repo.set_options(GitOptions {
