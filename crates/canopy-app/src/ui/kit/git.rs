@@ -9,11 +9,12 @@ use egui::{
 use egui_phosphor::regular as icon;
 
 use canopy_core::{ChangeKind, RefKind, RefLabel};
-use nectura_ui::kit::chip::{Badge, label_response, layout, radius_for};
+use nectura_ui::kit::chip::{label_response, layout, radius_for};
 use nectura_ui::kit::overlay::TooltipExt;
 use nectura_ui::kit::{ForceState, Interact, paint};
 use nectura_ui::theme::{self, Palette};
 
+use crate::ui::meaning::Meaning;
 use crate::ui::widgets;
 
 /// A grouped diff total using the same fixed-width font, spacing and inks as the kit chip. A side
@@ -385,7 +386,8 @@ impl RefOverflow {
 
     pub fn show(self, ui: &mut Ui) -> Response {
         let tip = self.hidden.join("\n");
-        Badge::new(format!("+{}", self.hidden.len()))
+        Meaning::Count
+            .badge(format!("+{}", self.hidden.len()))
             .tooltip(tip)
             .show(ui)
     }
@@ -588,7 +590,7 @@ mod tests {
                             .show(ui)
                             .rect
                             .height(),
-                        Badge::new("3").show(ui).rect.height(),
+                        Meaning::Count.badge("3").show(ui).rect.height(),
                         Keycap::new("K").show(ui).rect.height(),
                     ];
                 });

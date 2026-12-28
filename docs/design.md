@@ -149,6 +149,41 @@ tall (`theme::MIN_TARGET`), WCAG 2.5.8's 24 CSS pixels read as 24 points at 100%
 `LinkButton::max_text_width` elides long labels while retaining the whole accessible name; the
 commit header uses it for long author names and provides their full text in a tooltip.
 
+### Colour by meaning
+
+A badge, a chip or a status glyph takes its colour from what it says, never from its place. The
+kit has eight tones (`kit::Tone`), and `ui/meaning.rs` in the application gives every meaning one of
+them. Views ask for `Meaning::RequestMerged.badge("Merged")`; `clippy.toml` refuses a badge or chip
+made any other way, so a new one has to say what it means.
+
+| Tone | Hue | What it says | Used for |
+|---|---|---|---|
+| `Success` | green | good, passed, ready | an open request, passed checks, an approval, a good bisect commit, signing on |
+| `Danger` | red | failed or refused | a closed request, failed checks, changes requested, a bad bisect commit, signing that will fail, conflicts, unread errors |
+| `Warning` | amber | still running, or needs the user | running checks, files not downloaded, downloads off until the folder is trusted |
+| `Done` | violet | finished and put away | a merged request |
+| `Information` | cyan | worth knowing, asks for nothing | a review without a verdict, commits to pull, a commit the upstream has, a public repository, a recommended choice, an update, an information toast |
+| `Accent` | the theme's | yours | commits to push, an overridden setting, unread notifications |
+| `Quiet` | slate | a state that is quiet on purpose | a draft, a review nobody gave yet, a skipped check or commit, signing off, a private repository, a renamed file |
+| `Neutral` | grey | no state at all | counts, `+N`, topics, checks that are not loaded |
+
+Two rules hold everywhere (tests in `ui/meaning.rs`): the states of one thing never share a tone, and
+only a label without a state is grey. Meanings of one kind do share a tone (passed checks and an
+approval are both green), and their glyphs tell them apart: colour never carries a meaning alone. In
+the sidebar the branch glyphs stay grey, because only the checked-out branch is in colour there. The
+amber and red of a line about merging say how serious it is, not what state a review is in.
+
+`information`, `done` and `quiet` are the text colours, 4.5:1 on every ground and row state; their
+washes are in `Palette::tones`. The built-in themes keep any two tones at least 0.035 apart in Oklab
+(`tones_are_told_apart_by_eye`; quiet and neutral 0.02). A custom theme keeps its base's tones, so an
+accent picked in one of their hues looks like that tone.
+
+| Theme | `information` | `done` | `quiet` |
+|---|---|---|---|
+| Midnight | `#6AD5E2` | `#D79FFF` | `#A4B4CA` |
+| Daylight | `#00626D` | `#762AA7` | `#47566D` |
+| Observatory | `#8AE2E9` | `#DFACFF` | `#B1BFD3` |
+
 ### Colour in requests
 
 A request row and the details header keep colour for what it means: the state glyph, the checks and
@@ -500,7 +535,7 @@ in the density's metrics:
   is one (texts "Checks passed", "Checks failed", "Checks running"; a neutral state such as a
   skipped pipeline shows nothing), otherwise from the request's remembered details ("All N checks
   passed", "N of M checks failed"…). "Review required" (GitHub only) is `USER_CIRCLE_DASHED` in
-  `Tone::Neutral`: a to-do, not a warning. A positive comment count uses the comment field
+  `Tone::Quiet`: a to-do, not a warning. A positive comment count uses the comment field
   colour and a chat icon beside these glyphs in both densities. The tooltip and accessible
   row name say the count in words; they still do when the row is too narrow for the badge.
   The title keeps its minimum space. Zero and unavailable counts have no badge.
@@ -824,7 +859,8 @@ the name; unsigned commits have no mark.
 
 The rest of the kit, each with the states `--overlay gallery` shows:
 
-- `Badge` is a small rounded count or status label, neutral unless a `Tone` tints it;
+- `Badge` is a small rounded count or status label, neutral unless a `Tone` tints it (in the
+  application, the tone of its `Meaning`);
   `CountBadge` shows mono digits capped at `99+`.
 - `StatusDot` is a small circle with a ring of the surface behind it; `.pulse()` breathes while
   something runs (still with reduced motion).
