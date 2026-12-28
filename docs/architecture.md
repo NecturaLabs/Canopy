@@ -174,6 +174,7 @@ thread.
 | `ui/kit/mod.rs` | `ui::kit` is `nectura_ui::kit` plus the Git components below; the gallery's extra sections. |
 | `ui/kit/git.rs` | `ChangeBadge` (a file's change letter), `RefPill` and `RefOverflow` (a commit's branch, tag and HEAD labels): the components that need `canopy-core`. |
 | `ui/kit/graph.rs` | The history row painter: nodes on unbroken lines, one-bend branches, hollow merges, the ring around HEAD, a dashed WIP node and lane spacing by density. |
+| `ui/meaning.rs` | `Meaning`: what every badge, chip and status glyph says and the one tone that says it; the only place that makes badges and chips (`clippy.toml` refuses them elsewhere), and the gallery's Meanings section. |
 | `ui/widgets.rs` | Ref pills, avatars, badges, segmented controls, switches, checkboxes, and the older button helpers, which now draw `ui::kit` buttons. |
 | `ui/folder_picker.rs` | Native folder selection on a background thread; a bounded result channel and requesting-field lifetime keep the event loop responsive. |
 | `ui/toast.rs` | Toast queue and animation, and the notification center's history, kept in eframe storage (`canopy-notifications-v1`; `Toasts::to_json`/`restore_json`). |

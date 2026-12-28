@@ -14,11 +14,11 @@ use crate::action::Action;
 use crate::number_format;
 use crate::tab::RepoTab;
 use crate::ui::kit::button::LinkButton;
-use crate::ui::kit::chip::Badge;
 use crate::ui::kit::progress::{Skeleton, Spinner};
 use crate::ui::kit::row::{SectionHeader, section_item_indent};
 use crate::ui::kit::surface::{Callout, NoticeAction};
 use crate::ui::kit::{KitResponse, Size, Tone};
+use crate::ui::meaning::Meaning;
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets;
 use crate::views::commit_detail::without_icons;
@@ -178,7 +178,7 @@ fn line(ui: &mut Ui, glyph: &str, words: impl FnOnce(&mut Ui)) {
 /// A topic, cut in its middle when even a line of its own is too narrow for it.
 fn topic_badge(ui: &mut Ui, topic: &str) {
     let room = ui.max_rect().width();
-    let whole = Badge::new(topic).muted();
+    let whole = Meaning::Name.badge(topic).muted();
     let over = whole.measure(ui).x - room;
     if over <= 0.0 {
         whole.show(ui);
@@ -186,7 +186,8 @@ fn topic_badge(ui: &mut Ui, topic: &str) {
     }
     let font = egui::FontId::new(theme::metrics().micro_size, theme::semibold());
     let width = widgets::text_width(ui, topic, &font) - over;
-    Badge::new(widgets::elide_middle(ui, topic, &font, width))
+    Meaning::Name
+        .badge(widgets::elide_middle(ui, topic, &font, width))
         .muted()
         .tooltip(topic)
         .show(ui);

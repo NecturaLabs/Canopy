@@ -22,12 +22,12 @@ use crate::action::Action;
 use crate::keymap::{self, Command};
 use crate::tab::RepoTab;
 use crate::ui::kit::button::icon_button_side;
-use crate::ui::kit::chip::Badge;
 use crate::ui::kit::overlay::DialogResult;
 use crate::ui::kit::row::{Disclosure, ListRow, Roving, RowKind};
 use crate::ui::kit::select::Select;
 use crate::ui::kit::surface::Callout;
 use crate::ui::kit::{Button, IconButton, Size, Tone};
+use crate::ui::meaning::Meaning;
 use crate::ui::theme::palette;
 use crate::worker::{Job, Op};
 use egui_phosphor::regular as icon;
@@ -688,7 +688,7 @@ fn plan_row(
         .trailing(id.clone());
     let mut spoken = format!("{verb} {id} {subject}");
     if published {
-        line = line.trailing_badge(Badge::new("On upstream"));
+        line = line.trailing_badge(Meaning::OnUpstream.badge("On upstream"));
         spoken.push_str(", On recorded upstream");
     }
     let shown = line

@@ -16,7 +16,8 @@ pub fn change_style(p: &Palette, kind: ChangeKind) -> Color32 {
         // Not amber: a change is no warning, and amber small and dim is brown.
         ChangeKind::Modified | ChangeKind::Typechange => p.accent2,
         ChangeKind::Deleted | ChangeKind::Conflicted => p.danger,
-        ChangeKind::Renamed => p.text_dim,
+        // The content is the same: a quiet state, not a colour beside the file's own.
+        ChangeKind::Renamed => p.quiet,
     }
 }
 

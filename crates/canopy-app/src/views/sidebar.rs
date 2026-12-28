@@ -18,6 +18,7 @@ use crate::ui::kit::row::{
     section_tree_indent,
 };
 use crate::ui::kit::{Button, KitResponse, Size, Tone, a11y, menu};
+use crate::ui::meaning::Meaning;
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets::{forge_icon, head_name, two_names};
 use crate::views::commit_detail::virtual_rows;
@@ -168,11 +169,14 @@ struct Row<'a> {
 /// Tab stop.
 fn row(ui: &mut Ui, r: &Row<'_>, list: Option<(Roving, usize)>) -> egui::Response {
     let m = theme::metrics();
-    let badges: Vec<Badge> = [(r.ahead, "↑", Tone::Accent), (r.behind, "↓", Tone::Neutral)]
-        .into_iter()
-        .filter(|(n, _, _)| *n > 0)
-        .map(|(n, arrow, tone)| Badge::new(format!("{arrow}{n}")).tone(tone).mono())
-        .collect();
+    let badges: Vec<Badge> = [
+        (r.ahead, "↑", Meaning::Ahead),
+        (r.behind, "↓", Meaning::Behind),
+    ]
+    .into_iter()
+    .filter(|(n, _, _)| *n > 0)
+    .map(|(n, arrow, meaning)| meaning.badge(format!("{arrow}{n}")).mono())
+    .collect();
     let badges_w = badges
         .iter()
         .map(|b| b.measure(ui).x + BADGE_GAP)

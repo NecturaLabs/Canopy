@@ -438,3 +438,14 @@ reason = "libgit2 writes the index file by default; use canopy_core's status::op
 [[disallowed-types]]
 path = "git2::DiffOptions"
 reason = "libgit2 writes the index file by default; use canopy_core's diff::unwritten_options"
+
+# A badge or chip is coloured by what it says, never by a tone picked at the call site.
+[[disallowed-methods]]
+path = "nectura_ui::kit::chip::Badge::new"
+reason = "say what it means: ui::meaning::Meaning makes every badge and chip, so one meaning has one colour (docs/design.md, Colour by meaning)"
+[[disallowed-methods]]
+path = "nectura_ui::kit::chip::CountBadge::new"
+reason = "say what it means: ui::meaning::Meaning makes every badge and chip, so one meaning has one colour (docs/design.md, Colour by meaning)"
+[[disallowed-methods]]
+path = "nectura_ui::kit::chip::Chip::new"
+reason = "say what it means: ui::meaning::Meaning makes every badge and chip, so one meaning has one colour (docs/design.md, Colour by meaning)"
