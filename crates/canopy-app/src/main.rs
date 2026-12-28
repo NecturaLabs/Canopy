@@ -31,6 +31,7 @@ mod selfupdate;
 mod settings;
 mod settings_file;
 mod settings_store;
+mod start_failure;
 mod storage;
 mod system_apps;
 mod system_theme;
@@ -438,12 +439,19 @@ fn main() -> anyhow::Result<()> {
         dithering: true,
         ..Default::default()
     };
+    let quiet = launch.screenshot.is_some() || launch.glass_soak.is_some();
     let result = eframe::run_native(
         "canopy",
         options,
         Box::new(move |cc| Ok(Box::new(CanopyApp::new(cc, launch)))),
     )
-    .map_err(|e| anyhow::anyhow!("could not start the window: {e}"));
+    .map_err(|e| {
+        tracing::error!("could not start the window: {e}");
+        if !quiet {
+            start_failure::show(&e, logging::log_dir().as_deref());
+        }
+        anyhow::anyhow!("could not start the window: {e}")
+    });
     // Sends any queued crash report (if reporting is on).
     crash_reports::shutdown();
     selfupdate::run_requested_restart();
