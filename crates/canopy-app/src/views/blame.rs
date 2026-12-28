@@ -123,7 +123,7 @@ fn header(ui: &mut Ui, sel: &FileSelection, rev: Option<canopy_core::Oid>) -> bo
         },
         |ui| {
             back = Button::new("Show diff")
-                .secondary()
+                .ghost()
                 .size(Size::Sm)
                 .icon(icon::ARROW_LEFT)
                 .id_salt("blame-back")
