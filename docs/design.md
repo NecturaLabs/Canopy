@@ -953,9 +953,10 @@ the last picture, and an author without a picture keeps initials (never a genera
 
 ### Toast
 
-Overlay cards (glass with Translucent surfaces on) share a bounded bottom-right scroll stack, at
-most 408 points wide, so five errors remain reachable even in a compact zoomed window. Newest
-notices lead the stack. A view's row of actions at the bottom of the window (the resolver's Save
+Overlay cards (glass with Translucent surfaces on) share a bottom-right stack, at most 408 points
+wide and 30% of the height above the status bar tall (`STACK_SHARE`; one card always shows).
+Newest notices lead the stack; the older ones that do not fit fold into a "2 more" button under it,
+with the danger glyph while a failure is among them, that opens the notification center. A view's row of actions at the bottom of the window (the resolver's Save
 resolved file) stays clear: the stack rises `LG` above it while it shows
 (`ui::toast::keep_clear`). Every card has one layout in every theme, padded `toast_pad` (tighter in
 Dense) and shaped like the other floating layers of the style: the kind's glyph (`icon_toast`,
@@ -969,8 +970,9 @@ failures lead with a plain explanation (a missing identity offers Open Git setti
 other error shows git's message under its title from its reason on, with the lines that continue
 it (the files a refusal names after its colon), and git's output is in the notification
 center (its tooltip, up to 1,200 characters, and Copy, all of it). A card and a center row show
-at most 4 lines and 280 characters of a body (`BODY_LINES`, `BODY_CHARS`), with "…" where a
-sentence is cut. Screen readers hear an error as an alert with its
+at most 4 lines, counted as drawn after wrapping, and 280 characters of a body (`BODY_LINES`,
+`BODY_CHARS`), with "…" where a sentence is cut; Canopy's own explanation of an error and what a
+decision is about are never cut. Screen readers hear an error as an alert with its
 message. A stop that waits on the user (a conflict to resolve) is not a failure: its card takes
 the `warning` tone and `WARNING` glyph instead of `danger` and `WARNING_CIRCLE`, lasts as long as
 an error, and is announced politely.
@@ -988,8 +990,9 @@ waits on the user; a decision
 stays 15 seconds, then waits in the center and counts on the bell. Design systems settle on these
 ranges (Atlassian flags 5 to 15 s, Canva 5 s up to 10, SAP Fiori 4 to 10), and as WCAG 2.2.1 asks,
 the timers run only while the pointer is off the stack, no card button has keyboard focus and the
-window has focus. The stack retains five notices; a sixth pushes out the oldest routine one, then
-the oldest error, and a pending decision last. A card enters from the right and leaves to the
+window has focus. A folded card's timer waits until it has been on screen. The stack retains five
+notices; a sixth pushes out the oldest routine one, then the oldest error, and a pending decision
+last; one pushed out before it was seen counts on the bell. A card enters from the right and leaves to the
 right as it fades, and the cards above one that left slide into its place (`TOAST_SHIFT`, instant
 with reduced motion).
 
