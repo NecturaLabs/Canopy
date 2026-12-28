@@ -85,13 +85,13 @@ where
 /// Feed only the next rows of the same topological stream. Start with a fresh state if
 /// the already-consumed prefix changes.
 #[derive(Default)]
-struct Layout {
+pub(crate) struct Layout {
     lanes: Vec<Option<Lane>>,
     next_color: u16,
 }
 
 impl Layout {
-    fn push(&mut self, oid: Oid, parents: &[Oid]) -> GraphRow {
+    pub(crate) fn push(&mut self, oid: Oid, parents: &[Oid]) -> GraphRow {
         let Self { lanes, next_color } = self;
         let before = lanes.clone();
 
