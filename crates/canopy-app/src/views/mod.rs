@@ -17,9 +17,13 @@ pub mod statusbar;
 pub mod toolbar;
 pub mod welcome;
 
-use egui::{Align, FontId, Layout, RichText, Ui, vec2};
+use std::sync::Arc;
+
+use egui::epaint::ClippedShape;
+use egui::{Align, FontId, Id, Layout, Rect, RichText, Shape, Ui, vec2};
 use egui_phosphor::regular as icon;
 
+use crate::ui::motion;
 use crate::ui::theme::{self, palette};
 
 /// The widest a failed read's message grows, so a long error wraps into lines that read easily.
@@ -53,9 +57,98 @@ pub(crate) fn read_failed(ui: &mut Ui, title: &str, message: &str, action: impl 
     });
 }
 
+/// A pane as it last looked with everything loaded.
+#[derive(Clone)]
+struct Settled {
+    rect: Rect,
+    shapes: Arc<[ClippedShape]>,
+    /// When what replaces it was asked for.
+    waiting: Option<f64>,
+}
+
+/// Draws a pane whose content is read off the UI thread. A read takes a frame or two, and an empty
+/// pane for that long is a flash with every step through a list: while `loading`, the pane keeps
+/// its last picture until the new content is there, for at most as long as a passive load may stay
+/// silent. Only the picture is old: the pane under it is already the new one, for the keyboard and
+/// for screen readers.
+pub(crate) fn steady(ui: &mut Ui, key: Id, loading: bool, add: impl FnOnce(&mut Ui)) {
+    let rect = ui.max_rect();
+    let layer = ui.layer_id();
+    let start = ui.painter().add(Shape::Noop);
+    add(ui);
+    let last = ui.data(|d| d.get_temp::<Settled>(key));
+    if !loading {
+        let shapes = ui.ctx().graphics(|g| {
+            let drawn = g
+                .get(layer)
+                .map(|list| list.all_entries().skip(start.0 + 1));
+            drawn.map_or_else(Vec::new, |shapes| shapes.cloned().collect())
+        });
+        let settled = Settled {
+            rect,
+            shapes: shapes.into(),
+            waiting: None,
+        };
+        ui.data_mut(|d| d.insert_temp(key, settled));
+        return;
+    }
+    let Some(mut settled) = last.filter(|s| s.rect == rect) else {
+        return;
+    };
+    let now = ui.input(|i| i.time);
+    let waited = nectura_ui::to_f32(now - *settled.waiting.get_or_insert(now));
+    if waited < motion::LOADING_DELAY {
+        let painter = ui.painter();
+        painter.rect_filled(rect, egui::CornerRadius::ZERO, palette(ui.ctx()).s().pane);
+        for shape in settled.shapes.iter() {
+            painter
+                .with_clip_rect(shape.clip_rect)
+                .add(shape.shape.clone());
+        }
+        let left = std::time::Duration::from_secs_f32(motion::LOADING_DELAY - waited);
+        ui.ctx().request_repaint_after(left);
+    }
+    ui.data_mut(|d| d.insert_temp(key, settled));
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+
+    /// A pane whose new content is on its way keeps its last picture for a moment, so a step
+    /// through a list does not flash; a read that takes longer shows that it is loading, and a pane
+    /// of another size has no picture to keep.
+    #[test]
+    fn a_loading_pane_keeps_its_last_picture_for_a_moment() {
+        let ctx = crate::ui::kit::testkit::ctx();
+        let key = egui::Id::new("steady-test");
+        let frame = |time: f64, width: f32, loading: bool, text: &str| {
+            let size = egui::vec2(width, 200.0);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                super::steady(ui, key, loading, |ui| {
+                    ui.label(text);
+                });
+            });
+            out.textures_delta.clear();
+            // What is on top: the last text painted.
+            let last = out.shapes.iter().rev().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            });
+            last.expect("some text")
+        };
+        assert_eq!(frame(1.0, 300.0, false, "old"), "old");
+        assert_eq!(frame(1.01, 300.0, true, "nothing yet"), "old");
+        assert_eq!(frame(1.10, 300.0, true, "nothing yet"), "old");
+        assert_eq!(frame(1.30, 300.0, true, "loading"), "loading");
+        assert_eq!(frame(1.31, 300.0, false, "new"), "new");
+        assert_eq!(frame(1.32, 400.0, true, "nothing yet"), "nothing yet");
+    }
 
     /// Stock egui widgets and tooltips that have a kit component (design spec 8.1). A view uses
     /// the kit one instead, so every control looks, moves and speaks the same.

@@ -21,6 +21,7 @@ use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::{Button, IconButton, Size, menu, paint};
 use crate::ui::theme::{self, palette};
+use crate::ui::widgets;
 use crate::views::commit_detail;
 use crate::worker::Op;
 
@@ -445,7 +446,7 @@ fn reserve_footer(ui: &mut Ui, r: &Resolver) -> egui::Rect {
         .exact_size(inner_height + 2.0 * FOOTER_PAD.y)
         .resizable(false)
         .show_separator_line(false)
-        .frame(egui::Frame::new().fill(s.panel).inner_margin(FOOTER_PAD))
+        .frame(egui::Frame::new().fill(s.pane).inner_margin(FOOTER_PAD))
         .show(ui, |ui| ui.max_rect());
     // The conflict notice that brought the user here must not cover Save as resolved (#253).
     crate::ui::toast::keep_clear(ui.ctx(), shown.response.rect);
@@ -808,13 +809,13 @@ fn code_lines(
             resp.clone().kit_tooltip(line.as_str()).show();
         }
         if let Some(Numbers { first, .. }) = numbers {
-            ui.painter().text(
-                egui::pos2(rect.min.x + gutter - theme::SM, top + row_h / 2.0),
-                egui::Align2::RIGHT_CENTER,
-                (first + i).to_string(),
-                number_font(),
-                palette(ui.ctx()).text_faint,
-            );
+            let ink = palette(ui.ctx()).text_faint;
+            let painter = ui.painter();
+            let g = painter.layout_no_wrap((first + i).to_string(), number_font(), ink);
+            let cy = top + row_h / 2.0;
+            let y = widgets::level_with(painter, &g, code_font(), cy);
+            let x = rect.min.x + gutter - theme::SM - g.size().x;
+            painter.galley(egui::pos2(x, y), g, ink);
         }
         let y = top + (row_h - galley.size().y) / 2.0;
         ui.painter()

@@ -883,11 +883,9 @@ fn file_stats(ui: &mut Ui, d: &CommitDetails) {
     if let Some(galley) = after {
         if joined {
             let fallback = if d.stats_known { p.text } else { p.text_faint };
-            painter.galley(
-                pos2(left + title_w + theme::SM, cy - galley.size().y / 2.0),
-                galley,
-                fallback,
-            );
+            let font = FontId::new(m.lead_size, theme::semibold());
+            let y = widgets::level_with(&painter, &galley, font, cy);
+            painter.galley(pos2(left + title_w + theme::SM, y), galley, fallback);
         } else if stacked {
             let at = pos2(left, rect.top() + m.section_header_height);
             painter.galley(at, galley, p.text);
@@ -1200,7 +1198,8 @@ fn file_list_row_inner(
         }
         if let Some(g) = stats {
             right -= g.size().x;
-            painter.galley(pos2(right, cy - g.size().y / 2.0), g, p.text);
+            let y = widgets::level_with(painter, &g, name_font.clone(), cy);
+            painter.galley(pos2(right, y), g, p.text);
             right -= ROW_GAP;
         }
         if f.lfs {

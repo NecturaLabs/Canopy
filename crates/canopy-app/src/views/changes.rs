@@ -194,7 +194,13 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
         });
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(s.pane))
-        .show(ui, |ui| file_pane(ui, tab, &snap, actions));
+        .show(ui, |ui| {
+            let loading = tab.resolver.is_none() && tab.diff_loading();
+            let picture = egui::Id::new(("changes-file-picture", &tab.path));
+            crate::views::steady(ui, picture, loading, |ui| {
+                file_pane(ui, tab, &snap, actions);
+            });
+        });
     // Shown over both panes, so their scrolling cannot take the drag from it. The seam to the diff
     // runs beside the composer too, whose panel has a ground of its own.
     let rect = list.response.rect;
@@ -1828,16 +1834,6 @@ fn commit_receipt(ui: &mut Ui, id: &str, since: f32) {
     const FADE_IN: f32 = 0.12;
     const FADE_OUT: f32 = 0.18;
     let now = ui.input(|i| i.time);
-    let shown = Button::new(format!("Committed {id}"))
-        .secondary()
-        .icon(icon::CHECK)
-        .icon_tone(Tone::Success)
-        .operation(Operation::Succeeded {
-            at: now - f64::from(since),
-        })
-        .full_width()
-        .id_salt("commit-receipt")
-        .show(ui);
     let light = if motion::reduced() {
         1.0
     } else {
@@ -1845,12 +1841,25 @@ fn commit_receipt(ui: &mut Ui, id: &str, since: f32) {
             .min((motion::OUTCOME_HOLD - since) / FADE_OUT)
             .clamp(0.0, 1.0)
     };
-    let radius = CornerRadius::same(theme::metrics().radius);
-    ui.painter().rect_filled(
-        shown.rect,
-        radius,
-        palette(ui.ctx()).success_tint().gamma_multiply(light),
-    );
+    let p = palette(ui.ctx());
+    let m = theme::metrics();
+    // The green a branch's pill would have, under the tick: a wash of green over the grey button
+    // was a dull grey itself.
+    let (green, _, ink) = p.pill(p.success, false);
+    let place = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), m.control));
+    let radius = CornerRadius::same(m.radius);
+    ui.painter()
+        .rect_filled(place, radius, p.s().raised.top.lerp_to_gamma(green, light));
+    let text = RichText::new(format!("Committed {id}")).color(ink);
+    Button::new(text)
+        .ghost()
+        .icon(icon::CHECK)
+        .operation(Operation::Succeeded {
+            at: now - f64::from(since),
+        })
+        .full_width()
+        .id_salt("commit-receipt")
+        .show(ui);
     ui.ctx().request_repaint();
 }
 

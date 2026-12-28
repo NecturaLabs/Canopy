@@ -20,6 +20,27 @@ pub fn change_style(p: &Palette, kind: ChangeKind) -> Color32 {
     }
 }
 
+/// How far the baseline of a galley's first line is below its top.
+fn baseline(galley: &egui::Galley) -> f32 {
+    galley.rows.first().map_or(0.0, |row| {
+        row.pos.y + row.glyphs.first().map_or(0.0, |glyph| glyph.pos.y)
+    })
+}
+
+/// The top of `galley` that puts it on the baseline of text in `font` centred on `cy`: two faces or
+/// sizes centred by their boxes stand a pixel apart.
+pub fn level_with(
+    painter: &egui::Painter,
+    galley: &egui::Galley,
+    font: egui::FontId,
+    cy: f32,
+) -> f32 {
+    let beside = painter.layout_no_wrap("0".to_owned(), font, Color32::PLACEHOLDER);
+    let pixels = painter.pixels_per_point();
+    let top = ((cy - beside.size().y / 2.0) * pixels).round() / pixels;
+    top + baseline(&beside) - baseline(galley)
+}
+
 /// Splits a path into (file name, parent directory).
 pub fn split_path(path: &str) -> (&str, &str) {
     path.rsplit_once('/')

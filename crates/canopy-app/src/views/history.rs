@@ -358,7 +358,11 @@ pub fn show(
                 .layout(Layout::top_down(Align::Min)),
         );
         pane.set_clip_rect(top.intersect(ui.clip_rect()));
-        commit_detail::show(&mut pane, tab, settings, actions);
+        let loading = tab.details_loading();
+        let picture = egui::Id::new(("history-details-picture", &tab.path));
+        crate::views::steady(&mut pane, picture, loading, |ui| {
+            commit_detail::show(ui, tab, settings, actions);
+        });
         // The seam between the table and the details (concept 1's `.h-det` top border), in the
         // theme's pane separation.
         let seam = paint::pane_seam(p, s.border);
@@ -903,6 +907,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
                 );
             }
             if response.has_focus() && !egui::Popup::is_any_open(ui.ctx()) {
+                crate::ui::kit::row::claim_arrows(ui, false);
                 ui.memory_mut(|memory| {
                     memory.set_focus_lock_filter(
                         proxy_id,
