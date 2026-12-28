@@ -148,7 +148,7 @@ jobs:
         include:
           - { os: Linux, hosted: ubuntu-latest }
           - { os: macOS, hosted: macos-latest }
-          # One Windows job takes 12 minutes, about 10 of them running tests. macOS stays whole: the plan runs five macOS jobs at a time.
+          # One Windows job would spend about 7 minutes running tests. macOS stays whole: the plan runs five macOS jobs at a time.
           - { os: Windows, hosted: windows-latest, shard: 1 }
           - { os: Windows, hosted: windows-latest, shard: 2 }
           - { os: Windows, hosted: windows-latest, shard: 3 }
