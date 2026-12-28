@@ -1338,6 +1338,8 @@ pub struct RepoTab {
     pub parked_resolvers: Vec<Resolver>,
     /// Side-by-side diff and syntax highlighting (from the settings).
     pub split_diff: bool,
+    /// Side by side was chosen in a pane too narrow for it, so it shows there too.
+    pub split_anyway: bool,
     pub highlight_diff: bool,
     /// Comfortable or dense request list items (from the settings).
     pub request_density: RequestDensity,
@@ -1600,6 +1602,7 @@ impl RepoTab {
             resolver: None,
             parked_resolvers: Vec::new(),
             split_diff: false,
+            split_anyway: false,
             request_density: RequestDensity::default(),
             highlight_diff: true,
             check_message: true,

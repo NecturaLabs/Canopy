@@ -523,6 +523,9 @@ in the density's metrics:
   options, layout switch, Blame and the file's action keep to the right edge. From 720 points it
   is one row, the name cut to leave the controls their room; narrower, it is one row when both
   parts fit whole (measured on the two-row layout for that file) and two rows otherwise.
+- A pane narrower than 760 points (`SPLIT_MIN_WIDTH`) shows a diff unified whatever the stored
+  layout, which it leaves alone; the switch shows what is on screen, and choosing Side by side
+  there applies there (`RepoTab::split_anyway`).
 - The versions of a conflict (no line numbers) drop the indentation their lines share. Lines
   wider than the conflict scroll sideways and fade out at its edge. A file both sides deleted
   offers one "Delete it", not one per side.

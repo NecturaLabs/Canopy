@@ -166,7 +166,7 @@ change when current settings change; Canopy never rewrites existing commits to f
 | Hunk staging, unstaging and discard | Done | Yes | Yes | Yes |
 | Line-level staging | Done | Yes | Yes | Yes |
 | Diff with old and new line numbers | Done | Yes | Yes | Yes |
-| Side-by-side diff: scroll both panes together to read long lines; line numbers and change markers stay in place. New or deleted files stay in one column. | Done; scrolling and fixed numbers unreleased (#391) | Yes | Yes | No |
+| Side-by-side diff: scroll both panes together to read long lines; line numbers and change markers stay in place. New or deleted files stay in one column. A diff pane narrower than 760 points shows unified and keeps the choice for when there is room; choosing Side by side there shows it anyway, in that tab. Focus first changed line scrolls both halves to the first character that differs. | Done; scrolling and fixed numbers unreleased (#391) | Yes | Yes | No |
 | Syntax highlighting in diffs, blame and conflicts | Done | Yes | Yes | ? |
 | Image diff: local PNG and JPEG, old and new side by side | Unreleased | Yes | Yes | ? |
 | Ignore whitespace, context lines setting | Done | Yes | Yes | Yes |
