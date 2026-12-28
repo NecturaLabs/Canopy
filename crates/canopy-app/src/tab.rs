@@ -217,6 +217,8 @@ pub enum ChangesPane {
 pub struct ChangesLayout {
     pub compact: bool,
     pub pane: ChangesPane,
+    /// Gives the open file's row the keyboard once: Escape leads back to it.
+    pub focus_file: bool,
 }
 
 impl ChangesLayout {
@@ -1256,6 +1258,31 @@ pub struct SnapIndex {
     pub bisect_checkout_in_history: bool,
     /// The first bad commit a bisect found has a row in the loaded History.
     pub bisect_result_in_history: bool,
+    /// While there are conflicts, the graph colour of every loaded branch tip, by the name a conflict
+    /// marker gives it (`main`, `origin/main`).
+    pub tip_colors: std::collections::HashMap<String, u16>,
+}
+
+/// [`SnapIndex::tip_colors`]; a local branch wins over a remote one of the same name.
+fn tip_colors(s: &RepoSnapshot) -> std::collections::HashMap<String, u16> {
+    if s.status.conflicted.is_empty() {
+        return std::collections::HashMap::new();
+    }
+    let colors: std::collections::HashMap<_, _> = s
+        .commits
+        .iter()
+        .zip(&s.graph)
+        .map(|(commit, row)| (commit.oid, row.color))
+        .collect();
+    let remote = s
+        .remote_branches
+        .iter()
+        .map(|b| (format!("{}/{}", b.remote, b.branch), b.target));
+    let local = s.branches.iter().map(|b| (b.name.clone(), b.target));
+    remote
+        .chain(local)
+        .filter_map(|(name, tip)| Some((name, *colors.get(&tip?)?)))
+        .collect()
 }
 
 impl SnapIndex {
@@ -1284,6 +1311,7 @@ impl SnapIndex {
             bisect_result_in_history: s.state == canopy_core::RepoState::Bisect
                 && matches!(&s.bisect, Some(canopy_core::BisectView::FirstBad(result))
                     if s.commits.iter().any(|row| row.oid == result.oid)),
+            tip_colors: tip_colors(s),
         };
         index.update_submodules(s);
         index
@@ -3233,6 +3261,21 @@ impl RepoTab {
         self.pending_diff = Some(key.clone());
         self.awaiting_diff = true;
         self.worker.send(Job::Diff(key));
+    }
+
+    /// Whether the open file's diff is still on its way.
+    pub fn diff_loading(&self) -> bool {
+        self.file.is_some()
+            && self.diff_error.is_none()
+            && (self.diff.is_none() || !self.diff_patch_options_match())
+    }
+
+    /// Whether the selected commit, or the file it opens with, is still on its way.
+    pub fn details_loading(&self) -> bool {
+        match &self.details {
+            None => self.selected_commit.is_some() && self.details_error.is_none(),
+            Some(d) => self.diff_loading() || (self.file.is_none() && !d.files.is_empty()),
+        }
     }
 
     /// Whether the current context and whitespace match the open diff's request.

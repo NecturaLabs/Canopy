@@ -51,9 +51,9 @@ colours themselves (amber a brighter one), in light themes a brighter, more chro
 a wash reads clean rather than beige, khaki or lilac. `Palette::wash` gives every badge, chip and ref pill
 such a base: a status colour its tone, any other colour a lifted one on a light theme
 (`light_washes_keep_their_colour`); text and the status colour stay readable on every wash
-(`status_washes_keep_text_readable`). `danger` is the text-grade red; `danger_base` is concept 1's
-`#e5484d` red for error rings, the danger button's focus ring and danger fills; `danger_solid`
-fills the danger button. Light themes ring the switch knob in `knob_edge`. Disabled controls use
+(`status_washes_keep_text_readable`). `danger` is the text-grade red. `danger_base` colours
+error rings and the Danger button's focus ring and tints its tonal fill. `danger_solid`
+fills strong error count badges. Light themes ring the switch knob in `knob_edge`. Disabled controls use
 `Palette::disabled_text` on `Surfaces::disabled_fill` with a `disabled_edge` ring (icon buttons too), flat in both
 styles and never dimmed again with `DISABLED_ALPHA` (`disabled_tokens_are_readable`: at least
 3:1, 4.5:1 at high contrast). A banner's or callout's action can be disabled too, so disabled text
@@ -325,6 +325,10 @@ kit's helpers in `nectura-ui/src/kit/anim.rs`.
 | (kit) | 200ms | Another theme or contrast: the window's last picture fades out over the new look (`kit::crossfade`). A slow frame moves it on by a thirtieth of a second at most (`motion::step`) |
 | `LOADING_DELAY` / `LOADING_MIN` | 150 / 400ms | Passive loading (skeleton rows, a field checking its value) appears late and stays a minimum time. A button's own operation (Fetch, Pull) is the user's action: its spinner starts at the click and crossfades in over `BASE` |
 
+A pane whose content is read off the UI thread (the commit details, a file's diff) keeps its last
+picture until the new content is there, for `LOADING_DELAY` at most (`views::steady`), so a walk
+through a list does not flash an empty pane at every step.
+
 In Changes, History and the sidebar's branch, remote branch, tag, stash and submodule lists, row
 motion starts only when repository data changes. The unfiltered History graph slides as a block,
 with its labels and hit targets, so adjacent lane segments stay joined. Other lists keep their
@@ -455,7 +459,7 @@ in the density's metrics:
   whole-app density (Settings, Appearance, Density) sets metrics, radii and type size for every
   view and is stored on its own (`Settings::request_density`, `Settings, Appearance, Request list`;
   default Comfortable), so Dense text in a Comfortable app and the other way round are both valid.
-  The request details header uses the same field colours and label tints as the list.
+  The request details header uses the same text colours and label tints as the list.
 - The list's header holds the filter field (`SearchField`, the Filter command's chord as its
   keycap) with a funnel `IconButton` (active while a filter other than the text is set, named
   "Filters: N on") and a sort `IconButton` (a menu with the current choice checked). The funnel's
@@ -670,11 +674,13 @@ setters (`size`, `icon`, `enabled`, `tooltip`, `disabled_reason`, `shortcut`, `i
 `full_width`, `min_width`), and `show(ui)`; each also implements `egui::Widget`. Components read
 colours, metrics and options themselves and report their AccessKit role and label. Buttons come in
 Primary, Secondary, Ghost and Danger at Sm, Md and Lg, plus icon, tool, link and split buttons.
-Primary and Danger are tonal, never solid (`Palette::tonal`): on a dark theme the raised control
-ground with 46% of the saturated fill of the accent (or `danger`) under a nearly white label, on a
-light one white with 24% of it (a tint of the grey ground was a dusty colour) under a label in that
-colour, both more when hovered and pressed; high contrast tints lightly for the strongest label.
-Every label is semibold and reads at 4.5:1. A button's
+Primary and Danger are tonal (`Palette::tonal`). On dark themes the fill keeps the hue of the
+accent or danger colour and up to 75% of its chroma under a nearly white label. Its OKLab
+lightness rises from 0.42 at rest to 0.47 on hover and 0.51 on press. Light themes tint white
+with 24% of the colour at rest and deepen the tint on hover and press. High contrast keeps a
+light tint and adds an outline. Daylight uses burnt orange for warning text and icons.
+Every label is semibold and reads at 4.5:1. On a split button the label and arrow each
+adjust to the fill of their own half during hover and press. A button's
 shortcut is a step quieter than its label and reads at 4.5:1 too. Disabled controls have the flat
 `disabled_fill` and stay hoverable for their reason; a disabled icon-only button is a faint bare
 icon (`Palette::disabled_icon`, 3:1). Keyboard focus
@@ -1019,8 +1025,8 @@ the last picture, and an author without a picture keeps initials (never a genera
 Overlay cards (glass with Translucent surfaces on) share a bottom-right stack, at most 408 points
 wide and 30% of the height above the status bar tall (`STACK_SHARE`; one card always shows).
 Notices with something to do lead the stack, then the newest; those that do not fit become one row
-each under it, with their glyph and title, that opens the notification center (in a window under 480
-points tall one "2 more" button, with the danger glyph while a failure is among them). A view's row
+each under it, with their glyph and title, that opens the notification center (one "2 more" button,
+with the danger glyph while a failure is among them, where a row each would pass the 30%). A view's row
 of actions at the bottom of the window (the resolver's Save as resolved) stays clear: the stack rises `LG` above it while it shows
 (`ui::toast::keep_clear`). Every card has one layout in every theme, padded `toast_pad` (tighter in
 Dense) and shaped like the other floating layers of the style: the kind's glyph (`icon_toast`,
@@ -1258,8 +1264,8 @@ for a problem, announced as "Note on …" or "Warning on …". Beside a help mar
 set apart (`HelpMark::apart`): drawn in `accent`, a further `XS` from the "?", so the two never look
 alike; it never adds a line under the help, and
 an action it suggests is a ghost button among the row's controls. Settings → Keyboard shows one key column of the cheatsheet's
-keycaps with the descriptions on a shared edge. A selected theme card has an accent ring, a halo
-and a tick; hover is a neutral hairline. Cards fill the row in whole columns and reflow with the
+keycaps with the descriptions on a shared edge. A selected theme card has an accent ring, a tinted
+fill and a tick; hover is a neutral hairline. Cards fill the row in whole columns and reflow with the
 width, using a 180-point minimum so the theme name and Recommended/Dark/Light caption stay apart. Text-field placeholders are italic and faint, and fields in a section share one width.
 Long paths in settings are cut in the middle with the whole path in a tooltip.
 

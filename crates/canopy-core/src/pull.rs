@@ -20,6 +20,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::config::{Entry, Listing, plain_bool};
 use crate::ops::PullStrategy;
 use crate::{Repo, Result, cli};
 
@@ -173,6 +174,28 @@ pub fn global_pull_config(dir: &Path) -> Result<PullConfig> {
     Reader { dir, global: true }.resolve(None)
 }
 
+/// [`Repo::pull_config_for`], or [`global_pull_config`] for a listing of the global
+/// configuration, from a listing that holds the `pull`, `merge` and `branch` sections.
+pub fn pull_config_in(listing: &Listing, branch: Option<&str>) -> Result<PullConfig> {
+    let entries: Vec<ConfigSource> = listing.entries().iter().cloned().map(source).collect();
+    Reader {
+        dir: listing.dir(),
+        global: listing.is_global(),
+    }
+    .resolve_from(&entries, branch)
+}
+
+/// `entry` as a source to name; a key without `=` is `true`.
+fn source(entry: Entry) -> ConfigSource {
+    ConfigSource {
+        key: entry.key,
+        value: entry.value.unwrap_or_else(|| "true".to_owned()),
+        scope: ConfigScope::parse(&entry.scope),
+        origin: entry.origin,
+        file: entry.file,
+    }
+}
+
 /// Reads pull settings through git in `dir`: every layer git sees there, or only the global one.
 struct Reader<'a> {
     dir: &'a Path,
@@ -181,7 +204,11 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn resolve(&self, branch: Option<&str>) -> Result<PullConfig> {
-        let entries = self.read_pull_entries()?;
+        self.resolve_from(&self.read_pull_entries()?, branch)
+    }
+
+    /// [`Self::resolve`] from entries already read, in git's reading order.
+    fn resolve_from(&self, entries: &[ConfigSource], branch: Option<&str>) -> Result<PullConfig> {
         let last = |key: &str| entries.iter().rfind(|e| e.key == key).cloned();
         // Git reads `pull.rebase` only when the branch has no setting of its own.
         let rebase = branch
@@ -212,13 +239,7 @@ impl Reader<'_> {
             crate::config::Query::Matching(r"^(pull\.(rebase|ff)|merge\.ff|branch\..*\.rebase)$"),
         )?
         .into_iter()
-        .map(|entry| ConfigSource {
-            key: entry.key,
-            value: entry.value.unwrap_or_else(|| "true".to_owned()),
-            scope: ConfigScope::parse(&entry.scope),
-            origin: entry.origin,
-            file: entry.file,
-        })
+        .map(source)
         .collect())
     }
 
@@ -250,10 +271,8 @@ impl Reader<'_> {
     /// Git's boolean reading of `value` (`true`, `yes`, `on`, `1`, any non-zero number, the empty
     /// string for false), asking git itself for the spellings that are not the obvious ones.
     fn parse_bool(&self, key: &str, value: &str) -> Result<Option<bool>> {
-        match value.to_ascii_lowercase().as_str() {
-            "true" | "yes" | "on" | "1" => return Ok(Some(true)),
-            "false" | "no" | "off" | "0" | "" => return Ok(Some(false)),
-            _ => {}
+        if let Some(known) = plain_bool(Some(value)) {
+            return Ok(Some(known));
         }
         let (code, out) = cli::run_answer(
             self.dir,

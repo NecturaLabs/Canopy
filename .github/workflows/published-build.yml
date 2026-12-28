@@ -1,0 +1,212 @@
+# Installs the build people download, on a clean machine of every platform, starts it on a small
+# repository, and removes it again: what no test of the source can show.
+name: Published build
+
+on:
+  workflow_dispatch:
+  # Once a build has been published.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FEED: https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy
+  # The runner is thrown away: Canopy may take pictures with this home folder.
+  CANOPY_SCREENSHOT_ISOLATED: "1"
+  # Mesa's plain software renderer on Windows: its Direct3D one ends the program on this machine.
+  GALLIUM_DRIVER: llvmpipe
+
+jobs:
+  # The newest build, stable or beta. The feed's files are cached for some minutes after a release.
+  newest:
+    name: Which build
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      build: ${{ steps.find.outputs.build }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build=$(gh release list -R NecturaLabs/app-updates --exclude-drafts --limit 100 --json tagName \
+            --jq '[.[].tagName | capture("^canopy-build-(?<n>[0-9]+)$").n | tonumber] | max')
+          test "$build" -gt 0
+          for _ in $(seq 60); do
+            serves=$(curl -fsSL "$FEED/beta.json" | jq -r .version)
+            [ "$serves" = "$build" ] && echo "build=$build" >> "$GITHUB_OUTPUT" && exit 0
+            sleep 15
+          done
+          echo "::error::the feed still offers $serves, not build $build"
+          exit 1
+
+  unix:
+    name: ${{ matrix.name }}
+    needs: newest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      BUILD: ${{ needs.newest.outputs.build }}
+    defaults:
+      run:
+        # With pipefail, so that an installer that fails into a pipe fails the step.
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86_64, os: ubuntu-latest }
+          - { name: Linux arm64, os: ubuntu-24.04-arm }
+          - { name: macOS Apple silicon, os: macos-latest }
+          - { name: macOS Intel, os: macos-15-intel }
+    steps:
+      - name: The machine
+        run: |
+          uname -sm
+          if command -v sw_vers >/dev/null; then sw_vers; else . /etc/os-release && echo "$PRETTY_NAME"; ldd --version | head -n 1; fi
+      - name: What a Linux desktop has and this runner lacks
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends xvfb libxkbcommon-x11-0 libegl1 libgl1 libgl1-mesa-dri libxcursor1 libxi6 libxrandr2
+      - name: Install with the published one-liner
+        run: |
+          curl -fsSL "$FEED/install.sh" | sh -s -- --beta
+          "$HOME/.local/bin/canopy" --version | tee version.txt
+          grep -wF "build $BUILD" version.txt
+          case $RUNNER_OS in
+            Linux) test -f "$HOME/.local/share/applications/io.necturalabs.Canopy.desktop" ;;
+            macOS) test -d "$HOME/Applications/Canopy.app" ;;
+          esac
+      - name: A repository to open
+        run: |
+          git init -q -b main demo && cd demo
+          git config user.name Ada && git config user.email ada@example.com
+          echo one > a.txt && git add a.txt && git commit -qm "feat: add a"
+          git switch -qc topic && echo two > b.txt && git add b.txt && git commit -qm "feat: add b"
+          git switch -q main && git merge -q --no-ff -m "Merge branch 'topic'" topic
+          echo three >> a.txt
+      - name: Start it and look at it
+        run: |
+          run=()
+          [ "$RUNNER_OS" = Linux ] && run=(xvfb-run -a -s "-screen 0 1600x1000x24")
+          for view in history changes; do
+            timeout=$(command -v timeout || command -v gtimeout || true)
+            ${timeout:+"$timeout" 90} ${run[@]+"${run[@]}"} "$HOME/.local/bin/canopy" --view "$view" --screenshot "$PWD/$view.png" "$PWD/demo"
+            test "$(wc -c < "$view.png")" -gt 20000
+          done
+          # Started the ordinary way, it stays open.
+          ${run[@]+"${run[@]}"} "$HOME/.local/bin/canopy" "$PWD/demo" & app=$!
+          sleep 15
+          kill -0 "$app"
+          kill "$app"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: screens-${{ matrix.os }}
+          path: "*.png"
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Install again, then uninstall and purge
+        run: |
+          curl -fsSL "$FEED/install.sh" | sh -s -- --beta | tee again.txt
+          grep -F "Reinstalled Canopy build $BUILD" again.txt
+          curl -fsSL "$FEED/install.sh" | sh -s -- --uninstall --purge --yes
+          # The program, its menu entry and icons, settings, logs and caches. The runner's own
+          # checkout folder is in the home folder too.
+          left=$(find "$HOME" -path "$HOME/work" -prune -o -iname '*canopy*' -print 2>/dev/null || true)
+          if [ -n "$left" ]; then printf 'left behind:\n%s\n' "$left"; exit 1; fi
+
+  windows:
+    name: Windows, ${{ matrix.name }}
+    needs: newest
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      BUILD: ${{ needs.newest.outputs.build }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows PowerShell 5.1, exe: powershell }
+          - { name: PowerShell 7, exe: pwsh }
+    defaults:
+      run:
+        shell: ${{ matrix.exe }}
+    steps:
+      - name: The machine
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          "$($os.Caption) $($os.Version), PowerShell $($PSVersionTable.PSVersion)"
+      - name: Install with the published one-liner
+        run: |
+          & ([scriptblock]::Create((irm "$env:FEED/install.ps1"))) -Beta
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Canopy\canopy.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw 'canopy.exe is missing' }
+          $want = $env:BUILD
+          $have = (Get-Content (Join-Path $env:LOCALAPPDATA 'Programs\Canopy\VERSION')).Trim()
+          if ($have -ne "$want") { throw "installed $have, the feed has $want" }
+          $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.necturalabs.Canopy'
+          if ($entry.DisplayVersion -ne "$want") { throw 'Apps & features has no entry for it' }
+          if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Canopy.lnk'))) { throw 'no Start Menu entry' }
+      # A hosted Windows machine has no graphics driver beyond OpenGL 1.1. Mesa's software one, in
+      # the program's folder, stands in for it.
+      - name: A graphics driver for this machine
+        env:
+          MESA: 26.3.3
+          MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $archive = Join-Path $env:RUNNER_TEMP 'mesa.7z'
+          Invoke-WebRequest -UseBasicParsing -OutFile $archive "https://github.com/pal1000/mesa-dist-win/releases/download/$env:MESA/mesa3d-$env:MESA-release-msvc.7z"
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:MESA_SHA256) { throw 'not the Mesa archive this workflow expects' }
+          & 7z e -y "-o$(Join-Path $env:LOCALAPPDATA 'Programs\Canopy')" $archive 'x64\opengl32.dll' 'x64\libgallium_wgl.dll' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw '7z could not unpack Mesa' }
+      - name: A repository to open
+        run: |
+          git init -q -b main demo; Set-Location demo
+          git config user.name Ada; git config user.email ada@example.com
+          Set-Content a.txt one; git add a.txt; git commit -qm "feat: add a"
+          Set-Content b.txt two; git add b.txt; git commit -qm "feat: add b"
+          Add-Content a.txt three
+      - name: Start it and look at it
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Canopy\canopy.exe'
+          foreach ($view in 'history', 'changes') {
+            $p = Start-Process -FilePath $exe -PassThru -ArgumentList @('--view', $view, '--screenshot', "`"$PWD\$view.png`"", "`"$PWD\demo`"")
+            if (-not $p.WaitForExit(90000)) { $p.Kill(); Write-Output "::warning::Canopy showed no $view within 90 seconds" }
+            Write-Output "$view exit code $($p.ExitCode)"
+            if (Test-Path "$view.png") { "$view.png $((Get-Item "$view.png").Length) bytes" }
+          }
+          Get-ChildItem -Recurse -File (Join-Path $env:LOCALAPPDATA 'NecturaLabs'), (Join-Path $env:APPDATA 'NecturaLabs') -ErrorAction SilentlyContinue | Where-Object Name -like '*.jsonl' | ForEach-Object { Get-Content $_.FullName -Tail 15 }
+          foreach ($view in 'history', 'changes') { if (-not (Test-Path "$view.png")) { throw "no picture of $view" } }
+          # Started the ordinary way, it stays open.
+          $p = Start-Process -FilePath $exe -PassThru -ArgumentList "`"$PWD\demo`""
+          Start-Sleep -Seconds 15
+          if ($p.HasExited) { throw "Canopy closed by itself with exit code $($p.ExitCode)" }
+          $p.Kill()
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: screens-windows-${{ matrix.exe }}
+          path: "*.png"
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Uninstall and purge
+        if: ${{ !cancelled() }}
+        run: |
+          & ([scriptblock]::Create((irm "$env:FEED/install.ps1"))) -Uninstall -Purge -Yes
+          $left = @(Get-ChildItem -Force (Join-Path $env:LOCALAPPDATA 'Programs\Canopy') | ForEach-Object Name)
+          if (($left -join ',') -ne 'libgallium_wgl.dll,opengl32.dll') { throw "left behind: $left" }
+          if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.necturalabs.Canopy') { throw 'the Apps & features entry is still there' }
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -like '*Canopy*') { throw 'the folder is still on PATH' }
+          $left = @(Get-ChildItem -Force -Recurse -Filter '*canopy*' $env:APPDATA, $env:LOCALAPPDATA -ErrorAction SilentlyContinue |
+            Where-Object FullName -ne (Join-Path $env:LOCALAPPDATA 'Programs\Canopy') | ForEach-Object FullName)
+          if ($left) { throw "left behind: $($left -join ', ')" }

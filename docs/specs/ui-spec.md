@@ -10,7 +10,7 @@ options; do not use them as instructions to change the UI.
 |---|---|
 | Minimum window | 900×560 desktop units. Interface zoom does not raise that minimum. See [Layout](../design.md#layout). |
 | Toolbar | The toolbar never scrolls. When space runs out, it names only the active view and drops the Local only badge; it moves the remaining tools that do not fit into **More actions**. The view switcher stays in place. At the narrowest widths, Fetch, Pull and Push or Publish move into **More actions**. Document tabs can scroll independently. See [Layout](../design.md#layout). |
-| Type | The metrics retain a 38-point welcome heading and fractional sizes. Comfortable metadata is 12.5 points; uppercase section labels use 10.5 points. See [Typography](../design.md#typography). |
+| Type | The metrics retain a 38-point welcome heading and fractional sizes. Comfortable metadata is 12.5 points; section labels are in sentence case. See [Typography](../design.md#typography). |
 | Motion and tooltip timing | Fast enter/exit is 80/120 ms, Base 150 ms and Slow 220 ms. Normal tooltip delay is 450 ms; Quick and Slow are available. See [Motion](../design.md#motion). |
 | Select labels | Labels wrap rather than shortening to one line. Painting is capped at three rows and 4,096 characters; the accessible name keeps the full label. See [Select](../design.md#select). |
 

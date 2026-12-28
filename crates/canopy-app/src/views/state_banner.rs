@@ -60,9 +60,11 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     let conflicts = snap.status.conflicted.len();
     // The last file with every choice made waits only to be saved.
     let to_save = conflicts == 1
-        && tab
-            .resolver
-            .as_ref()
+        && snap
+            .status
+            .conflicted
+            .first()
+            .and_then(|f| tab.resolver_of(&f.path))
             .is_some_and(crate::tab::Resolver::is_ready);
     let busy = tab.running.is_some();
     egui::Panel::top("repository-operation-state")

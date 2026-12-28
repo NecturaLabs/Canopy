@@ -21,6 +21,7 @@ use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::{Button, IconButton, Size, menu, paint};
 use crate::ui::theme::{self, palette};
+use crate::ui::widgets;
 use crate::views::commit_detail;
 use crate::worker::Op;
 
@@ -93,27 +94,14 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
 /// The graph colours of the branches the two sides come from, as History draws them; none for a side
 /// that is a commit or a stash, or a branch whose commit is not loaded.
 fn side_lanes(tab: &RepoTab, current: Option<&str>) -> [Option<u16>; 2] {
-    let Some((snap, file)) = tab.snap.as_deref().zip(
-        tab.resolver
-            .as_ref()
-            .and_then(|r| r.file.as_ref()?.as_ref().ok()),
-    ) else {
+    let file = tab.resolver.as_ref().and_then(|r| r.file.as_ref());
+    let Some(region) = file
+        .and_then(|file| file.as_ref().ok())
+        .and_then(|file| file.regions().next())
+    else {
         return [None; 2];
     };
-    let Some(region) = file.regions().next() else {
-        return [None; 2];
-    };
-    let lane = |name: &str| {
-        let local = snap.branches.iter().find(|b| b.name == name);
-        let remote = || {
-            let (remote, branch) = name.split_once('/')?;
-            let is = |b: &&canopy_core::RemoteBranchInfo| b.remote == remote && b.branch == branch;
-            snap.remote_branches.iter().find(is)?.target
-        };
-        let tip = local.and_then(|b| b.target).or_else(remote)?;
-        let row = snap.commits.iter().position(|c| c.oid == tip)?;
-        Some(snap.graph.get(row)?.color)
-    };
+    let lane = |name: &str| tab.snap_index.tip_colors.get(name).copied();
     [
         lane(side_label(&region.ours_label, &Choice::Ours, current)),
         lane(side_label(&region.theirs_label, &Choice::Theirs, current)),
@@ -445,7 +433,7 @@ fn reserve_footer(ui: &mut Ui, r: &Resolver) -> egui::Rect {
         .exact_size(inner_height + 2.0 * FOOTER_PAD.y)
         .resizable(false)
         .show_separator_line(false)
-        .frame(egui::Frame::new().fill(s.panel).inner_margin(FOOTER_PAD))
+        .frame(egui::Frame::new().fill(s.pane).inner_margin(FOOTER_PAD))
         .show(ui, |ui| ui.max_rect());
     // The conflict notice that brought the user here must not cover Save as resolved (#253).
     crate::ui::toast::keep_clear(ui.ctx(), shown.response.rect);
@@ -808,13 +796,13 @@ fn code_lines(
             resp.clone().kit_tooltip(line.as_str()).show();
         }
         if let Some(Numbers { first, .. }) = numbers {
-            ui.painter().text(
-                egui::pos2(rect.min.x + gutter - theme::SM, top + row_h / 2.0),
-                egui::Align2::RIGHT_CENTER,
-                (first + i).to_string(),
-                number_font(),
-                palette(ui.ctx()).text_faint,
-            );
+            let ink = palette(ui.ctx()).text_faint;
+            let painter = ui.painter();
+            let g = painter.layout_no_wrap((first + i).to_string(), number_font(), ink);
+            let cy = top + row_h / 2.0;
+            let y = widgets::level_with(painter, &g, code_font(), cy);
+            let x = rect.min.x + gutter - theme::SM - g.size().x;
+            painter.galley(egui::pos2(x, y), g, ink);
         }
         let y = top + (row_h - galley.size().y) / 2.0;
         ui.painter()
@@ -1085,10 +1073,10 @@ fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Res
                         + region.base.as_ref().map_or(0, |base| base.len() + 1)
                 }
             };
-            let last = file.segments.iter().map(lines_of).sum();
+            let last = file.segments().iter().map(lines_of).sum();
             let count = file.conflicts();
             let mut first = 1;
-            for (i, seg) in file.segments.iter().enumerate() {
+            for (i, seg) in file.segments().iter().enumerate() {
                 let numbers = Numbers { first, last };
                 first += lines_of(seg);
                 match seg {
@@ -1096,7 +1084,7 @@ fn conflicts(ui: &mut Ui, r: &mut Resolver, after: impl FnOnce(&mut Ui, &mut Res
                         // Its own id scope: ids inside must not depend on which cards
                         // above were drawn this frame.
                         ui.push_id(("common", i), |ui| {
-                            common(ui, r, i, lines, i + 1 == file.segments.len(), numbers);
+                            common(ui, r, i, lines, i + 1 == file.segments().len(), numbers);
                         });
                     }
                     Segment::Conflict(region) => {

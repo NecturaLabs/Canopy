@@ -1260,28 +1260,19 @@ fn line_cell(
     let cy = rect.center().y;
     let nf = FontId::monospace(theme::metrics().small_size);
     let mut x = rect.min.x;
+    let number = |n: Option<u32>, right: f32| {
+        let Some(n) = n else { return };
+        let g = painter.layout_no_wrap(n.to_string(), nf.clone(), number_ink);
+        // On the code's baseline: the numbers are smaller.
+        let y = widgets::level_with(painter, &g, cx.mono.clone(), cy);
+        painter.galley(pos2(right - g.size().x, y), g, number_ink);
+    };
     if show_old {
-        if let Some(n) = line.old_no {
-            painter.text(
-                pos2(x + num_w - 4.0, cy),
-                Align2::RIGHT_CENTER,
-                n.to_string(),
-                nf.clone(),
-                number_ink,
-            );
-        }
+        number(line.old_no, x + num_w - 4.0);
         x += num_w;
     }
     if show_new {
-        if let Some(n) = line.new_no {
-            painter.text(
-                pos2(x + num_w - 4.0, cy),
-                Align2::RIGHT_CENTER,
-                n.to_string(),
-                nf,
-                number_ink,
-            );
-        }
+        number(line.new_no, x + num_w - 4.0);
         x += num_w;
     }
     painter.text(

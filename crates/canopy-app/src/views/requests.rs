@@ -1561,7 +1561,7 @@ impl RowLayout {
         meta_job.wrap.max_rows = 1;
         meta_job.wrap.break_anywhere = true;
         for (text, color) in [
-            (r.author.clone(), p.accent2),
+            (r.author.clone(), p.text_dim),
             ("  ·  ".to_owned(), p.text_faint),
             (widgets::relative_time(r.updated_at, now), p.text_faint),
         ] {
@@ -6592,7 +6592,7 @@ mod tests {
                 "the title takes the row's text"
             );
             let meta = runs(laid.meta.as_ref().expect("a meta line"));
-            assert_eq!(meta[0], ("ann".to_owned(), p.accent2), "{theme_id:?}");
+            assert_eq!(meta[0], ("ann".to_owned(), p.text_dim), "{theme_id:?}");
             assert_eq!(meta[1].1, p.text_faint, "{theme_id:?}: the age");
 
             let mut tab = loaded_tab(RequestState::Open);

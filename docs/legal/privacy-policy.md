@@ -70,7 +70,7 @@ When Canopy starts, it checks for a new version if it has not checked in the las
 
 To check, Canopy downloads a small file that names the latest version, and the file's signature, from the NecturaLabs/app-updates repository on GitHub (raw.githubusercontent.com). If Include pre-release builds is on, it downloads the same two files for pre-release builds. The request reveals your IP address to GitHub and names your Canopy build number in its User-Agent header. It contains nothing else about you. NecturaLabs does not receive the request or any record of it. GitHub's privacy statement covers what GitHub does with it.
 
-Canopy checks for updates so that you learn about bug and security fixes. Our legal basis is this legitimate interest (Article 6(1)(f) of the GDPR). To object, turn off Check for updates in the Updates section of Settings. Canopy never downloads or installs an update by itself.
+Canopy checks for updates so that you learn about bug and security fixes. Our legal basis is this legitimate interest (Article 6(1)(f) of the GDPR). To object, turn off Check for updates in the Updates section of Settings. Canopy never downloads or installs an update by itself. A copy installed from a Linux package (.deb, .rpm, AppImage or the Arch recipe) does not check at all: your package manager, or you, updates it.
 
 ## Installing an update
 

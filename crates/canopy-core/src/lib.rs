@@ -123,7 +123,7 @@ pub use ops::{
 };
 pub use options::{Cleanup, ConflictStyle, GitOptions, PushDefault};
 pub use partial::{MissingObjects, convert_legacy_partial_clone};
-pub use pull::{ConfigScope, ConfigSource, PullConfig, global_pull_config};
+pub use pull::{ConfigScope, ConfigSource, PullConfig, global_pull_config, pull_config_in};
 pub use pull_preview::PullPreview;
 pub use rebase_plan::{
     PlanAction, PlanError, PlanRow, PlanSummary, SquashMessageError, SquashMessageGroup,

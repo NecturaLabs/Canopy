@@ -25,6 +25,16 @@ use crate::views::dialogs::Dialog;
 use crate::worker::{IntegrationRequest, Op};
 use canopy_core::{MergeMode, SubmoduleState, WorktreeState};
 
+/// Whether `folder` has `branch` in it as a word of its own: `app-main` holds `main`, `domain` does not.
+fn holds_name(folder: &str, branch: &str) -> bool {
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    folder.match_indices(branch).any(|(at, found)| {
+        let (before, after) = (folder.get(..at), folder.get(at + found.len()..));
+        !word(before.and_then(|b| b.chars().next_back()))
+            && !word(after.and_then(|a| a.chars().next()))
+    })
+}
+
 /// Gap between a row's label and its badges, and between two badges.
 const BADGE_GAP: f32 = theme::XS;
 
@@ -600,9 +610,8 @@ pub fn show_on(
             if shown.len() + first > 0 { a11y::group(ui, if tree.is_empty() { Role::List } else { Role::Tree }, "Branches"); }
             motion_state.show_lane(ui, lane_paint, MotionLane::Branches, shown.len() + first, |ui, flip| {
             if let Some(name) = unborn {
-                let label = format!("{name} (no commits yet)");
                 flip.item(ui, MotionRow::Branch(name).key(), None, |ui| {
-                    let _ = row(ui, &Row { id: ui.id().with("unborn-branch"), glyph: icon::CHECK_CIRCLE, label: &label, selected: false, current: true, ahead: 0, behind: 0, hint: Some("Current branch; make the first commit to create it"), detail: None, spoken: None }, Some((list, 0)));
+                    let _ = row(ui, &Row { id: ui.id().with("unborn-branch"), glyph: icon::CHECK_CIRCLE, label: name, selected: false, current: true, ahead: 0, behind: 0, hint: Some("Current branch; make the first commit to create it"), detail: Some("no commits yet"), spoken: None }, Some((list, 0)));
                 });
             }
             animated_rows(ui, shown.len(), row_h, flip, |i| Some(branch_motion_key(&tree[shown[i].node], &snap.branches)), |ui, vi| {
@@ -820,7 +829,7 @@ pub fn show_on(
                 let mut spoken = format!("{name}, worktree on {on}");
                 // What the row says after the folder's name: the branch, unless the name already
                 // holds it, or in its place why the folder cannot be used.
-                let mut detail = Some(on).filter(|on| !name.contains(on.as_str()));
+                let mut detail = Some(on).filter(|on| !holds_name(&name, on));
                 match w.state {
                     WorktreeState::Ready => {}
                     WorktreeState::Missing => {
@@ -3106,5 +3115,20 @@ mod tests {
         assert!(title.contains("main: wip login"), "{title}");
         assert!(body.contains(&canopy_core::short_id(oid)), "{body}");
         assert!(matches!(op, Op::StashDrop(o) if o == oid), "{op:?}");
+    }
+
+    #[test]
+    fn a_worktrees_branch_is_left_out_only_where_the_folder_names_it() {
+        for (folder, branch, held) in [
+            ("app-main", "main", true),
+            ("main", "main", true),
+            ("domain", "main", false),
+            ("mainline", "main", false),
+            ("domain-main", "main", true),
+            ("wt-fix-7", "fix-7", true),
+            ("wt-fix-71", "fix-7", false),
+        ] {
+            assert_eq!(holds_name(folder, branch), held, "{folder} on {branch}");
+        }
     }
 }

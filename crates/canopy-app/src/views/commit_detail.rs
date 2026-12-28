@@ -420,7 +420,9 @@ fn commit_facts(
                 .response
                 .rect
                 .width();
-            measured.1 = ui.horizontal(|ui| commit_ids(ui, d, tab, actions)).inner;
+            measured.1 = ui
+                .horizontal(|ui| commit_ids(ui, d, tab, 0.0, actions))
+                .inner;
         })
         .response
         .rect
@@ -438,8 +440,8 @@ fn commit_facts(
             measured.1 = ui
                 .horizontal_wrapped(|ui| {
                     // The copy button's padding hangs out, so its icon stands under the picture.
-                    ui.add_space(-theme::metrics().button_pad_x_sm);
-                    commit_ids(ui, d, tab, actions)
+                    let hang = theme::metrics().button_pad_x_sm;
+                    commit_ids(ui, d, tab, hang, actions)
                 })
                 .inner;
         })
@@ -454,19 +456,33 @@ fn commit_facts(
 }
 
 /// The commit id (a button that copies it) and the parent ids (links to them); returns their
-/// width on one line, whether or not they wrapped.
-fn commit_ids(ui: &mut Ui, d: &CommitDetails, tab: &mut RepoTab, actions: &mut Vec<Action>) -> f32 {
+/// width on one line, whether or not they wrapped. The copy button starts `hang` left of the row.
+fn commit_ids(
+    ui: &mut Ui,
+    d: &CommitDetails,
+    tab: &mut RepoTab,
+    hang: f32,
+    actions: &mut Vec<Action>,
+) -> f32 {
     let m = theme::metrics();
     ui.spacing_mut().item_spacing.x = theme::SM;
     let mut parts: Vec<f32> = Vec::new();
+    // In a place of its own: a negative space would move the row's edge, and with it all that follows.
+    let place = ui.available_rect_before_wrap();
+    let mut out = ui.new_child(
+        UiBuilder::new()
+            .max_rect(place.translate(vec2(-hang, 0.0)))
+            .layout(*ui.layout()),
+    );
     let copy = Button::new(RichText::new(short_id(d.oid)).font(FontId::monospace(m.sha_size)))
         .icon(icon::COPY)
         .ghost()
         .size(Size::Xs)
-        .show(ui)
+        .show(&mut out)
         .kit_tooltip("Copy the commit ID")
         .detail(d.oid.to_string())
         .show();
+    ui.advance_cursor_after_rect(copy.rect.with_min_x(copy.rect.left() + hang));
     parts.push(copy.rect.width());
     copy.widget_info(|| {
         egui::WidgetInfo::labeled(
@@ -478,7 +494,17 @@ fn commit_ids(ui: &mut Ui, d: &CommitDetails, tab: &mut RepoTab, actions: &mut V
     if copy.clicked() {
         actions.push(Action::Copy(d.oid.to_string()));
     }
-    if !d.parents.is_empty() {
+    if let Some(first) = d.parents.first() {
+        // The label starts the next row with its first id, never ends one without it.
+        let mono = FontId::monospace(m.sha_size);
+        let needs = widgets::text_width(ui, parents_label(d), &FontId::proportional(m.meta_size))
+            + theme::SM
+            + widgets::text_width(ui, &short_id(*first), &mono);
+        if ui.layout().main_wrap && needs > ui.available_size_before_wrap().x {
+            ui.end_row();
+            // As tall as the link, so that the label shares its centre line.
+            ui.set_row_height(theme::MIN_TARGET);
+        }
         parts.push(fact_label(ui, parents_label(d)).width());
     }
     for (i, parent) in d.parents.iter().enumerate() {
@@ -883,11 +909,9 @@ fn file_stats(ui: &mut Ui, d: &CommitDetails) {
     if let Some(galley) = after {
         if joined {
             let fallback = if d.stats_known { p.text } else { p.text_faint };
-            painter.galley(
-                pos2(left + title_w + theme::SM, cy - galley.size().y / 2.0),
-                galley,
-                fallback,
-            );
+            let font = FontId::new(m.lead_size, theme::semibold());
+            let y = widgets::level_with(&painter, &galley, font, cy);
+            painter.galley(pos2(left + title_w + theme::SM, y), galley, fallback);
         } else if stacked {
             let at = pos2(left, rect.top() + m.section_header_height);
             painter.galley(at, galley, p.text);
@@ -1200,7 +1224,8 @@ fn file_list_row_inner(
         }
         if let Some(g) = stats {
             right -= g.size().x;
-            painter.galley(pos2(right, cy - g.size().y / 2.0), g, p.text);
+            let y = widgets::level_with(painter, &g, name_font.clone(), cy);
+            painter.galley(pos2(right, y), g, p.text);
             right -= ROW_GAP;
         }
         if f.lfs {
