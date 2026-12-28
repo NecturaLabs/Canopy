@@ -2192,6 +2192,7 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                             | Op::Merge(..)
                             | Op::UpdateFromBase { .. }
                     );
+                    let edits = matches!(op, Op::EditCommits(_));
                     // A leftover autostash (an external `git merge --squash --autostash`) is
                     // not this operation's: only one that appears during it is reported.
                     let held_before = integrates && repo.autostash_held();
@@ -2289,6 +2290,16 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                     {
                         emit(removed);
                     }
+                    // An Edit step stops the rebase where it was asked to: nothing failed, and
+                    // the commits are not edited yet.
+                    let label = if edits
+                        && result.is_ok()
+                        && repo.git().state() != git2::RepositoryState::Clean
+                    {
+                        PAUSED_EDIT.to_owned()
+                    } else {
+                        label
+                    };
                     let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                     match &result {
                         Ok(_) => tracing::info!(operation = %label, ms, "operation succeeded"),
@@ -2562,6 +2573,9 @@ fn trusted_now(repo: &Repo) -> bool {
     TRUST_VERSION.set(trust.version);
     !trust.safety || repo.is_in_trusted_folder(&trust.folders)
 }
+
+/// The label of a commit edit that stopped at an Edit step.
+const PAUSED_EDIT: &str = "Pausing the rebase";
 
 fn rebase_readiness(
     repo: &Repo,
@@ -3568,6 +3582,37 @@ mod tests {
         let log = canopy_core::cli::run(&path, &["log", "--format=%s"]).expect("log");
         assert_eq!(log, "second\nthird\nfirst\n");
         assert!(path.join("added").exists());
+
+        // An Edit step stops, and says so rather than that the commits are edited.
+        let head = repo.head().expect("new head");
+        let canopy_core::CommitRange::Ready(rows, upstream) = repo.review_commit_range(base, &head)
+        else {
+            panic!("expected local range");
+        };
+        let order = rows.iter().map(|row| row.oid).collect::<Vec<_>>();
+        let action = [canopy_core::PlanAction::Edit, canopy_core::PlanAction::Pick];
+        worker.send(Job::Op(Op::EditCommits(Box::new(
+            super::RebaseReadinessInput {
+                base,
+                expected: head,
+                pinned_order: order.clone(),
+                pinned_upstream: upstream,
+                plan: std::iter::zip(order, action)
+                    .map(|(oid, action)| canopy_core::PlanRow { oid, action })
+                    .collect(),
+                drafts: Vec::new(),
+            },
+        ))));
+        let (label, result) = loop {
+            match worker.events.recv_timeout(Duration::from_secs(10)) {
+                Ok(super::Event::OpFinished { label, result, .. }) => break (label, result),
+                Ok(_) => {}
+                Err(e) => panic!("no result: {e}"),
+            }
+        };
+        let said = result.expect("a stop is no failure");
+        assert!(said.starts_with("Stopped at"), "{said}");
+        assert_eq!(crate::tab::outcome_title(&label, true), "Paused the rebase");
     }
 
     #[test]

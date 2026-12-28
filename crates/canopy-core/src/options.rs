@@ -225,6 +225,8 @@ impl Repo {
     /// Runs `git rebase args…` with recursive updates off and the chosen conflict style. Canopy
     /// follows submodules explicitly after the rebase or its continuation finishes.
     pub(crate) fn rebase_cmd(&self, args: &[&str]) -> crate::Result<String> {
+        // A commit plan someone gave up outside Canopy is not this rebase's.
+        self.forget_ended_plan();
         let overrides = self.rebase_overrides();
         let mut all: Vec<&str> = overrides.iter().map(String::as_str).collect();
         all.push("rebase");

@@ -8,7 +8,9 @@
 //! is part of it.
 //!
 //! The plan is kept in `canopy-rebase` in the worktree's Git directory until the rebase ends, so
-//! messages still apply after the rebase stopped on conflicts and was continued.
+//! messages still apply after the rebase stopped on conflicts and was continued. A mark in git's
+//! own folder for the rebase says the plan is that rebase's: git removes the folder when the
+//! rebase ends in any way, so a plan left behind is never taken for a later one's.
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -33,10 +35,14 @@ const TODO_FILE: &str = "git-rebase-todo";
 /// The branch and tip a plan was made for, in git's `rebase-merge` and in Canopy's folder.
 const HEAD_NAME: &str = "head-name";
 const ORIG_HEAD: &str = "orig-head";
-/// The prepared sequence, the comment character and the messages by commit ID.
+/// The mark in [`GIT_STATE_DIR`] of a rebase that runs the plan beside it.
+const PLAN_MARK: &str = "canopy-plan";
+/// The prepared sequence, the comment character, the planned messages and the messages the
+/// commits had, both by commit ID.
 const PLAN_TODO: &str = "todo";
 const PLAN_COMMENT: &str = "comment";
 const PLAN_MESSAGES: &str = "messages";
+const PLAN_ORIGINALS: &str = "originals";
 /// Characters git may use to mark comment lines, its own default first.
 const COMMENT_CHARS: [char; 10] = ['#', ';', '@', '!', '$', '%', '^', '&', '|', ':'];
 
@@ -64,20 +70,29 @@ pub fn set_rebase_editor(editor: Option<RebaseEditor>) {
 /// Replaces `file`, which git asks to have edited, by what the plan in `plan` holds for it.
 ///
 /// The sequence is handed over only when git is rebasing the branch and tip the plan was made for;
-/// an error makes git give up before it changes anything. A message the plan does not name is
-/// left as git wrote it.
+/// an error makes git give up before it changes anything. A message the plan does not name loses
+/// only the comments git put in it. A file outside this worktree's Git directory (a hook that
+/// commits somewhere else inherits the editor) is left alone.
 pub fn edit_rebase_file(plan: &Path, file: &Path) -> Result<()> {
-    let state = plan
+    let git_dir = plan
         .parent()
-        .ok_or_else(|| Error::invalid("The commit plan has no Git directory."))?
-        .join(GIT_STATE_DIR);
-    if !belongs_to(plan, &state) {
-        return Err(Error::invalid(
-            "The branch changed after the plan was checked.",
-        ));
-    }
-    if file.file_name() == Some(OsStr::new(TODO_FILE)) {
+        .ok_or_else(|| Error::invalid("The commit plan has no Git directory."))?;
+    let state = git_dir.join(GIT_STATE_DIR);
+    let within = |dir: &Path| {
+        let folder = file.parent().and_then(|folder| folder.canonicalize().ok());
+        folder.is_some() && folder == dir.canonicalize().ok()
+    };
+    if within(&state) && file.file_name() == Some(OsStr::new(TODO_FILE)) {
+        if !made_for(plan, &state) {
+            return Err(Error::invalid(
+                "The branch changed after the plan was checked.",
+            ));
+        }
         std::fs::copy(plan.join(PLAN_TODO), file)?;
+        std::fs::write(state.join(PLAN_MARK), "")?;
+        return Ok(());
+    }
+    if !(within(git_dir) || within(&state)) || !state.join(PLAN_MARK).is_file() {
         return Ok(());
     }
     let done = std::fs::read_to_string(state.join("done"))?;
@@ -90,13 +105,56 @@ pub fn edit_rebase_file(plan: &Path, file: &Path) -> Result<()> {
         let message = plan.join(PLAN_MESSAGES).join(oid.to_string());
         if message.is_file() {
             std::fs::copy(message, file)?;
+            return Ok(());
         }
+    }
+    let comment = std::fs::read(plan.join(PLAN_COMMENT))?;
+    if let Some(text) = without_comments(&std::fs::read(file)?, &comment) {
+        std::fs::write(file, original_of(plan, &text)?.unwrap_or(text))?;
     }
     Ok(())
 }
 
-/// Whether the plan in `plan` was made for the rebase git keeps in `state`.
-fn belongs_to(plan: &Path, state: &Path) -> bool {
+/// `message` without the lines that start with `comment` and the blank lines they stood between;
+/// `None` when it has no such line.
+fn without_comments(message: &[u8], comment: &[u8]) -> Option<Vec<u8>> {
+    let lines = || message.split_inclusive(|&byte| byte == b'\n');
+    if comment.is_empty() || !lines().any(|line| line.starts_with(comment)) {
+        return None;
+    }
+    let kept: Vec<u8> = lines()
+        .filter(|line| !line.starts_with(comment))
+        .flatten()
+        .copied()
+        .collect();
+    let mut text = without_blank_ends(&kept).to_vec();
+    text.push(b'\n');
+    Some(text)
+}
+
+/// `text` without its leading and trailing blank lines.
+fn without_blank_ends(text: &[u8]) -> &[u8] {
+    let blank = |line: &&[u8]| line.trim_ascii().is_empty();
+    let lines = || text.split_inclusive(|&byte| byte == b'\n');
+    let start: usize = lines().take_while(blank).map(<[u8]>::len).sum();
+    let end = text.trim_ascii_end().len();
+    text.get(start..end).unwrap_or_default()
+}
+
+/// The message one of the plan's commits had, byte for byte, when `text` is that message but for
+/// the white space around it.
+fn original_of(plan: &Path, text: &[u8]) -> Result<Option<Vec<u8>>> {
+    for entry in std::fs::read_dir(plan.join(PLAN_ORIGINALS))? {
+        let original = std::fs::read(entry?.path())?;
+        if without_blank_ends(&original) == without_blank_ends(text) {
+            return Ok(Some(original));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the plan in `plan` was made for the branch and tip of the rebase git keeps in `state`.
+fn made_for(plan: &Path, state: &Path) -> bool {
     [HEAD_NAME, ORIG_HEAD].iter().all(|name| {
         let read = |dir: &Path| {
             std::fs::read(dir.join(name))
@@ -107,16 +165,18 @@ fn belongs_to(plan: &Path, state: &Path) -> bool {
     })
 }
 
-/// The ref that keeps the tip `branch` had before its last commit edit.
+/// The ref that keeps the tip `branch` had before its last commit edit. One name for each branch,
+/// with no folders in it: `a` and, once that is deleted, `a/b` must both have room.
 pub fn before_edit_ref(branch: &str) -> String {
-    format!("refs/canopy/before-edit/{branch}/tip")
+    let name = branch.replace('%', "%25").replace('/', "%2F");
+    format!("refs/canopy/before-edit/{name}")
 }
 
 impl Repo {
     /// Checks `request` again and rewrites the branch as it plans, stashing uncommitted changes
     /// around it when [`crate::GitOptions::autostash`] says so. Returns what happened, in words.
     ///
-    /// The old tip is kept under [`before_edit_ref`] first. A stop on conflicts is an error, as for
+    /// The old tip is kept under [`before_edit_ref`] once git has begun. A stop on conflicts is an error, as for
     /// [`Repo::rebase`]; a stop at an Edit step is not.
     pub fn run_rebase_plan(&self, request: RebaseReadinessRequest<'_>) -> Result<String> {
         let ready = self
@@ -127,21 +187,18 @@ impl Repo {
         };
         let comment = self.comment_char(&ready.prepared)?;
         let plan = self.git().path().join(PLAN_DIR);
-        write_plan(&plan, branch, tip, comment, &ready.prepared)?;
-        let result = self
-            .git_cmd(&["update-ref", &before_edit_ref(branch), &tip.to_string()])
-            .and_then(|_| {
-                let base = request.base.to_string();
-                let mut args = vec![
-                    "-i",
-                    "--no-autosquash",
-                    "--no-rebase-merges",
-                    "--no-fork-point",
-                ];
-                args.extend(self.autostash_flag(true));
-                args.extend(["--", &base]);
-                self.planned_rebase(&plan, comment, &args)
-            });
+        self.write_plan(&plan, branch, tip, comment, &ready.prepared)?;
+        let base = request.base.to_string();
+        let mut args = vec![
+            "-i",
+            "--no-autosquash",
+            "--no-rebase-merges",
+            "--no-fork-point",
+        ];
+        args.extend(self.autostash_flag(true));
+        args.extend(["--", &base]);
+        let result = self.planned_rebase(&plan, comment, &args);
+        let kept = self.keep_old_tip(branch, tip);
         self.forget_ended_plan();
         result?;
         if self.state() == RepoState::Rebase {
@@ -150,11 +207,33 @@ impl Repo {
                 "Stopped at {at} for editing. Change it, then choose Continue."
             ));
         }
+        let kept = if kept {
+            format!(" is kept at {}", before_edit_ref(branch))
+        } else {
+            " is in the branch's reflog".to_owned()
+        };
         Ok(format!(
-            "Edited the commits on {branch}. The old tip {} is kept at {}.",
-            short_id(tip),
-            before_edit_ref(branch)
+            "Edited the commits on {branch}. The old tip {}{kept}.",
+            short_id(tip)
         ))
+    }
+
+    /// Keeps `tip` under [`before_edit_ref`] if git began to rewrite `branch`. When it refused to
+    /// begin (a hook, a lock), what the ref kept before is still the way back.
+    fn keep_old_tip(&self, branch: &str, tip: Oid) -> bool {
+        let began = self.state() == RepoState::Rebase
+            || self.head().is_ok_and(|head| head.oid != Some(tip));
+        let name = before_edit_ref(branch);
+        began
+            && self
+                .git_cmd(&["update-ref", &name, &tip.to_string()])
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        "the old tip was not kept: {}",
+                        cli::redact_url(&error.to_string())
+                    );
+                })
+                .is_ok()
     }
 
     /// `git rebase <flag>`, with the messages of the commit plan that started the rebase, if one
@@ -167,7 +246,9 @@ impl Repo {
             .then(|| std::fs::read_to_string(plan.join(PLAN_COMMENT)).ok())
             .flatten()
             .and_then(|text| text.chars().next())
-            .filter(|c| COMMENT_CHARS.contains(c) && belongs_to(&plan, &dir.join(GIT_STATE_DIR)));
+            .filter(|c| {
+                COMMENT_CHARS.contains(c) && dir.join(GIT_STATE_DIR).join(PLAN_MARK).is_file()
+            });
         let result = match comment {
             Some(comment) => self.planned_rebase(&plan, comment, &[flag]),
             None => self.rebase_cmd(&[flag]),
@@ -185,16 +266,14 @@ impl Repo {
             .clone()
             .ok_or_else(|| Error::invalid("Canopy cannot find its own program to edit commits."))?;
         let command = format!("\"${PROGRAM_ENV}\" {}", editor.args);
-        let mut settings = vec![
+        let settings = [
             "rebase.updateRefs=false".to_owned(),
             "rebase.missingCommitsCheck=error".to_owned(),
             format!("core.commentChar={comment}"),
+            // Any other cleanup also rewrites the messages of commits that are only picked. The
+            // editor takes out git's comments instead.
+            "commit.cleanup=verbatim".to_owned(),
         ];
-        // Git has no cleanup flag for a rebase. Its comment lines have to go whatever Canopy's
-        // choice for a new commit is, and no line of a planned message is one.
-        if self.cleanup_flag().is_some() {
-            settings.push("commit.cleanup=strip".to_owned());
-        }
         let mut all = Vec::new();
         for setting in &settings {
             all.extend(["-c", setting]);
@@ -214,14 +293,68 @@ impl Repo {
     }
 
     /// Removes the prepared plan once no rebase is in progress.
-    fn forget_ended_plan(&self) {
-        let plan = self.git().path().join(PLAN_DIR);
+    pub(crate) fn forget_ended_plan(&self) {
         if self.state() != RepoState::Rebase
-            && plan.exists()
-            && let Err(error) = std::fs::remove_dir_all(&plan)
+            && let Err(error) = clear(&self.git().path().join(PLAN_DIR))
         {
             tracing::warn!("a finished commit plan was not removed: {error}");
         }
+    }
+
+    /// Writes the prepared plan, replacing one an earlier rebase left.
+    fn write_plan(
+        &self,
+        dir: &Path,
+        branch: &str,
+        tip: Oid,
+        comment: char,
+        plan: &PreparedRebasePlan,
+    ) -> Result<()> {
+        clear(dir)?;
+        let (messages, originals) = (dir.join(PLAN_MESSAGES), dir.join(PLAN_ORIGINALS));
+        std::fs::create_dir_all(&messages)?;
+        std::fs::create_dir(&originals)?;
+        for &oid in plan.original_order() {
+            let commit = self.git().find_commit(oid)?;
+            std::fs::write(originals.join(oid.to_string()), commit.message_raw_bytes())?;
+        }
+        let mut todo = String::new();
+        for row in plan.rows() {
+            let action = match row.action {
+                PlanAction::Pick => "pick",
+                PlanAction::Reword => "reword",
+                PlanAction::Edit => "edit",
+                PlanAction::Squash => "squash",
+                PlanAction::Fixup => "fixup",
+                PlanAction::Drop => "drop",
+            };
+            let _ = writeln!(todo, "{action} {}", row.oid);
+        }
+        for draft in plan.messages() {
+            // Git takes the text as it is, and a message ends its last line.
+            let mut text = draft.text.clone();
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            match &draft.target {
+                RebaseMessageTarget::Reword(oid) => {
+                    std::fs::write(messages.join(oid.to_string()), &text)?;
+                }
+                // Git asks for the message at the group's last fold, or at the one that conflicted.
+                RebaseMessageTarget::Squash { span, .. } => {
+                    for row in span {
+                        if matches!(row.action, PlanAction::Squash | PlanAction::Fixup) {
+                            std::fs::write(messages.join(row.oid.to_string()), &text)?;
+                        }
+                    }
+                }
+            }
+        }
+        std::fs::write(dir.join(PLAN_TODO), todo)?;
+        std::fs::write(dir.join(PLAN_COMMENT), comment.to_string())?;
+        std::fs::write(dir.join(HEAD_NAME), format!("refs/heads/{branch}"))?;
+        std::fs::write(dir.join(ORIG_HEAD), tip.to_string())?;
+        Ok(())
     }
 
     /// A comment character that starts no line of the planned or the original messages, so git
@@ -251,51 +384,14 @@ impl Repo {
     }
 }
 
-/// Writes the prepared plan, replacing one an earlier rebase left.
-fn write_plan(
-    dir: &Path,
-    branch: &str,
-    tip: Oid,
-    comment: char,
-    plan: &PreparedRebasePlan,
-) -> Result<()> {
-    if dir.exists() {
-        std::fs::remove_dir_all(dir)?;
+/// Removes whatever is at `path`; a link goes, not what it points to.
+fn clear(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(found) if found.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
     }
-    let messages = dir.join(PLAN_MESSAGES);
-    std::fs::create_dir_all(&messages)?;
-    let mut todo = String::new();
-    for row in plan.rows() {
-        let action = match row.action {
-            PlanAction::Pick => "pick",
-            PlanAction::Reword => "reword",
-            PlanAction::Edit => "edit",
-            PlanAction::Squash => "squash",
-            PlanAction::Fixup => "fixup",
-            PlanAction::Drop => "drop",
-        };
-        let _ = writeln!(todo, "{action} {}", row.oid);
-    }
-    for draft in plan.messages() {
-        match &draft.target {
-            RebaseMessageTarget::Reword(oid) => {
-                std::fs::write(messages.join(oid.to_string()), &draft.text)?;
-            }
-            // Git asks for the message at the group's last fold, or at the one that conflicted.
-            RebaseMessageTarget::Squash { span, .. } => {
-                for row in span {
-                    if matches!(row.action, PlanAction::Squash | PlanAction::Fixup) {
-                        std::fs::write(messages.join(row.oid.to_string()), &draft.text)?;
-                    }
-                }
-            }
-        }
-    }
-    std::fs::write(dir.join(PLAN_TODO), todo)?;
-    std::fs::write(dir.join(PLAN_COMMENT), comment.to_string())?;
-    std::fs::write(dir.join(HEAD_NAME), format!("refs/heads/{branch}"))?;
-    std::fs::write(dir.join(ORIG_HEAD), tip.to_string())?;
-    Ok(())
 }
 
 /// Why a plan that passed its check is refused now.
@@ -334,6 +430,12 @@ mod tests {
         repo.head().expect("head").oid.expect("tip")
     }
 
+    /// A message a cleanup would change: a Markdown line break, repeated blank lines and a line
+    /// that looks like a comment.
+    fn messy(name: &str) -> String {
+        format!("add {name}\n\nbreak  \nhere\n\n\n# not a comment\n\n")
+    }
+
     /// `main` with a base and five commits, each in a file of its own.
     fn fixture() -> (tempfile::TempDir, Repo, Oid, Vec<Oid>) {
         set_rebase_editor(Some(RebaseEditor {
@@ -347,7 +449,7 @@ mod tests {
         git(&repo, &["config", "core.autocrlf", "false"]);
         let base = commit(&repo, "base", "base\n", "base");
         let commits = ["a", "b", "c", "d", "e"]
-            .map(|name| commit(&repo, name, &format!("{name}\n"), &format!("add {name}\n")))
+            .map(|name| commit(&repo, name, &format!("{name}\n"), &messy(name)))
             .to_vec();
         (dir, repo, base, commits)
     }
@@ -507,7 +609,10 @@ mod tests {
                 &repo,
                 &["log", "--reverse", "--format=%B%x00", &format!("{base}..")]
             ),
-            "first\n\n#12 is a line, not a comment\n\0\nsecond\n\n; and # stay\n\0\nadd d\n\0\nlast\n\0\n"
+            format!(
+                "first\n\n#12 is a line, not a comment\n\0\nsecond\n\n; and # stay\n\0\n{}\0\nlast\n\0\n",
+                messy("d")
+            )
         );
     }
 
@@ -545,7 +650,11 @@ mod tests {
                 &repo,
                 &["log", "--reverse", "--format=%B", &format!("{base}..")]
             ),
-            "add a\n\nadd b\n\nline one\nline two\n\nfixup! add a\n\n"
+            format!(
+                "{}\n{}\nline one\nline two\n\nfixup! add a\n\n",
+                messy("a"),
+                messy("b")
+            )
         );
         assert_eq!(
             git(&repo, &["rev-parse", "beside"]).trim(),
@@ -672,7 +781,8 @@ mod tests {
         });
         let prepared = crate::prepare_rebase_plan(&range, &all, &[]).expect("a plan");
         let dir = repo.git().path().join(PLAN_DIR);
-        write_plan(&dir, "main", c[4], '#', &prepared).expect("written");
+        repo.write_plan(&dir, "main", c[4], '#', &prepared)
+            .expect("written");
         repo.planned_rebase(&dir, '#', &["-i", "--", &base.to_string()])
             .unwrap_err();
         assert_eq!(repo.head().expect("head").oid, Some(moved));
@@ -702,5 +812,175 @@ mod tests {
             !dir.exists(),
             "it is cleared with the next rebase that ends"
         );
+    }
+
+    #[test]
+    fn a_kept_commit_has_its_exact_message_after_conflicts() {
+        isolate_git!(a_kept_commit_has_its_exact_message_after_conflicts);
+        let (_dir, repo, ..) = fixture();
+        // Whatever the configuration says about a new commit's message.
+        for cleanup in ["whitespace", "verbatim", "strip", "scissors", "default"] {
+            git(&repo, &["config", "commit.cleanup", cleanup]);
+            let base = commit(&repo, "line", "0\n", "line");
+            let one = commit(&repo, "line", "1\n", &messy("one"));
+            let two = commit(&repo, "line", "2\n", &messy("two"));
+            let three = commit(&repo, "other", cleanup, "folded\n");
+            // The fold makes git build the last message from both, with comments around it.
+            let plan = rows(&[
+                (PlanAction::Pick, two),
+                (PlanAction::Pick, one),
+                (PlanAction::Fixup, three),
+            ]);
+            run(&repo, base, &plan, &[]).unwrap_err();
+            for text in ["2\n", "1\n"] {
+                assert!(repo.stopped_on_conflicts().expect("conflicts"));
+                write(&repo, "line", text);
+                git(&repo, &["add", "line"]);
+                let _ = repo.continue_or_abort(RepoState::Rebase, false);
+            }
+            assert_eq!(repo.state(), RepoState::Clean, "{cleanup}");
+            let log = ["log", "--reverse", "--format=%B%x00", &format!("{base}..")];
+            assert_eq!(
+                git(&repo, &log),
+                format!("{}\0\n{}\0\n", messy("two"), messy("one")),
+                "{cleanup}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_abandoned_plan_is_never_taken_for_a_later_rebase() {
+        isolate_git!(an_abandoned_plan_is_never_taken_for_a_later_rebase);
+        let (_dir, repo, ..) = fixture();
+        let (base, one, two) = conflicting(&repo);
+        git(&repo, &["branch", "onto", &base.to_string()]);
+        git(&repo, &["switch", "-q", "onto"]);
+        commit(&repo, "line", "9\n", "nine");
+        git(&repo, &["switch", "-q", "main"]);
+        let plan = rows(&[(PlanAction::Reword, two), (PlanAction::Reword, one)]);
+        let drafts = [
+            reword(two, "ABANDONED two\n"),
+            reword(one, "ABANDONED one\n"),
+        ];
+        for in_canopy in [true, false] {
+            run(&repo, base, &plan, &drafts).unwrap_err();
+            // Given up in a terminal: the branch and its tip are what the plan was made for.
+            git(&repo, &["rebase", "--abort"]);
+            assert!(repo.git().path().join(PLAN_DIR).exists());
+            if in_canopy {
+                repo.rebase("onto").unwrap_err();
+                assert!(!repo.git().path().join(PLAN_DIR).exists());
+            } else {
+                cli::run(repo.workdir(), &["rebase", "onto"]).unwrap_err();
+            }
+            for text in ["1\n", "2\n"] {
+                write(&repo, "line", text);
+                git(&repo, &["add", "line"]);
+                let _ = repo.continue_or_abort(RepoState::Rebase, false);
+            }
+            assert_eq!(repo.state(), RepoState::Clean);
+            assert_eq!(
+                git(&repo, &["log", "-2", "--format=%s"]),
+                "two\none\n",
+                "in Canopy: {in_canopy}"
+            );
+            git(&repo, &["reset", "-q", "--hard", &two.to_string()]);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_rebase_that_never_began_leaves_the_kept_tip_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        isolate_git!(a_rebase_that_never_began_leaves_the_kept_tip_alone);
+        let (_dir, repo, base, c) = fixture();
+        let plan = rows(&[
+            (PlanAction::Pick, c[0]),
+            (PlanAction::Pick, c[1]),
+            (PlanAction::Pick, c[2]),
+            (PlanAction::Pick, c[3]),
+            (PlanAction::Drop, c[4]),
+        ]);
+        run(&repo, base, &plan, &[]).expect("the first edit");
+        let hooks = repo.git().path().join("hooks");
+        std::fs::create_dir_all(&hooks).expect("hooks");
+        let hook = hooks.join("pre-rebase");
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("hook");
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let plan = rows(&[
+            (PlanAction::Pick, c[0]),
+            (PlanAction::Pick, c[1]),
+            (PlanAction::Pick, c[2]),
+            (PlanAction::Drop, c[3]),
+        ]);
+        run(&repo, base, &plan, &[]).unwrap_err();
+        assert_eq!(repo.head().expect("head").oid, Some(c[3]));
+        assert_eq!(
+            git(&repo, &["rev-parse", &before_edit_ref("main")]).trim(),
+            c[4].to_string()
+        );
+        assert!(!repo.git().path().join(PLAN_DIR).exists());
+    }
+
+    #[test]
+    fn the_editor_touches_only_this_worktrees_git_directory() {
+        isolate_git!(the_editor_touches_only_this_worktrees_git_directory);
+        let (dir, repo, ..) = fixture();
+        let (base, one, two) = conflicting(&repo);
+        let plan = rows(&[(PlanAction::Reword, two), (PlanAction::Reword, one)]);
+        let drafts = [reword(two, "planned\n"), reword(one, "planned\n")];
+        run(&repo, base, &plan, &drafts).unwrap_err();
+        // A hook that commits in another repository inherits the editor.
+        let elsewhere = dir.path().join("COMMIT_EDITMSG");
+        std::fs::write(&elsewhere, "theirs\n# comment\n").expect("file");
+        let plan = repo.git().path().join(PLAN_DIR);
+        edit_rebase_file(&plan, &elsewhere).expect("left alone");
+        assert_eq!(
+            std::fs::read_to_string(&elsewhere).expect("file"),
+            "theirs\n# comment\n"
+        );
+        let ours = repo.git().path().join("COMMIT_EDITMSG");
+        edit_rebase_file(&plan, &ours).expect("edited");
+        assert_eq!(std::fs::read_to_string(&ours).expect("file"), "planned\n");
+    }
+
+    #[test]
+    fn a_kept_tip_has_room_whatever_the_branches_are_called() {
+        isolate_git!(a_kept_tip_has_room_whatever_the_branches_are_called);
+        assert_eq!(before_edit_ref("main"), "refs/canopy/before-edit/main");
+        assert_eq!(before_edit_ref("a/tip"), "refs/canopy/before-edit/a%2Ftip");
+        assert_ne!(before_edit_ref("a%2Ftip"), before_edit_ref("a/tip"));
+    }
+
+    #[test]
+    fn something_in_the_plans_place_is_replaced() {
+        isolate_git!(something_in_the_plans_place_is_replaced);
+        let (_dir, repo, base, c) = fixture();
+        let place = repo.git().path().join(PLAN_DIR);
+        std::fs::write(&place, "a file").expect("stray file");
+        let plan = rows(&[
+            (PlanAction::Pick, c[1]),
+            (PlanAction::Pick, c[0]),
+            (PlanAction::Pick, c[2]),
+            (PlanAction::Pick, c[3]),
+            (PlanAction::Pick, c[4]),
+        ]);
+        run(&repo, base, &plan, &[]).expect("a stray file is no obstacle");
+        #[cfg(unix)]
+        {
+            let c: Vec<_> = git(&repo, &["rev-list", "--reverse", &format!("{base}..")])
+                .lines()
+                .map(|id| Oid::from_str(id).expect("ID"))
+                .collect();
+            std::os::unix::fs::symlink("nowhere", &place).expect("dangling link");
+            let plan = rows(&[
+                (PlanAction::Pick, c[1]),
+                (PlanAction::Pick, c[0]),
+                (PlanAction::Pick, c[2]),
+                (PlanAction::Pick, c[3]),
+                (PlanAction::Pick, c[4]),
+            ]);
+            run(&repo, base, &plan, &[]).expect("nor is a dangling link");
+        }
     }
 }

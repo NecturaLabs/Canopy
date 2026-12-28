@@ -20,12 +20,18 @@ connection or program.
   program's path travels in that variable, and nothing from the repository is in the command.
 - The helper compares the branch and tip git recorded for the rebase with those the plan was made
   for, and fails when they differ. Git then stops before it changes anything.
-- The plan stays until the rebase ends, so its messages also apply after Continue. Abort does not
-  need it.
+- The plan stays until the rebase ends, so its messages also apply after Continue. The helper marks
+  git's own folder for the rebase, which git removes when the rebase ends in any way. Without the
+  mark a plan left behind counts for nothing. Abort does not need the plan.
+- The helper writes only inside the worktree's Git directory: a hook that commits elsewhere
+  inherits the editor.
 - Canopy passes its own values for the settings that would change the plan: autosquash, update-refs,
-  rebase-merges, fork-point, the missing-commit check and the comment character. The character is
-  one that starts no line of the messages, so git removes only its own comments.
-- The branch's old tip is kept at `refs/canopy/before-edit/<branch>/tip` until the next edit.
+  rebase-merges, fork-point, the missing-commit check, the comment character and the message
+  cleanup. The cleanup is `verbatim`, since any other also rewrites commits that are only picked.
+  The helper takes git's comments out of a message without a planned text instead; their character
+  is one that starts no line of the messages.
+- The branch's old tip is kept at `refs/canopy/before-edit/<branch>` (`/` written as `%2F`) until
+  the next edit that git begins.
 
 ## Alternatives
 

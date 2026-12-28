@@ -585,6 +585,7 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Pushing", "Pushed", "push"),
     ("Rebasing", "Rebased", "rebase"),
     ("Editing", "Edited", "edit"),
+    ("Pausing", "Paused", "pause"),
     ("Removing", "Removed", "remove"),
     ("Renaming", "Renamed", "rename"),
     ("Reopening", "Reopened", "reopen"),
