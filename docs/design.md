@@ -447,6 +447,10 @@ in the density's metrics:
   popover holds its own open state and takes back the click that picks an option). A filtered
   list gets a faint "N of M shown" line with Clear filters; an empty result is
   `EmptyState::filtered`.
+- With no list (it did not load, or the host has none of these requests) the controls keep their
+  place and one `EmptyState` spans both panes. A failed reload is a warning `Callout` under the
+  filter field, over the rows it kept. The details pane asks for a selection only while there are
+  rows to select.
 - The right-aligned glyphs on a request row's title line come from the list's rollup when there
   is one (texts "Checks passed", "Checks failed", "Checks running"; a neutral state such as a
   skipped pipeline shows nothing), otherwise from the request's remembered details ("All N checks

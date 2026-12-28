@@ -404,6 +404,13 @@ actions with Open Accounts, which opens Settings → Accounts. The only credenti
 A request's details start with its summary line (commits, files changed, lines, conflict
 state) with the lines in the added and removed colours, as the commit and file diffs show them.
 
+With no list to show, one message takes the place of the list and the details, under the state
+switch. A list that could not load says why, with Retry, and with Open Accounts only where a
+sign-in would change the answer: the CLI is signed out or its sign-in was refused, and the host
+itself did not fail. A project without open (or closed) requests offers Show all. A reload that
+fails keeps the rows, their later pages and the open request, and says over them why and when they
+were loaded, with Retry; a search that fails leaves the loaded rows filtered here.
+
 The request list stays current without pressing Reload: a fetch (manual or the background one),
 pull or push that succeeds refreshes it, and the open request, quietly (no spinner or toast; the
 list, selection and open request stay on screen, and a failed refresh keeps them), opening
