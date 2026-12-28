@@ -1010,6 +1010,16 @@ fn failed(ui: &mut Ui, tab: &mut RepoTab, error: &DetailsError) {
         });
 }
 
+/// Has a screen reader say `word` for a label that is only an icon with a meaning of its own (a
+/// request's state, a check's result). Returns `response` for chaining.
+pub fn spoken_icon(response: egui::Response, word: &str) -> egui::Response {
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_label(word);
+        node.clear_value();
+    });
+    response
+}
+
 /// Keeps icon glyphs out of what a screen reader says for a label drawn as "<glyph>  text":
 /// Phosphor's glyphs are private-use characters, read out as noise. A label that is only a glyph
 /// is hidden from screen readers. Returns `response` for chaining.

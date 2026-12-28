@@ -1289,7 +1289,9 @@ fn result_header(ui: &mut Ui, section: Section, first: bool, jump: bool) {
     let label = section_name(section, label);
     let response = ui
         .horizontal(|ui| {
-            ui.label(RichText::new(glyph).size(m.icon_md).color(p.text_faint));
+            crate::views::commit_detail::without_icons(
+                ui.label(RichText::new(glyph).size(m.icon_md).color(p.text_faint)),
+            );
             ui.label(
                 RichText::new(label)
                     .font(theme::heading(m.subtitle_size))
@@ -7313,8 +7315,6 @@ pub(crate) fn recommendations_are_global(
     settings: &Settings,
     repo: &Path,
 ) -> bool {
-    let home = crate::settings::home_dir();
-    let xdg = std::env::var_os("XDG_CONFIG_HOME")
     against_recommendation(&without_shared(facts, &global_files()), settings, repo).is_empty()
 }
 
@@ -7344,6 +7344,8 @@ pub(crate) fn uses_only_shared(facts: &GitFacts) -> bool {
 
 /// The user's main global configuration files.
 fn global_files() -> Vec<PathBuf> {
+    let home = crate::settings::home_dir();
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home.join(".config"));

@@ -41,10 +41,12 @@ pub(crate) fn read_failed(ui: &mut Ui, title: &str, message: &str, action: impl 
     ui.vertical_centered(|ui| {
         ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.y = theme::SM;
-            ui.label(
-                RichText::new(icon::WARNING_CIRCLE)
-                    .size(m.icon_lg)
-                    .color(p.danger),
+            commit_detail::without_icons(
+                ui.label(
+                    RichText::new(icon::WARNING_CIRCLE)
+                        .size(m.icon_lg)
+                        .color(p.danger),
+                ),
             );
             ui.label(
                 RichText::new(title)
@@ -110,6 +112,47 @@ pub(crate) fn steady(ui: &mut Ui, key: Id, loading: bool, add: impl FnOnce(&mut 
         ui.ctx().request_repaint_after(left);
     }
     ui.data_mut(|d| d.insert_temp(key, settled));
+}
+
+/// The controls `draw` shows that a screen reader meets without a name, and every name it meets.
+#[cfg(test)]
+pub(crate) fn control_names(
+    ctx: &egui::Context,
+    mut draw: impl FnMut(&mut Ui),
+) -> (Vec<String>, Vec<String>) {
+    use egui::accesskit::Role;
+    let controls = [
+        Role::Button,
+        Role::CheckBox,
+        Role::ComboBox,
+        Role::Link,
+        Role::ListItem,
+        Role::MenuItem,
+        Role::RadioButton,
+        Role::Splitter,
+        Role::Switch,
+        Role::Tab,
+        Role::TextInput,
+        Role::MultilineTextInput,
+    ];
+    ctx.enable_accesskit();
+    let (mut unnamed, mut names) = (Vec::new(), Vec::new());
+    for _ in 0..3 {
+        let mut out = ctx.run_ui(egui::RawInput::default(), &mut draw);
+        out.textures_delta.clear();
+        let tree = out.platform_output.accesskit_update.map(|u| u.nodes);
+        (unnamed, names) = (Vec::new(), Vec::new());
+        for (_, node) in tree.iter().flatten().filter(|(_, n)| !n.is_hidden()) {
+            match node.label().filter(|label| !label.trim().is_empty()) {
+                Some(label) => names.push(label.to_owned()),
+                None if controls.contains(&node.role()) => {
+                    unnamed.push(format!("{:?} at {:?}", node.role(), node.bounds()));
+                }
+                None => {}
+            }
+        }
+    }
+    (unnamed, names)
 }
 
 #[cfg(test)]

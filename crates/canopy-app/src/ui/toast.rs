@@ -1203,23 +1203,6 @@ impl Toasts {
         }
     }
 
-    /// Keeps one missing-program notice while the center still holds it, including after restart.
-    pub fn push_missing_tool(
-        &mut self,
-        ctx: &egui::Context,
-        title: String,
-        body: String,
-        repo: &Path,
-        guide: Option<canopy_core::ToolGuide>,
-    ) {
-        let offer = guide.map(|guide| match guide {
-            canopy_core::ToolGuide::GitLfs => Offer::InstallGitLfs,
-            canopy_core::ToolGuide::OpenSsh => Offer::InstallOpenSsh,
-            canopy_core::ToolGuide::GnuPg => Offer::InstallGnuPg,
-        });
-        let source = repo
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned());
     /// Takes back the Git settings notices that a new reading of `repo`'s configuration shows are
     /// out of date: those about `repo` and, when no value of its own hides a shared one (`shared`),
     /// those about the shared configuration. `now` is what the reading found, if anything; the
@@ -1243,6 +1226,23 @@ impl Toasts {
         self.count_unread();
     }
 
+    /// Keeps one missing-program notice while the center still holds it, including after restart.
+    pub fn push_missing_tool(
+        &mut self,
+        ctx: &egui::Context,
+        title: String,
+        body: String,
+        repo: &Path,
+        guide: Option<canopy_core::ToolGuide>,
+    ) {
+        let offer = guide.map(|guide| match guide {
+            canopy_core::ToolGuide::GitLfs => Offer::InstallGitLfs,
+            canopy_core::ToolGuide::OpenSsh => Offer::InstallOpenSsh,
+            canopy_core::ToolGuide::GnuPg => Offer::InstallGnuPg,
+        });
+        let source = repo
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
         // The title names the program, so one notice stands for every repository that needs it.
         if self
             .history
@@ -1904,10 +1904,12 @@ impl Toasts {
         if self.history.is_empty() {
             ui.add_space(theme::LG);
             ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(icon::BELL)
-                        .size(m.icon_lg)
-                        .color(p.text_faint),
+                crate::views::commit_detail::without_icons(
+                    ui.label(
+                        RichText::new(icon::BELL)
+                            .size(m.icon_lg)
+                            .color(p.text_faint),
+                    ),
                 );
                 ui.add_space(theme::XS);
                 ui.label(
@@ -2302,8 +2304,6 @@ mod tests {
         assert!(offer.is_none());
     }
 
-    #[test]
-    fn cancelling_a_sign_in_prompt_is_not_reported_as_git_failing() {
     /// Declining the host question, or a host whose key changed, ends in git's "Could not read from
     /// remote repository"; the notice says which it was.
     #[test]
@@ -2323,6 +2323,8 @@ mod tests {
         );
     }
 
+    #[test]
+    fn cancelling_a_sign_in_prompt_is_not_reported_as_git_failing() {
         let raw =
             "git fetch failed: error: unable to read askpass response from '/opt/canopy/canopy'";
         let (help, offer) = error_help("Could not fetch", raw, None).expect("a plain explanation");
@@ -4762,6 +4764,23 @@ mod tests {
         );
     }
 
+    /// Git ends a push that records unpublished submodule commits with a bare "Aborting"; the
+    /// paragraph before it names the submodule.
+    #[test]
+    fn a_failure_card_says_what_came_before_a_bare_aborting() {
+        let raw = "The following submodule paths contain changes that can\nnot be found on any remote:\n  vendor/lib\n\nPlease try\n\n\tgit push --recurse-submodules=on-demand\n\nor cd to the path and use\n\n\tgit push\n\nto push them to a remote.\n\nfatal: Aborting.\nfatal: the remote end hung up unexpectedly";
+        let said = card_text(ToastKind::Error, raw, None);
+        assert_eq!(
+            said.body.as_deref(),
+            Some(
+                "The following submodule paths contain changes that can\nnot be found on any remote:\nvendor/lib"
+            )
+        );
+        assert_eq!(said.details, Some(raw));
+        let alone = card_text(ToastKind::Error, "fatal: Aborting.", None);
+        assert_eq!(alone.body.as_deref(), Some("fatal: Aborting."));
+    }
+
     #[test]
     fn a_failure_card_gives_the_remote_hook_reason_before_generic_push_errors() {
         let raw = "Enumerating objects: 27, done.\nremote: Counting objects: 100% (27/27), done.\nremote: error: Changes must be made through a pull request.\n! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs";
@@ -4792,23 +4811,6 @@ mod tests {
         // #268: the lines that continue git's message are part of it.
         let plain = card_text(ToastKind::Error, "something went wrong\nand more", None);
         assert_eq!(
-
-    /// Git ends a push that records unpublished submodule commits with a bare "Aborting"; the
-    /// paragraph before it names the submodule.
-    #[test]
-    fn a_failure_card_says_what_came_before_a_bare_aborting() {
-        let raw = "The following submodule paths contain changes that can\nnot be found on any remote:\n  vendor/lib\n\nPlease try\n\n\tgit push --recurse-submodules=on-demand\n\nor cd to the path and use\n\n\tgit push\n\nto push them to a remote.\n\nfatal: Aborting.\nfatal: the remote end hung up unexpectedly";
-        let said = card_text(ToastKind::Error, raw, None);
-        assert_eq!(
-            said.body.as_deref(),
-            Some(
-                "The following submodule paths contain changes that can\nnot be found on any remote:\nvendor/lib"
-            )
-        );
-        assert_eq!(said.details, Some(raw));
-        let alone = card_text(ToastKind::Error, "fatal: Aborting.", None);
-        assert_eq!(alone.body.as_deref(), Some("fatal: Aborting."));
-    }
             plain.body.as_deref(),
             Some("something went wrong\nand more")
         );

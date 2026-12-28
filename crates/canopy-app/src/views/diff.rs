@@ -1812,10 +1812,12 @@ fn submodule_card(ui: &mut Ui, change: &canopy_core::SubmoduleChange) {
             ui.add_space(theme::MD);
             ui.horizontal(|ui| {
                 ui.add_space(theme::MD);
-                ui.label(
-                    RichText::new(icon::PACKAGE)
-                        .size(m.icon_md)
-                        .color(p.text_dim),
+                crate::views::commit_detail::without_icons(
+                    ui.label(
+                        RichText::new(icon::PACKAGE)
+                            .size(m.icon_md)
+                            .color(p.text_dim),
+                    ),
                 );
                 ui.label(
                     RichText::new(title)
@@ -1924,10 +1926,12 @@ fn lfs_card(ui: &mut Ui, tab: &mut RepoTab, lfs: &canopy_core::LfsDiff, actions:
     ui.add_space(theme::MD);
     ui.horizontal(|ui| {
         ui.add_space(theme::MD);
-        ui.label(
-            RichText::new(icon::HARD_DRIVES)
-                .size(m.icon_md)
-                .color(p.text_dim),
+        crate::views::commit_detail::without_icons(
+            ui.label(
+                RichText::new(icon::HARD_DRIVES)
+                    .size(m.icon_md)
+                    .color(p.text_dim),
+            ),
         );
         ui.label(
             RichText::new("Stored with Git LFS")
@@ -2108,6 +2112,37 @@ mod tests {
                 .collect();
         }
         texts
+    }
+
+    /// Phosphor's glyphs are private-use characters: a screen reader reads them out as noise.
+    #[test]
+    fn a_submodule_card_keeps_its_icon_from_screen_readers() {
+        let id = |n: u8| canopy_core::Oid::from_bytes(&[n; 20]).expect("oid");
+        let change = canopy_core::SubmoduleChange {
+            old: Some(id(1)),
+            new: Some(id(2)),
+            old_present: true,
+            new_present: true,
+            log: canopy_core::SubmoduleLog::default(),
+        };
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let spoken = crate::ui::kit::testkit::spoken(&ctx, |ui| submodule_card(ui, &change));
+        assert!(
+            spoken
+                .iter()
+                .any(|node| node.label.as_deref() == Some("Submodule moved")
+                    || node.value.as_deref() == Some("Submodule moved")),
+            "{spoken:?}"
+        );
+        assert!(
+            !spoken
+                .iter()
+                .flat_map(|node| [&node.label, &node.value].into_iter().flatten())
+                .any(|text| text.contains(icon::PACKAGE)),
+            "{spoken:?}"
+        );
     }
 
     #[test]

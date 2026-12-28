@@ -44,6 +44,7 @@ use crate::ui::kit::{self, Button, IconButton, Size, Tone, a11y, paint};
 use crate::ui::motion;
 use crate::ui::theme::{self, Palette, Style, palette};
 use crate::ui::widgets::{self, forge_icon};
+use crate::views::commit_detail;
 use crate::views::dialogs::Dialog;
 use crate::views::state_banner;
 
@@ -355,9 +356,14 @@ fn compact_navigation(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind) {
                             vec2(ui.available_width(), Size::Sm.height()),
                             Layout::left_to_right(Align::Center),
                             |ui| {
-                                ui.label(RichText::new(glyph).size(m.icon_md).color(tone.color(p)))
-                                    .kit_tooltip(state)
-                                    .show();
+                                commit_detail::spoken_icon(
+                                    ui.label(
+                                        RichText::new(glyph).size(m.icon_md).color(tone.color(p)),
+                                    ),
+                                    state,
+                                )
+                                .kit_tooltip(state)
+                                .show();
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(&title)
@@ -2136,7 +2142,9 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                     if !reading {
                         let (glyph, tone, state) = state_style(&summary);
                         ui.horizontal(|ui| {
-                            Badge::new(format!("{glyph} {state}")).tone(tone).show(ui);
+                            commit_detail::without_icons(
+                                Badge::new(format!("{glyph} {state}")).tone(tone).show(ui),
+                            );
                             ui.label(
                                 RichText::new(number_text(kind, summary.number))
                                     .size(m.subtitle_size)
@@ -2144,10 +2152,12 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                             );
                             if let Some(d) = &details {
                                 let n = number_format::count(ui, d.comments.len());
-                                ui.label(
-                                    RichText::new(format!("{} {n}", icon::CHATS))
-                                        .size(m.body_size)
-                                        .color(p.text_dim),
+                                commit_detail::without_icons(
+                                    ui.label(
+                                        RichText::new(format!("{} {n}", icon::CHATS))
+                                            .size(m.body_size)
+                                            .color(p.text_dim),
+                                    ),
                                 )
                                 .kit_tooltip(format!(
                                     "{n} comment{}",
@@ -2629,10 +2639,12 @@ fn action_bar(
         if let Some(note) = note {
             ui.add_space(theme::XS);
             ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(note.glyph)
-                        .size(m.icon_md)
-                        .color(note.tone.color(p)),
+                commit_detail::without_icons(
+                    ui.label(
+                        RichText::new(note.glyph)
+                            .size(m.icon_md)
+                            .color(note.tone.color(p)),
+                    ),
                 );
                 ui.label(RichText::new(note.text).size(m.meta_size).color(p.text_dim));
             });
@@ -2965,9 +2977,12 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>, re
                         CheckState::Neutral => (icon::MINUS_CIRCLE, p.text_faint, "neutral"),
                     };
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(g).size(m.icon_md).color(col))
-                            .kit_tooltip(word)
-                            .show();
+                        commit_detail::spoken_icon(
+                            ui.label(RichText::new(g).size(m.icon_md).color(col)),
+                            word,
+                        )
+                        .kit_tooltip(word)
+                        .show();
                         match &c.url {
                             Some(u) => {
                                 if LinkButton::new(&c.name).url(u).show(ui).clicked() {
@@ -3012,10 +3027,12 @@ fn body(ui: &mut Ui, d: &RequestDetails, now: i64, actions: &mut Vec<Action>, re
                     (false, "Changes requested") => (icon::WARNING_CIRCLE, p.danger),
                     _ => (icon::CHAT_CIRCLE, p.text_dim),
                 };
-                ui.label(
-                    RichText::new(format!("{g} {}: {}", r.author, r.state))
-                        .size(m.meta_size)
-                        .color(c),
+                commit_detail::without_icons(
+                    ui.label(
+                        RichText::new(format!("{g} {}: {}", r.author, r.state))
+                            .size(m.meta_size)
+                            .color(c),
+                    ),
                 )
                 .kit_tooltip(&r.state)
                 .extra(true)
@@ -3236,6 +3253,39 @@ mod tests {
         tab.requests.list = Some(Ok(Arc::from([summary(state)])));
         tab.requests.details = Some(Ok(Arc::new(details(state))));
         tab
+    }
+
+    /// The icons before a request's title and its checks carry a meaning: a screen reader says
+    /// the state and the result, never the glyph.
+    #[test]
+    fn state_and_check_icons_are_spoken_as_words() {
+        let mut open = details(RequestState::Open);
+        open.checks = vec![canopy_hosting::Check {
+            name: "build".into(),
+            state: CheckState::Failure,
+            url: None,
+        }];
+        let mut tab = loaded_tab(RequestState::Open);
+        tab.requests.details = Some(Ok(Arc::new(open)));
+        let ctx = kit::testkit::ctx();
+        let mut spoken = Vec::new();
+        for _ in 0..2 {
+            spoken = kit::testkit::spoken(&ctx, |ui| {
+                detail(ui, &mut tab, ForgeKind::GitHub, &mut Vec::new());
+            });
+        }
+        let texts: Vec<&str> = spoken
+            .iter()
+            .flat_map(|node| [&node.label, &node.value].into_iter().flatten())
+            .map(String::as_str)
+            .collect();
+        for word in ["Open", "failed"] {
+            assert!(texts.contains(&word), "{word}: {texts:?}");
+        }
+        let glyph = |text: &&str| {
+            !text.is_empty() && text.chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c))
+        };
+        assert!(!texts.iter().any(glyph), "{texts:?}");
     }
 
     #[test]

@@ -278,6 +278,9 @@ fn search_trigger(ui: &mut Ui) -> egui::Response {
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Search commands"));
+    // To a screen reader the button is all there is; the field under it is only its look.
+    ui.ctx()
+        .accesskit_node_builder(field.id, egui::accesskit::Node::set_hidden);
     // The read-only field and its click target are separate widgets. Whichever
     // receives Tab focus needs the same visible ring as the other title-bar tools.
     if (r.has_focus() || field.has_focus()) && focus_visible(ui.ctx()) {
@@ -1838,6 +1841,27 @@ mod tests {
             tools.len() == 4 && tools.windows(2).all(|w| w[0] < w[1]),
             "Tab runs against the reading order: {stops:?}"
         );
+    }
+
+    /// The search button is drawn as a text field, which a screen reader must not meet as an empty,
+    /// disabled one with no name.
+    #[test]
+    fn every_control_in_the_title_bar_has_a_name() {
+        let ctx = context();
+        let tabs = [repo_tab("alpha")];
+        let (unnamed, names) = crate::views::control_names(&ctx, |ui| {
+            super::tabs(
+                ui,
+                &tabs,
+                0,
+                ThemeId::Midnight,
+                false,
+                crate::settings::ContrastPref::System,
+                &mut Vec::new(),
+            );
+        });
+        assert!(names.iter().any(|n| n == "Search commands"), "{names:?}");
+        assert_eq!(unnamed, Vec::<String>::new());
     }
 
     #[test]

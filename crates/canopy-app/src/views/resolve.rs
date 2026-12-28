@@ -1933,6 +1933,42 @@ mod tests {
         assert_eq!(side_label("HEAD", &Choice::Theirs, Some("main")), "HEAD");
     }
 
+    /// Every control of the resolver has a name, and its two sides and three choices are there
+    /// by name.
+    #[test]
+    fn every_control_in_the_resolver_has_a_name() {
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "resolver-fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let mut resolver = Resolver::new("src/retry.rs".into());
+        resolver.reload(
+            Some(ConflictKind::BothModified),
+            Ok(Arc::new(ConflictFile::parse(
+                "fn a() {}\n<<<<<<< HEAD\nlet n = 4;\n=======\nlet n = 5;\n>>>>>>> topic\nfn b() {}\n",
+            ))),
+        );
+        tab.resolver = Some(resolver);
+        let (unnamed, names) = crate::views::control_names(&ctx, |ui| {
+            show(ui, &mut tab, &mut Vec::new());
+        });
+        for name in [
+            "Accept current",
+            "Accept incoming",
+            "Accept both",
+            "Edit",
+            "Open in editor",
+        ] {
+            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+        }
+        assert_eq!(unnamed, Vec::<String>::new());
+    }
+
     #[test]
     fn the_resolver_keeps_decorative_status_icons_out_of_accessibility() {
         let path = "src/conflicted.bin";
