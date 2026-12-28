@@ -118,9 +118,8 @@ irm https://raw.githubusercontent.com/NecturaLabs/app-updates/main/canopy/instal
 ```
 
 The stable feed ships Linux x86_64 and arm64 (glibc 2.35 or newer, e.g. Ubuntu 22.04),
-macOS 11 or newer on Apple silicon and Intel, and Windows x86_64. Linux arm64 and Intel
-macOS are experimental; check the [downloads page](https://canopy.necturalabs.com/#download)
-for the archives available in the current build. The macOS builds are signed ad hoc, not notarised: the install
+macOS 11 or newer on Apple silicon and Intel, and Windows x86_64: see the
+[downloads page](https://canopy.necturalabs.com/#download). The macOS builds are signed ad hoc, not notarised: the install
 command is not affected, but an archive downloaded in a browser is blocked the first time it opens,
 until you choose Open Anyway in System Settings → Privacy & Security.
 
