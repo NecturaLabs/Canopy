@@ -295,7 +295,7 @@ fn composer_height(ui: &Ui, tab: &RepoTab) -> f32 {
         .iter()
         .map(|_| MESSAGE_HINT_HEIGHT)
         .sum::<f32>();
-    h + 24.0
+    h + 24.0 + theme::SM
 }
 
 /// What the identity notice takes above the commit button: two lines and Edit identity.
@@ -1416,8 +1416,12 @@ fn composer(
         .data(|d| d.get_temp::<f32>(footer_id))
         .unwrap_or(default_footer);
     let footer_rect = egui::Panel::bottom("commit-footer")
-        .exact_size(footer_height)
-        .frame(egui::Frame::new())
+        .exact_size(footer_height + theme::SM)
+        // Apart from the fields, also when they scroll right down to it.
+        .frame(egui::Frame::new().inner_margin(egui::Margin {
+            top: crate::ui::points_i8(theme::SM),
+            ..egui::Margin::ZERO
+        }))
         .show_separator_line(false)
         .show(ui, |ui| ui.max_rect())
         .inner;

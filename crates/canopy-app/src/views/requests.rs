@@ -596,10 +596,18 @@ fn list(
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if tab.requests.loading {
-                        Spinner::new()
-                            .size(Size::Sm)
-                            .label(format!("{}s", kind.request_noun()))
-                            .show(ui);
+                        // In the button's own box, so nothing beside it moves.
+                        let side = icon_button_side(Size::Sm);
+                        ui.allocate_ui_with_layout(
+                            egui::Vec2::splat(side),
+                            Layout::centered_and_justified(egui::Direction::LeftToRight),
+                            |ui| {
+                                Spinner::new()
+                                    .size(Size::Sm)
+                                    .label(format!("{}s", kind.request_noun()))
+                                    .show(ui);
+                            },
+                        );
                     } else if IconButton::new(icon::ARROWS_CLOCKWISE, "Reload")
                         .size(Size::Sm)
                         .show(ui)
@@ -682,7 +690,11 @@ fn list(
             } else {
                 "Nothing to list".to_owned()
             })
-            .icon(icon::WARNING_OCTAGON)
+            .icon(if needs_sign_in(tab, &message) {
+                icon::SIGN_IN
+            } else {
+                icon::WARNING_OCTAGON
+            })
             .compact(true)
             .id_salt("request-list-error")
             .show(ui);
@@ -1605,7 +1617,8 @@ fn request_label_badge(ui: &mut Ui, label: &RequestLabel, p: &Palette) {
         let font = FontId::new(theme::metrics().micro_size, theme::semibold());
         let galley = chip::layout(ui, label.name.clone(), font);
         let painter = ui.painter();
-        let rounding = chip::radius_for(theme::FULL, rect.height());
+        // As in the list.
+        let rounding = CornerRadius::same(theme::metrics().radius_sm);
         painter.rect_filled(rect, rounding, fill);
         tint.outline(painter, rect, rounding, ink);
         painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
@@ -1616,7 +1629,7 @@ fn request_label_badge(ui: &mut Ui, label: &RequestLabel, p: &Palette) {
 /// The usual badge colours, adjusted only if their ink cannot read on the actual row.
 fn label_chip_colours(p: &Palette, hue: Color32, ground: Color32) -> (Color32, Color32) {
     const MIN_CONTRAST: f64 = 4.5;
-    let fill = Palette::badge_fill(hue);
+    let fill = Palette::badge_fill(p.wash(hue));
     let ink = p.ink(hue, fill);
     let behind = theme::over(fill, ground);
     if theme::contrast(ink, behind) >= MIN_CONTRAST {
@@ -1660,8 +1673,9 @@ fn unselected(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec
             // Why: the CLI's state first when that is the reason, then the host's own words.
             let body = match &tab.requests.cli {
                 Some(Err(error)) if sign_in => format!(
-                    "{}. {message}",
-                    crate::views::settings_screen::account_status(kind, &Err(error.clone())).0
+                    "{}. {}.",
+                    crate::views::settings_screen::account_status(kind, &Err(error.clone())).0,
+                    message.trim_end_matches('.')
                 ),
                 _ => message.clone(),
             };
@@ -1671,9 +1685,15 @@ fn unselected(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec
             } else {
                 ("Retry", "Open Accounts")
             };
-            let clicked = EmptyState::new(title)
-                .art(art::empty_error())
-                .icon(icon::WARNING_OCTAGON)
+            // Not signed in is a step to take, not a failure.
+            let state = if sign_in {
+                EmptyState::new(title).icon(icon::SIGN_IN)
+            } else {
+                EmptyState::new(title)
+                    .art(art::empty_error())
+                    .icon(icon::WARNING_OCTAGON)
+            };
+            let clicked = state
                 .body(body)
                 .action(main)
                 .link(other)
@@ -5637,7 +5657,7 @@ mod tests {
             let count_shapes = painted(theme_id, SCREEN, |ui| {
                 let p = palette(ui.ctx());
                 let hue = Tone::Neutral.color(p);
-                let fill = Palette::badge_fill(hue);
+                let fill = Palette::badge_fill(p.wash(hue));
                 neutral = Some((fill, p.ink(hue, fill)));
                 let font = FontId::new(theme::metrics().micro_size, theme::semibold());
                 let long_name = "long-label-".repeat(10);
@@ -5820,7 +5840,7 @@ mod tests {
                 "{theme_id:?}"
             );
             let hue = LabelTint::name("bug").hue(p);
-            let fill = Palette::badge_fill(hue);
+            let fill = Palette::badge_fill(p.wash(hue));
             assert_eq!(
                 ink(&shapes, "bug").0,
                 p.ink(hue, fill),

@@ -48,7 +48,7 @@ fn chip(ui: &mut Ui, chip: Chip, spoken: &str) -> egui::Response {
 
 /// A label whose spoken name is `spoken` rather than its text, which may be cut or carry
 /// icons.
-fn spoken_label(ui: &mut Ui, text: RichText, spoken: &str) -> egui::Response {
+fn spoken_label(ui: &mut Ui, text: impl Into<egui::WidgetText>, spoken: &str) -> egui::Response {
     let response = ui.label(text);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, spoken));
     response
@@ -146,7 +146,16 @@ fn left(ui: &mut Ui, tab: Option<&RepoTab>, bar_width: f32, actions: &mut Vec<Ac
                         let spoken = format!("{ahead} ahead, {behind} behind {u}");
                         let before = format!("↑{ahead} ↓{behind}  ");
                         let (shown, cut) = fit(ui, &font, upstream_max, &before, u, "");
-                        let label = spoken_label(ui, small(shown, p.accent2), &spoken);
+                        // What waits to be pushed has the accent, as in the tab and on Push; the rest
+                        // is no link and does not look like one.
+                        let up = format!("↑{ahead}");
+                        let rest = shown.strip_prefix(&up).unwrap_or(&shown).to_owned();
+                        let up_color = if b.ahead > 0 { p.accent } else { p.text_dim };
+                        let mut text = egui::text::LayoutJob::default();
+                        for (part, color) in [(up, up_color), (rest, p.text_dim)] {
+                            text.append(&part, 0.0, egui::TextFormat::simple(font.clone(), color));
+                        }
+                        let label = spoken_label(ui, text, &spoken);
                         if cut {
                             label.kit_tooltip(spoken.as_str()).show();
                         }

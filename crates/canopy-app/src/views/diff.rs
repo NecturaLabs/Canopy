@@ -1141,8 +1141,9 @@ fn line_cell(
         LineKind::Added => (Some(s.added_bg), s.added_gutter, p.diff_added, "+"),
         LineKind::Removed => (Some(s.removed_bg), s.removed_gutter, p.diff_removed, "−"),
         LineKind::Context if marker => {
-            let tint = p.warning_tint();
-            (Some(tint), tint, p.warning, "!")
+            // Neutral, with the tone in the sign: a row-wide wash of amber is mud on a dark theme.
+            let ground = p.hover_strong();
+            (Some(ground), ground, p.warning, "!")
         }
         LineKind::Context => (None, Color32::TRANSPARENT, p.text_faint, " "),
     };

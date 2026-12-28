@@ -1,12 +1,14 @@
 //! Repository insights rendered exclusively from a tab's worker-loaded metrics.
 
 use egui::{RichText, Sense, Ui};
+use egui_phosphor::regular as icon;
 
 use super::{Dialog, DialogWidth, InitialFocus, KitDialog, Outcome, answer};
 use crate::action::Action;
 use crate::number_format::{self, NumberFormat};
 use crate::tab::RepoTab;
 use crate::ui::kit::overlay::TooltipExt;
+use crate::ui::kit::paint;
 use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::Disclosure;
 use crate::ui::theme::{self, palette};
@@ -20,6 +22,7 @@ pub(super) fn show(ctx: &egui::Context, dialog: &Dialog, tab: Option<&RepoTab>) 
     let repo = repo.clone();
     let result = KitDialog::new(super::salt(dialog))
         .title("Repository insights")
+        .icon(icon::CHART_BAR)
         .width(DialogWidth::Reading)
         .initial_focus(InitialFocus::Cancel)
         .body(|ui| match tab.and_then(|t| t.insights.as_ref()) {
@@ -33,12 +36,23 @@ pub(super) fn show(ctx: &egui::Context, dialog: &Dialog, tab: Option<&RepoTab>) 
             Some(Ok(data)) => body(ui, data, tab.is_some_and(|t| t.iso_dates)),
         })
         .footer(|f| {
-            f.cancel_label("Close").confirm("Refresh");
+            // Nothing here is confirmed: two equal buttons.
+            f.choice("Refresh", "Close");
         })
         .show(ctx);
     answer(result, || {
         Outcome::RunKeep(vec![Action::RepositoryInsights(repo)])
     })
+}
+
+/// The title of one part of the page.
+fn section(ui: &mut Ui, title: &str) {
+    let m = theme::metrics();
+    ui.label(
+        RichText::new(title)
+            .font(theme::heading(m.subtitle_size))
+            .color(palette(ui.ctx()).text),
+    );
 }
 
 /// A commit's date in the app's format ("Aug 18, 2026", or ISO when Settings asks for it).
@@ -73,7 +87,7 @@ fn body(ui: &mut Ui, data: &Insights, iso: bool) {
         ui.label("No commits yet");
     }
     ui.add_space(m.section_gap);
-    ui.label(RichText::new("Weekly commits").strong());
+    section(ui, "Weekly commits");
     ui.label(
         RichText::new("The last 52 weeks (UTC), counted on every branch, remote branch and tag.")
             .color(p.text_dim),
@@ -81,7 +95,7 @@ fn body(ui: &mut Ui, data: &Insights, iso: bool) {
     chart(ui, &repo.weeks, iso, format);
     weekly_counts(ui, &repo.weeks, iso, format);
     ui.add_space(m.section_gap);
-    ui.label(RichText::new("Top authors").strong());
+    section(ui, "Top authors");
     if repo.authors.is_empty() {
         ui.label("No authors yet");
     }
@@ -93,7 +107,7 @@ fn body(ui: &mut Ui, data: &Insights, iso: bool) {
         });
     }
     ui.add_space(m.section_gap);
-    ui.label(RichText::new("Local branches").strong());
+    section(ui, "Local branches");
     let default = data
         .branches
         .first()
@@ -171,15 +185,31 @@ fn chart(ui: &mut Ui, weeks: &[canopy_core::WeekActivity], iso: bool, format: Nu
             ))
             .show();
     }
+    // The line the bars stand on, then the time it spans under its two ends.
+    paint::seam_h(
+        ui.painter(),
+        rect.x_range(),
+        rect.bottom() + 0.5,
+        theme::surfaces(ui.ctx()).border,
+    );
+    let dim = |text: String| RichText::new(text).size(m.meta_size).color(p.text_dim);
     ui.horizontal(|ui| {
         if let Some(first) = weeks.first() {
-            ui.label(week_date(first.start, iso));
+            ui.label(dim(week_date(first.start, iso)));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(format!(
-                "Peak: {} commits/week",
-                format.integer(i128::from(max))
-            ));
+            if let Some(last) = weeks.last() {
+                ui.label(dim(week_date(last.start, iso)));
+            }
+            ui.with_layout(
+                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                |ui| {
+                    ui.label(dim(format!(
+                        "Peak: {} commits/week",
+                        format.integer(i128::from(max))
+                    )));
+                },
+            );
         });
     });
 }
@@ -193,6 +223,9 @@ fn text_width(ui: &Ui, text: &str) -> f32 {
             .x
     })
 }
+
+/// The most rows of the branch table on screen at once, its header included.
+const TABLE_ROWS: usize = 8;
 
 /// One row per branch. The branch name takes the space left by the metrics and elides as needed.
 /// Its tooltip holds the full name and the last commit's author, date and age.
@@ -248,13 +281,15 @@ fn branch_table(
         .iter()
         .map(|b| text_width(ui, &state_label(b)))
         .fold(text_width(ui, "State"), f32::max);
-    // The scroll bar's room is kept so a long list does not squeeze the last column.
-    let name_width = (ui.available_width()
-        - numeric_width
-        - state_width
-        - 4.0 * spacing
-        - ui.spacing().scroll.allocated_width())
-    .max(m.row_height * 2.0);
+    // A list long enough to scroll keeps the bar's room, so it does not squeeze the last column.
+    let scroll_bar = if branches.len() + 1 > TABLE_ROWS {
+        ui.spacing().scroll.allocated_width()
+    } else {
+        0.0
+    };
+    let name_width =
+        (ui.available_width() - numeric_width - state_width - 4.0 * spacing - scroll_bar)
+            .max(m.row_height * 2.0);
     // show_rows and Grid both space their rows. The viewport needs those gaps as well as
     // the label heights, or the last visible branch is cut through the middle.
     let height_for =
@@ -263,8 +298,8 @@ fn branch_table(
         ui.spacing_mut().item_spacing = m.item_spacing;
         egui::ScrollArea::vertical()
             .id_salt("insights-branches")
-            .max_height(height_for(8))
-            .min_scrolled_height(height_for((branches.len() + 1).min(8)))
+            .max_height(height_for(TABLE_ROWS))
+            .min_scrolled_height(height_for((branches.len() + 1).min(TABLE_ROWS)))
             .show_rows(ui, m.row_height, branches.len() + 1, |ui, rows| {
                 egui::Grid::new("insights-branch-table")
                     .striped(true)

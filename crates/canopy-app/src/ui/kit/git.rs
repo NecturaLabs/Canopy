@@ -65,7 +65,7 @@ pub(crate) fn show_diff_counts(
 
 // -------------------------------------------------------------------------------- ChangeBadge
 
-/// A file's status letter (A, M, D, R, C, U) on an 18% tint of its colour.
+/// A file's status letter (A, M, D, R, C, U) on an 18% wash of its colour.
 #[derive(Debug, Clone, Copy)]
 #[must_use = "call .show(ui) or ui.add(..)"]
 pub struct ChangeBadge {
@@ -80,7 +80,7 @@ impl ChangeBadge {
     /// The badge's fill and letter colours.
     pub fn colors(self, p: &Palette) -> (Color32, Color32) {
         let c = widgets::change_style(p, self.kind);
-        let fill = Palette::change_fill(c);
+        let fill = Palette::change_fill(p.wash(c));
         (fill, p.ink(c, fill))
     }
 

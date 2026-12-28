@@ -168,6 +168,9 @@ impl UrlBuilder {
         }
         if let Some(u) = self.resolve() {
             ui.horizontal(|ui| {
+                // What is being cloned stays readable while the form is off: this text is
+                // already the dim one, and never dimmed twice.
+                ui.set_opacity(1.0);
                 ui.spacing_mut().item_spacing.x = theme::SM;
                 ui.label(
                     RichText::new(icon::LINK)

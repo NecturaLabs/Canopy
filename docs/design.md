@@ -46,8 +46,10 @@ the steps read on any display without becoming boxes.
 Interaction states are translucent overlays of `hover_ink`: `hover()`, `hover_strong()`,
 `pressed()` and Dense's `zebra()`; selection is the `selected()` wash with no side bar. Status
 tints (`success_tint()` and so on) are 16% washes of `Palette::tones`: in dark themes the status
-colours themselves, in light themes a brighter, more chromatic hue of each, so a wash reads clean
-rather than beige, khaki or lilac; text and the status colour stay readable on every wash
+colours themselves (amber a brighter one), in light themes a brighter, more chromatic hue of each, so
+a wash reads clean rather than beige, khaki or lilac. `Palette::wash` gives every badge, chip and ref pill
+such a base: a status colour its tone, any other colour a lifted one on a light theme
+(`light_washes_keep_their_colour`); text and the status colour stay readable on every wash
 (`status_washes_keep_text_readable`). `danger` is the text-grade red; `danger_base` is concept 1's
 `#e5484d` red for error rings, the danger button's focus ring and danger fills; `danger_solid`
 fills the danger button. Light themes ring the switch knob in `knob_edge`. Disabled controls use
@@ -144,7 +146,7 @@ commit header uses it for long author names and provides their full text in a to
 
 `Palette::fields` gives each field of a pull or merge request its own colour, so the eye finds the
 number, the author or the age by colour as well as by place: `number` (orange), `author` (teal),
-`time` (olive) and `comments` (violet). The title is `text` and the state is its tone's colour
+`time` (steel blue) and `comments` (violet). The title is `text` and the state is its tone's colour
 (`state_style`). The field hues avoid
 the indigo accent, the green, amber and red of status, and each other: every token is 4.5:1 on the
 plain grounds, hover states and selected rows, and at least 7 OKLab points (x100) from the other
@@ -179,9 +181,9 @@ panel colour. Midnight's set:
 | 1 | `#4CC38A` green | | 6 | `#CB81E4` orchid |
 | 2 | `#E5739F` rose | | 7 | `#43C3C3` teal |
 | 3 | `#D9A54A` gold | | 8 | `#9EBF5F` leaf |
-| 4 | `#4EB8E9` sky blue | | 9 | `#DDAA88` sand |
+| 4 | `#4EB8E9` sky blue | | 9 | `#BCC2CE` silver |
 
-Lanes 0 to 3 are concept 1's; 4 to 9 are derived at the same lightness, with 6 and 9 moved the
+Lanes 0 to 3 are concept 1's; 4 to 8 are derived at the same lightness and 9 is a near-neutral, with 6 moved the
 smallest step that keeps every pair dE 25 apart.
 
 Avatar backgrounds are picked from the same ten colours by a stable hash of the author's email.
@@ -843,11 +845,13 @@ clipped word ("Mer").
 ### Banner and callout
 
 `kit::surface::Banner` is the one repository-state notice at the top of a view (a merge, rebase or
-cherry-pick in progress): the tone's tint over the chrome, a seam in the tone, icon, title and body
+cherry-pick in progress): a neutral `elevated` strip with the tone in its icon and seam only (a wash of
+amber as wide as the window is brown on a dark ground and beige on a light one), title and body
 left, and up to two `Sm` ghost actions right. Each action is a `NoticeAction`: a label, an optional
 glyph and its tone (Abort's `danger` circle), and, when unavailable, disabled with the reason on
 hover ("Resolve the 2 conflicts first"), so History, Changes and Requests share one layout.
-`Callout` is the inline note, as wide as its room: tint, icon, optional title, wrapped text and up
+`Callout` is the inline note, as wide as its room, in the same manner: neutral, outlined in its tone (on a light theme on the pane's own colour, since
+grey inside a coloured edge reads as disabled), icon, optional title, wrapped text and up
 to two actions under it, their labels in line with the text (`Callout::show_actions` reports a click). Screen readers
 hear it as a group named for its tone (Note, Success, Warning, Error) holding the title, text and
 actions once each; the icon is painted, never spoken. `Card::compact`

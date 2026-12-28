@@ -57,6 +57,7 @@ pub fn show(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     let conflicts = snap.status.conflicted.len();
     let busy = tab.running.is_some();
     egui::Panel::top("repository-operation-state")
+        .show_separator_line(false)
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
             let (title, body) = fitting_words(
@@ -246,6 +247,7 @@ fn bisect_notice(
         banner = banner.action(NoticeAction::new(RESET_BISECT).icon(icon::ARROW_COUNTER_CLOCKWISE));
     }
     egui::Panel::top("repository-operation-state")
+        .show_separator_line(false)
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
             if let Some(index) = banner.show(ui).value {
@@ -339,6 +341,7 @@ fn untrusted(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
         return;
     }
     egui::Panel::top("repository-untrusted")
+        .show_separator_line(false)
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
             let clicked = Banner::new(Tone::Warning, "Read-only: this repository is not trusted")

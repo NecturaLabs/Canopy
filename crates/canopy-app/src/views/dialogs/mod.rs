@@ -1796,6 +1796,7 @@ pub fn show(
             let result = KitDialog::new(salt)
                 .title(title)
                 .icon(icon::WARNING)
+                .icon_tone(Tone::Warning)
                 .width(DialogWidth::Form)
                 .description(description)
                 .body(|ui| predicted_conflicts(ui, preview))
@@ -1862,6 +1863,7 @@ pub fn show(
             let result = KitDialog::new(salt)
                 .title("Trust this repository?")
                 .icon(icon::SHIELD_WARNING)
+                .icon_tone(Tone::Warning)
                 .width(DialogWidth::Form)
                 .initial_focus(InitialFocus::Body)
                 .description(format!("{name} can run programs on this computer through its hooks and settings."))
@@ -1872,13 +1874,14 @@ pub fn show(
                     ] {
                         ui.label(RichText::new(line).size(m.body_size).color(p.text_dim));
                     }
+                    ui.add_space(theme::XS);
                     paint::seam_h(
                         ui.painter(),
                         ui.max_rect().x_range(),
-                        ui.cursor().top() + theme::XS,
+                        ui.cursor().top(),
                         theme::surfaces(ui.ctx()).border,
                     );
-                    ui.add_space(theme::SM);
+                    ui.add_space(theme::MD);
                     note(
                         ui,
                         if folders.iter().any(|folder| outside(&folder)) {
@@ -2006,6 +2009,7 @@ pub fn show(
             let result = KitDialog::new(salt)
                 .title("Git is not installed")
                 .icon(icon::WARNING)
+                .icon_tone(Tone::Warning)
                 .width(DialogWidth::Form)
                 .description("Canopy runs the git program for every change and network operation.")
                 .body(|ui| {
