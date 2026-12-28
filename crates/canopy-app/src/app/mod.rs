@@ -1637,7 +1637,16 @@ impl eframe::App for CanopyApp {
                             .size(crate::ui::kit::Size::Xs)
                             .label("the clone")
                             .show(ui);
-                        ui.label(RichText::new(s).size(m.meta_size).color(p.accent));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            statusbar::bell(ui, &mut self.toasts, &mut actions);
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    let text = RichText::new(s).size(m.meta_size).color(p.accent);
+                                    ui.add(egui::Label::new(text).truncate());
+                                },
+                            );
+                        });
                     });
                 } else {
                     statusbar::show(
@@ -2398,6 +2407,101 @@ fn saved_notifications(toasts: &Toasts) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The button that stands for the folded cards opens the notification center at once, also
+    /// while a clone has the status bar, and never later by itself.
+    #[test]
+    fn more_notifications_open_while_a_clone_runs() {
+        use eframe::App as _;
+        fn at(out: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
+            fn find(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, text)),
+                    _ => None,
+                }
+            }
+            out.shapes.iter().find_map(|c| find(&c.shape, text))
+        }
+        for cloning in [false, true] {
+            let ctx = egui::Context::default();
+            crate::ui::fonts::install(&ctx);
+            let mut app = test_app();
+            app.settings.accepted_terms = crate::ui::legal::TERMS_VERSION.to_owned();
+            app.settings.accepted_privacy = crate::ui::legal::PRIVACY_VERSION.to_owned();
+            app.settings.crash_reports = Some(false);
+            app.settings.crash_reports_version = crate::crash_reports::DATA_VERSION;
+            app.settings.seen_intro = true;
+            app.tabs
+                .push(test_tab(canopy_core::RepoSnapshot::default()));
+            let (_progress, clone) = unbounded();
+            if cloning {
+                let url = "https://example.com/x.git".to_owned();
+                app.clone = Some((url, clone, "Receiving".into()));
+            }
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut time = 0.0;
+            let mut run = |app: &mut CanopyApp, events: Vec<egui::Event>| {
+                time += 0.1;
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 720.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                app.raw_input_hook(&ctx, &mut input);
+                let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+                out.textures_delta.clear();
+                out
+            };
+            for i in 0..4 {
+                app.toasts.push(
+                    &ctx,
+                    ToastKind::Error,
+                    Topic::Error,
+                    format!("Push failed {i}"),
+                    "the server refused this ".repeat(12),
+                );
+            }
+            let mut out = run(&mut app, Vec::new());
+            for _ in 0..8 {
+                out.drop_without_applying_deltas();
+                out = run(&mut app, Vec::new());
+            }
+            let more = ["1 more", "2 more", "3 more"]
+                .iter()
+                .find_map(|text| at(&out, text))
+                .expect("the button");
+            for events in [
+                crate::ui::kit::testkit::press(more),
+                crate::ui::kit::testkit::release(more),
+                Vec::new(),
+                Vec::new(),
+            ] {
+                out.drop_without_applying_deltas();
+                out = run(&mut app, events);
+            }
+            assert!(
+                at(&out, "Notifications").is_some(),
+                "the center did not open, cloning: {cloning}"
+            );
+            if cloning {
+                assert!(
+                    out.shapes.iter().any(|c| matches!(
+                        &c.shape,
+                        egui::Shape::Text(t) if t.galley.text().starts_with("Cloning ")
+                    )),
+                    "the clone still says how far it is"
+                );
+            }
+            out.drop_without_applying_deltas();
+        }
+    }
 
     #[test]
     fn git_review_selects_the_exact_open_tab_even_with_a_shared_folder_name() {

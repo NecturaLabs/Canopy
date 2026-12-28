@@ -303,6 +303,18 @@ fn whole(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui)) {
     }
 }
 
+/// The bell at the bar's right end, in a layout from right to left. It is there whatever else the
+/// bar says: the notification center opens from it.
+pub fn bell(ui: &mut Ui, notifications: &mut Toasts, actions: &mut Vec<Action>) {
+    ui.add_space(END_PAD);
+    if notifications.bell(ui).value {
+        actions.push(Action::SettingsGroup(
+            Section::Notifications,
+            "Notifications",
+        ));
+    }
+}
+
 /// The status bar's right-hand cluster, laid out right to left: the bell, then an update or a
 /// missing git.
 fn right_cluster(
@@ -317,13 +329,7 @@ fn right_cluster(
     let m = theme::metrics();
     let small = |t: String, c| RichText::new(t).size(m.meta_size).color(c);
     ui.spacing_mut().item_spacing.x = ITEM_GAP;
-    ui.add_space(END_PAD);
-    if notifications.bell(ui).value {
-        actions.push(Action::SettingsGroup(
-            Section::Notifications,
-            "Notifications",
-        ));
-    }
+    bell(ui, notifications, actions);
     if let InstallState::Running { build, .. } = install {
         let name = crate::build_info::name(build);
         ui.label(small(format!("Updating to {name}…"), p.accent));
