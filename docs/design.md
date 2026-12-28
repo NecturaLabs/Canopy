@@ -773,7 +773,8 @@ The rest of the kit, each with the states `--overlay gallery` shows:
   flashes it (at once with reduced motion).
 - `EmptyState` is a pane with nothing to show: art (an icon in a compact pane), a title, at most
   two lines of body, a primary action, an optional link and keycap hints, centred a little above
-  the middle; the art grows in once.
+  the middle. Below 160 points of height, the illustration and its icon give way to the
+  message and actions. The pane scrolls if they still need more room.
 - `SearchField` is a filter input: magnifier, the shortcut's `Keycap` while empty, a clear button
   once filled; Esc clears, then lets go of focus. `Keycap` draws one key.
 - `Slider` picks a value along a range by dragging, clicking or the arrow keys.

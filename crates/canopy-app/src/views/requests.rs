@@ -68,10 +68,8 @@ pub fn show(
     actions: &mut Vec<Action>,
 ) -> Option<(Rect, Id)> {
     state_banner::show(ui, tab, actions);
-    if tab.forge().is_none() || !api_enabled {
-        tab.requests.pane = RequestPane::Split;
-    }
     let Some((_, forge)) = tab.forge().cloned() else {
+        tab.requests.pane = RequestPane::Split;
         if tab.hosting_remote_unavailable() {
             empty(
                 ui,
@@ -105,6 +103,7 @@ pub fn show(
     };
     let kind = forge.kind;
     if !api_enabled {
+        tab.requests.pane = RequestPane::Split;
         empty(
             ui,
             art::local_only(),
@@ -152,7 +151,18 @@ pub fn show(
                     }
                     detail(ui, tab, kind, actions);
                 } else {
-                    list(ui, tab, kind, list_ground, actions);
+                    // One scroll area for the controls and rows. A banner, filter count or
+                    // retry message otherwise consumes the whole height on small screens.
+                    ui.spacing_mut().scroll = request_list_scroll();
+                    let out = egui::ScrollArea::vertical()
+                        .min_scrolled_height(0.0)
+                        .auto_shrink([false, false])
+                        .id_salt("compact-requests-list")
+                        .show(ui, |ui| {
+                            list(ui, tab, kind, list_ground, actions);
+                            kit::surface::reveal_focus(ui);
+                        });
+                    paint::scroll_fade(ui, &out, list_ground);
                 }
             });
         return None;
@@ -322,7 +332,23 @@ fn compact_navigation(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind) {
                             };
                         }
                     }
-                    if let Some(r) = selected_summary(tab) {
+                    if reading && let Some(busy) = &tab.requests.busy {
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), Size::Sm.height()),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                Spinner::new().size(Size::Sm).label(busy.clone()).show(ui);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(busy).size(m.body_size).color(p.accent),
+                                    )
+                                    .truncate(),
+                                )
+                                .kit_tooltip(busy)
+                                .show();
+                            },
+                        );
+                    } else if let Some(r) = selected_summary(tab) {
                         let (glyph, tone, state) = state_style(r);
                         let title = format!("{} {}", number_text(kind, number), r.title);
                         ui.allocate_ui_with_layout(
@@ -712,6 +738,10 @@ fn list(
 ) {
     let s = theme::surfaces(ui.ctx());
     controls(ui, tab, kind, actions);
+    if tab.requests.pane == RequestPane::List {
+        // Empty states and short result lists need room even below a tall refresh warning.
+        ui.set_min_height(theme::metrics().control_sm * 3.0);
+    }
     let r = ui.available_rect_before_wrap();
     paint::seam_h(ui.painter(), r.x_range(), r.min.y + 0.5, s.border);
 
@@ -732,6 +762,8 @@ fn list(
         Some(Ok(items)) if !items.is_empty() => rows(ui, tab, kind, &items, ground, actions),
         Some(_) => without_list(ui, tab, kind, actions),
     }
+    // An empty list has no selected row. Never take the caret later as the user types.
+    tab.requests.focus_selected = false;
 }
 
 /// Whether there is no list to show beside a request: it did not load, or the host has nothing.
@@ -988,6 +1020,9 @@ fn filter_bar(ui: &mut Ui, tab: &mut RepoTab, items: &[RequestSummary], actions:
             .show(ui);
         if tab.requests.focus_filter {
             field.request_focus();
+            if tab.requests.pane == RequestPane::List {
+                field.scroll_to_me(Some(Align::Center));
+            }
             tab.requests.focus_filter = false;
         }
         let narrowing = view.menu_filters();
@@ -1219,127 +1254,129 @@ fn rows(
     }
     let now = jiff::Timestamp::now().as_second();
     let selected = tab.requests.selected;
-    let roving = Roving::new(
-        &ctx,
-        ("request-rows", &tab.path),
-        order.len(),
-        selected.and_then(|n| order.iter().position(|&i| items[i].number == n)),
-    );
-    let mut scroll_to = scroll_target(&ctx, tab, selected);
-    if std::mem::take(&mut tab.requests.focus_selected)
-        && let Some(at) = order
-            .iter()
-            .position(|&i| Some(items[i].number) == selected)
+    let selected_at = selected.and_then(|n| order.iter().position(|&i| items[i].number == n));
+    let roving = Roving::new(&ctx, ("request-rows", &tab.path), order.len(), selected_at);
+    let moved = scroll_target(&ctx, tab, selected);
+    let scroll_to = if tab.requests.focus_selected
+        && !ctx.text_edit_focused()
+        && let Some(at) = selected_at
     {
         roving.focus(&ctx, at);
-        scroll_to = Some(at);
-    }
-    // The bar is always visible and keeps its own lane beside the rows (`solid_scroll`), so the
-    // handle never covers a status glyph or a label chip, as in the notification center.
-    let out = ui
-        .scope(|ui| {
-            ui.spacing_mut().scroll = request_list_scroll();
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .id_salt("requests-rows")
-                .show(ui, |ui| {
-                    egui::Frame::new()
-                        .inner_margin(Margin {
-                            left: crate::ui::points_i8(m.sidebar_pad),
-                            right: crate::ui::points_i8(m.sidebar_pad),
-                            top: crate::ui::points_i8(theme::XS),
-                            // The last row scrolls clear of the edge (design.md, Scroll edges).
-                            bottom: crate::ui::points_i8(theme::SM),
-                        })
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            a11y::group(ui, egui::accesskit::Role::List, "Requests");
-                            let content = ui.available_width() - 2.0 * row::PAD;
-                            let laid: Vec<RowLayout> = order
-                                .iter()
-                                .map(|&i| {
-                                    let r = &items[i];
-                                    let glyphs =
-                                        row_signals(&ctx, tab, r).map_or(1, |s| s.glyphs().len());
-                                    RowLayout::new(
-                                        ui.painter(),
-                                        r,
-                                        kind,
-                                        glyphs,
-                                        content,
-                                        now,
-                                        tab.request_density,
-                                    )
-                                })
-                                .collect();
-                            let heights: Vec<f32> = laid.iter().map(|l| l.height).collect();
-                            let top = ui.cursor().min.y;
-                            if let Some(at) = scroll_to.filter(|&at| at < heights.len()) {
-                                let (y, h) = (heights[..at].iter().sum::<f32>(), heights[at]);
-                                let width = ui.available_width();
-                                ui.scroll_to_rect(
-                                    Rect::from_min_size(pos2(0.0, top + y), vec2(width, h)),
-                                    None,
-                                );
-                            }
-                            let span = visible_span(&heights, top, ui.clip_rect().y_range());
-                            let width = ui.available_width();
-                            if span.before > 0.0 {
-                                ui.allocate_space(vec2(width, span.before));
-                            }
-                            for at in span.range.clone() {
-                                let r = &items[order[at]];
-                                let is_selected = selected == Some(r.number);
-                                if is_selected {
-                                    roving.follow(&ctx, at);
-                                }
-                                let signals = row_signals(&ctx, tab, r);
-                                let response = row(
-                                    ui,
-                                    r,
-                                    RowDraw {
-                                        kind,
-                                        layout: &laid[at],
-                                        signals,
-                                        selected: is_selected,
-                                        ground,
-                                        index: at,
-                                        list: roving,
-                                        now,
-                                    },
-                                );
-                                if response.clicked() {
-                                    tab.select_request(r.number);
-                                    if tab.requests.pane == RequestPane::List {
-                                        tab.requests.pane = RequestPane::Request;
-                                    }
-                                }
-                            }
-                            if span.after > 0.0 {
-                                ui.allocate_space(vec2(width, span.after));
-                            }
-                            if tab.requests.more {
-                                // The next page is asked for once the end is half a view away.
-                                let near_end = span.after <= ui.clip_rect().height() * 0.5;
-                                if near_end && wants_more(tab) {
-                                    actions.push(Action::LoadMoreRequests);
-                                }
-                                if !tab.requests.more_failed {
-                                    ui.add_space(theme::SM);
-                                    ui.vertical_centered(|ui| {
-                                        Spinner::new()
-                                            .size(Size::Sm)
-                                            .label(format!("more {}s", kind.request_noun()))
-                                            .show(ui);
-                                    });
-                                    ui.add_space(theme::SM);
-                                }
-                            }
+        Some(at)
+    } else {
+        moved
+    };
+    let compact = tab.requests.pane == RequestPane::List;
+    let mut draw = |ui: &mut Ui| {
+        egui::Frame::new()
+            .inner_margin(Margin {
+                left: crate::ui::points_i8(m.sidebar_pad),
+                right: crate::ui::points_i8(m.sidebar_pad),
+                top: crate::ui::points_i8(theme::XS),
+                // The last row scrolls clear of the edge (design.md, Scroll edges).
+                bottom: crate::ui::points_i8(theme::SM),
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                a11y::group(ui, egui::accesskit::Role::List, "Requests");
+                let content = ui.available_width() - 2.0 * row::PAD;
+                let laid: Vec<RowLayout> = order
+                    .iter()
+                    .map(|&i| {
+                        let r = &items[i];
+                        let glyphs = row_signals(&ctx, tab, r).map_or(1, |s| s.glyphs().len());
+                        RowLayout::new(
+                            ui.painter(),
+                            r,
+                            kind,
+                            glyphs,
+                            content,
+                            now,
+                            tab.request_density,
+                        )
+                    })
+                    .collect();
+                let heights: Vec<f32> = laid.iter().map(|l| l.height).collect();
+                let top = ui.cursor().min.y;
+                if let Some(at) = scroll_to.filter(|&at| at < heights.len()) {
+                    let (y, h) = (heights[..at].iter().sum::<f32>(), heights[at]);
+                    let width = ui.available_width();
+                    ui.scroll_to_rect(
+                        Rect::from_min_size(pos2(0.0, top + y), vec2(width, h)),
+                        None,
+                    );
+                }
+                let span = visible_span(&heights, top, ui.clip_rect().y_range());
+                let width = ui.available_width();
+                if span.before > 0.0 {
+                    ui.allocate_space(vec2(width, span.before));
+                }
+                for at in span.range.clone() {
+                    let r = &items[order[at]];
+                    let is_selected = selected == Some(r.number);
+                    if is_selected {
+                        roving.follow(&ctx, at);
+                    }
+                    let signals = row_signals(&ctx, tab, r);
+                    let response = row(
+                        ui,
+                        r,
+                        RowDraw {
+                            kind,
+                            layout: &laid[at],
+                            signals,
+                            selected: is_selected,
+                            ground,
+                            index: at,
+                            list: roving,
+                            now,
+                        },
+                    );
+                    if response.clicked() {
+                        tab.select_request(r.number);
+                        if compact {
+                            roving.cancel_focus(&ctx);
+                            tab.requests.pane = RequestPane::Request;
+                        }
+                    }
+                }
+                if span.after > 0.0 {
+                    ui.allocate_space(vec2(width, span.after));
+                }
+                if tab.requests.more {
+                    // The next page is asked for once the end is half a view away.
+                    let near_end = span.after <= ui.clip_rect().height() * 0.5;
+                    if near_end && wants_more(tab) {
+                        actions.push(Action::LoadMoreRequests);
+                    }
+                    if !tab.requests.more_failed {
+                        ui.add_space(theme::SM);
+                        ui.vertical_centered(|ui| {
+                            Spinner::new()
+                                .size(Size::Sm)
+                                .label(format!("more {}s", kind.request_noun()))
+                                .show(ui);
                         });
-                })
-        })
-        .inner;
-    paint::scroll_fade(ui, &out, ground);
+                        ui.add_space(theme::SM);
+                    }
+                }
+            });
+    };
+    if compact {
+        draw(ui);
+    } else {
+        // The bar has a lane of its own so it never covers a status glyph or a label chip.
+        let out = ui
+            .scope(|ui| {
+                ui.spacing_mut().scroll = request_list_scroll();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .id_salt("requests-rows")
+                    .show(ui, draw)
+            })
+            .inner;
+        paint::scroll_fade(ui, &out, ground);
+    }
     // An arrow on a focused row moves the selection; focus follows it next frame.
     if let Some((from, to)) = roving.moved(&ctx) {
         let delta = if to >= from {
@@ -2186,6 +2223,11 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                             }
                         }
                         (None, Some(d)) => {
+                            if tab.requests.pane.showing_request()
+                                && tab.requests.refresh_error.is_some()
+                            {
+                                refresh_failed(ui, tab);
+                            }
                             details_refresh_failed(ui, tab, number);
                             body(ui, d, now, actions, reading);
                             comment_box(ui, tab, number, actions);
@@ -2198,6 +2240,7 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                         }
                     }
                 });
+            kit::surface::reveal_focus(ui);
         });
     paint::scroll_fade(ui, &out, ground);
 }
@@ -2606,7 +2649,9 @@ fn action_bar(
             );
         });
     }
-    if let Some(b) = &tab.requests.busy {
+    if !tab.requests.pane.showing_request()
+        && let Some(b) = &tab.requests.busy
+    {
         ui.horizontal(|ui| {
             Spinner::new().size(Size::Sm).label(b.clone()).show(ui);
             ui.label(RichText::new(b).size(m.meta_size).color(p.accent));
@@ -5835,6 +5880,68 @@ mod tests {
     }
 
     #[test]
+    fn compact_focus_reveals_review_controls_and_filtered_rows_after_a_failed_refresh() {
+        use crate::ui::kit::testkit;
+        let ctx = testkit::ctx();
+        let mut tab = loaded_tab(RequestState::Open);
+        tab.forges = vec![(
+            "origin".into(),
+            canopy_core::forge::Forge::parse("https://github.com/example/project.git", &[])
+                .unwrap(),
+        )];
+        tab.requests.pane = RequestPane::Expanded;
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(450.0, 166.0));
+        let mut time = 0.0;
+        let mut frame = |tab: &mut RepoTab, events| {
+            time += 1.0;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    show(ui, tab, true, &mut Vec::new());
+                },
+            );
+            output.textures_delta.clear();
+        };
+        let focused = || {
+            ctx.memory(egui::Memory::focused)
+                .and_then(|id| ctx.read_response(id))
+                .map(|r| r.rect)
+        };
+        frame(&mut tab, Vec::new());
+        let mut checked = 0;
+        for _ in 0..8 {
+            frame(&mut tab, testkit::key(egui::Key::Tab));
+            for _ in 0..4 {
+                frame(&mut tab, Vec::new());
+            }
+            if let Some(rect) = focused()
+                && rect.top() >= theme::metrics().control_lg
+            {
+                assert!(screen.contains_rect(rect), "off-screen action {rect:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 2, "Tab did not reach the review controls");
+        tab.request_view.text = "Request".into();
+        tab.requests.refresh_error = Some("Connection timed out".into());
+        tab.requests.pane = RequestPane::List;
+        tab.requests.focus_selected = true;
+        for _ in 0..6 {
+            frame(&mut tab, Vec::new());
+        }
+        let row = focused().unwrap();
+        assert!(
+            row.width() > screen.width() * 0.8 && screen.contains_rect(row),
+            "selected row {row:?}"
+        );
+    }
+
+    #[test]
     fn a_small_pane_shows_the_description_then_restores_the_split_and_draft() {
         use crate::ui::kit::testkit;
         let ctx = testkit::ctx();
@@ -5894,8 +6001,8 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("missing {name}"));
             let pos = pos2(
-                nectura_ui::to_f32((rect.x0 + rect.x1) / 2.0),
-                nectura_ui::to_f32((rect.y0 + rect.y1) / 2.0),
+                nectura_ui::to_f32(rect.x0.midpoint(rect.x1)),
+                nectura_ui::to_f32(rect.y0.midpoint(rect.y1)),
             );
             frame(tab, size, testkit::press(pos));
             frame(tab, size, testkit::release(pos));
@@ -5910,6 +6017,18 @@ mod tests {
         frame(&mut tab, size, Vec::new());
         assert_eq!(tab.requests.pane, RequestPane::List);
         assert!(!tab.requests.focus_filter);
+        frame(&mut tab, size, vec![egui::Event::Text("j".into())]);
+        assert_eq!(
+            tab.request_view.text, "j",
+            "the row must not reclaim focus from the filter"
+        );
+        tab.requests.focus_selected = true;
+        frame(&mut tab, size, Vec::new());
+        assert!(
+            !tab.requests.focus_selected,
+            "no focus transfer to a filtered row"
+        );
+        tab.request_view.text.clear();
         for size in [vec2(480.0, 700.0), vec2(1000.0, 399.0), SCREEN] {
             frame(&mut tab, size, Vec::new());
         }
