@@ -110,6 +110,7 @@ pub const OVERLAYS: &[&str] = &[
     "flow-start",
     "flow-finish",
     "force-delete",
+    "edit-commits",
     "author-card",
     "request-filters",
     "request-sort",

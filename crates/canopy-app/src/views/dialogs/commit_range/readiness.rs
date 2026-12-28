@@ -10,14 +10,13 @@ use canopy_core::{
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
 use egui::Ui;
 
-use super::{MESSAGE_DRAFTS, MessageEditor, note, working};
-use crate::ui::kit::{Button, Size, Tone, surface::Callout};
-use crate::ui::theme::palette;
+use super::{MESSAGE_DRAFTS, MessageEditor, working};
+use crate::ui::kit::{Tone, surface::Callout};
 use crate::worker::{RebaseReadinessInput, RebaseReadinessOutcome};
 
 /// Tracks the exact active selections and their immutable draft versions, not the message text.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Stamp {
+pub(super) struct Stamp {
     base: Oid,
     head: HeadInfo,
     upstream: ReviewUpstream,
@@ -26,13 +25,13 @@ struct Stamp {
     messages: Vec<(RebaseMessageTarget, u64, u64)>,
 }
 
-struct Input<'a> {
-    stamp: Stamp,
+pub(super) struct Input<'a> {
+    pub stamp: Stamp,
     messages: Vec<(&'a str, Option<&'a str>)>,
 }
 
 impl Input<'_> {
-    fn drafts(&self) -> Vec<RebaseMessageDraft> {
+    pub fn drafts(&self) -> Vec<RebaseMessageDraft> {
         self.stamp
             .messages
             .iter()
@@ -170,59 +169,37 @@ pub(super) struct Request {
     pub wanted: Weak<()>,
 }
 
-impl Readiness {
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        base: Oid,
-        head: &HeadInfo,
-        range: Option<&CommitRange>,
-        plan: Option<&[PlanRow]>,
-        editor: &MessageEditor,
-    ) -> Option<Request> {
-        let Some((range, plan)) = range.zip(plan) else {
-            *self = Self::default();
-            return None;
-        };
-        let candidate = if exceeds_draft_limit(plan) {
-            Err(
-                "This plan needs more message drafts than Canopy can keep open. Use fewer Reword steps or Squash groups, then try again.",
-            )
-        } else {
-            input(base, head, range, plan, editor).map_err(preparation_problem)
-        };
-        self.sync(candidate.as_ref().ok().map(|input| &input.stamp));
-        let blocked = candidate.as_ref().err().copied();
-        let clicked = Button::new("Check plan")
-            .secondary()
-            .size(Size::Sm)
-            .id_salt("review-rebase-readiness")
-            .enabled(blocked.is_none() && self.reply.is_none())
-            .disabled_reason(blocked.unwrap_or("A check is already running."))
-            .show(ui)
-            .clicked();
-        if clicked && let Ok(candidate) = candidate {
-            let drafts = candidate.drafts();
-            return Some(self.begin(candidate.stamp, drafts));
-        }
+/// What the plan would run, or why it cannot start.
+pub(super) fn candidate<'a>(
+    base: Oid,
+    head: &HeadInfo,
+    range: &CommitRange,
+    plan: &[PlanRow],
+    editor: &'a MessageEditor,
+) -> Result<Input<'a>, &'static str> {
+    if exceeds_draft_limit(plan) {
+        return Err(
+            "A plan can hold four messages. Use fewer Reword commits or Squash groups, then edit the rest in a second round.",
+        );
+    }
+    input(base, head, range, plan, editor).map_err(preparation_problem)
+}
 
-        let p = palette(ui.ctx());
-        if let Some(problem) = blocked {
-            note(ui, problem, p.text_dim);
-        } else if self.reply.is_some() {
-            working(ui, "Checking the plan against this local checkout…");
-        } else if let Some(receipt) = &self.receipt {
-            match receipt {
-                Receipt::Ready => note(ui, "The plan is ready to run.", p.text),
-                Receipt::Blocked(problem) => {
-                    Callout::new(Tone::Warning, *problem).show(ui);
-                }
-            }
+impl Readiness {
+    /// The check under way, or why it refused the plan.
+    pub fn show(&self, ui: &mut Ui) {
+        if self.checking() {
+            working(ui, "Checking the plan against this checkout…");
+        } else if let Some(Receipt::Blocked(problem)) = &self.receipt {
+            Callout::new(Tone::Warning, *problem).show(ui);
         }
-        None
     }
 
-    fn begin(&mut self, stamp: Stamp, drafts: Vec<RebaseMessageDraft>) -> Request {
+    pub fn checking(&self) -> bool {
+        self.reply.is_some()
+    }
+
+    pub fn begin(&mut self, stamp: Stamp, drafts: Vec<RebaseMessageDraft>) -> Request {
         let (reply, receive) = bounded(1);
         let gate = Arc::new(());
         let wanted = Arc::downgrade(&gate);
@@ -253,7 +230,7 @@ impl Readiness {
             .flatten()
     }
 
-    fn sync(&mut self, current: Option<&Stamp>) {
+    pub fn sync(&mut self, current: Option<&Stamp>) {
         if self.stamp.as_ref() != current {
             *self = Self::default();
             return;
@@ -275,11 +252,11 @@ impl Readiness {
                 RebaseReadinessOutcome::Stale
                 | RebaseReadinessOutcome::Checked(Err(RebaseReadinessError::Stale)),
             ) => Receipt::Blocked(
-                "The checkout, reviewed range, or cached upstream facts changed. Close this review and open it again.",
+                "The branch or the checkout changed, so this plan no longer fits. Close this and open it again.",
             ),
             Some(RebaseReadinessOutcome::Checked(Err(RebaseReadinessError::Dirty))) => {
                 Receipt::Blocked(
-                    "Commit or stash your changes, then check again. Autostash is off, so Git won’t set them aside.",
+                    "Commit or stash your changes first. Autostash is off, so Git won’t set them aside.",
                 )
             }
             Some(RebaseReadinessOutcome::Checked(Err(RebaseReadinessError::PartialClone))) => {
@@ -290,7 +267,7 @@ impl Readiness {
             )))) => Receipt::Blocked(preparation_problem(error)),
             Some(RebaseReadinessOutcome::Checked(Err(RebaseReadinessError::Unavailable)))
             | None => {
-                Receipt::Blocked("Canopy couldn’t verify the local checkout or working status.")
+                Receipt::Blocked("Canopy couldn’t read the state of the working tree. Try again.")
             }
         });
     }
@@ -298,13 +275,15 @@ impl Readiness {
 
 fn preparation_problem(error: RebasePreparationError) -> &'static str {
     match error {
-        RebasePreparationError::Plan(_) => "Fix the plan before checking it.",
+        RebasePreparationError::Plan(_) => {
+            "Put a commit you’re keeping before Squash or Fixup, and keep at least one commit."
+        }
         RebasePreparationError::Unchanged => "Change an action or move a commit first.",
         RebasePreparationError::UpstreamNotVerified => {
-            "The local upstream could not be fully verified. No fetch was run."
+            "Canopy couldn’t tell which commits are already on the upstream. Fetch, then open this again."
         }
         RebasePreparationError::DraftsDoNotMatch => {
-            "Open the message of every Reword and Squash group before checking the plan."
+            "Open the message of every Reword and Squash group first."
         }
         RebasePreparationError::RewordChanged => {
             "Open the combined message again after changing the receiving Reword draft."
@@ -313,7 +292,7 @@ fn preparation_problem(error: RebasePreparationError) -> &'static str {
             "Every message must be non-blank and contain only supported text."
         }
         RebasePreparationError::MessagesTooLarge => {
-            "The messages exceed the preparation size limit."
+            "The messages are too long together. Shorten one."
         }
     }
 }
