@@ -1346,7 +1346,9 @@ mod tests {
         std::fs::write(&config, text)?;
 
         let facts = read(Some(&dir));
-        let shown = |v: &ConfigValue| (v.value.clone(), v.scope.clone(), v.file.clone());
+        // One spelling for both: the temporary folder may be reached through a link or a short name.
+        let real = |file: PathBuf| std::fs::canonicalize(&file).unwrap_or(file);
+        let shown = |v: &ConfigValue| (v.value.clone(), v.scope.clone(), v.file.clone().map(real));
         let asked = |key: &str, boolean: bool| {
             let mut args = vec!["config", "-z", "--show-origin", "--show-scope"];
             args.extend(boolean.then_some("--type=bool"));
@@ -1355,7 +1357,7 @@ mod tests {
             (out.code == Some(0)).then(|| {
                 let fields: Vec<_> = out.stdout.split(|b| *b == 0).collect();
                 let text = |at: usize| String::from_utf8_lossy(fields[at]).into_owned();
-                let file = text(1).strip_prefix("file:").map(|file| dir.join(file));
+                let file = text(1).strip_prefix("file:").map(|file| real(dir.join(file)));
                 (text(2), text(0), file)
             })
         };
