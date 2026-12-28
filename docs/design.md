@@ -881,7 +881,7 @@ left, and up to two `Sm` ghost actions right. Each action is a `NoticeAction`: a
 glyph and its tone (Abort's `danger` circle), and, when unavailable, disabled with the reason on
 hover ("Resolve the 2 conflicts first"), so History, Changes and Requests share one layout.
 `Callout` is the inline note, as wide as its room, in the same manner: a neutral box, red
-(`removed_bg`) in the danger tone, with the tone in its icon (high contrast outlines it in the tone), icon, optional title, wrapped text and up
+(`Palette::danger_ground`) in the danger tone, with the tone in its icon (high contrast outlines it in the tone), icon, optional title, wrapped text and up
 to two actions under it, their labels in line with the text (`Callout::show_actions` reports a click). Screen readers
 hear it as a group named for its tone (Note, Success, Warning, Error) holding the title, text and
 actions once each; the icon is painted, never spoken. `Card::compact`

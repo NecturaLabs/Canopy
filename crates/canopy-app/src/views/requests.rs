@@ -1738,7 +1738,7 @@ fn provider_label_colours(p: &Palette, hue: Color32) -> (Color32, Color32) {
     let hued = (0u8..=10).filter(|_| !p.dark).map(|step| {
         let step = f32::from(step);
         let share = (0.32 + step * 0.05).min(0.8);
-        theme::mix(s.pane, fuller(hue, 1.0 + step * 0.2), share)
+        theme::mix(s.pane, theme::fuller(hue, 1.0 + step * 0.2), share)
     });
     let coloured = hued.filter(|c| theme::contrast(p.text, *c) >= READS);
     let shaded = |step: u8| theme::mix(tint, p.text, f32::from(step) * 0.02);
@@ -1759,17 +1759,6 @@ fn apart(a: Color32, b: Color32) -> f32 {
     let [a, b] = [a, b].map(nectura_ui::contrast::oklab);
     let squares = a.iter().zip(b).map(|(a, b)| (a - b).powi(2));
     squares.sum::<f32>().sqrt()
-}
-
-/// `hue` with its channels moved apart from the brightest by `by`: the same hue, more saturated.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the host's validated RGB is request data, not a theme colour"
-)]
-fn fuller(hue: Color32, by: f32) -> Color32 {
-    let top = f32::from(hue.r().max(hue.g()).max(hue.b()));
-    let full = |c: u8| crate::ui::saturate_u8((top - (top - f32::from(c)) * by).round());
-    Color32::from_rgb(full(hue.r()), full(hue.g()), full(hue.b()))
 }
 
 /// Replicate the kit badge's sizing and accessible label without adding external hues to its cache.
