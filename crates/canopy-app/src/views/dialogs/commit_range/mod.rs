@@ -27,7 +27,6 @@ use crate::ui::kit::select::Select;
 use crate::ui::kit::surface::Callout;
 use crate::ui::kit::{Button, IconButton, Size, Tone};
 use crate::ui::theme::palette;
-use crate::ui::widgets::absolute_date;
 use crate::worker::{Job, Op};
 use egui_phosphor::regular as icon;
 
@@ -445,8 +444,8 @@ fn explain(action: PlanAction) -> &'static str {
     }
 }
 
-/// One commit of the plan on one line: subject, author and date, id, then its action, its message
-/// and the two moves, which stand in the same columns on every row. Returns the message asked for
+/// One commit of the plan on one line: subject, author, id, then its message, its action and the two
+/// moves, which stand in the same columns on every row. Returns the message asked for
 /// and the place to move the commit to.
 fn plan_row(
     ui: &mut Ui,
@@ -469,11 +468,7 @@ fn plan_row(
     let mut line = ListRow::new(("commit-range-row", commit.oid))
         .read_only(true)
         .label(subject)
-        .detail(format!(
-            "{} · {}",
-            commit.author,
-            absolute_date(commit.time)
-        ))
+        .detail(commit.author.clone())
         .trailing(id.clone());
     if published {
         line = line
@@ -483,22 +478,6 @@ fn plan_row(
     line.trailing_ui(ACTION_WIDTH + 3.0 * (icon_size + 2.0 * gap), |ui| {
         // Left to right, so Tab goes through the controls as they are read.
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let before = row.action;
-            Select::new(&mut row.action, &PLAN_ACTIONS)
-                .name(format!("Action for {id}"))
-                .tooltip(explain(before))
-                .width(ACTION_WIDTH)
-                .size(Size::Sm)
-                .id_salt("action")
-                .show(ui);
-            if row.action != before {
-                // Both need a message before the plan can start: open it at once.
-                requested = match row.action {
-                    PlanAction::Reword => Some(MessageRequest::Reword(row.oid)),
-                    PlanAction::Squash => Some(MessageRequest::Squash(row.oid)),
-                    _ => None,
-                };
-            }
             // The same room on every row, with or without a message to edit.
             let slot = egui::vec2(icon_size + gap, icon_size);
             ui.allocate_ui(slot, |ui| {
@@ -521,6 +500,22 @@ fn plan_row(
                     requested = Some(message);
                 }
             });
+            let before = row.action;
+            Select::new(&mut row.action, &PLAN_ACTIONS)
+                .name(format!("Action for {id}"))
+                .tooltip(explain(before))
+                .width(ACTION_WIDTH)
+                .size(Size::Sm)
+                .id_salt("action")
+                .show(ui);
+            if row.action != before {
+                // Both need a message before the plan can start: open it at once.
+                requested = match row.action {
+                    PlanAction::Reword => Some(MessageRequest::Reword(row.oid)),
+                    PlanAction::Squash => Some(MessageRequest::Squash(row.oid)),
+                    _ => None,
+                };
+            }
             for (glyph, word, to) in [
                 (icon::ARROW_UP, "earlier", at.checked_sub(1)),
                 (icon::ARROW_DOWN, "later", (at + 1 < len).then_some(at + 1)),
@@ -2254,6 +2249,6 @@ mod tests {
             "{columns:?}"
         );
         let pencil = bounds(format!("Edit message for {}", short_id(ids[1])));
-        assert!(pencil.x0 >= bounds(format!("Action for {}", short_id(ids[1]))).x1);
+        assert!(pencil.x1 <= bounds(format!("Action for {}", short_id(ids[1]))).x0);
     }
 }
