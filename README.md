@@ -89,6 +89,8 @@ push) always ask for confirmation. The full matrix, including what is planned, i
 
 ![Changes view: staged and unstaged files, hunk staging and the commit composer](docs/screenshots/changes.png)
 
+![Edit commits: reorder, reword, squash or drop commits before anything changes](docs/screenshots/edit-commits.png)
+
 ![Welcome screen with Open, Clone and Init actions](docs/screenshots/welcome.png)
 
 ![History view in the light "Daylight" theme](docs/screenshots/history-light.png)
