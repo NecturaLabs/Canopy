@@ -1863,6 +1863,7 @@ pub fn show(
             let result = KitDialog::new(salt)
                 .title("Trust this repository?")
                 .icon(icon::SHIELD_WARNING)
+                .icon_tone(Tone::Warning)
                 .width(DialogWidth::Form)
                 .initial_focus(InitialFocus::Body)
                 .description(format!("{name} can run programs on this computer through its hooks and settings."))

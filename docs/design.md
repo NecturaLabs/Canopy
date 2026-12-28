@@ -183,7 +183,7 @@ panel colour. Midnight's set:
 | 3 | `#D9A54A` gold | | 8 | `#9EBF5F` leaf |
 | 4 | `#4EB8E9` sky blue | | 9 | `#BCC2CE` silver |
 
-Lanes 0 to 3 are concept 1's; 4 to 9 are derived at the same lightness, with 6 and 9 moved the
+Lanes 0 to 3 are concept 1's; 4 to 8 are derived at the same lightness and 9 is a near-neutral, with 6 moved the
 smallest step that keeps every pair dE 25 apart.
 
 Avatar backgrounds are picked from the same ten colours by a stable hash of the author's email.
