@@ -445,29 +445,40 @@ pub fn prefers_reduced_transparency() -> Option<bool> {
 pub fn prefers_dark() -> Option<bool> {
     #[cfg(target_os = "linux")]
     {
-        // The desktop portal works across GNOME, KDE and others; older GNOME only has gsettings.
-        let mut portal = Command::new("gdbus");
-        portal.args([
-            "call",
-            "--session",
-            "--timeout",
-            "2",
-            "--dest",
-            "org.freedesktop.portal.Desktop",
-            "--object-path",
-            "/org/freedesktop/portal/desktop",
-            "--method",
-            "org.freedesktop.portal.Settings.ReadOne",
-            "org.freedesktop.appearance",
-            "color-scheme",
-        ]);
-        output_within(portal, QUERY_TIMEOUT)
-            .and_then(|out| parse_portal_scheme(&out))
-            .or_else(|| {
-                let mut gsettings = Command::new("gsettings");
-                gsettings.args(["get", "org.gnome.desktop.interface", "color-scheme"]);
-                output_within(gsettings, QUERY_TIMEOUT).and_then(|out| parse_gsettings_scheme(&out))
-            })
+        // Set once the portal has answered: gsettings is not asked after that, since its unset
+        // default reads as light on a desktop that does not use it.
+        static PORTAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let ask = |method: &str| {
+            let mut portal = Command::new("gdbus");
+            portal.args([
+                "call",
+                "--session",
+                "--timeout",
+                "2",
+                "--dest",
+                "org.freedesktop.portal.Desktop",
+                "--object-path",
+                "/org/freedesktop/portal/desktop",
+                "--method",
+                method,
+                "org.freedesktop.appearance",
+                "color-scheme",
+            ]);
+            output_within(portal, QUERY_TIMEOUT).and_then(|out| parse_portal_scheme(&out))
+        };
+        // The desktop portal works across GNOME, KDE and others; before 1.17.1 it has only Read.
+        // Older GNOME only has gsettings.
+        let portal = ask("org.freedesktop.portal.Settings.ReadOne")
+            .or_else(|| ask("org.freedesktop.portal.Settings.Read"));
+        if portal.is_some() {
+            PORTAL.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if portal.is_some() || PORTAL.load(std::sync::atomic::Ordering::Relaxed) {
+            return portal;
+        }
+        let mut gsettings = Command::new("gsettings");
+        gsettings.args(["get", "org.gnome.desktop.interface", "color-scheme"]);
+        output_within(gsettings, QUERY_TIMEOUT).and_then(|out| parse_gsettings_scheme(&out))
     }
     #[cfg(target_os = "macos")]
     {
@@ -488,27 +499,42 @@ pub fn prefers_dark() -> Option<bool> {
     }
 }
 
-/// Starts a program that prints a line for each of the desktop portal's change notices until it is
-/// killed ([`parse_scheme_notice`] reads them). `None` when it cannot start.
+/// Starts a program that prints a line for each of the desktop portal's change notices
+/// ([`parse_scheme_notice`] reads them), as [`while_canopy_runs`] runs one. `None` when it cannot
+/// start.
 #[cfg(target_os = "linux")]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "listens to the desktop portal, never git"
-)]
 pub fn monitor_dark() -> Option<std::process::Child> {
-    let mut cmd = Command::new("gdbus");
-    cmd.args([
+    while_canopy_runs(&[
+        "gdbus",
         "monitor",
         "--session",
         "--dest",
         "org.freedesktop.portal.Desktop",
         "--object-path",
         "/org/freedesktop/portal/desktop",
+    ])
+}
+
+/// Starts `program` so that it lives no longer than the pipe to the returned process's standard
+/// input, which closes when it is dropped and when Canopy ends, killed or not. The returned
+/// process is a shell that waits for that. Its output ends when the program does.
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "listens to the desktop portal, never git"
+)]
+pub fn while_canopy_runs(program: &[&str]) -> Option<std::process::Child> {
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        "\"$@\" & exec >/dev/null; read -r _; kill $! 2>/dev/null; wait",
+        "sh",
     ]);
+    cmd.args(program);
     for var in crate::askpass::CLIENT_ENV {
         cmd.env_remove(var);
     }
-    cmd.stdin(Stdio::null())
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -542,10 +568,15 @@ pub fn parse_scheme_notice(line: &str) -> Option<SchemeNotice> {
     scheme_is_dark(value).map(SchemeNotice::Changed)
 }
 
-/// `(<uint32 1>,)`: the portal's answer when asked for `color-scheme`.
+/// `(<uint32 1>,)`, the portal's answer to `ReadOne` for `color-scheme`, or `(<<uint32 1>>,)`, its
+/// answer to `Read`.
 #[cfg(any(target_os = "linux", test))]
 fn parse_portal_scheme(out: &str) -> Option<bool> {
-    scheme_is_dark(out.trim().strip_prefix("(<")?.strip_suffix(">,)")?)
+    let value = out.trim().strip_prefix("(<")?.strip_suffix(">,)")?;
+    let inner = value
+        .strip_prefix('<')
+        .and_then(|value| value.strip_suffix('>'));
+    scheme_is_dark(inner.unwrap_or(value))
 }
 
 /// The portal's `color-scheme`: 1 prefers dark, 2 prefers light, and 0, no preference, is what
@@ -917,6 +948,8 @@ mod tests {
     fn the_desktop_colour_scheme_answers_are_read() {
         assert_eq!(parse_portal_scheme("(<uint32 1>,)\n"), Some(true));
         assert_eq!(parse_portal_scheme("(<uint32 2>,)"), Some(false));
+        assert_eq!(parse_portal_scheme("(<<uint32 1>>,)\n"), Some(true));
+        assert_eq!(parse_portal_scheme("(<<uint32 2>,)"), None);
         // GNOME's Light style reports no preference.
         assert_eq!(parse_portal_scheme("(<uint32 0>,)"), Some(false));
         assert_eq!(parse_portal_scheme("Error: no such key"), None);

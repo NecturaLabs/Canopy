@@ -2040,6 +2040,58 @@ mod tests {
         assert_eq!(window_theme(false, true, false), Light);
     }
 
+    /// macOS announced nothing while the window had a mode of its own. Turning Match system on
+    /// then has to tell egui the system's mode, or the change back to the one it last heard of
+    /// would look like none.
+    #[test]
+    fn turning_match_system_on_hears_a_change_the_window_missed() {
+        /// `AppKit` and winit: the window's mode, and what egui was told last.
+        struct Window {
+            system: egui::Theme,
+            own: Option<egui::Theme>,
+            told: egui::Theme,
+        }
+        impl Window {
+            fn shown(&self) -> egui::Theme {
+                self.own.unwrap_or(self.system)
+            }
+            fn change(&mut self, change: impl FnOnce(&mut Self)) {
+                let before = self.shown();
+                change(self);
+                if self.own.is_none() && self.shown() != before {
+                    self.told = self.shown();
+                }
+            }
+        }
+        use egui::Theme::{Dark, Light};
+        for (launched, now) in [(Light, Dark), (Dark, Light), (Light, Light), (Dark, Dark)] {
+            let mut window = Window {
+                system: launched,
+                own: Some(Dark),
+                told: launched,
+            };
+            window.change(|w| w.system = now);
+            assert_eq!(
+                window.told, launched,
+                "a window of its own mode hears nothing"
+            );
+            for step in window_theme_steps(egui::SystemTheme::SystemDefault, Some(window.told)) {
+                window.change(|w| {
+                    w.own = match step {
+                        egui::SystemTheme::Dark => Some(Dark),
+                        egui::SystemTheme::Light => Some(Light),
+                        egui::SystemTheme::SystemDefault => None,
+                    };
+                });
+            }
+            assert_eq!(window.told, now, "{launched:?}, then {now:?}");
+        }
+        assert_eq!(
+            window_theme_steps(egui::SystemTheme::Dark, Some(Light)).collect::<Vec<_>>(),
+            [egui::SystemTheme::Dark]
+        );
+    }
+
     /// With an update installed, looking for another says what is waiting instead of checking.
     #[test]
     fn checking_for_updates_after_an_install_opens_its_page() {

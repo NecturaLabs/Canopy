@@ -1065,7 +1065,9 @@ impl CanopyApp {
         );
         if self.window_theme != Some(wanted) {
             self.window_theme = Some(wanted);
-            ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(wanted));
+            for theme in window_theme_steps(wanted, ctx.system_theme()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(theme));
+            }
         }
     }
 
@@ -1294,6 +1296,26 @@ fn window_theme(dark: bool, following: bool, macos: bool) -> egui::SystemTheme {
         (false, true) => egui::SystemTheme::Dark,
         (false, false) => egui::SystemTheme::Light,
     }
+}
+
+/// The modes to set, in order, to leave the window at `wanted`. Handing the window back to the
+/// system goes through the mode egui last heard of: the toolkit announces only a difference to
+/// the window's mode before, and it announced nothing while the window had one of its own. So
+/// egui hears the system's mode now if it missed a change, and every later change is one to it.
+fn window_theme_steps(
+    wanted: egui::SystemTheme,
+    heard: Option<egui::Theme>,
+) -> impl Iterator<Item = egui::SystemTheme> {
+    let first = match (wanted, heard) {
+        (egui::SystemTheme::SystemDefault, Some(egui::Theme::Dark)) => {
+            Some(egui::SystemTheme::Dark)
+        }
+        (egui::SystemTheme::SystemDefault, Some(egui::Theme::Light)) => {
+            Some(egui::SystemTheme::Light)
+        }
+        _ => None,
+    };
+    first.into_iter().chain(std::iter::once(wanted))
 }
 
 /// Where Match system's answer comes from.

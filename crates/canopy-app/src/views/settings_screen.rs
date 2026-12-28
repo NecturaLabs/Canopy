@@ -2750,7 +2750,10 @@ fn appearance(ui: &mut Ui, s: &mut Settings, preview: &mut Option<f32>) {
     } else if block(ui, "Theme", "") {
         theme_cards(ui, s);
     }
-    if s.theme == ThemeId::Custom {
+    // A custom theme chosen for either mode keeps its rows after its base changed to the other
+    // mode, or there would be no way to change it back.
+    let chosen = s.match_system && [s.dark_theme, s.light_theme].contains(&ThemeId::Custom);
+    if s.theme == ThemeId::Custom || chosen {
         group_gap(ui, theme::LG);
         heading(ui, "Custom theme");
         custom_theme_rows(ui, &mut s.custom_theme);
