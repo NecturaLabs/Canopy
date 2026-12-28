@@ -362,8 +362,9 @@ impl Forge {
 
     /// The web page of the author behind `email`: their profile when it is the forge's no-reply
     /// address (`ID+login@users.noreply.github.com`, `ID-login@users.noreply.<gitlab host>`), a
-    /// GitHub App's page for its `name[bot]` address, else the forge's user search for the address. Building the link sends nothing; the
-    /// address leaves the machine only when the user opens it.
+    /// GitHub App's page for its `name[bot]` address, else the forge's user search for the
+    /// address. Building the link sends nothing; the address leaves the machine only when the
+    /// user opens it.
     pub fn author_page(&self, email: &str) -> AuthorPage {
         let noreply = format!("@users.noreply.{}", self.host);
         let separator = match self.kind {
