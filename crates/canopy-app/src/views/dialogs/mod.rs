@@ -3231,7 +3231,7 @@ mod tests {
             crate::ui::theme::ThemeId::Midnight,
             crate::ui::theme::Appearance::STILL,
         );
-        let mut say = |text: &str, kind: Option<crate::askpass::PromptKind>| {
+        let say = |text: &str, kind: Option<crate::askpass::PromptKind>| {
             let (mut dialog, _answers) = credential(text);
             if let (Dialog::Credential { prompt, .. }, Some(kind)) = (&mut dialog, kind) {
                 prompt.kind = kind;
