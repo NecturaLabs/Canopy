@@ -238,7 +238,8 @@ impl CanopyApp {
                     }
                 }
                 Action::FocusChangedLine(target) => {
-                    if let Some(tab) = self.tabs.get(self.active) {
+                    if let Some(tab) = self.tabs.get_mut(self.active) {
+                        tab.changes_layout.pane = crate::tab::ChangesPane::Diff;
                         target.request(ctx, tab);
                     }
                 }

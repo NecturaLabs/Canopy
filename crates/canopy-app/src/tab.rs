@@ -196,6 +196,29 @@ impl HistoryLayout {
     }
 }
 
+/// The part of Changes a very small window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChangesPane {
+    #[default]
+    Files,
+    Diff,
+    Commit,
+}
+
+/// How Changes is laid out: a very small window shows one of its parts at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ChangesLayout {
+    pub compact: bool,
+    pub pane: ChangesPane,
+}
+
+impl ChangesLayout {
+    /// Whether Escape has a pane to leave for the list of files.
+    pub fn can_go_back(self) -> bool {
+        self.compact && self.pane != ChangesPane::Files
+    }
+}
+
 /// Why the details of a commit could not be loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetailsError {
@@ -297,6 +320,8 @@ pub struct Resolver {
     pub layout: crate::views::resolve::Layout,
     /// What the current side is called when git labels it only `HEAD`: the checked-out branch.
     pub current: Option<String>,
+    /// The graph colours of the branches the current and the incoming side come from.
+    pub lanes: [Option<u16>; 2],
     /// The code's syntax colours, once the highlighter threads have them.
     pub colours: Option<Arc<crate::highlight::ConflictColours>>,
     /// The request `colours` answers or will answer: its number, and the texts written by hand
@@ -321,6 +346,7 @@ impl Resolver {
             show_base: false,
             layout: crate::views::resolve::Layout::default(),
             current: None,
+            lanes: [None; 2],
             colours: None,
             colours_asked: None,
         }
@@ -1368,6 +1394,7 @@ pub struct RepoTab {
     pub view: View,
     pub selected_commit: Option<Oid>,
     pub history_layout: HistoryLayout,
+    pub changes_layout: ChangesLayout,
     /// Whether the on-demand history search field is visible.
     pub history_filter_open: bool,
     /// Focus the history filter when the list next renders.
@@ -1657,6 +1684,7 @@ impl RepoTab {
             view: View::History,
             selected_commit: None,
             history_layout: HistoryLayout::default(),
+            changes_layout: ChangesLayout::default(),
             history_filter_open: false,
             focus_history_filter: false,
             history_search: None,
