@@ -35,9 +35,8 @@ as the other release assets.
   job and the release job refuse a commit without `rust-toolchain.toml`. Republishing an
   already published release of such a tag still works, because it ships the files it already
   has.
-- The required `Tests` check now depends on `static.rust-lang.org`: the toolchain, and for the
-  minimum-version job rustup itself, are downloaded on every run. An outage there fails the
-  check.
+- The required `Tests` check now depends on `static.rust-lang.org`: the toolchain is downloaded
+  on every run. An outage there fails the check.
 - Each Dependabot update of the pin changes the compiler the release binaries are built with.
   Its commit is `build(deps)`, so it makes a build releasable and its pull request deserves the
   same review as a dependency bump.
