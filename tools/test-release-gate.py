@@ -236,6 +236,22 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertIn('for r in "$CHANGES" "$RESULT" "$MSRV"; do', tests)
         self.assertIn("if: always()", tests)
 
+    def test_a_skipped_run_does_not_report_the_required_checks(self):
+        # A pull request from a branch of this repository starts a run that skips everything, next to
+        # the push run that tests it. GitHub counts a skipped check as passed, so under the names the
+        # rulesets require, the skipped run would allow a merge before the tests end (#461).
+        ours = "github.event.pull_request.head.repo.full_name == github.repository"
+        suffix = "${{ %s && ' (see the push run)' || '' }}" % ours
+        for name, required in {
+            "changes": "What changed",
+            "clippy": "Clippy",
+            "tests": "Tests",
+            "checks": "Format, docs, tooling and dependencies",
+        }.items():
+            with self.subTest(check=required):
+                self.assertTrue(job("ci.yml", name).startswith(f"    name: {required}{suffix}\n"))
+        self.assertIn(f"\n    if: always() && {ours.replace('==', '!=')}\n", job("ci.yml", "tests"))
+
     def test_every_step_that_needs_rust_comes_after_the_pin_is_installed(self):
         # cargo and rustup read rust-toolchain.toml and would install the toolchain unverified and
         # unlogged, so setup-rust (which installs, checks and logs it) comes first in each job.

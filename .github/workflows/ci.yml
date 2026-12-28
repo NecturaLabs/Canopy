@@ -4,7 +4,9 @@ name: CI
 # so working branches are tested on their own and a pull request shows the run of its head commit.
 # Dependabot's branches are pushes too. A pull request from a fork runs CI through the
 # pull_request trigger (no secrets, a read-only token); a pull request from a branch of this
-# repository is already covered by that branch's push run, so its pull_request run does nothing.
+# repository is already covered by that branch's push run, so its pull_request run does nothing. Its
+# required checks then carry another name: GitHub counts a skipped check as passed, so under their
+# own names they would let a pull request merge while the push run is still testing it.
 on:
   push:
     branches: ["**"]
@@ -35,7 +37,7 @@ jobs:
   # cannot be listed (no passing run on the branch yet, or one a force-push left behind), everything
   # runs.
   changes:
-    name: What changed
+    name: What changed${{ github.event.pull_request.head.repo.full_name == github.repository && ' (see the push run)' || '' }}
     # Every other job needs this one, so a pull request from a branch of this repository skips
     # the whole run.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
@@ -114,7 +116,7 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
   clippy:
-    name: Clippy
+    name: Clippy${{ github.event.pull_request.head.repo.full_name == github.repository && ' (see the push run)' || '' }}
     runs-on: ubuntu-latest
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -244,12 +246,12 @@ jobs:
 
   # The rulesets require one check for the test matrix and the MSRV check. It runs even when a
   # dependency was cancelled, since a skipped job satisfies a required check. A documentation-only
-  # push or a pull request already covered by its push can skip either dependency.
+  # push can skip either dependency.
   tests:
-    name: Tests
+    name: Tests${{ github.event.pull_request.head.repo.full_name == github.repository && ' (see the push run)' || '' }}
     runs-on: ubuntu-latest
     needs: [changes, test, msrv]
-    if: always()
+    if: always() && github.event.pull_request.head.repo.full_name != github.repository
     timeout-minutes: 5
     permissions: {}
     steps:
@@ -267,7 +269,7 @@ jobs:
   # The quick checks share one job, so a run starts fewer jobs. Every check runs even when an earlier one failed, so one
   # run reports them all. A documentation-only change runs only the documentation check.
   checks:
-    name: Format, docs, tooling and dependencies
+    name: Format, docs, tooling and dependencies${{ github.event.pull_request.head.repo.full_name == github.repository && ' (see the push run)' || '' }}
     runs-on: ubuntu-latest
     needs: changes
     timeout-minutes: 15
