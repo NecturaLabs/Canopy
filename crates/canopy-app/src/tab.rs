@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use canopy_core::forge::{Forge, ForgeKind};
 use canopy_core::{CommitDetails, DiffSource, FileDiff, FileEntry, Oid, PullConfig, RepoSnapshot};
-use canopy_hosting::{MergeMethod, RequestDetails, RequestQuery, RequestSummary, StateFilter};
+use canopy_hosting::{
+    MergeMethod, RepositoryDetails, RequestDetails, RequestQuery, RequestSummary, StateFilter,
+};
 
 use crate::highlight::Highlights;
 use crate::hosting::{
@@ -108,6 +110,11 @@ fn merged_key(snap: &RepoSnapshot, bases: &[String]) -> u64 {
 /// set lists the closed sections, so a section added here opens in repositories that have one.
 const SIDEBAR_CLOSED_AT_START: [&str; 5] =
     ["worktrees", "remotes", "tags", "stashes", "submodules"];
+
+/// In [`RepoTab::collapsed`] while the sidebar's About section is open. The other sections are
+/// there while they are closed; opening this one asks the host, so it is closed unless the user
+/// opened it, in repositories whose sections were saved before it existed too.
+const ABOUT_OPEN: &str = "about:open";
 
 /// The notice for an operation (`label`) that stopped on conflicts. For a cherry-pick or revert,
 /// the subject of its `commit` leads the body, as it does in a finished commit's notice.
@@ -581,6 +588,8 @@ pub enum Delivery {
     Attention,
     /// A program is missing; stock tools may offer a fixed installation guide.
     MissingTool(Option<canopy_core::ToolGuide>),
+    /// A card for an operation that worked and can be undone: it offers that.
+    Undoable(u64),
     /// Work the user did not start failed, or changed something: the center and the bell hold
     /// it, no card.
     Quiet,
@@ -641,6 +650,7 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Syncing", "Synced", "sync"),
     ("Unstaging", "Unstaged", "unstage"),
     ("Updating", "Updated", "update"),
+    ("Undoing", "Undid", "undo"),
     ("Untracking", "Stopped tracking", "stop tracking"),
 ];
 
@@ -817,6 +827,7 @@ fn success_body(kind: &OpKind, out: &str, subject: &str, branch: Option<&str>) -
         | OpKind::Pop
         | OpKind::Branch
         | OpKind::Lfs
+        | OpKind::Undo(_)
         | OpKind::Publish => {
             if let Some(told) = changes.describe() {
                 told
@@ -986,6 +997,24 @@ impl RequestPane {
     pub fn showing_request(self) -> bool {
         matches!(self, Self::Request | Self::Expanded)
     }
+}
+
+/// How long the host's words about a repository are shown before the open About section asks again.
+const REPOSITORY_DETAILS_TTL: Duration = Duration::from_hours(12);
+
+/// What the host says about the repository ([`RepositoryDetails`]), for the sidebar's About
+/// section. Kept in memory with the tab.
+#[derive(Debug, Default)]
+pub struct About {
+    /// The setting is on, and so is Pull and merge requests.
+    pub enabled: bool,
+    pub details: Option<Arc<RepositoryDetails>>,
+    /// When `details` were read.
+    pub loaded_at: Option<Instant>,
+    pub loading: bool,
+    /// Why the newest read failed; `details` are then the ones from before it. The section asks
+    /// again only when the user does.
+    pub error: Option<String>,
 }
 
 /// Pull or merge requests of the tab's forge.
@@ -1504,6 +1533,14 @@ pub struct RepoTab {
     /// The commit just made, by its short ID, and when: the commit button is its receipt for a
     /// moment.
     pub committed: Option<(String, Instant)>,
+    /// The last operation that can be undone, while the refs are as it left them.
+    pub undo: Option<crate::undo::LastOperation>,
+    /// The commit the reflog dialog opened: no branch may hold it, so it is not among the loaded
+    /// ones, and it stays selected all the same.
+    reflog_commit: Option<Oid>,
+    reflog_serial: u64,
+    /// The newest [`Self::read_reflog`] answer, `None` while it is on its way.
+    pub reflog: Option<Result<Arc<canopy_core::Reflog>, String>>,
     pub finished: Option<Finished>,
     /// The sole Finish in flight, or its answer until the next Finish is sent.
     flow_finish: Option<FlowFinishRun>,
@@ -1549,6 +1586,11 @@ pub struct RepoTab {
     /// The sidebar sections and remotes the user (or the tab's start, [`SIDEBAR_CLOSED_AT_START`])
     /// closed, by key.
     pub collapsed: HashSet<String>,
+    /// What the host says about the repository, for the sidebar's About section.
+    pub about: About,
+    /// The repository Canopy just created on a host for this one ("owner/name on GitHub"), until
+    /// its first push ends: a push that fails says that it exists.
+    pub created_remote: Option<String>,
     /// The saved sidebar state has been applied after the first repository snapshot.
     pub sidebar_restored: bool,
     /// A section was toggled this frame, awaiting persistence by the app.
@@ -1757,6 +1799,10 @@ impl RepoTab {
             running_kind: None,
             finished: None,
             committed: None,
+            undo: None,
+            reflog_commit: None,
+            reflog_serial: 0,
+            reflog: None,
             flow_finish: None,
             pull: PullChoice::default(),
             git_options: None,
@@ -1779,6 +1825,8 @@ impl RepoTab {
             reveal_selected: false,
             last_bisect_candidate: None,
             collapsed: SIDEBAR_CLOSED_AT_START.map(str::to_owned).into(),
+            about: About::default(),
+            created_remote: None,
             sidebar_restored: false,
             sidebar_changed: false,
             request_view: RequestView::default(),
@@ -1981,6 +2029,22 @@ impl RepoTab {
             from,
             path,
         });
+    }
+
+    /// Asks for the reflog of the local branch `branch`, or of `HEAD`.
+    pub fn read_reflog(&mut self, branch: Option<String>) {
+        self.reflog_serial = self.reflog_serial.wrapping_add(1);
+        self.reflog = None;
+        self.worker.send(Job::Reflog {
+            serial: self.reflog_serial,
+            branch,
+        });
+    }
+
+    /// Shows a commit the reflog lists in History, also when no branch or tag holds it any more.
+    pub fn show_reflog_commit(&mut self, oid: Oid) {
+        self.reflog_commit = Some(oid);
+        self.reveal_commit(oid);
     }
 
     /// Searches the history for commits that added or removed `query` (or, with `regex`, changed
@@ -2474,10 +2538,65 @@ impl RepoTab {
     }
 
     fn clear_host(&mut self) {
+        self.forget_repository_details();
         self.request_comments = self.request_comment_drafts();
         self.host = None;
         self.requests = Requests::default();
         self.avatars = crate::avatars::Avatars::default();
+    }
+
+    /// Turns the About section on or off. Off, what it showed is dropped and nothing more is sent
+    /// for it, a read under way included.
+    pub fn set_repository_details_enabled(&mut self, enabled: bool) {
+        if let Some(host) = &self.host {
+            host.set_repository_enabled(enabled);
+        }
+        if self.about.enabled != enabled {
+            self.forget_repository_details();
+            self.about.enabled = enabled;
+        }
+    }
+
+    fn forget_repository_details(&mut self) {
+        self.about = About {
+            enabled: self.about.enabled,
+            ..About::default()
+        };
+    }
+
+    /// Whether the sidebar has an About section: the setting is on and the repository is on a
+    /// host that Canopy may ask.
+    pub fn has_about(&self) -> bool {
+        self.about.enabled && self.host.is_some()
+    }
+
+    pub fn about_is_open(&self) -> bool {
+        self.collapsed.contains(ABOUT_OPEN)
+    }
+
+    pub fn set_about_open(&mut self, open: bool) {
+        self.set_sidebar_open(ABOUT_OPEN, !open);
+    }
+
+    /// Asks for the repository's details when the open About section has none, or old ones. A
+    /// failure waits for the user to ask again.
+    pub fn show_repository_details(&mut self) {
+        let fresh = self
+            .about
+            .loaded_at
+            .is_some_and(|at| at.elapsed() < REPOSITORY_DETAILS_TTL);
+        if !fresh && self.about.error.is_none() {
+            self.load_repository_details();
+        }
+    }
+
+    /// Asks for the repository's details, unless an answer is on its way. What is shown stays
+    /// until it comes.
+    pub fn load_repository_details(&mut self) {
+        if self.has_about() && !self.about.loading {
+            self.about.loading = true;
+            self.host_job(HostJob::Repository);
+        }
     }
 
     /// Requests one visible author picture, without I/O on the UI thread.
@@ -2496,6 +2615,7 @@ impl RepoTab {
         self.requests.comment.clear();
         // Details loaded with the old sign-in may differ from what the new one is allowed to see.
         self.requests.details_cache.clear();
+        self.forget_repository_details();
         self.host = None;
         self.ensure_host(ctx, enabled);
     }
@@ -3460,6 +3580,8 @@ impl RepoTab {
     /// Applies events from the workers. Returns notices for the app to show.
     pub fn poll(&mut self, gitlab_hosts: &[String]) -> Vec<Notice> {
         let mut notices = Vec::new();
+        // The operation whose end comes next can be undone.
+        let mut undoable = None;
         while let Ok(ev) = self.worker.events.try_recv() {
             match ev {
                 Event::MergedBranches {
@@ -3555,6 +3677,8 @@ impl RepoTab {
                     let after_bisect = Self::displayed_bisect_candidate(&s);
                     let state = s.state;
                     self.snap_index = SnapIndex::new(&s);
+                    // Something else moved what it is about: there is nothing left to undo.
+                    self.undo.take_if(|last| !last.step.still_applies(&s));
                     self.snap = Some(s);
                     self.read_merged(false);
                     self.prune_marked();
@@ -3587,6 +3711,7 @@ impl RepoTab {
                                 .map(SidebarItem::Branch);
                         }
                     } else if let Some(sel) = self.selected_commit
+                        && self.reflog_commit != Some(sel)
                         && self
                             .snap
                             .as_ref()
@@ -3836,6 +3961,15 @@ impl RepoTab {
                     }
                     self.file_history = Some(result);
                 }
+                Event::Reflog { serial, result } => {
+                    if serial == self.reflog_serial {
+                        self.reflog = Some(result);
+                    }
+                }
+                Event::Undoable(last) => {
+                    undoable = Some(last.id);
+                    self.undo = Some(*last);
+                }
                 Event::ChangeSearch { serial, result } => {
                     if serial != self.change_search_serial {
                         continue;
@@ -4022,6 +4156,9 @@ impl RepoTab {
                     // An operation that failed can carry the failure of the read asked for with
                     // it; one that comes after all says so with its snapshot.
                     self.read_failed |= result.is_err();
+                    let created = (kind == OpKind::Publish)
+                        .then(|| self.created_remote.take())
+                        .flatten();
                     match result {
                         Ok(out) => {
                             let subject = self.commit_summary.trim().to_owned();
@@ -4045,6 +4182,19 @@ impl RepoTab {
                                 self.restore_message();
                                 self.worker.send(Job::SquashMessage(target.clone()));
                                 self.view = View::Changes;
+                            }
+                            if let OpKind::Undo(message) = &kind {
+                                self.undo = None;
+                                self.committed = None;
+                                if let Some(message) = message
+                                    && !self.amend
+                                    && self.message_is_unwritten()
+                                {
+                                    let (subject, body) =
+                                        message.split_once('\n').unwrap_or((message, ""));
+                                    subject.trim().clone_into(&mut self.commit_summary);
+                                    body.trim().clone_into(&mut self.commit_body);
+                                }
                             }
                             if kind == OpKind::Worktree {
                                 self.worktree_result = Some(Ok(()));
@@ -4082,7 +4232,9 @@ impl RepoTab {
                                 });
                                 notices.push(Notice {
                                     ok: true,
-                                    delivery: Delivery::Card,
+                                    delivery: undoable
+                                        .take()
+                                        .map_or(Delivery::Card, Delivery::Undoable),
                                     title: outcome_title(&label, true),
                                     body: success_body(&kind, &out, &subject, branch.as_deref()),
                                 });
@@ -4125,11 +4277,19 @@ impl RepoTab {
                                         },
                                     ),
                                 };
+                                let body = match created {
+                                    Some(created) => {
+                                        format!(
+                                            "{e}\n\nThe repository {created} was created. Push again when this is fixed."
+                                        )
+                                    }
+                                    None => e,
+                                };
                                 notices.push(Notice {
                                     ok: false,
                                     delivery,
                                     title,
-                                    body: e,
+                                    body,
                                 });
                             }
                         },
@@ -4256,6 +4416,19 @@ impl RepoTab {
             match ev {
                 HostEvent::Avatar { oid, email, result } => {
                     self.avatars.finish(&ctx, oid, email, result);
+                }
+                HostEvent::Repository(result) => {
+                    // Turned off, or let go, since it was asked for: there is nothing to show.
+                    if std::mem::take(&mut self.about.loading) {
+                        match *result {
+                            Ok(details) => {
+                                self.about.details = Some(Arc::new(details));
+                                self.about.loaded_at = Some(Instant::now());
+                                self.about.error = None;
+                            }
+                            Err(error) => self.about.error = Some(error),
+                        }
+                    }
                 }
                 HostEvent::Cli(state) => {
                     self.requests.cli = Some(state);
@@ -5061,6 +5234,151 @@ mod tests {
         assert!(!tab.amend);
         assert_eq!(tab.commit_summary, "Merge topic (squashed)");
         assert_eq!(tab.commit_body, "Body");
+    }
+
+    fn oid(digit: u8) -> Oid {
+        Oid::from_str(&char::from(b'0' + digit).to_string().repeat(40)).expect("an oid")
+    }
+
+    /// `main` at `tip`.
+    fn main_at(tip: Oid) -> RepoSnapshot {
+        RepoSnapshot {
+            head: canopy_core::HeadInfo {
+                branch: Some("main".into()),
+                oid: Some(tip),
+                detached: false,
+            },
+            ..RepoSnapshot::default()
+        }
+    }
+
+    /// The commit from 1 to 2 on `main`, with its message.
+    fn undoable_commit() -> crate::undo::LastOperation {
+        let op = Op::Commit {
+            message: "Fix typo\n\nIn the README.".into(),
+            amend: false,
+            signoff: false,
+        };
+        crate::undo::Named::new(&op).finished(canopy_core::undo::UndoStep::Move {
+            branch: Some("main".into()),
+            from: oid(2),
+            to: oid(1),
+            kind: canopy_core::undo::MoveKind::Soft,
+        })
+    }
+
+    /// The end of an operation that can be undone offers that, for as long as nothing else moves
+    /// the branch; staging and refreshes leave the offer alone.
+    #[test]
+    fn an_undo_is_kept_until_something_else_moves_the_branch() {
+        let (worker, events, _jobs) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        tab.snap = Some(Arc::new(main_at(oid(1))));
+        let last = undoable_commit();
+        let finished = |kind| Event::OpFinished {
+            label: "Committing".into(),
+            kind,
+            announce: true,
+            result: Ok("2222222".into()),
+        };
+        events
+            .send(Event::Undoable(Box::new(last.clone())))
+            .expect("event");
+        events.send(finished(OpKind::Commit)).expect("event");
+        events
+            .send(Event::Snapshot(Arc::new(main_at(oid(2)))))
+            .expect("event");
+        let notices = tab.poll(&[]);
+        assert_eq!(notices[0].delivery, Delivery::Undoable(last.id));
+        assert_eq!(tab.undo.as_ref(), Some(&last));
+
+        events.send(finished(OpKind::Other)).expect("event");
+        events
+            .send(Event::Snapshot(Arc::new(main_at(oid(2)))))
+            .expect("event");
+        let notices = tab.poll(&[]);
+        assert_eq!(notices[0].delivery, Delivery::Card, "a later operation");
+        assert_eq!(tab.undo.as_ref(), Some(&last));
+
+        events
+            .send(Event::Snapshot(Arc::new(main_at(oid(3)))))
+            .expect("event");
+        tab.poll(&[]);
+        assert_eq!(tab.undo, None, "main moved");
+    }
+
+    /// An undone commit gives its message back to an empty composer, never over a draft.
+    #[test]
+    fn an_undone_commit_gives_its_message_back() {
+        for (draft, summary, body) in [
+            ("", "Fix typo", "In the README."),
+            ("The next one", "The next one", ""),
+        ] {
+            let (worker, events, _jobs) = Worker::detached();
+            let mut tab =
+                RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+            tab.snap = Some(Arc::new(main_at(oid(2))));
+            tab.committed = Some(("2222222".into(), Instant::now()));
+            let last = undoable_commit();
+            tab.undo = Some(last.clone());
+            tab.commit_summary = draft.into();
+            events
+                .send(Event::OpFinished {
+                    label: "Undoing commit “Fix typo”".into(),
+                    kind: OpKind::Undo(last.message),
+                    announce: true,
+                    result: Ok("main is at 1111111 again.".into()),
+                })
+                .expect("event");
+            let notices = tab.poll(&[]);
+            assert_eq!(notices[0].title, "Undid commit “Fix typo”");
+            assert_eq!(notices[0].body, "main is at 1111111 again.");
+            assert_eq!((tab.undo.as_ref(), tab.committed.as_ref()), (None, None));
+            assert_eq!(tab.commit_summary, summary);
+            assert_eq!(tab.commit_body, body);
+        }
+    }
+
+    /// Only the newest reflog asked for is shown, and a commit it opened stays selected through a
+    /// refresh although no loaded commit is it.
+    #[test]
+    fn a_reflog_commit_stays_selected_and_old_answers_are_dropped() {
+        let (worker, events, jobs) = Worker::detached();
+        let mut tab =
+            RepoTab::with_worker(PathBuf::from("fixture"), 100, DiffPrefs::default(), worker);
+        tab.snap = Some(Arc::new(main_at(oid(1))));
+        tab.read_reflog(None);
+        tab.read_reflog(Some("topic".into()));
+        let serials: Vec<u64> = jobs
+            .try_iter()
+            .filter_map(|job| match job {
+                Job::Reflog { serial, .. } => Some(serial),
+                _ => None,
+            })
+            .collect();
+        let answer = |serial, result| Event::Reflog { serial, result };
+        events
+            .send(answer(serials[0], Err("late".into())))
+            .expect("event");
+        tab.poll(&[]);
+        assert!(tab.reflog.is_none(), "the first answer is out of date");
+        events
+            .send(answer(serials[1], Ok(Arc::default())))
+            .expect("event");
+        tab.poll(&[]);
+        assert!(matches!(tab.reflog, Some(Ok(_))));
+
+        tab.show_reflog_commit(oid(9));
+        assert_eq!(tab.view, View::History);
+        let refresh = || Event::Snapshot(Arc::new(main_at(oid(1))));
+        events.send(refresh()).expect("event");
+        tab.poll(&[]);
+        assert_eq!(tab.selected_commit, Some(oid(9)));
+        tab.reveal_commit(oid(8));
+        events.send(refresh()).expect("event");
+        tab.poll(&[]);
+        assert_eq!(tab.selected_commit, None, "as for any other commit");
     }
 
     /// The stage key goes through a list file by file instead of undoing itself.
@@ -9915,6 +10233,112 @@ mod tests {
         // Refresh schedules the list and may refresh the currently selected request too.
         drop(jobs_of(&host_jobs));
         open_request(&mut tab, &host_events, &host_jobs, 9);
+    }
+
+    /// How often the host was asked about the repository, and the tab with an About section.
+    fn tab_with_about() -> (
+        RepoTab,
+        crossbeam_channel::Sender<HostEvent>,
+        crossbeam_channel::Receiver<HostJob>,
+    ) {
+        let (mut tab, host_events, host_jobs) = tab_on_a_fresh_host();
+        tab.set_repository_details_enabled(true);
+        (tab, host_events, host_jobs)
+    }
+
+    fn about_jobs(host_jobs: &crossbeam_channel::Receiver<HostJob>) -> usize {
+        jobs_of(host_jobs)
+            .iter()
+            .filter(|job| matches!(job, HostJob::Repository))
+            .count()
+    }
+
+    fn stars(n: u64) -> HostEvent {
+        HostEvent::Repository(Box::new(Ok(RepositoryDetails {
+            stars: Some(n),
+            ..RepositoryDetails::default()
+        })))
+    }
+
+    #[test]
+    fn the_open_about_section_asks_once_and_again_after_twelve_hours_or_a_refresh() {
+        let (mut tab, answers, jobs) = tab_with_about();
+        assert!(!tab.about_is_open(), "opening it is the user's choice");
+        for _ in 0..3 {
+            tab.show_repository_details();
+        }
+        assert_eq!(about_jobs(&jobs), 1, "not again while it loads");
+        answer(&mut tab, &answers, stars(1));
+        tab.show_repository_details();
+        assert_eq!(about_jobs(&jobs), 0, "kept in memory");
+        tab.load_repository_details();
+        assert_eq!(about_jobs(&jobs), 1, "the user asked");
+        assert_eq!(
+            tab.about.details.as_ref().and_then(|d| d.stars),
+            Some(1),
+            "shown until the answer comes"
+        );
+        answer(&mut tab, &answers, stars(2));
+        let long_ago = Instant::now().checked_sub(REPOSITORY_DETAILS_TTL);
+        // A machine that started less than twelve hours ago has no such instant.
+        tab.about.loaded_at = long_ago;
+        tab.show_repository_details();
+        assert_eq!(about_jobs(&jobs), 1, "old");
+    }
+
+    #[test]
+    fn a_failed_read_of_the_details_keeps_them_and_waits_for_the_user() {
+        let (mut tab, answers, jobs) = tab_with_about();
+        let failure = || HostEvent::Repository(Box::new(Err("resting".into())));
+        tab.show_repository_details();
+        answer(&mut tab, &answers, stars(1));
+        tab.load_repository_details();
+        answer(&mut tab, &answers, failure());
+        assert_eq!(tab.about.error.as_deref(), Some("resting"));
+        assert_eq!(tab.about.details.as_ref().and_then(|d| d.stars), Some(1));
+        drop(jobs_of(&jobs));
+        tab.about.loaded_at = None;
+        tab.show_repository_details();
+        assert_eq!(about_jobs(&jobs), 0, "no retry on its own");
+        tab.load_repository_details();
+        assert_eq!(about_jobs(&jobs), 1);
+        answer(&mut tab, &answers, stars(3));
+        assert_eq!(tab.about.error, None);
+    }
+
+    #[test]
+    fn details_turned_off_are_dropped_with_the_answer_on_its_way() {
+        let (mut tab, answers, jobs) = tab_with_about();
+        tab.show_repository_details();
+        answer(&mut tab, &answers, stars(1));
+        tab.load_repository_details();
+        drop(jobs_of(&jobs));
+        tab.set_repository_details_enabled(false);
+        answer(&mut tab, &answers, stars(2));
+        assert!(tab.about.details.is_none() && !tab.about.loading);
+        assert!(!tab.has_about());
+        tab.show_repository_details();
+        tab.load_repository_details();
+        assert_eq!(about_jobs(&jobs), 0, "off sends nothing");
+        // Another sign-in may be shown something else.
+        tab.set_repository_details_enabled(true);
+        tab.show_repository_details();
+        answer(&mut tab, &answers, stars(1));
+        tab.restart_host(&egui::Context::default(), false);
+        assert!(tab.about.details.is_none());
+        assert!(!tab.has_about(), "no host to ask");
+    }
+
+    /// Repositories whose sections were saved before About existed do not start asking for it.
+    #[test]
+    fn about_stays_closed_in_a_repository_with_saved_sections() {
+        let (mut tab, _answers, _jobs) = tab_with_about();
+        tab.collapsed = std::iter::once("tags".to_owned()).collect();
+        assert!(!tab.about_is_open());
+        tab.set_about_open(true);
+        assert!(tab.about_is_open() && tab.collapsed.contains("tags"));
+        tab.set_about_open(false);
+        assert_eq!(tab.collapsed.len(), 1);
     }
 
     #[test]

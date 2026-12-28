@@ -31,7 +31,7 @@ use crate::worker::Op;
 
 mod commit_range;
 mod common;
-pub(crate) use common::{tilde_in, valid_ref_name};
+pub(crate) use common::{tilde_in, valid_ref_name, working};
 mod credential;
 mod file_history;
 mod flow;
@@ -40,6 +40,7 @@ mod insights;
 mod lfs;
 mod merged;
 mod reader;
+mod reflog;
 mod search_changes;
 mod stack;
 mod stale;
@@ -53,13 +54,14 @@ pub use commit_range::ReviewRangeForm;
 use common::{
     FolderField, alternatives, answer, beside, branch_name_problem, bullet, confirm, document,
     field, field_with_error, file_row, folder_row, home, identity_in_scope, inset_scroll, note,
-    recent_rows, remote_name_problem, swallow_enter, tilde, working,
+    recent_rows, remote_name_problem, swallow_enter, tilde,
 };
 use credential::credential;
 pub use flow::{FlowFinishForm, FlowInitForm, FlowStartForm};
 pub use ignore::IgnoreForm;
 pub use lfs::{LfsForm, LfsPage};
 pub use merged::MergedForm;
+pub use reflog::ReflogForm;
 pub use stack::DialogStack;
 pub use stale::StaleForm;
 pub use start::Start;
@@ -144,6 +146,8 @@ impl PatchPlan {
 pub enum Dialog {
     /// The on-demand GitHub account browser; the app owns its gated worker.
     AccountRepositories,
+    /// Creating a repository on GitHub or GitLab; the app owns its form and its request.
+    CreateRepository,
     CleanStale(Box<StaleForm>),
     /// Remove a linked working folder, after listing what that deletes.
     RemoveWorktree(Box<RemoveWorktreeForm>),
@@ -169,6 +173,8 @@ pub enum Dialog {
         /// The commit the history was asked from (`HEAD` when `None`): newer commits are not listed.
         from: Option<Oid>,
     },
+    /// Where `HEAD` or a branch has pointed; what is shown is the tab's `reflog`.
+    Reflog(ReflogForm),
     /// Commits that added or removed some text; what is shown is the tab's `change_search`.
     SearchChanges {
         repo: std::path::PathBuf,
@@ -510,6 +516,26 @@ impl Dialog {
         }
     }
 
+    /// The clone dialog for `project` (`owner/name`) on `host` (`name[:port]`).
+    pub fn clone_project(
+        settings: &Settings,
+        kind: ForgeKind,
+        host: &str,
+        project: String,
+    ) -> Self {
+        let mut dialog = Self::clone_default(settings);
+        if let Self::Clone { builder, .. } = &mut dialog {
+            builder.project = project;
+            if kind == ForgeKind::GitLab {
+                builder.source = UrlSource::GitLab;
+                if host != kind.default_host() {
+                    host.clone_into(&mut builder.host);
+                }
+            }
+        }
+        dialog
+    }
+
     /// The add-remote dialog. The app names the remote for the repository when it opens it
     /// ([`Dialog::name_remote`]).
     pub fn add_remote(settings: &Settings, repo: std::path::PathBuf) -> Self {
@@ -585,7 +611,7 @@ pub fn show(
     // footer.
     let mut extra: Option<Outcome> = None;
     let outcome = match dialog {
-        Dialog::AccountRepositories => return Outcome::Close,
+        Dialog::AccountRepositories | Dialog::CreateRepository => return Outcome::Close,
         Dialog::CleanStale(form) => return stale::show(ctx, salt, form, tab),
         Dialog::RemoveWorktree(form) => return worktree::show(ctx, salt, form, tab),
         Dialog::ForgetWorktrees(form) => return worktree::show_forget(ctx, salt, form, tab),
@@ -597,6 +623,7 @@ pub fn show(
         Dialog::FlowFinish(form) => return flow::show_finish(ctx, salt, form, tab),
         Dialog::Insights { .. } => return insights::show(ctx, dialog, tab),
         Dialog::FileHistory { .. } => return file_history::show(ctx, dialog, tab),
+        Dialog::Reflog(_) => return reflog::show(ctx, dialog, tab),
         Dialog::SearchChanges { .. } => return search_changes::show(ctx, dialog, tab),
         Dialog::Ignore(form) => return ignore::show(ctx, salt, form, tab),
         Dialog::Lfs(form) => return lfs::show(ctx, salt, form, tab),
@@ -1477,6 +1504,12 @@ pub fn show(
                 .body(|ui| {
                     if tab.is_some() {
                         merge_body(ui, tab, &current, target, rebase, mode);
+                        if *rebase
+                            && let Some(tab) = tab
+                            && let Some(action) = edit_first(ui, tab, target)
+                        {
+                            extra = Some(Outcome::Run(vec![action]));
+                        }
                     } else {
                         note(
                             ui,
@@ -1505,16 +1538,8 @@ pub fn show(
                 .unwrap_or_default();
             let problem = remote_name_problem(name.trim(), &remotes);
             let branch = snapshot.and_then(|s| s.head.branch.as_deref());
-            let publish_problem = if tab.is_none() {
-                Some("The repository tab for this dialog is closed.")
-            } else if !*publish {
-                None
-            } else if snapshot.is_none_or(|s| s.head.oid.is_none()) {
-                Some("Create the first commit before publishing.")
-            } else if branch.is_none() {
-                Some("Check out a branch before publishing.")
-            } else if !remotes.is_empty() {
-                Some("This repository already has a remote.")
+            let publish_problem = if *publish || tab.is_none() {
+                publish_problem(tab)
             } else {
                 None
             };
@@ -1534,7 +1559,7 @@ pub fn show(
                     .title("Publish repository")
                     .icon(icon::CLOUD_ARROW_UP)
                     .description(
-                        "Create an empty repository on your host first. Canopy adds it as a remote and pushes the current branch.",
+                        "Let Canopy create the repository, or name an empty one you made on your host. It becomes a remote, and the current branch is pushed to it.",
                     )
             } else {
                 dialog
@@ -1547,8 +1572,18 @@ pub fn show(
             } else {
                 "Add remote"
             };
+            let mut create = false;
             let result = dialog
                 .body(|ui| {
+                    if *publish {
+                        create = Button::new("Create it on GitHub or GitLab…")
+                            .icon(icon::PLUS)
+                            .secondary()
+                            .enabled(publish_problem.is_none())
+                            .disabled_reason(publish_problem.unwrap_or_default())
+                            .show(ui)
+                            .clicked();
+                    }
                     // An empty name is said by the disabled button, not as an error.
                     let shown = problem.as_deref().filter(|_| !name.is_empty());
                     field_with_error(ui, "Name", name, "origin", false, shown);
@@ -1562,6 +1597,9 @@ pub fn show(
                 })
                 .footer(|f| confirm(f, label, ok, reason))
                 .show(ctx);
+            if create {
+                return Outcome::Run(vec![Action::CreateRepository { publish: true }]);
+            }
             answer(result, || {
                 let Some(url) = builder.resolve().filter(|_| {
                     publish_problem.is_none()
@@ -2105,6 +2143,26 @@ pub fn show(
 const NOTES_HEIGHT: f32 = 360.0;
 
 /// The id every dialog of `dialog`'s kind shares, so switching to another kind animates it in.
+/// Why the repository of `tab` cannot be published now, if it cannot: a push needs a commit on a
+/// branch, and publishing is for a repository without a remote.
+pub(crate) fn publish_problem(tab: Option<&RepoTab>) -> Option<&'static str> {
+    let Some(tab) = tab else {
+        return Some("The repository tab for this dialog is closed.");
+    };
+    let snapshot = tab.snap.as_ref();
+    if tab.trust == crate::tab::RepoTrust::Untrusted {
+        Some("Trust this repository before publishing.")
+    } else if snapshot.is_none_or(|s| s.head.oid.is_none()) {
+        Some("Create the first commit before publishing.")
+    } else if snapshot.is_none_or(|s| s.head.branch.is_none()) {
+        Some("Check out a branch before publishing.")
+    } else if snapshot.is_some_and(|s| !s.remotes.is_empty()) {
+        Some("This repository already has a remote.")
+    } else {
+        None
+    }
+}
+
 pub(crate) fn salt(dialog: &Dialog) -> (&'static str, std::mem::Discriminant<Dialog>) {
     ("dialog", std::mem::discriminant(dialog))
 }
@@ -2373,6 +2431,37 @@ fn merge_body(
         };
         note(ui, text, p.text_faint);
     }
+}
+
+/// The way from a rebase onto `target` to the commit editor, for the commits it would replay.
+fn edit_first(ui: &mut Ui, tab: &RepoTab, target: &str) -> Option<Action> {
+    let snap = tab.snap.as_ref()?;
+    let local = snap.branches.iter().find(|b| b.name == target);
+    let tip = local.map_or_else(
+        || {
+            let mut remote = snap.remote_branches.iter();
+            remote.find(|b| b.full_name() == target)?.target
+        },
+        |branch| branch.target,
+    )?;
+    let refused = ReviewRangeForm::unavailable(tab);
+    let clicked = Button::new("Edit commits first…")
+        .secondary()
+        .size(Size::Sm)
+        .icon(icon::LIST_CHECKS)
+        .tooltip("Reorder, reword, squash or drop the commits on the way")
+        .enabled(refused.is_none())
+        .disabled_reason(refused.unwrap_or_default())
+        .id_salt("edit-commits-first")
+        .show(ui)
+        .clicked();
+    clicked.then(|| Action::ReviewCommitRange {
+        repo: tab.path.clone(),
+        worker: tab.worker.identity(),
+        head: snap.head.clone(),
+        base: canopy_core::RangeStart::Onto(tip),
+        onto: Some(target.to_owned()),
+    })
 }
 
 /// The welcome dialog's line on crash reports. True on every path into the dialog: a build without

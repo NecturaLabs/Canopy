@@ -1169,7 +1169,12 @@ fn synonyms(title: &str) -> &'static str {
         "Clone protocol" => "ssh https url remote",
         "Self-hosted GitLab" => "gitlab host enterprise server",
         "Pull and merge requests" => "pr mr github gitlab api hosting offline",
-        "Browse my GitHub repositories" => "repository picker clone github account hosting offline",
+        "Repository details" => {
+            "about description topics stars forks watchers licence github gitlab sidebar offline"
+        }
+        "Browse my repositories" => {
+            "repository picker clone github gitlab account organization group starred hosting offline"
+        }
         "Terminal" => "default console shell command line $terminal kitty alacritty",
         "Editor" => "default ide vscode code zed sublime vim open file $editor $visual",
         "File manager" => "default folder explorer finder nautilus files dolphin show reveal",
@@ -5791,20 +5796,35 @@ fn integrations(
     );
     row_explained(
         ui,
-        "Browse my GitHub repositories",
-        "Lists your GitHub repositories on the start screen, to clone one.",
-        "Needs Pull and merge requests and a signed-in GitHub CLI. Canopy asks GitHub only when you open the list.",
+        "Repository details",
+        "Shows what GitHub or GitLab says about a repository under About in the sidebar.",
+        "Description, topics, visibility and counts. Needs Pull and merge requests. Canopy asks the repository's host when you open About, and keeps the answer in memory.",
+        |ui| {
+            revert(
+                ui,
+                &mut s.repository_details,
+                &DEFAULTS.repository_details,
+                "Repository details",
+            );
+            switch(ui, &mut s.repository_details, "Repository details");
+        },
+    );
+    row_explained(
+        ui,
+        "Browse my repositories",
+        "Lists your GitHub and GitLab repositories on the start screen, to clone one.",
+        "Your own, your organizations' or groups', and starred ones. Needs Pull and merge requests and a signed-in GitHub or GitLab CLI. Canopy asks a host only when you open one of its lists.",
         |ui| {
             revert(
                 ui,
                 &mut s.browse_github_repositories,
                 &DEFAULTS.browse_github_repositories,
-                "Browse my GitHub repositories",
+                "Browse my repositories",
             );
             switch(
                 ui,
                 &mut s.browse_github_repositories,
-                "Browse my GitHub repositories",
+                "Browse my repositories",
             );
         },
     );

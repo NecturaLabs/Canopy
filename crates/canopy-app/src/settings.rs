@@ -654,8 +654,12 @@ pub struct Settings {
     pub file_manager: String,
     /// Load pull/merge requests from GitHub and GitLab.
     pub hosting_api: bool,
-    /// Offer on-demand browsing of GitHub repositories owned by the signed-in account.
+    /// Offer on-demand browsing of the signed-in accounts' repositories on GitHub and GitLab. Named
+    /// for the first host it covered.
     pub browse_github_repositories: bool,
+    /// Show what the host says about a repository in the sidebar's About section, asked when the
+    /// section is open. Also requires `hosting_api` and the current legal consent.
+    pub repository_details: bool,
     /// Folders whose repositories Canopy trusts, and everything inside them: a repository outside
     /// them is read-only and downloads nothing on its own, because git runs the repository's own
     /// configuration and hooks (see `trust.rs`).
@@ -768,6 +772,7 @@ impl Default for Settings {
             file_manager: String::new(),
             hosting_api: true,
             browse_github_repositories: false,
+            repository_details: true,
             trusted_folders: Vec::new(),
             trust_safety: true,
             check_updates: true,

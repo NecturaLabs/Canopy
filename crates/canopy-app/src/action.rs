@@ -57,6 +57,19 @@ pub enum Action {
         generation: u64,
         row: usize,
     },
+    /// The Create repository dialog; `publish` also pushes the open local-only repository to it.
+    CreateRepository {
+        publish: bool,
+    },
+    /// Ask again who is signed in and may own a new repository.
+    RefreshRepositoryOwners,
+    /// The Clone dialog, filled in with a project (`owner/name`) on a host.
+    CloneProject {
+        kind: canopy_core::forge::ForgeKind,
+        /// `name[:port]`.
+        host: String,
+        project: String,
+    },
     /// Recheck Git and the tools needed by the repository shown in Settings.
     CheckPrograms(Option<PathBuf>),
     CleanStale,
@@ -73,7 +86,9 @@ pub enum Action {
         repo: PathBuf,
         worker: std::sync::Weak<crate::read_limit::Lane>,
         head: canopy_core::HeadInfo,
-        base: Oid,
+        base: canopy_core::RangeStart,
+        /// What `base` puts the commits on, by name.
+        onto: Option<String>,
     },
     /// Bring the base branch's new commits into the checked-out branch.
     UpdateFromBase,
@@ -110,6 +125,16 @@ pub enum Action {
     },
     /// A commit of a file's history, opened in History with the file's diff there.
     ShowFileVersion(canopy_core::FileHistoryEntry),
+    /// The reflog of a local branch of the active repository, or of its `HEAD`.
+    Reflog(Option<String>),
+    /// A commit the reflog lists, opened in History even when no branch holds it any more.
+    ShowReflogCommit(Oid),
+    /// Ask to undo the last operation of the repository at this path; with an ID, only if that
+    /// is still the operation.
+    UndoLast {
+        repo: PathBuf,
+        id: Option<u64>,
+    },
     /// Show who last changed each line of the selected file, in place of its diff.
     BlameFile,
     FocusChangedLine(crate::views::diff::FocusChangedLine),

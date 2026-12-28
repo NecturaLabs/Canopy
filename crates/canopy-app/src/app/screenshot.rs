@@ -30,6 +30,7 @@ pub(super) struct Screenshot {
     /// `--overlay settings-repository-hosting-*`: stages one deterministic Hosting status offline
     /// so dark and light screenshots can cover every state of the Hosting block (#135).
     pub(super) hosting: Option<HostingShot>,
+    pub(super) about: Option<AboutShot>,
 }
 
 /// Deterministic Hosting-block states staged offline for `--overlay settings-repository-hosting-*`.
@@ -81,12 +82,81 @@ impl HostingShot {
     }
 }
 
+/// `--overlay repository-about*`: the sidebar's About section, open, in one of its states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AboutShot {
+    Loaded,
+    /// A host that leaves most fields out.
+    Partial,
+    Loading,
+    /// Nothing loaded and nobody signed in.
+    Error,
+    /// Loaded before, and a refresh met the rate limit.
+    RateLimited,
+}
+
+impl AboutShot {
+    fn of(overlay: &str) -> Option<Self> {
+        match overlay {
+            "repository-about" => Some(Self::Loaded),
+            "repository-about-partial" => Some(Self::Partial),
+            "repository-about-loading" => Some(Self::Loading),
+            "repository-about-error" => Some(Self::Error),
+            "repository-about-rate-limited" => Some(Self::RateLimited),
+            _ => None,
+        }
+    }
+
+    /// The hosting state the section is shown beside.
+    fn hosting(self) -> HostingShot {
+        if self == Self::Error {
+            HostingShot::NoCredential
+        } else {
+            HostingShot::Working
+        }
+    }
+
+    fn details(self) -> Option<canopy_hosting::RepositoryDetails> {
+        use canopy_hosting::{RepositoryDetails, RepositoryVisibility};
+        const HOUR: i64 = 3_600;
+        match self {
+            Self::Loading | Self::Error => None,
+            Self::Partial => Some(RepositoryDetails {
+                visibility: Some(RepositoryVisibility::Internal),
+                default_branch: Some("main".into()),
+                ..RepositoryDetails::default()
+            }),
+            Self::Loaded | Self::RateLimited => Some(RepositoryDetails {
+                description: Some(
+                    "Keeps track of ships, berths and tides for a small working harbour".into(),
+                ),
+                topics: ["harbour", "tides", "rust", "self-hosted"]
+                    .map(str::to_owned)
+                    .into(),
+                visibility: Some(RepositoryVisibility::Public),
+                archived: false,
+                fork_of: Some("upstream-org/harbor".into()),
+                stars: Some(2_310),
+                forks: Some(1),
+                watchers: Some(48),
+                open_issues: Some(17),
+                open_requests: Some(4),
+                default_branch: Some("main".into()),
+                licence: Some("Apache-2.0".into()),
+                language: Some("Rust".into()),
+                last_activity: Some(jiff::Timestamp::now().as_second() - 3 * HOUR),
+            }),
+        }
+    }
+}
+
 /// How many commits `--overlay edit-commits` lists.
 const EDITED_COMMITS: usize = 4;
 
 /// The `--overlay` names of the dialogs that open from the repository's own state.
-const REPOSITORY_DIALOGS: [&str; 12] = [
+const REPOSITORY_DIALOGS: [&str; 14] = [
     "merge",
+    "rebase",
     "edit-commits",
     "remove-worktree",
     "remove-worktree-dirty",
@@ -98,6 +168,7 @@ const REPOSITORY_DIALOGS: [&str; 12] = [
     "flow-start",
     "flow-finish",
     "force-delete",
+    "undo-offer",
 ];
 
 impl Screenshot {
@@ -117,7 +188,10 @@ impl Screenshot {
             pending_dialog: overlay
                 .and_then(|name| REPOSITORY_DIALOGS.iter().copied().find(|d| *d == name)),
             opens_worktrees: matches!(overlay, Some("worktrees" | "menu-worktree")),
-            hosting: overlay.and_then(HostingShot::of),
+            about: overlay.and_then(AboutShot::of),
+            hosting: overlay.and_then(|name| {
+                HostingShot::of(name).or_else(|| AboutShot::of(name).map(AboutShot::hosting))
+            }),
         }
     }
 }
@@ -320,6 +394,34 @@ impl CanopyApp {
         true
     }
 
+    /// Opens the sidebar's About section in one of its states, beside the offline host
+    /// [`Self::show_demo_hosting`] staged.
+    fn show_demo_about(&mut self, state: AboutShot) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        self.settings.repository_details = true;
+        tab.set_about_open(true);
+        tab.about.enabled = true;
+        tab.about.loading = state == AboutShot::Loading;
+        if tab.about.details.is_none() {
+            tab.about.details = state.details().map(Arc::new);
+            tab.about.loaded_at = Some(Instant::now());
+        }
+        tab.about.error = match state {
+            AboutShot::Error => {
+                Some(canopy_hosting::Error::NotFound("Not Found".into()).to_string())
+            }
+            AboutShot::RateLimited => Some(
+                canopy_hosting::Error::RateLimited {
+                    reset: Some(1_790_000_000),
+                }
+                .to_string(),
+            ),
+            _ => None,
+        };
+    }
+
     pub(super) fn handle_screenshot(&mut self, ctx: &egui::Context) {
         if self.screenshot.is_none() {
             return;
@@ -329,6 +431,9 @@ impl CanopyApp {
         let demo_shown = demo.is_none_or(|scenario| self.show_demo_requests(ctx, scenario));
         let hosting_shot = self.screenshot.as_ref().and_then(|s| s.hosting);
         let hosting_shown = hosting_shot.is_none_or(|state| self.show_demo_hosting(ctx, state));
+        if hosting_shown && let Some(state) = self.screenshot.as_ref().and_then(|s| s.about) {
+            self.show_demo_about(state);
+        }
         if let Some(Dialog::Insights { repo }) = self.dialogs.current_mut()
             && let Some(tab) = self.tabs.get_mut(self.active)
             && repo.as_os_str().is_empty()
@@ -358,6 +463,14 @@ impl CanopyApp {
             }
             tab.read_file_history(*from, path.clone());
         }
+        if let Some(Dialog::Reflog(form)) = self.dialogs.current_mut()
+            && let Some(tab) = self.tabs.get_mut(self.active)
+            && form.repo.as_os_str().is_empty()
+            && tab.snap.is_some()
+        {
+            form.repo.clone_from(&tab.path);
+            tab.read_reflog(None);
+        }
         if let Some(Dialog::Lfs(form)) = self.dialogs.current_mut()
             && let Some(tab) = self.tabs.get_mut(self.active)
             && form.repo.as_os_str().is_empty()
@@ -378,12 +491,18 @@ impl CanopyApp {
             if let Some(shot) = &mut self.screenshot {
                 shot.pending_dialog = None;
             }
-            if name == "merge" {
+            if name == "merge" || name == "rebase" {
+                let rebase = name == "rebase";
                 if let Some(tab) = self.tabs.get(self.active) {
                     self.dialogs.open(Dialog::Merge {
                         repo: tab.path.clone(),
-                        target: "feature/search".into(),
-                        rebase: false,
+                        target: if rebase {
+                            "origin/feature/dark-mode"
+                        } else {
+                            "feature/search"
+                        }
+                        .into(),
+                        rebase,
                         mode: canopy_core::MergeMode::Squash,
                     });
                 }
@@ -402,6 +521,41 @@ impl CanopyApp {
                 if let Some(mut form) = form {
                     form.show_sample_plan();
                     self.dialogs.open(Dialog::ReviewCommitRange(Box::new(form)));
+                }
+            } else if name == "undo-offer" {
+                // The commit `HEAD` is at, as if it had just been made here.
+                if let Some(tab) = self.tabs.get_mut(self.active)
+                    && let Some(snap) = tab.snap.clone()
+                    && let Some(head) = snap.commits.first()
+                    && let Some(parent) = head.parents.first()
+                {
+                    let op = Op::Commit {
+                        message: head.summary.clone(),
+                        amend: false,
+                        signoff: false,
+                    };
+                    let step = canopy_core::undo::UndoStep::Move {
+                        branch: snap.head.branch.clone(),
+                        from: head.oid,
+                        to: *parent,
+                        kind: canopy_core::undo::MoveKind::Soft,
+                    };
+                    let last = crate::undo::Named::new(&op).finished(step);
+                    let id = canopy_core::short_id(head.oid);
+                    // Off by default: the center holds the offer then.
+                    self.settings.notifications.finished = true;
+                    self.toasts.set_prefs(self.settings.notifications);
+                    self.toasts.push_undoable(
+                        ctx,
+                        ToastKind::Success,
+                        Topic::Finished,
+                        "Committed".to_owned(),
+                        format!("{} ({id})", head.summary),
+                        &tab.path,
+                        last.id,
+                    );
+                    tab.committed = Some((id, Instant::now()));
+                    tab.undo = Some(last);
                 }
             } else if name == "force-delete" {
                 // Git refused a safe delete of a branch with unmerged commits: the app asks to
@@ -519,6 +673,11 @@ impl CanopyApp {
                 .tabs
                 .get(self.active)
                 .is_some_and(|t| t.file_history.is_some());
+        let reflog_ready = !self.dialogs.any(|d| matches!(d, Dialog::Reflog(_)))
+            || self
+                .tabs
+                .get(self.active)
+                .is_some_and(|t| t.reflog.is_some());
         let lfs_ready = !self.dialogs.any(|d| matches!(d, Dialog::Lfs(_)))
             || self
                 .tabs
@@ -561,6 +720,7 @@ impl CanopyApp {
             && base_ready
             && shot.pending_dialog.is_none()
             && file_history_ready
+            && reflog_ready
             && lfs_ready
             && search_ready
             && stale_ready
@@ -654,6 +814,8 @@ const DIALOG_OVERLAYS: &[&str] = &[
     "add-remote-refused",
     "publish",
     "new-request",
+    "undo-commit",
+    "undo-hard-reset",
     "confirm",
     "confirm-danger",
     "confirm-host",
@@ -694,6 +856,13 @@ impl CanopyApp {
                 // A placeholder: the selected commit replaces it once the tab has one.
                 from: (name == "file-history-commit").then_some(canopy_core::Oid::ZERO_SHA1),
             });
+            return;
+        }
+        if name == "reflog" {
+            self.dialogs.open(Dialog::Reflog(dialogs::ReflogForm {
+                repo: PathBuf::new(),
+                branch: None,
+            }));
             return;
         }
         if let Some(page) = match name {
@@ -953,6 +1122,33 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
                 force: false,
             },
         },
+        "undo-commit" | "undo-hard-reset" => {
+            let op = if name == "undo-commit" {
+                Op::Commit {
+                    message: "docs: add API reference".into(),
+                    amend: false,
+                    signoff: false,
+                }
+            } else {
+                Op::Reset {
+                    oid: commit,
+                    mode: canopy_core::ResetMode::Hard,
+                }
+            };
+            let step = canopy_core::undo::UndoStep::Move {
+                branch: Some("main".into()),
+                from: commit,
+                to: canopy_core::Oid::from_str("abd8bea0c2d9a4f61b0e5a7c3d2f1e0b9a8c7d6e").ok()?,
+                kind: if name == "undo-commit" {
+                    canopy_core::undo::MoveKind::Soft
+                } else {
+                    canopy_core::undo::MoveKind::Keep
+                },
+            };
+            crate::undo::Named::new(&op)
+                .finished(step)
+                .question(std::path::Path::new(""), None)
+        }
         "convert-partial-clone" => Dialog::ConvertPartialClone {
             path: "/home/ada/src/tidepool".into(),
             remote: "origin".into(),

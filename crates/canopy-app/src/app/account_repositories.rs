@@ -1,68 +1,39 @@
-//! GitHub's owned-repository picker: one on-demand request at a time from the Welcome dialog.
+//! The account's repositories on Welcome: one on-demand request at a time, for the host and the
+//! list the user picks (ADR 0025, ADR 0029).
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-
+use canopy_core::forge::ForgeKind;
 use canopy_hosting::{
-    GitHubAccountRepositories, OwnedRepositoriesPage, OwnedRepository, RepositoryVisibility,
+    AccountRepository, MAX_LISTED, RepositoriesPage, RepositorySource, RepositoryVisibility,
 };
-use crossbeam_channel::{Receiver, TryRecvError, bounded};
 
 use crate::action::Action;
 use crate::settings::Settings;
 use crate::ui::kit::button::icon_button_side;
 use crate::ui::kit::chip::Badge;
+use crate::ui::kit::choice::Segmented;
 use crate::ui::kit::field::SearchField;
 use crate::ui::kit::overlay::{Dialog as KitDialog, DialogResult, DialogWidth, InitialFocus};
-use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::{ListRow, RowKind};
+use crate::ui::kit::select::Select;
 use crate::ui::kit::surface::Callout;
 use crate::ui::kit::{Button, IconButton, Size, Tone};
 use crate::ui::theme;
-use crate::views::dialogs::{Dialog, Outcome};
+use crate::views::dialogs::{Dialog, Outcome, working};
 use crate::views::settings_screen::{Section, SettingsScreen};
 use egui_phosphor::regular as icon;
 
 use super::CanopyApp;
+use super::account_task::{AccountHost, Problem, Task, accounts_allowed};
 
-type Page = Result<(String, OwnedRepositoriesPage), Problem>;
+/// The account a page was read for, and the page.
+type Page = Result<(String, RepositoriesPage), Problem>;
 
-/// Why the list could not be loaded.
-#[derive(Debug, Clone)]
-struct Problem {
-    message: String,
-    /// The GitHub CLI's sign-in is missing or unusable: Settings → Accounts fixes it.
-    sign_in: bool,
-}
-
-#[cfg(test)]
-impl From<&str> for Problem {
-    fn from(message: &str) -> Self {
-        Self::other(message)
-    }
-}
-
-impl Problem {
-    fn other(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            sign_in: false,
-        }
-    }
-}
-
-struct Flight {
-    on: Arc<AtomicBool>,
-    reply: Receiver<Page>,
-    worker: std::thread::JoinHandle<()>,
-}
-
-#[derive(Default)]
 pub(super) struct Browser {
     generation: u64,
-    flight: Option<Flight>,
+    hosts: Vec<AccountHost>,
+    host: usize,
+    source: RepositorySource,
+    flight: Option<Task<Page>>,
     login: Option<String>,
     rows: Vec<RepositoryChoice>,
     next: Option<u16>,
@@ -74,18 +45,37 @@ pub(super) struct Browser {
     focus_filter: bool,
 }
 
+impl Default for Browser {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            hosts: Vec::new(),
+            host: 0,
+            source: RepositorySource::Own,
+            flight: None,
+            login: None,
+            rows: Vec::new(),
+            next: None,
+            truncated: false,
+            query: String::new(),
+            problem: None,
+            fixture: false,
+            focus_filter: false,
+        }
+    }
+}
+
 struct RepositoryChoice {
-    owner: String,
-    name: String,
+    /// `owner/name`, or `group/subgroup/name`.
+    path: String,
     visibility: Option<RepositoryVisibility>,
     fork: bool,
 }
 
-impl From<OwnedRepository> for RepositoryChoice {
-    fn from(repo: OwnedRepository) -> Self {
+impl From<AccountRepository> for RepositoryChoice {
+    fn from(repo: AccountRepository) -> Self {
         Self {
-            owner: repo.owner().into(),
-            name: repo.name().into(),
+            path: repo.path().into(),
             visibility: repo.visibility(),
             fork: repo.is_fork() == Some(true),
         }
@@ -104,15 +94,13 @@ fn repository_row(
         Some(RepositoryVisibility::Internal) => "Internal",
         None => "",
     };
-    let full_name = format!("{}/{}", repo.owner, repo.name);
-    // Every row is the signed-in account's: its name would only repeat.
-    let label = if repo.owner.eq_ignore_ascii_case(login) {
-        repo.name.clone()
-    } else {
-        full_name.clone()
+    // In the account's own list its name would only repeat.
+    let label = match repo.path.rsplit_once('/') {
+        Some((owner, name)) if owner.eq_ignore_ascii_case(login) => name.to_owned(),
+        _ => repo.path.clone(),
     };
     let spoken = [
-        full_name.as_str(),
+        repo.path.as_str(),
         visibility,
         if repo.fork { "fork" } else { "" },
     ]
@@ -146,68 +134,106 @@ const LIST_ROWS: f32 = 9.0;
 /// A line of secondary text under the list.
 fn quiet(ui: &mut egui::Ui, text: &str) {
     let p = theme::palette(ui.ctx());
-    ui.label(egui::RichText::new(text).color(p.text_dim));
+    ui.add(egui::Label::new(egui::RichText::new(text).color(p.text_dim)).wrap());
 }
 
 fn allowed(settings: &Settings) -> bool {
-    settings.hosting_api
-        && settings.browse_github_repositories
-        && crate::ui::legal::pending(settings).is_none()
+    accounts_allowed(settings) && settings.browse_github_repositories
 }
 
-impl Flight {
-    fn cancel(&self) {
-        self.on.store(false, Ordering::SeqCst);
-    }
-}
-
-impl Drop for Flight {
-    fn drop(&mut self) {
-        self.cancel();
+/// What `kind` calls the places an account shares repositories in.
+fn shared_name(kind: ForgeKind) -> &'static str {
+    match kind {
+        ForgeKind::GitHub => "Organizations",
+        ForgeKind::GitLab => "Groups",
     }
 }
 
 impl Browser {
-    pub(super) fn preview(signed_out: bool) -> Self {
+    /// A fixed state for a picture.
+    pub(super) fn preview(overlay: &str) -> Self {
+        let host = |kind: ForgeKind, authority: &str| AccountHost {
+            kind,
+            authority: authority.into(),
+        };
         let mut preview = Self {
             fixture: true,
+            hosts: vec![
+                host(ForgeKind::GitHub, "github.com"),
+                host(ForgeKind::GitLab, "gitlab.com"),
+                host(ForgeKind::GitLab, "git.example.com"),
+            ],
+            login: Some("fixture-account".into()),
             ..Self::default()
         };
-        if signed_out {
-            preview.problem = Some(Problem {
-                message: "The GitHub CLI is not signed in.".into(),
-                sign_in: true,
-            });
-        } else {
-            preview.login = Some("fixture-account".into());
-            preview.rows = [
-                ("garden-notes", RepositoryVisibility::Private, false),
-                ("tiny-weather", RepositoryVisibility::Public, true),
-                ("transport-map", RepositoryVisibility::Public, false),
-                (
-                    "workspace-control-plane-regression-scenarios-with-long-valid-repository-names-client",
-                    RepositoryVisibility::Private,
-                    false,
-                ),
-            ]
-            .into_iter()
-            .map(|(name, visibility, fork)| RepositoryChoice {
-                owner: "fixture-account".into(),
-                name: name.into(),
-                visibility: Some(visibility),
-                fork,
-            })
-            .collect();
+        let choice = |path: &str, visibility, fork| RepositoryChoice {
+            path: path.into(),
+            visibility: Some(visibility),
+            fork,
+        };
+        let (public, private, internal) = (
+            RepositoryVisibility::Public,
+            RepositoryVisibility::Private,
+            RepositoryVisibility::Internal,
+        );
+        match overlay {
+            "github-owned-signed-out" => {
+                preview.login = None;
+                preview.problem = Some(Problem {
+                    message: "The GitHub CLI is not signed in.".into(),
+                    sign_in: true,
+                });
+            }
+            "account-repositories-groups" => {
+                preview.host = preview.hosts.len() - 1;
+                preview.source = RepositorySource::Shared;
+                preview.next = Some(2);
+                preview.rows = vec![
+                    choice("harbour/tide-tables", internal, false),
+                    choice("harbour/tools/berth-planner", private, false),
+                    choice("harbour/tools/chart-viewer", public, true),
+                ];
+            }
+            "account-repositories-starred" => {
+                preview.source = RepositorySource::Starred;
+                preview.rows = vec![
+                    choice("example-org/harbor", public, false),
+                    choice("someone/tiny-weather", public, true),
+                ];
+            }
+            "account-repositories-empty" => preview.source = RepositorySource::Shared,
+            "account-repositories-loading" => {
+                preview.login = None;
+                preview.flight = Some(Task::unanswered());
+            }
+            "account-repositories-rate-limited" => {
+                preview.login = None;
+                let limited = canopy_hosting::Error::RateLimited {
+                    reset: Some(1_790_000_000),
+                };
+                preview.problem = Some(Problem::other(limited.to_string()));
+            }
+            _ => {
+                preview.rows = vec![
+                    choice("fixture-account/garden-notes", private, false),
+                    choice("fixture-account/tiny-weather", public, true),
+                    choice("fixture-account/transport-map", public, false),
+                    choice(
+                        "fixture-account/workspace-control-plane-regression-scenarios-with-long-valid-repository-names-client",
+                        private,
+                        false,
+                    ),
+                ];
+            }
         }
         preview
     }
 
+    /// Lets go of what is shown and what is under way, and keeps the host and list picked.
     fn reset(&mut self) {
         self.fixture = false;
         self.generation = self.generation.wrapping_add(1);
-        if let Some(flight) = &self.flight {
-            flight.cancel();
-        }
+        self.flight = None;
         self.login = None;
         self.rows.clear();
         self.next = None;
@@ -217,74 +243,54 @@ impl Browser {
     }
 
     fn active(&self) -> bool {
-        self.flight
-            .as_ref()
-            .is_some_and(|f| f.on.load(Ordering::SeqCst))
+        self.flight.is_some()
     }
 
     fn start(&mut self, ctx: &egui::Context, page: u16) {
-        if let Some(flight) = &self.flight {
-            if !flight.worker.is_finished() {
-                if !self.active() {
-                    self.problem = Some(Problem::other(
-                        "The previous check is still stopping. Retry in a moment.",
-                    ));
-                }
-                return;
-            }
-            self.flight = None;
+        if self.fixture || self.active() {
+            return;
         }
-        let on = Arc::new(AtomicBool::new(true));
-        let worker_on = Arc::clone(&on);
-        let (send, reply) = bounded(1);
-        let ctx = ctx.clone();
-        let expected = self.login.clone();
+        let Some(host) = self.hosts.get(self.host).cloned() else {
+            return;
+        };
+        let (source, expected) = (self.source, self.login.clone());
         self.problem = None;
-        let worker = std::thread::Builder::new()
-            .name("account-repositories".into())
-            .spawn(move || {
-                let result = fetch_page(worker_on, page, expected.as_deref());
-                let _ = send.send(result);
-                ctx.request_repaint();
-            });
-        match worker {
-            Ok(worker) => self.flight = Some(Flight { on, reply, worker }),
-            Err(_) => {
-                self.problem = Some(Problem::other(
-                    "Could not start the GitHub repository check.",
-                ));
+        self.flight = Task::start("account-repositories", ctx, move |on| {
+            let account = host.account(on)?;
+            let login = account.login();
+            if expected.is_some_and(|previous| !previous.eq_ignore_ascii_case(login)) {
+                return Err(Problem::other(format!(
+                    "The {} account changed. Retry to load the new account.",
+                    host.kind.name()
+                )));
             }
+            let rows = account
+                .repositories(source, page)
+                .map_err(|e| Problem::other(e.to_string()))?;
+            Ok((login.to_owned(), rows))
+        });
+        if self.flight.is_none() {
+            self.problem = Some(Problem::other("Could not start the repository check."));
         }
     }
 
     fn poll(&mut self) {
-        let Some(flight) = self.flight.as_ref() else {
+        let Some(answer) = self.flight.as_ref().and_then(Task::answer) else {
             return;
-        };
-        if !self.active() {
-            if flight.worker.is_finished() {
-                self.flight = None;
-            }
-            return;
-        }
-        let result = match flight.reply.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(Problem::other(
-                "The GitHub repository check ended without a reply.",
-            )),
         };
         self.flight = None;
         self.generation = self.generation.wrapping_add(1);
+        let result = answer.unwrap_or_else(|()| {
+            Err(Problem::other(
+                "The repository check ended without a reply.",
+            ))
+        });
         match result {
             Ok((login, page)) => {
                 self.focus_filter = self.login.replace(login).is_none();
                 for row in page.repositories {
-                    if !self
-                        .rows
-                        .iter()
-                        .any(|r| r.name.eq_ignore_ascii_case(row.name()))
-                    {
+                    let known = |r: &RepositoryChoice| r.path.eq_ignore_ascii_case(row.path());
+                    if !self.rows.iter().any(known) {
                         self.rows.push(row.into());
                     }
                 }
@@ -305,9 +311,10 @@ impl Browser {
     ) -> Outcome {
         let mut action = None;
         let active = self.active();
+        let (mut host, mut source) = (self.host, self.source);
         let mut dialog = KitDialog::new(id)
-            .icon(icon::GITHUB_LOGO)
-            .title("My GitHub repositories")
+            .icon(icon::BOOKS)
+            .title("My repositories")
             .width(DialogWidth::Form)
             .initial_focus(InitialFocus::Body);
         if let Some(login) = self.login.as_deref().filter(|_| !active) {
@@ -315,96 +322,26 @@ impl Browser {
         }
         let result = dialog
             .body(|ui| {
+                self.choose(ui, &mut host, &mut source);
                 if active {
-                    Spinner::new().label("Loading repositories…").show(ui);
-                    return;
-                }
-                if let Some(problem) = self.problem.as_ref() {
-                    Callout::new(Tone::Warning, problem.message.as_str())
-                        .title("Could not list repositories")
-                        .show(ui);
-                    ui.add_space(theme::SM);
-                    let accounts = Action::SettingsAt(Section::Accounts);
-                    let refresh = Action::RefreshAccountRepositories;
-                    // The way out leads: the sign-in when that is missing, else another try.
-                    let (main, other) = if problem.sign_in {
-                        (("Open Accounts", accounts), ("Retry", refresh))
-                    } else {
-                        (("Retry", refresh), ("Open Accounts", accounts))
-                    };
-                    ui.horizontal(|ui| {
-                        if Button::new(main.0).primary().show(ui).clicked() {
-                            action = Some(main.1);
-                        }
-                        if Button::new(other.0).secondary().show(ui).clicked() {
-                            action = Some(other.1);
-                        }
-                    });
-                    return;
-                }
-                ui.horizontal(|ui| {
-                    let refresh = icon_button_side(Size::Md) + ui.spacing().item_spacing.x;
-                    let filter = SearchField::new(&mut self.query)
-                        .placeholder("Filter repositories")
-                        .name("Filter repositories")
-                        .width(ui.available_width() - refresh)
-                        .id_salt("owned-repo-filter")
-                        .show(ui);
-                    if std::mem::take(&mut self.focus_filter) {
-                        filter.request_focus();
-                    }
-                    if IconButton::new(icon::ARROWS_CLOCKWISE, "Refresh")
-                        .id_salt("owned-repo-refresh")
-                        .show(ui)
-                        .clicked()
-                    {
-                        action = Some(Action::RefreshAccountRepositories);
-                    }
-                });
-                ui.add_space(theme::SM);
-                if self.rows.is_empty() {
-                    quiet(ui, "This account owns no repositories.");
-                    return;
-                }
-                let query = self.query.trim().to_ascii_lowercase();
-                let login = self.login.as_deref().unwrap_or_default();
-                let mut shown = false;
-                egui::ScrollArea::vertical()
-                    .animated(false)
-                    .max_height(RowKind::List.height() * LIST_ROWS)
-                    .show(ui, |ui| {
-                        let matching =
-                            self.rows.iter().enumerate().filter(|(_, repo)| {
-                                repo.name.to_ascii_lowercase().contains(&query)
-                            });
-                        for (row, repo) in matching {
-                            shown = true;
-                            let response = repository_row(ui, row, repo, login);
-                            if response.clicked() && ui.is_rect_visible(response.rect) {
-                                action = Some(Action::ReviewAccountRepository {
-                                    generation: self.generation,
-                                    row,
-                                });
-                            }
-                        }
-                        if self.next.is_some() {
-                            ui.add_space(theme::SM);
-                            if Button::new("Load more").secondary().show(ui).clicked() {
-                                action = Some(Action::MoreAccountRepositories);
-                            }
-                        }
-                    });
-                if !shown {
-                    quiet(ui, "No repository matches the filter.");
-                }
-                if self.truncated {
-                    quiet(ui, "Showing the first 250 repositories.");
+                    working(ui, "Loading repositories…");
+                } else if let Some(problem) = &self.problem {
+                    failed(ui, problem, &mut action);
+                } else {
+                    self.list(ui, &mut action);
                 }
             })
             .footer(|f| {
                 f.cancel_label("Close");
             })
             .show(ctx);
+        if (host, source) != (self.host, self.source) && !self.fixture {
+            // Another list: picking it is asking for it.
+            self.reset();
+            (self.host, self.source) = (host, source);
+            self.start(ctx, 1);
+            return Outcome::Keep;
+        }
         match (result, action) {
             (DialogResult::Cancel, _) => Outcome::Close,
             (_, _) if self.fixture => Outcome::Keep,
@@ -420,26 +357,137 @@ impl Browser {
             _ => Outcome::Keep,
         }
     }
+
+    /// Which host, and which of the account's lists on it.
+    fn choose(&self, ui: &mut egui::Ui, host: &mut usize, source: &mut RepositorySource) {
+        let hosts: Vec<(usize, &str)> = self
+            .hosts
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (i, h.authority.as_str()))
+            .collect();
+        Select::new(host, &hosts)
+            .label("Host")
+            .id_salt("owned-repo-host")
+            .show(ui);
+        let kind = self
+            .hosts
+            .get(self.host)
+            .map_or(ForgeKind::GitHub, |h| h.kind);
+        Segmented::new(
+            source,
+            &[
+                (RepositorySource::Own, "Yours"),
+                (RepositorySource::Shared, shared_name(kind)),
+                (RepositorySource::Starred, "Starred"),
+            ],
+        )
+        .label("Which repositories")
+        .id_salt("owned-repo-source")
+        .show(ui);
+    }
+
+    fn list(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+        ui.horizontal(|ui| {
+            let refresh = icon_button_side(Size::Md) + ui.spacing().item_spacing.x;
+            let filter = SearchField::new(&mut self.query)
+                .placeholder("Filter repositories")
+                .name("Filter repositories")
+                .width(ui.available_width() - refresh)
+                .id_salt("owned-repo-filter")
+                .show(ui);
+            if std::mem::take(&mut self.focus_filter) {
+                filter.request_focus();
+            }
+            if IconButton::new(icon::ARROWS_CLOCKWISE, "Refresh")
+                .id_salt("owned-repo-refresh")
+                .show(ui)
+                .clicked()
+            {
+                *action = Some(Action::RefreshAccountRepositories);
+            }
+        });
+        ui.add_space(theme::SM);
+        if self.rows.is_empty() && self.next.is_none() {
+            quiet(
+                ui,
+                match self.source {
+                    RepositorySource::Own => "This account owns no repositories.",
+                    RepositorySource::Shared => {
+                        "Nothing is shared with this account through an organization or group."
+                    }
+                    RepositorySource::Starred => "This account starred no repositories.",
+                },
+            );
+            return;
+        }
+        let query = self.query.trim().to_ascii_lowercase();
+        let login = self.login.as_deref().unwrap_or_default();
+        let mut shown = false;
+        egui::ScrollArea::vertical()
+            .animated(false)
+            .max_height(RowKind::List.height() * LIST_ROWS)
+            .show(ui, |ui| {
+                let matching = self
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, repo)| repo.path.to_ascii_lowercase().contains(&query));
+                for (row, repo) in matching {
+                    shown = true;
+                    let response = repository_row(ui, row, repo, login);
+                    if response.clicked() && ui.is_rect_visible(response.rect) {
+                        *action = Some(Action::ReviewAccountRepository {
+                            generation: self.generation,
+                            row,
+                        });
+                    }
+                }
+                if !shown && !query.is_empty() {
+                    quiet(
+                        ui,
+                        if self.next.is_some() {
+                            "No loaded repository matches the filter. Load more to look further."
+                        } else {
+                            "No repository matches the filter."
+                        },
+                    );
+                }
+                if self.next.is_some() {
+                    ui.add_space(theme::SM);
+                    if Button::new("Load more").secondary().show(ui).clicked() {
+                        *action = Some(Action::MoreAccountRepositories);
+                    }
+                }
+            });
+        if self.truncated {
+            let most = crate::number_format::count(ui, MAX_LISTED);
+            quiet(ui, &format!("Showing the first {most} repositories."));
+        }
+    }
 }
 
-fn fetch_page(on: Arc<AtomicBool>, page: u16, expected: Option<&str>) -> Page {
-    if !on.load(Ordering::SeqCst) {
-        return Err(Problem::other("Repository browsing stopped."));
-    }
-    let client = GitHubAccountRepositories::from_cli(on).map_err(|e| Problem {
-        message: e.to_string(),
-        sign_in: true,
-    })?;
-    let login = client.login();
-    if expected.is_some_and(|previous| !previous.eq_ignore_ascii_case(login)) {
-        return Err(Problem::other(
-            "The GitHub account changed. Retry to load the new account.",
-        ));
-    }
-    let rows = client
-        .page(page)
-        .map_err(|e| Problem::other(e.to_string()))?;
-    Ok((login.to_owned(), rows))
+/// Why there is no list, and the way out: the sign-in leads when that is missing, else another try.
+fn failed(ui: &mut egui::Ui, problem: &Problem, action: &mut Option<Action>) {
+    Callout::new(Tone::Warning, problem.message.as_str())
+        .title("Could not list repositories")
+        .show(ui);
+    ui.add_space(theme::SM);
+    let accounts = Action::SettingsAt(Section::Accounts);
+    let refresh = Action::RefreshAccountRepositories;
+    let (main, other) = if problem.sign_in {
+        (("Open Accounts", accounts), ("Retry", refresh))
+    } else {
+        (("Retry", refresh), ("Open Accounts", accounts))
+    };
+    ui.horizontal(|ui| {
+        if Button::new(main.0).primary().show(ui).clicked() {
+            *action = Some(main.1);
+        }
+        if Button::new(other.0).secondary().show(ui).clicked() {
+            *action = Some(other.1);
+        }
+    });
 }
 
 impl CanopyApp {
@@ -459,7 +507,10 @@ impl CanopyApp {
         {
             return;
         }
-        self.account_repositories.reset();
+        self.account_repositories = Browser {
+            hosts: AccountHost::all(&self.settings),
+            ..Browser::default()
+        };
         self.dialogs.open(Dialog::AccountRepositories);
         self.account_repositories.start(ctx, 1);
     }
@@ -527,10 +578,19 @@ impl CanopyApp {
         let Some(repo) = self.account_repositories.rows.get(row) else {
             return;
         };
-        let mut dialog = Dialog::clone_default(&self.settings);
-        if let Dialog::Clone { builder, .. } = &mut dialog {
-            builder.project = format!("{}/{}", repo.owner, repo.name);
-        }
+        let Some(host) = self
+            .account_repositories
+            .hosts
+            .get(self.account_repositories.host)
+        else {
+            return;
+        };
+        let dialog = Dialog::clone_project(
+            &self.settings,
+            host.kind,
+            &host.authority,
+            repo.path.clone(),
+        );
         self.close_account_repository_browser();
         self.dialogs.open(dialog);
     }
@@ -539,6 +599,7 @@ impl CanopyApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     fn with_browser_enabled() -> CanopyApp {
         let mut app = super::super::test_app();
@@ -576,7 +637,7 @@ mod tests {
                 .find(|(label, _)| label == name)
                 .map_or_else(|| panic!("{name}: {buttons:?}"), |(_, rect)| *rect)
         };
-        let mut signed_out = Browser::preview(true);
+        let mut signed_out = Browser::preview("github-owned-signed-out");
         let shown = buttons(&mut signed_out);
         let (accounts, retry) = (find(&shown, "Open Accounts"), find(&shown, "Retry"));
         assert!(
@@ -585,7 +646,7 @@ mod tests {
         );
         assert!(accounts.left() < retry.left(), "the fix leads: {shown:?}");
 
-        let mut failed = Browser::preview(true);
+        let mut failed = Browser::preview("github-owned-signed-out");
         failed.problem = Some(Problem {
             message: "GitHub did not answer.".into(),
             sign_in: false,
@@ -593,7 +654,7 @@ mod tests {
         let shown = buttons(&mut failed);
         assert!(find(&shown, "Retry").left() < find(&shown, "Open Accounts").left());
 
-        let mut listed = Browser::preview(false);
+        let mut listed = Browser::preview("github-owned-repositories");
         let shown = buttons(&mut listed);
         find(&shown, "Refresh");
         for old in ["Check again", "Try again"] {
@@ -610,8 +671,10 @@ mod tests {
         let target = 17;
         let rows = (0..=target)
             .map(|row| RepositoryChoice {
-                owner: "fixture-owner-with-a-longer-github-name".into(),
-                name: format!("{}-{row}", "long-repository-".repeat(5)),
+                path: format!(
+                    "fixture-owner-with-a-longer-github-name/{}-{row}",
+                    "long-repository-".repeat(5)
+                ),
                 visibility: Some(RepositoryVisibility::Private),
                 fork: true,
             })
@@ -677,10 +740,7 @@ mod tests {
             last[target],
         );
         assert!(last[target].2 <= 270.0, "long text must not widen the list");
-        let full = format!(
-            "{}/{}, Private, fork",
-            rows[target].owner, rows[target].name
-        );
+        let full = format!("{}, Private, fork", rows[target].path);
         assert!(
             [initial_tree, changed_tree, revealed_tree]
                 .into_iter()
@@ -713,9 +773,9 @@ mod tests {
         let mut app = with_browser_enabled();
         app.dialogs.open(Dialog::AccountRepositories);
         app.account_repositories.generation = 2;
+        app.account_repositories.hosts = AccountHost::all(&app.settings);
         app.account_repositories.rows.push(RepositoryChoice {
-            owner: "alice".into(),
-            name: "project".into(),
+            path: "alice/project".into(),
             visibility: Some(RepositoryVisibility::Private),
             fork: false,
         });
@@ -743,23 +803,14 @@ mod tests {
         let browser = &mut app.account_repositories;
         browser.login = Some("fixture-owner".into());
         browser.rows.push(RepositoryChoice {
-            owner: "fixture-owner".into(),
-            name: "existing".into(),
+            path: "fixture-owner/existing".into(),
             visibility: Some(RepositoryVisibility::Public),
             fork: false,
         });
-        let connect = |value| {
-            let (send, reply) = bounded(1);
-            send.send(value).unwrap();
-            Flight {
-                on: Arc::new(AtomicBool::new(true)),
-                reply,
-                worker: std::thread::spawn(|| {}),
-            }
-        };
+        let connect = |value| Task::answered(value).0;
         browser.flight = Some(connect(Ok((
             "fixture-owner".into(),
-            OwnedRepositoriesPage {
+            RepositoriesPage {
                 repositories: Vec::new(),
                 next_page: Some(3),
                 truncated: false,
@@ -770,13 +821,13 @@ mod tests {
         assert_eq!(browser.next, Some(3));
         assert_eq!(browser.generation, 1);
         assert!(!browser.focus_filter, "another page takes no focus");
-        browser.flight = Some(connect(Err("The account changed.".into())));
+        browser.flight = Some(connect(Err(Problem::other("The account changed."))));
         browser.poll();
         assert!(browser.rows.is_empty() && browser.login.is_none() && browser.next.is_none());
         assert!(browser.problem.is_some());
         browser.flight = Some(connect(Ok((
             "fixture-owner".into(),
-            OwnedRepositoriesPage {
+            RepositoriesPage {
                 repositories: Vec::new(),
                 next_page: None,
                 truncated: false,
@@ -790,20 +841,86 @@ mod tests {
     fn turning_it_off_discards_the_waiting_reply_and_closes_the_browser() {
         let mut app = with_browser_enabled();
         app.dialogs.open(Dialog::AccountRepositories);
-        let on = Arc::new(AtomicBool::new(true));
-        let (send, reply) = bounded(1);
-        send.send(Err("must never show after closing".into()))
-            .unwrap();
-        let worker = std::thread::spawn(|| {});
-        app.account_repositories.flight = Some(Flight {
-            on: Arc::clone(&on),
-            reply,
-            worker,
-        });
+        let (task, on) = Task::answered(Err(Problem::other("must never show after closing")));
+        app.account_repositories.flight = Some(task);
         app.settings.browse_github_repositories = false;
         app.update_account_repository_browser();
         assert!(!on.load(Ordering::SeqCst));
         assert!(app.dialogs.current().is_none());
         assert!(app.account_repositories.problem.is_none());
+    }
+
+    /// A project of a self-hosted server's group fills the Clone dialog with that server.
+    #[test]
+    fn a_self_hosted_group_project_is_cloned_from_its_own_host() {
+        let mut app = with_browser_enabled();
+        app.settings.gitlab_hosts = "git.example.com:8443".into();
+        app.dialogs.open(Dialog::AccountRepositories);
+        let browser = &mut app.account_repositories;
+        browser.hosts = AccountHost::all(&app.settings);
+        browser.host = 2;
+        browser.rows.push(RepositoryChoice {
+            path: "team/tools/tides".into(),
+            visibility: Some(RepositoryVisibility::Internal),
+            fork: false,
+        });
+        app.review_account_repository(app.account_repositories.generation, 0);
+        let Some(Dialog::Clone { builder, .. }) = app.dialogs.current() else {
+            panic!("the Clone dialog");
+        };
+        assert_eq!(
+            builder.resolve().as_deref(),
+            Some("https://git.example.com:8443/team/tools/tides.git")
+        );
+    }
+
+    /// Only the names loaded are searched, so a filter that finds nothing says there is more.
+    #[test]
+    fn a_filter_that_finds_nothing_says_whether_more_can_be_loaded() {
+        let said = |next| {
+            let mut browser = Browser::preview("github-owned-repositories");
+            browser.query = "nowhere".into();
+            browser.next = next;
+            let ctx = crate::ui::kit::testkit::ctx();
+            let mut text = Vec::new();
+            for _ in 0..3 {
+                text = crate::ui::kit::testkit::spoken(&ctx, |_| {
+                    browser.show(&ctx, "owned-repositories-test");
+                })
+                .into_iter()
+                .filter_map(|n| n.value.or(n.label))
+                .collect();
+            }
+            text.join("\n")
+        };
+        assert!(said(Some(2)).contains("Load more to look further"));
+        let last = said(None);
+        assert!(last.contains("No repository matches the filter."), "{last}");
+        assert!(!last.contains("Load more"), "{last}");
+    }
+
+    /// The owner is part of a name that is not the account's own, and of what is spoken.
+    #[test]
+    fn rows_of_other_owners_name_them() {
+        let mut browser = Browser::preview("account-repositories-groups");
+        let shown = buttons(&mut browser);
+        assert!(shown.iter().any(|(label, _)| label == "Load more"));
+        assert_eq!(shared_name(ForgeKind::GitLab), "Groups");
+        let ctx = crate::ui::kit::testkit::ctx();
+        let mut labels = Vec::new();
+        for _ in 0..3 {
+            labels = crate::ui::kit::testkit::spoken(&ctx, |_| {
+                browser.show(&ctx, "owned-repositories-test");
+            })
+            .into_iter()
+            .filter_map(|n| n.label)
+            .collect();
+        }
+        for name in [
+            "harbour/tools/berth-planner, Private",
+            "harbour/tools/chart-viewer, Public, fork",
+        ] {
+            assert!(labels.iter().any(|l| l == name), "{name} in {labels:?}");
+        }
     }
 }

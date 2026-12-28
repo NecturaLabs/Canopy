@@ -139,7 +139,15 @@ impl CanopyApp {
         let widget_focused = !typing && ctx.memory(|m| m.focused().is_some());
         // Settings → Keyboard may be waiting for a row's new key: it takes the press first.
         keymap::capture_key(ctx);
+        let editing_commits = matches!(self.dialogs.current(), Some(Dialog::ReviewCommitRange(_)))
+            && !self.palette.open
+            && !self.cheatsheet.open;
         let fired = keymap::dispatch(ctx, |b, chord| {
+            if b.section.is_modal() {
+                // Ctrl+arrow moves the commit whatever has focus; a bare arrow is the widget's.
+                let widgets = widget_focused && !chord.ctrl && keymap::widget_key(chord.key);
+                return editing_commits && !menu_open && !typing && !widgets;
+            }
             // The sidebar uses Home and End to clamp its size. Leave these keys for its
             // focused handle instead of jumping in the repository view.
             if sidebar_focused
@@ -265,6 +273,20 @@ impl CanopyApp {
                 apply_zoom(ctx, self.settings.zoom);
             }
             C::Quit => actions.push(Action::Quit),
+            C::PlanNext
+            | C::PlanPrev
+            | C::PlanPick
+            | C::PlanReword
+            | C::PlanEdit
+            | C::PlanSquash
+            | C::PlanFixup
+            | C::PlanDrop
+            | C::PlanLater
+            | C::PlanEarlier => {
+                if let Some(Dialog::ReviewCommitRange(form)) = self.dialogs.current_mut() {
+                    form.press(command);
+                }
+            }
             // Settings' own search, with or without a repository open.
             C::Filter if self.settings_screen.is_some() => {
                 if let Some(screen) = self.settings_screen.as_mut() {
@@ -1138,6 +1160,58 @@ mod tests {
     /// #189: zoom works under a modal (the palette, Settings, a dialog) so its text can be
     /// enlarged, and Ctrl+Q quits as the window's close button does; commands that act on a
     /// repository stay blocked there.
+    /// The commit editor's keys are the views' keys too: under its dialog they reach only the
+    /// plan, and without it only the view.
+    #[test]
+    fn the_commit_editors_keys_work_only_in_its_dialog() {
+        use crate::ui::kit::testkit::{frame, key_with};
+        use egui::{Key, Modifiers};
+        let ctx = crate::ui::kit::testkit::ctx();
+        let oid = |byte| canopy_core::Oid::from_bytes(&[byte; 20]).expect("ID");
+        let head = canopy_core::HeadInfo {
+            branch: Some("main".into()),
+            oid: Some(oid(2)),
+            detached: false,
+        };
+        let mut app = test_app();
+        app.tabs.push(test_tab(canopy_core::RepoSnapshot {
+            head: head.clone(),
+            ..canopy_core::RepoSnapshot::default()
+        }));
+        let (worker, _events, jobs) = crate::worker::Worker::detached();
+        app.tabs[0].worker = worker;
+        let keys = [
+            (Key::F, Modifiers::NONE),
+            (Key::P, Modifiers::NONE),
+            (Key::D, Modifiers::NONE),
+            (Key::ArrowDown, Modifiers::COMMAND),
+        ];
+        let press = |app: &mut CanopyApp| {
+            let mut actions = Vec::new();
+            for (key, modifiers) in keys {
+                frame(&ctx, key_with(key, modifiers), |ui| {
+                    app.keyboard(ui, &mut actions);
+                });
+            }
+            actions
+        };
+        assert!(
+            matches!(
+                press(&mut app).as_slice(),
+                [Action::Fetch, Action::Pull, ..]
+            ),
+            "the view's keys"
+        );
+        let form = dialogs::ReviewRangeForm::open(&app.tabs[0], head, oid(1)).expect("a form");
+        app.dialogs.open(Dialog::ReviewCommitRange(Box::new(form)));
+        let actions = press(&mut app);
+        assert!(actions.is_empty(), "nothing under the dialog: {actions:?}");
+        assert!(
+            jobs.try_iter()
+                .all(|job| matches!(job, Job::ReviewCommitRange { .. }))
+        );
+    }
+
     #[test]
     fn zoom_and_quit_work_under_a_modal_and_repository_commands_do_not() {
         use crate::ui::kit::testkit::{frame, key_with};

@@ -4,8 +4,9 @@
 use std::sync::{Arc, Weak};
 
 use canopy_core::{
-    CommitRange, HeadInfo, Oid, PlanAction, PlanRow, RebaseMessageDraft, RebaseMessageTarget,
-    RebasePreparationError, RebaseReadinessError, ReviewUpstream, validate_rebase_plan,
+    CommitRange, HeadInfo, Oid, PlanAction, PlanRow, RangeStart, RebaseMessageDraft,
+    RebaseMessageTarget, RebasePreparationError, RebaseReadinessError, ReviewUpstream,
+    validate_rebase_plan,
 };
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
 use egui::Ui;
@@ -17,7 +18,7 @@ use crate::worker::{RebaseReadinessInput, RebaseReadinessOutcome};
 /// Tracks the exact active selections and their immutable draft versions, not the message text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Stamp {
-    base: Oid,
+    base: RangeStart,
     head: HeadInfo,
     upstream: ReviewUpstream,
     original: Vec<Oid>,
@@ -69,7 +70,7 @@ fn exceeds_draft_limit(plan: &[PlanRow]) -> bool {
 }
 
 fn input<'a>(
-    base: Oid,
+    base: RangeStart,
     head: &HeadInfo,
     range: &CommitRange,
     plan: &[PlanRow],
@@ -82,7 +83,7 @@ fn input<'a>(
     if summary.upstream_uncertain {
         return Err(RebasePreparationError::UpstreamNotVerified);
     }
-    let CommitRange::Ready(original, upstream) = range else {
+    let Some((original, upstream, _)) = range.loaded() else {
         return Err(RebasePreparationError::DraftsDoNotMatch);
     };
     let mut versions = Vec::new();
@@ -139,7 +140,7 @@ fn input<'a>(
         stamp: Stamp {
             base,
             head: head.clone(),
-            upstream: *upstream,
+            upstream,
             original: original.iter().map(|row| row.oid).collect(),
             plan: plan.to_vec(),
             messages: versions,
@@ -171,7 +172,7 @@ pub(super) struct Request {
 
 /// What the plan would run, or why it cannot start.
 pub(super) fn candidate<'a>(
-    base: Oid,
+    base: RangeStart,
     head: &HeadInfo,
     range: &CommitRange,
     plan: &[PlanRow],
@@ -304,7 +305,7 @@ mod tests {
     use super::*;
     use crate::views::dialogs::commit_range::{MessageDraft, StoredCombined};
 
-    fn fixture() -> (Oid, HeadInfo, CommitRange, Vec<PlanRow>) {
+    fn fixture() -> (RangeStart, HeadInfo, CommitRange, Vec<PlanRow>) {
         let [base, receiver, squash] =
             [1, 2, 3].map(|byte| Oid::from_bytes(&[byte; 20]).expect("fixture ID"));
         let head = HeadInfo {
@@ -334,14 +335,14 @@ mod tests {
                 action: PlanAction::Squash,
             },
         ];
-        (base, head, range, plan)
+        (base.into(), head, range, plan)
     }
 
     #[test]
     fn draft_limit_counts_rewords_and_combined_groups_not_individual_folds() {
         use PlanAction::{Drop, Fixup, Reword, Squash};
 
-        let (oid, ..) = fixture();
+        let oid = Oid::from_bytes(&[1; 20]).expect("fixture ID");
         let rows = |actions: &[PlanAction]| {
             actions
                 .iter()

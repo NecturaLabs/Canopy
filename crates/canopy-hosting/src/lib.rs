@@ -10,8 +10,8 @@
 //!   self-hosted GitLab, and the GraphQL endpoint on that same host (`api.github.com/graphql`,
 //!   `https://<host>[:port]/api/graphql`). The host comes from a [`canopy_core::forge::Forge`]
 //!   recognised from a remote URL; author pictures also use validated image hosts
-//!   ([`avatars`]), without credentials. The separately enabled account repository list
-//!   ([`GitHubAccountRepositories`]) only asks api.github.com for the active account’s own rows.
+//!   ([`avatars`]), without credentials. The separately enabled list of an account's repositories
+//!   and creating a repository ([`Account`]) ask and write to the host the user chose.
 //!   Canopy's own update manifest ([`updates`]) is fetched anonymously from the public
 //!   `NecturaLabs/app-updates` repository.
 //! - It authenticates only with the sign-in of the `gh` or `glab` CLI ([`login_from_cli`]): the
@@ -26,7 +26,7 @@
 //!
 //! Errors carry the server's own message ([`Error`]).
 
-mod account_repositories;
+mod account;
 pub mod avatars;
 mod cli_token;
 mod client;
@@ -36,14 +36,17 @@ mod gitlab;
 mod http;
 mod model;
 mod preview;
+mod repository;
 #[cfg(test)]
 mod test_server;
 mod token;
 mod transport;
 pub mod updates;
 
-pub use account_repositories::{
-    GitHubAccountRepositories, OwnedRepositoriesPage, OwnedRepository, RepositoryVisibility,
+pub use account::{
+    Account, AccountRepository, CreateError, MAX_DESCRIPTION, MAX_LISTED, MAX_OWNERS,
+    NewRepository, Owner, Owners, RepositoriesPage, RepositorySource, RepositoryVisibility,
+    repository_name_problem,
 };
 pub use cli_token::{CliAccount, CliError, CliLogin, install_page, login_command, login_from_cli};
 pub use client::{Client, SEARCH_WORDS, is_login};
@@ -55,5 +58,6 @@ pub use model::{
     ReviewDecision, Rollup, SearchOrder, StateFilter, checkout_ref,
 };
 pub use preview::{PREVIEW_CHARS, description_preview};
+pub use repository::RepositoryDetails;
 pub use token::TOKEN_PREFIXES;
 pub use transport::default_agent;

@@ -49,6 +49,8 @@ Rules, each guarded by a test in `keymap.rs`:
   both, `g` and `G`, Ctrl+Tab and Ctrl+Shift+Tab.
 - Capital letters shown as single-key shortcuts mean Shift plus that letter; `P`, for example,
   means Shift+P.
+- **A dialog may have keys of its own**, and only the commit editor does. Nothing under a dialog takes
+  a key, so these can be lazygit's own letters although a view uses them for something else.
 - **Bare keys never fire while a text field has focus**, nor while a select's open list is taking
   letters (type-ahead). Only the "Anywhere" chords, which all
   carry Ctrl, or are F5 or Esc, work while typing. Their Git twins are Fork's Ctrl+Shift chords,
@@ -175,6 +177,23 @@ Only when no text field has focus.
 | Shift+A | Accept the common ancestor |
 | E | Edit the conflict by hand |
 | Z | Undo the choice for this conflict |
+
+## Editing commits
+
+These work only in the Edit commits dialog, which takes the keyboard from everything under it, so
+they can repeat the views' keys.
+
+| Keys | Action |
+|---|---|
+| J or ↓ | Next commit of the plan (repeats while held) |
+| K or ↑ | Previous commit of the plan (repeats while held) |
+| P | Pick: keep the commit |
+| R | Reword its message |
+| E | Edit: stop there to change its files |
+| S | Squash into the commit above |
+| F | Fixup: squash without its message |
+| D | Drop the commit |
+| Ctrl+↓ / Ctrl+↑ | Move the commit later / earlier (repeats while held) |
 
 ## Repository actions
 

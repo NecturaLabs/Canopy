@@ -29,8 +29,10 @@ use crate::views::{changes, history, requests, sidebar, statusbar, toolbar, welc
 use crate::worker::{Job, Op};
 
 mod account_repositories;
+mod account_task;
 mod background;
 mod clone;
+mod create_repository;
 pub mod demo_requests;
 mod dispatch;
 mod input;
@@ -56,6 +58,7 @@ pub const OVERLAYS: &[&str] = &[
     "credential",
     "host-key",
     "merge",
+    "rebase",
     "identity",
     "settings-git",
     "settings-git-pull",
@@ -74,6 +77,18 @@ pub const OVERLAYS: &[&str] = &[
     "settings-accounts",
     "github-owned-repositories",
     "github-owned-signed-out",
+    "account-repositories-groups",
+    "account-repositories-starred",
+    "account-repositories-empty",
+    "account-repositories-loading",
+    "account-repositories-rate-limited",
+    "create-repository",
+    "create-repository-signed-out",
+    "create-repository-internal",
+    "create-repository-refused",
+    "create-repository-confirm",
+    "create-repository-publish",
+    "create-repository-created",
     "settings-updates",
     "settings-notifications",
     "settings-keyboard",
@@ -97,8 +112,17 @@ pub const OVERLAYS: &[&str] = &[
     "settings-search-none",
     "about",
     "repository-insights",
+    "repository-about",
+    "repository-about-partial",
+    "repository-about-loading",
+    "repository-about-error",
+    "repository-about-rate-limited",
     "file-history",
     "file-history-commit",
+    "reflog",
+    "undo-offer",
+    "undo-commit",
+    "undo-hard-reset",
     "lfs",
     "lfs-patterns",
     "lfs-locks",
@@ -270,6 +294,8 @@ pub struct CanopyApp {
     initial_view: Option<View>,
     clone: Option<(String, Receiver<CloneMsg>, String)>,
     account_repositories: account_repositories::Browser,
+    /// The Create repository dialog's account, form and request.
+    creator: create_repository::Creator,
     /// The thread that opens and creates repositories (`None` when it could not start).
     opener: Option<(
         crossbeam_channel::Sender<open::OpenRequest>,
@@ -506,6 +532,7 @@ impl CanopyApp {
             initial_view: launch.view,
             clone: None,
             account_repositories: account_repositories::Browser::default(),
+            creator: create_repository::Creator::default(),
             opener: open::start(&cc.egui_ctx),
             pending_opens: 0,
             config_reads: Vec::new(),
@@ -915,12 +942,18 @@ impl CanopyApp {
                 repo: None,
                 scope: canopy_core::identity::Scope::Global,
             }),
-            Some(name @ ("github-owned-repositories" | "github-owned-signed-out"))
-                if shooting && app.tabs.is_empty() =>
+            Some(name)
+                if (name.starts_with("github-owned-")
+                    || name.starts_with("account-repositories-"))
+                    && shooting
+                    && app.tabs.is_empty() =>
             {
-                app.account_repositories =
-                    account_repositories::Browser::preview(name == "github-owned-signed-out");
+                app.account_repositories = account_repositories::Browser::preview(name);
                 app.dialogs.open(Dialog::AccountRepositories);
+            }
+            Some(name) if name.starts_with("create-repository") && shooting => {
+                app.creator = create_repository::Creator::preview(name);
+                app.dialogs.open(Dialog::CreateRepository);
             }
             // A menu (screenshot::MenuShot) opens by a right click once the window has settled.
             Some(other) if !other.starts_with("menu-") => app.open_dialog_overlay(other),
@@ -1762,6 +1795,7 @@ impl eframe::App for CanopyApp {
         }
         // Dialogs draw above the settings screen (the Privacy Policy opens from there).
         self.update_account_repository_browser();
+        self.update_create_repository(&ctx);
         if let Some(d) = self.dialogs.current_mut() {
             crate::ui::widgets::dismiss_underlying_tooltips(&ctx);
             let consent = is_consent(d);
@@ -1771,7 +1805,10 @@ impl eframe::App for CanopyApp {
                 | Dialog::AddRemote { repo, .. }
                 | Dialog::BranchDrop { repo, .. }
                 | Dialog::FileHistory { repo, .. }
-                | Dialog::SearchChanges { repo, .. } => self.tabs.iter().find(|t| t.path == *repo),
+                | Dialog::SearchChanges { repo, .. }
+                | Dialog::Reflog(dialogs::ReflogForm { repo, .. }) => {
+                    self.tabs.iter().find(|t| t.path == *repo)
+                }
                 Dialog::Ignore(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 Dialog::Lfs(form) => self.tabs.iter().find(|t| t.path == form.repo),
                 Dialog::CleanStale(form) => self.tabs.iter().find(|t| t.path == form.repo),
@@ -1782,6 +1819,9 @@ impl eframe::App for CanopyApp {
             };
             let outcome = if matches!(d, Dialog::AccountRepositories) {
                 self.account_repositories.show(&ctx, dialogs::salt(d))
+            } else if matches!(d, Dialog::CreateRepository) {
+                let id = dialogs::salt(d);
+                self.show_create_repository(&ctx, id)
             } else {
                 dialogs::show(
                     &ctx,
@@ -1837,6 +1877,9 @@ impl eframe::App for CanopyApp {
             match offer {
                 Offer::Pull(path) => self.pull_offered(&path, &mut actions),
                 Offer::Fetch(path) => self.fetch_offered(&path, &mut actions),
+                Offer::Undo { repo, id } => {
+                    actions.push(Action::UndoLast { repo, id: Some(id) });
+                }
                 Offer::Accounts => {
                     self.open_settings(SettingsScreen::at(settings_screen::Section::Accounts));
                 }
@@ -2364,6 +2407,7 @@ pub(super) fn test_app() -> CanopyApp {
         initial_view: None,
         clone: None,
         account_repositories: account_repositories::Browser::default(),
+        creator: create_repository::Creator::default(),
         opener: None,
         pending_opens: 0,
         config_reads: Vec::new(),

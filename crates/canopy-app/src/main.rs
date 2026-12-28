@@ -42,6 +42,7 @@ mod system_theme;
 mod tab;
 mod trust;
 mod ui;
+mod undo;
 mod updater;
 mod views;
 mod watcher;
@@ -67,11 +68,15 @@ OPTIONS:
         --split               Show diffs side by side
         --overlay <NAME>      Open an overlay for screenshots: settings, privacy, cheatsheet,
                               palette, consent, consent-updated, crash-consent, legal, credential, host-key,
-                              merge, identity, settings-git, settings-git-pull, settings-git-commits, settings-git-config,
+                              merge, rebase, identity, settings-git, settings-git-pull, settings-git-commits, settings-git-config,
                               clear-identity, update-installed, update-running, trust-prompt,
                               trust-banner, trust-safety-off, privacy-trust-off, diff-options,
                               settings-integrations, settings-integrations-custom, settings-accounts,
-                              github-owned-repositories, github-owned-signed-out, settings-updates, settings-notifications,
+                              github-owned-repositories, github-owned-signed-out, account-repositories-groups,
+                              account-repositories-starred, account-repositories-empty, account-repositories-loading,
+                              account-repositories-rate-limited, create-repository, create-repository-signed-out,
+                              create-repository-internal, create-repository-refused, create-repository-confirm,
+                              create-repository-publish, create-repository-created, settings-updates, settings-notifications,
                               settings-keyboard, settings-backup, settings-import-ignored,
                               settings-keyboard-capture, settings-keyboard-refused, settings-repository,
                               settings-repository-remotes, settings-repository-pull, settings-repository-diffs,
@@ -79,7 +84,7 @@ OPTIONS:
                               settings-repository-hosting-off, settings-repository-hosting-rejected,
                               settings-repository-hosting-rate-limited, settings-repository-hosting-working,
                               settings-repository-hosting-no-credential, settings-repository-hosting-unknown,
-                              settings-search, settings-search-none, about, repository-insights, file-history, file-history-commit, lfs, lfs-patterns, lfs-locks, search-changes, clean-stale, remove-worktree, remove-worktree-dirty, remove-worktree-delete, forget-worktrees, worktrees, menu-worktree, clean-merged, update-from-base, flow-init, flow-start, flow-finish, force-delete, edit-commits, author-card, request-filters, request-sort, commit-expanded, commit-compact, amend-commit, toasts, force-push-stopped, conflict-notice, git-errors, git-errors-center, notifications, branch-selected,
+                              settings-search, settings-search-none, about, repository-insights, repository-about, repository-about-partial, repository-about-loading, repository-about-error, repository-about-rate-limited, file-history, file-history-commit, reflog, undo-offer, undo-commit, undo-hard-reset, lfs, lfs-patterns, lfs-locks, search-changes, clean-stale, remove-worktree, remove-worktree-dirty, remove-worktree-delete, forget-worktrees, worktrees, menu-worktree, clean-merged, update-from-base, flow-init, flow-start, flow-finish, force-delete, edit-commits, author-card, request-filters, request-sort, commit-expanded, commit-compact, amend-commit, toasts, force-push-stopped, conflict-notice, git-errors, git-errors-center, notifications, branch-selected,
                               long-message,
                               gallery, menu-branch, menu-commit, menu-file, menu-lfs-file, blame, open,
                               open-error, clone,

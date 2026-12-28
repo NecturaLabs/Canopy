@@ -1,6 +1,7 @@
 # ADR 0025: Browse owned GitHub repositories on demand
 
-**Status:** accepted (owner decision on issue #80, 2026-10-14)
+**Status:** accepted (owner decision on issue #80, 2026-10-14); extended to GitLab, organizations,
+groups and starred repositories by [ADR 0029](0029-browse-every-repository-of-an-account.md)
 **Date:** 2026-12-07
 
 ## Context

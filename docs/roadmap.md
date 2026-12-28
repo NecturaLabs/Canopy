@@ -15,7 +15,7 @@ What Canopy plans for the next year, and what it will not do. The detail lives i
   (#176), following the system's appearance and contrast (#205, #206).
 - **Scale**: the 30-repository stress test (#62), incremental graph rendering (#85) and
   benchmarks (#84).
-- **Workflows**: interactive rebase (#79), reflog and undo (#78), bisect (#100), image diffs
+- **Workflows**: bisect (#100), image diffs
   (#93), Git LFS controls (#57).
 - **Platforms and packaging**: Flatpak, AUR, .deb, .rpm and AppImage (#95), Linux arm64 and
   Intel macOS (#96), native updates on macOS and Windows (#61).

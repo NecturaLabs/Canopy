@@ -121,7 +121,7 @@ impl fmt::Debug for Client {
 /// other GitHub host), `https://<host>[:<port>]/api/v4` for GitLab. The port is the forge's web
 /// port ([`Forge::port`]), so a self-hosted GitLab at `https://gitlab.corp:8443` is called on
 /// 8443.
-fn default_api_base(forge: &Forge) -> String {
+pub(crate) fn default_api_base(forge: &Forge) -> String {
     match forge.kind {
         ForgeKind::GitHub if forge.host == "github.com" => GITHUB_API_ROOT.to_owned(),
         ForgeKind::GitHub => format!("https://{}/api/v3", forge.authority()),
@@ -213,6 +213,16 @@ impl Client {
             ForgeKind::GitHub => github::viewer(&self.http),
             ForgeKind::GitLab => gitlab::viewer(&self.http),
         }
+    }
+
+    /// What the host says about this repository: description, topics, visibility, counts and the
+    /// like. Sends the project's path, with the token when there is one, in two requests to
+    /// GitHub (the repository, and one pull request to learn how many are open) or three to GitLab
+    /// (the project, one merge request, and the languages). Only the first failing is an error; a
+    /// part that cannot be read is left out. Follows no redirect, except to the same project's
+    /// number on the same API when it was renamed.
+    pub fn repository(&self) -> Result<crate::RepositoryDetails> {
+        crate::repository::details(&self.http, self.kind, &self.project)
     }
 
     /// Up to `limit` requests matching `filter`, most recently updated first.

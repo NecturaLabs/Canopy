@@ -45,6 +45,7 @@ mod pull_preview;
 mod rebase_plan;
 mod rebase_preflight;
 mod rebase_run;
+mod reflog;
 pub mod repo;
 mod search_changes;
 pub mod signature;
@@ -54,6 +55,7 @@ pub mod submodule;
 #[cfg(test)]
 mod test_support;
 pub mod tools;
+pub mod undo;
 pub mod update;
 mod worktree;
 
@@ -63,7 +65,7 @@ pub use bisect::{
 };
 pub use blame::{Blame, BlameCommit, BlameLine};
 pub use commit_range::{
-    COMMIT_REVIEW_LIMIT, CommitRange, MAX_REVIEW_MESSAGE_BYTES, RebaseReadiness,
+    COMMIT_REVIEW_LIMIT, CommitRange, MAX_REVIEW_MESSAGE_BYTES, RangeStart, RebaseReadiness,
     RebaseReadinessError, RebaseReadinessRequest, ReviewCommit, ReviewMessage, ReviewUpstream,
     supports_review_message_text,
 };
@@ -134,6 +136,7 @@ pub use rebase_preflight::{
 pub use rebase_run::{
     PLAN_ENV as REBASE_PLAN_ENV, RebaseEditor, before_edit_ref, edit_rebase_file, set_rebase_editor,
 };
+pub use reflog::{Reflog, ReflogEntry};
 pub use repo::Repo;
 pub use signature::{SignatureStatus, Signer};
 pub use submodule::{
