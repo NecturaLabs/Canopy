@@ -460,8 +460,11 @@ in the density's metrics:
 - History hides date, author and SHA columns as space decreases; full metadata remains in
   commit details and row tooltips. Row content is clipped to the table's scroll viewport.
 - History search stays hidden until Ctrl+F or `/` opens it and focuses the field. The same
-  shortcut, Esc or the close button hides it and clears the query. The commit count does not
-  occupy the table header; an in-progress operation banner remains visible without search.
+  shortcut, Esc or the Close search button hides it and clears the query; the field's own cross,
+  the only one in the bar, clears the words. The number of results stands beside the field
+  ("2 of 29 commits"). The commit count does not occupy the table header; an in-progress
+  operation banner remains visible without search. With no result, one `EmptyState` takes the
+  place of the table and the details, and the field keeps its place and the focus.
 - The action toolbar uses `action_bar_height` (58 points in Comfortable density), with 46-point tools and body-size
   captions. It never scrolls: when the tools are wider than the bar, only the active view keeps its name and the Local
   only badge goes; the tools that still do not fit move, in order, into a More menu (dots-three icon, "More actions")

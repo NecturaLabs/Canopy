@@ -1295,6 +1295,8 @@ pub struct RepoTab {
     pub history_filter_open: bool,
     /// Focus the history filter when the list next renders.
     pub focus_history_filter: bool,
+    /// What the history search took the place of, while there are words in it.
+    pub history_search: Option<crate::views::history_search::HistorySearch>,
     pub details: Option<Arc<CommitDetails>>,
     /// How the selected commit's signature verified, once the worker has said.
     pub signature: Option<(Oid, canopy_core::SignatureStatus)>,
@@ -1576,6 +1578,7 @@ impl RepoTab {
             history_layout: HistoryLayout::default(),
             history_filter_open: false,
             focus_history_filter: false,
+            history_search: None,
             details: None,
             signature: None,
             details_error: None,
@@ -4171,6 +4174,8 @@ impl RepoTab {
         let q = self.filter.trim().to_lowercase();
         if q.is_empty() {
             self.filtered = None;
+            // The same words typed again are searched for again.
+            self.filter_for.clear();
             return None;
         }
         if self.filter_for != q {
@@ -4717,9 +4722,7 @@ mod tests {
                 ..Default::default()
             }));
             tab.reconcile_file_selection();
-            tab.file
-                .as_ref()
-                .map(|f| (f.source, f.entry.path.clone()))
+            tab.file.as_ref().map(|f| (f.source, f.entry.path.clone()))
         };
         tab.file = Some(FileSelection {
             source: DiffSource::Unstaged,
