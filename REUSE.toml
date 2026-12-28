@@ -12,7 +12,7 @@ path = [
     ".agents/skills/**", ".claude/skills/**", ".claude/agents/**",
     ".codex/agents/**", ".github/**",
     "assets/**", "crates/canopy-app/**", "crates/canopy-core/**",
-    "crates/canopy-hosting/**", "docs/**/*.md", "docs/screenshots/*.png",
+    "crates/canopy-hosting/**", "docs/**/*.md", "docs/screenshots/*.png", "fuzz/**",
     "packaging/**", "site/*.md", "site/*.html", "site/*.js", "site/*.css",
     "site/*.toml", "site/assets/**", "tools/*.py", "tools/*.sh",
     "tools/hooks/**", "tools/README.md", "tools/stall-check/wlstub.c",
