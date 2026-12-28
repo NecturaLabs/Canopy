@@ -1,0 +1,65 @@
+# Random input for the parsers of what other people write: conflict files, git's configuration
+# output, remote addresses and the update manifest (fuzz/). Short on a pull request that touches
+# them, longer every week.
+name: Fuzzing
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 3"
+  pull_request:
+    paths:
+      - fuzz/**
+      - .github/workflows/fuzz.yml
+      - crates/canopy-core/src/conflict.rs
+      - crates/canopy-core/src/config.rs
+      - crates/canopy-core/src/forge.rs
+      - crates/canopy-core/src/lfs.rs
+      - crates/canopy-hosting/src/updates.rs
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [conflict, git_config, remote_url, update_manifest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-fuzz
+      # The sanitizers need a nightly compiler; pinned, so a run can be repeated.
+      - name: Nightly Rust
+        run: rustup toolchain install nightly-2026-12-15 --profile minimal
+      # The prebuilt cargo-fuzz would build for musl, which the sanitizer cannot use.
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo +nightly-2026-12-15 fuzz build --target x86_64-unknown-linux-gnu "$TARGET"
+      # The log of a public repository is public, and a finding may be a vulnerability: the input
+      # that failed stays out of it.
+      - name: Fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          SECONDS_EACH: ${{ github.event_name == 'pull_request' && 60 || 900 }}
+        run: |
+          if cargo +nightly-2026-12-15 fuzz run --target x86_64-unknown-linux-gnu "$TARGET" -- -max_total_time="$SECONDS_EACH" -max_len=4096 -print_final_stats=1 > "$RUNNER_TEMP/fuzz.log" 2>&1; then
+            grep '^stat::' "$RUNNER_TEMP/fuzz.log"
+          else
+            echo "::error::$TARGET failed. Reproduce it with: cargo +nightly fuzz run $TARGET. A security problem goes to a private advisory (SECURITY.md)."
+            exit 1
+          fi

@@ -96,6 +96,34 @@ fn unpacks_files_and_folders_under_the_top_folder() {
     }
 }
 
+/// However an archive is damaged, unpacking it writes nothing outside its folder.
+#[test]
+fn no_damaged_archive_writes_outside_its_folder() {
+    let good = archive(&[
+        file("top/canopy", "#!/bin/sh\n"),
+        file("top/legal/privacy.md", "p"),
+    ]);
+    let mut tar = Vec::new();
+    flate2::read::GzDecoder::new(&*good)
+        .read_to_end(&mut tar)
+        .expect("tar");
+    for (round, bytes) in crate::mangled::mangled(&tar, 400) {
+        // The headers are what decides where a file goes: damaged before compression.
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&bytes).expect("gzip");
+        let (dir, _result) = unpack_bytes(&gz.finish().expect("gzip"), "top");
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .expect("the folder around it")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a.tar.gz", "x"], "round {round}");
+        for entry in fs::read_dir(dir.path().join("x")).expect("the destination") {
+            assert_eq!(entry.expect("entry").file_name(), "top", "round {round}");
+        }
+    }
+}
+
 #[test]
 fn unsafe_archives_are_refused() {
     let cases: Vec<(&str, Vec<Item>)> = vec![

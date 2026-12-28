@@ -21,6 +21,8 @@ mod image_diff;
 mod keymap;
 mod lfs;
 mod logging;
+#[cfg(test)]
+mod mangled;
 mod number_format;
 mod platform;
 mod read_limit;
