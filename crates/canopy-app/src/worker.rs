@@ -221,6 +221,8 @@ pub enum Op {
     },
     Merge(String, canopy_core::MergeMode),
     Rebase(String),
+    /// Rewrite the commits of the branch as the reviewed plan says.
+    EditCommits(Box<RebaseReadinessInput>),
     ContinueOrAbort {
         state: RepoState,
         abort: bool,
@@ -370,7 +372,10 @@ impl Op {
             }),
             Self::Push | Self::PublishBranch { .. } => OpKind::Push,
             Self::DeleteBranch { name, force: false } => OpKind::SafeDelete(name.clone()),
-            Self::Merge(..) | Self::Rebase(_) | Self::UpdateFromBase { .. } => OpKind::Merge,
+            Self::Merge(..)
+            | Self::Rebase(_)
+            | Self::EditCommits(_)
+            | Self::UpdateFromBase { .. } => OpKind::Merge,
             Self::StashSave { .. } => OpKind::Stash,
             Self::StashApply { pop: true, .. } | Self::StashApplyCommit { pop: true, .. } => {
                 OpKind::Pop
@@ -489,6 +494,7 @@ impl Op {
             Self::Merge(t, canopy_core::MergeMode::Squash) => format!("Squashing {t}"),
             Self::Merge(t, _) => format!("Merging {t}"),
             Self::Rebase(t) => format!("Rebasing onto {t}"),
+            Self::EditCommits(_) => "Editing commits".into(),
             Self::ContinueOrAbort { state, abort } => format!(
                 "{} {}",
                 if *abort { "Aborting" } else { "Continuing" },
@@ -548,6 +554,38 @@ impl Op {
                 | Self::Fetch { quiet: true, .. }
         )
     }
+}
+
+/// Exact facts and draft messages from the open History plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebaseReadinessInput {
+    pub base: Oid,
+    pub expected: canopy_core::HeadInfo,
+    pub pinned_order: Vec<Oid>,
+    pub pinned_upstream: canopy_core::ReviewUpstream,
+    pub plan: Vec<canopy_core::PlanRow>,
+    pub drafts: Vec<canopy_core::RebaseMessageDraft>,
+}
+
+impl RebaseReadinessInput {
+    fn request(&self) -> canopy_core::RebaseReadinessRequest<'_> {
+        canopy_core::RebaseReadinessRequest {
+            base: self.base,
+            expected: &self.expected,
+            pinned_order: &self.pinned_order,
+            pinned_upstream: self.pinned_upstream,
+            plan: &self.plan,
+            drafts: &self.drafts,
+        }
+    }
+}
+
+/// What the worker found at the time of the check. [`Op::EditCommits`] checks again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RebaseReadinessOutcome {
+    Untrusted,
+    Stale,
+    Checked(Result<(), canopy_core::RebaseReadinessError>),
 }
 
 /// Work for the repository thread.
@@ -617,6 +655,20 @@ pub enum Job {
         base: Oid,
         head: canopy_core::HeadInfo,
         reply: Sender<canopy_core::CommitRange>,
+    },
+    /// Read one original message from the local reviewed range without fetching or writing.
+    ReviewCommitMessage {
+        base: Oid,
+        expected: canopy_core::HeadInfo,
+        oid: Oid,
+        wanted: std::sync::Weak<()>,
+        reply: Sender<canopy_core::ReviewMessage>,
+    },
+    /// Check a pinned plan against the original trusted worktree without running a rebase.
+    ReviewRebaseReadiness {
+        input: Box<RebaseReadinessInput>,
+        wanted: std::sync::Weak<()>,
+        reply: Sender<RebaseReadinessOutcome>,
     },
     /// Whether one commit's signature verifies (runs gpg or ssh-keygen: trusted folders only).
     Signature(Oid),
@@ -1429,6 +1481,8 @@ impl Job {
             Self::WatchFailed(_) => "watch-failed",
             Self::Details(_) => "details",
             Self::ReviewCommitRange { .. } => "review-commit-range",
+            Self::ReviewCommitMessage { .. } => "review-commit-message",
+            Self::ReviewRebaseReadiness { .. } => "review-rebase-readiness",
             Self::Signature(_) => "signature",
             Self::Diff(_) | Self::RetryImageDiff(_) => "diff",
             Self::Blame { .. } => "blame",
@@ -1743,6 +1797,36 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                     };
                     let _ = reply.try_send(result);
                     ctx.request_repaint();
+                }
+                Job::ReviewCommitMessage {
+                    base,
+                    expected,
+                    oid,
+                    wanted,
+                    reply,
+                } => {
+                    if wanted.strong_count() != 0 {
+                        let result = if review_worktree_matches(&path, repo.workdir()) {
+                            repo.read_review_message(base, &expected, oid)
+                        } else {
+                            canopy_core::ReviewMessage::Stale
+                        };
+                        if reply.try_send(result).is_ok() {
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+                Job::ReviewRebaseReadiness {
+                    input,
+                    wanted,
+                    reply,
+                } => {
+                    if wanted.strong_count() != 0 {
+                        let outcome = rebase_readiness(&repo, &path, &input);
+                        if reply.try_send(outcome).is_ok() {
+                            ctx.request_repaint();
+                        }
+                    }
                 }
                 Job::Details(oid) => {
                     // The file list needs no file contents, so it is shown first, offline. A
@@ -2102,8 +2186,13 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                     // not a failure.
                     let integrates = matches!(
                         op,
-                        Op::Pull { .. } | Op::Rebase(_) | Op::Merge(..) | Op::UpdateFromBase { .. }
+                        Op::Pull { .. }
+                            | Op::Rebase(_)
+                            | Op::EditCommits(_)
+                            | Op::Merge(..)
+                            | Op::UpdateFromBase { .. }
                     );
+                    let edits = matches!(op, Op::EditCommits(_));
                     // A leftover autostash (an external `git merge --squash --autostash`) is
                     // not this operation's: only one that appears during it is reported.
                     let held_before = integrates && repo.autostash_held();
@@ -2201,6 +2290,16 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                     {
                         emit(removed);
                     }
+                    // An Edit step stops the rebase where it was asked to: nothing failed, and
+                    // the commits are not edited yet.
+                    let label = if edits
+                        && result.is_ok()
+                        && repo.git().state() != git2::RepositoryState::Clean
+                    {
+                        PAUSED_EDIT.to_owned()
+                    } else {
+                        label
+                    };
                     let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                     match &result {
                         Ok(_) => tracing::info!(operation = %label, ms, "operation succeeded"),
@@ -2475,6 +2574,31 @@ fn trusted_now(repo: &Repo) -> bool {
     !trust.safety || repo.is_in_trusted_folder(&trust.folders)
 }
 
+/// The label of a commit edit that stopped at an Edit step.
+const PAUSED_EDIT: &str = "Pausing the rebase";
+
+fn rebase_readiness(
+    repo: &Repo,
+    path: &Path,
+    input: &RebaseReadinessInput,
+) -> RebaseReadinessOutcome {
+    if !review_worktree_matches(path, repo.workdir()) {
+        return RebaseReadinessOutcome::Stale;
+    }
+    if !trusted_now(repo) {
+        return RebaseReadinessOutcome::Untrusted;
+    }
+    let trust_version = TRUST_VERSION.get();
+    let result = repo.review_rebase_readiness(input.request());
+    if !trusted_now(repo) {
+        return RebaseReadinessOutcome::Untrusted;
+    }
+    if TRUST_VERSION.get() != trust_version || !review_worktree_matches(path, repo.workdir()) {
+        return RebaseReadinessOutcome::Stale;
+    }
+    RebaseReadinessOutcome::Checked(result.map(drop))
+}
+
 /// The most commits of one file's history a read returns; the dialog says when there are more.
 const FILE_HISTORY_LIMIT: usize = 500;
 
@@ -2733,7 +2857,11 @@ fn perform_authorized(
             | Op::CheckoutDetached(_)
             | Op::CreateBranch { checkout: true, .. }
     );
-    let continuing = matches!(op, Op::ContinueOrAbort { abort: false, .. });
+    // These can end with the rebase still stopped: the submodules follow once it is over.
+    let continuing = matches!(
+        op,
+        Op::EditCommits(_) | Op::ContinueOrAbort { abort: false, .. }
+    );
     let bisect_before = match &op {
         Op::StartBisect { expected, .. } => expected.oid,
         Op::MarkBisect { candidate, .. } => Some(candidate.oid),
@@ -2947,6 +3075,7 @@ fn perform_op(
         )),
         Op::Merge(t, mode) => repo.merge(&t, mode),
         Op::Rebase(t) => repo.rebase(&t),
+        Op::EditCommits(input) => repo.run_rebase_plan(input.request()),
         Op::ContinueOrAbort { state, abort } => repo.continue_or_abort(state, abort),
         Op::CherryPick(o) => repo.cherry_pick(o),
         Op::Revert(o) => repo.revert(o),
@@ -3296,6 +3425,194 @@ mod tests {
             &["commit", "-q", "--allow-empty", "-m", "first"],
         );
         dir
+    }
+
+    #[test]
+    fn a_review_message_is_exact_and_returned_only_for_the_requested_checkout() {
+        if !in_isolated_git_env(
+            "worker::tests::a_review_message_is_exact_and_returned_only_for_the_requested_checkout",
+        ) {
+            return;
+        }
+        let fixture = committed_repo();
+        let path = fixture.path().canonicalize().expect("canonical repository");
+        let repo = canopy_core::Repo::open(&path).expect("repository");
+        let base = repo.head().expect("base head").oid.expect("base ID");
+        let payload = tempfile::NamedTempFile::new().expect("message file");
+        let message = "Second subject\n\n  indented body\n\ttabbed body\n\n";
+        std::fs::write(payload.path(), message).expect("fixture message");
+        git(
+            &path,
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "--cleanup=verbatim",
+                "-F",
+                payload.path().to_str().expect("message path"),
+            ],
+        );
+        let head = repo.head().expect("checkout");
+        let tip = head.oid.expect("tip ID");
+        let worker = super::Worker::spawn(path, &egui::Context::default());
+        let read = |expected| {
+            let wanted = Arc::new(());
+            let (reply, answer) = crossbeam_channel::bounded(1);
+            worker.send(Job::ReviewCommitMessage {
+                base,
+                expected,
+                oid: tip,
+                wanted: Arc::downgrade(&wanted),
+                reply,
+            });
+            answer
+                .recv_timeout(Duration::from_secs(10))
+                .expect("local answer")
+        };
+        assert_eq!(
+            read(head.clone()),
+            canopy_core::ReviewMessage::Ready(message.to_owned())
+        );
+        let stale = canopy_core::HeadInfo {
+            oid: Some(base),
+            ..head.clone()
+        };
+        assert_eq!(read(stale), canopy_core::ReviewMessage::Stale);
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        worker.send(Job::ReviewCommitMessage {
+            base,
+            expected: head.clone(),
+            oid: tip,
+            wanted: std::sync::Weak::new(),
+            reply,
+        });
+        assert_eq!(
+            answer.recv_timeout(Duration::from_secs(10)),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected),
+            "a closed editor does not need another local read"
+        );
+        assert_eq!(repo.head().expect("unchanged checkout"), head);
+    }
+
+    #[test]
+    fn the_readiness_job_checks_the_trusted_worktree_without_changing_it() {
+        if !in_isolated_git_env(
+            "worker::tests::the_readiness_job_checks_the_trusted_worktree_without_changing_it",
+        ) {
+            return;
+        }
+        let fixture = committed_repo();
+        let path = fixture.path().canonicalize().expect("canonical repository");
+        let repo = canopy_core::Repo::open(&path).expect("repository");
+        let base = repo.head().expect("base head").oid.expect("base");
+        for subject in ["second", "third"] {
+            git(&path, &["commit", "-q", "--allow-empty", "-m", subject]);
+        }
+        let head = repo.head().expect("current head");
+        let canopy_core::CommitRange::Ready(rows, upstream) = repo.review_commit_range(base, &head)
+        else {
+            panic!("expected local range");
+        };
+        let order = rows.iter().map(|row| row.oid).collect::<Vec<_>>();
+        let input = super::RebaseReadinessInput {
+            base,
+            expected: head.clone(),
+            pinned_order: order.clone(),
+            pinned_upstream: upstream,
+            plan: order
+                .iter()
+                .rev()
+                .map(|&oid| canopy_core::PlanRow {
+                    oid,
+                    action: canopy_core::PlanAction::Pick,
+                })
+                .collect(),
+            drafts: Vec::new(),
+        };
+        let worker = super::Worker::spawn(path.clone(), &egui::Context::default());
+        let read = |input: super::RebaseReadinessInput| {
+            let wanted = Arc::new(());
+            let (reply, answer) = crossbeam_channel::bounded(1);
+            worker.send(Job::ReviewRebaseReadiness {
+                input: Box::new(input),
+                wanted: Arc::downgrade(&wanted),
+                reply,
+            });
+            answer
+                .recv_timeout(Duration::from_secs(10))
+                .expect("readiness answer")
+        };
+        assert_eq!(
+            read(input.clone()),
+            super::RebaseReadinessOutcome::Untrusted
+        );
+        crate::trust::add_for_tests(path.clone());
+        let result = read(input.clone());
+        assert!(
+            matches!(result, super::RebaseReadinessOutcome::Checked(Ok(()))),
+            "{result:?}"
+        );
+        assert_eq!(repo.head().expect("same head"), head);
+        // A change is refused only when nothing would stash it around the rebase.
+        std::fs::write(path.join("added"), "fixture file").expect("fixture edit");
+        git(&path, &["add", "added"]);
+        git(&path, &["config", "rebase.autoStash", "false"]);
+        assert_eq!(
+            read(input.clone()),
+            super::RebaseReadinessOutcome::Checked(Err(canopy_core::RebaseReadinessError::Dirty))
+        );
+        assert_eq!(repo.head().expect("still unchanged"), head);
+
+        // Started, the same plan rewrites the branch and keeps the staged file.
+        git(&path, &["config", "rebase.autoStash", "true"]);
+        canopy_core::set_rebase_editor(Some(canopy_core::RebaseEditor {
+            program: std::env::current_exe().expect("test binary"),
+            args: "rebase_editor::tests::the_editor --exact --nocapture",
+        }));
+        worker.send(Job::Op(Op::EditCommits(Box::new(input))));
+        let result = loop {
+            match worker.events.recv_timeout(Duration::from_secs(10)) {
+                Ok(super::Event::OpFinished { result, .. }) => break result,
+                Ok(_) => {}
+                Err(e) => panic!("no result: {e}"),
+            }
+        };
+        let said = result.expect("the plan runs");
+        assert!(said.starts_with("Edited the commits on main."), "{said}");
+        let log = canopy_core::cli::run(&path, &["log", "--format=%s"]).expect("log");
+        assert_eq!(log, "second\nthird\nfirst\n");
+        assert!(path.join("added").exists());
+
+        // An Edit step stops, and says so rather than that the commits are edited.
+        let head = repo.head().expect("new head");
+        let canopy_core::CommitRange::Ready(rows, upstream) = repo.review_commit_range(base, &head)
+        else {
+            panic!("expected local range");
+        };
+        let order = rows.iter().map(|row| row.oid).collect::<Vec<_>>();
+        let action = [canopy_core::PlanAction::Edit, canopy_core::PlanAction::Pick];
+        worker.send(Job::Op(Op::EditCommits(Box::new(
+            super::RebaseReadinessInput {
+                base,
+                expected: head,
+                pinned_order: order.clone(),
+                pinned_upstream: upstream,
+                plan: std::iter::zip(order, action)
+                    .map(|(oid, action)| canopy_core::PlanRow { oid, action })
+                    .collect(),
+                drafts: Vec::new(),
+            },
+        ))));
+        let (label, result) = loop {
+            match worker.events.recv_timeout(Duration::from_secs(10)) {
+                Ok(super::Event::OpFinished { label, result, .. }) => break (label, result),
+                Ok(_) => {}
+                Err(e) => panic!("no result: {e}"),
+            }
+        };
+        let said = result.expect("a stop is no failure");
+        assert!(said.starts_with("Stopped at"), "{said}");
+        assert_eq!(crate::tab::outcome_title(&label, true), "Paused the rebase");
     }
 
     #[test]

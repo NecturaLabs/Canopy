@@ -116,6 +116,7 @@ pub const OVERLAYS: &[&str] = &[
     "flow-start",
     "flow-finish",
     "force-delete",
+    "edit-commits",
     "author-card",
     "request-filters",
     "request-sort",
@@ -1433,8 +1434,10 @@ fn start_git_version_check(ctx: &egui::Context) -> Receiver<String> {
     receive
 }
 
-/// Starts the credential prompt listener and registers Canopy as git's and ssh's askpass program.
+/// Starts the credential prompt listener and registers Canopy as git's and ssh's askpass program,
+/// and as git's editor for commit plans.
 fn start_askpass(ctx: &egui::Context) -> Option<crate::askpass::Server> {
+    crate::rebase_editor::register();
     let program = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => {

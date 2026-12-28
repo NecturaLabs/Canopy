@@ -81,9 +81,13 @@ impl HostingShot {
     }
 }
 
+/// How many commits `--overlay edit-commits` lists.
+const EDITED_COMMITS: usize = 4;
+
 /// The `--overlay` names of the dialogs that open from the repository's own state.
-const REPOSITORY_DIALOGS: [&str; 11] = [
+const REPOSITORY_DIALOGS: [&str; 12] = [
     "merge",
+    "edit-commits",
     "remove-worktree",
     "remove-worktree-dirty",
     "remove-worktree-delete",
@@ -384,6 +388,22 @@ impl CanopyApp {
                         mode: canopy_core::MergeMode::Squash,
                     });
                 }
+            } else if name == "edit-commits" {
+                // Four commits back, as if its menu's Edit commits after this… was chosen.
+                let tab = self.tabs.get(self.active);
+                let form = tab.and_then(|tab| {
+                    let snap = tab.snap.as_ref()?;
+                    let mut base = snap.head.oid?;
+                    for _ in 0..EDITED_COMMITS {
+                        let commit = snap.commits.iter().find(|c| c.oid == base)?;
+                        base = *commit.parents.first()?;
+                    }
+                    dialogs::ReviewRangeForm::open(tab, snap.head.clone(), base)
+                });
+                if let Some(mut form) = form {
+                    form.show_sample_plan();
+                    self.dialogs.open(Dialog::ReviewCommitRange(Box::new(form)));
+                }
             } else if name == "force-delete" {
                 // Git refused a safe delete of a branch with unmerged commits: the app asks to
                 // force it.
@@ -532,7 +552,11 @@ impl CanopyApp {
                     .tabs
                     .get(self.active)
                     .is_some_and(|t| t.worktree_forget.is_some()));
+        let edit_ready = !self
+            .dialogs
+            .any(|d| matches!(d, Dialog::ReviewCommitRange(form) if !form.is_loaded()));
         let ready = worktree_ready
+            && edit_ready
             && insights_ready
             && merged_ready
             && base_ready

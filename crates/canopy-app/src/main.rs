@@ -24,6 +24,7 @@ mod logging;
 mod number_format;
 mod platform;
 mod read_limit;
+mod rebase_editor;
 mod repo_config;
 mod request_view;
 mod selfupdate;
@@ -73,7 +74,7 @@ OPTIONS:
                               settings-repository-hosting-off, settings-repository-hosting-rejected,
                               settings-repository-hosting-rate-limited, settings-repository-hosting-working,
                               settings-repository-hosting-no-credential, settings-repository-hosting-unknown,
-                              settings-search, settings-search-none, about, repository-insights, file-history, file-history-commit, lfs, lfs-patterns, lfs-locks, search-changes, clean-stale, remove-worktree, remove-worktree-dirty, remove-worktree-delete, forget-worktrees, worktrees, menu-worktree, clean-merged, update-from-base, flow-init, flow-start, flow-finish, force-delete, author-card, request-filters, request-sort, commit-expanded, commit-compact, amend-commit, toasts, force-push-stopped, conflict-notice, git-errors, git-errors-center, notifications, branch-selected,
+                              settings-search, settings-search-none, about, repository-insights, file-history, file-history-commit, lfs, lfs-patterns, lfs-locks, search-changes, clean-stale, remove-worktree, remove-worktree-dirty, remove-worktree-delete, forget-worktrees, worktrees, menu-worktree, clean-merged, update-from-base, flow-init, flow-start, flow-finish, force-delete, edit-commits, author-card, request-filters, request-sort, commit-expanded, commit-compact, amend-commit, toasts, force-push-stopped, conflict-notice, git-errors, git-errors-center, notifications, branch-selected,
                               long-message,
                               gallery, menu-branch, menu-commit, menu-file, menu-lfs-file, blame, open,
                               open-error, clone,
@@ -384,6 +385,11 @@ fn validate_screenshot_launch(launch: &Launch, isolated: bool) -> Result<(), &'s
 
 fn main() -> anyhow::Result<()> {
     frame_stats::mark_process_start();
+    // Started by git to fetch a prepared commit plan. Checked before the credential prompt, whose
+    // environment every git command carries.
+    if let Some((plan, file)) = rebase_editor::request() {
+        std::process::exit(rebase_editor::run(&plan, &file));
+    }
     // Started by git or ssh to ask for a credential: answer through the running app and exit,
     // before touching logs or windows.
     if askpass::is_client() {

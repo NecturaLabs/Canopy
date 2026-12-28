@@ -225,12 +225,35 @@ impl Repo {
     /// Runs `git rebase args…` with recursive updates off and the chosen conflict style. Canopy
     /// follows submodules explicitly after the rebase or its continuation finishes.
     pub(crate) fn rebase_cmd(&self, args: &[&str]) -> crate::Result<String> {
-        let mut overrides = Self::submodule_override();
-        overrides.extend(self.conflict_override());
+        // A commit plan someone gave up outside Canopy is not this rebase's.
+        self.forget_ended_plan();
+        let overrides = self.rebase_overrides();
         let mut all: Vec<&str> = overrides.iter().map(String::as_str).collect();
         all.push("rebase");
         all.extend(args);
         self.git_cmd(&all)
+    }
+
+    /// What goes before the sub-command of every rebase: no recursive submodule updates, and the
+    /// chosen conflict style.
+    pub(crate) fn rebase_overrides(&self) -> Vec<String> {
+        let mut overrides = Self::submodule_override();
+        overrides.extend(self.conflict_override());
+        overrides
+    }
+
+    /// Whether a rebase will stash uncommitted changes around itself, by Canopy's choice or by the
+    /// configuration it follows.
+    pub(crate) fn rebase_autostashes(&self) -> bool {
+        self.autostash_flag(true).map_or_else(
+            || {
+                crate::config::read_bool(self.workdir(), false, "rebase.autoStash")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|entry| entry.value.as_deref() == Some("true"))
+            },
+            |flag| flag == "--autostash",
+        )
     }
 
     /// The `-c merge.conflictStyle=…` override that goes before the sub-command of anything that

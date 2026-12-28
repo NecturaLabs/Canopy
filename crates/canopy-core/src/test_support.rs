@@ -93,6 +93,17 @@ pub(crate) fn in_isolated_git_env(test: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The editor program of the tests that run a commit plan: this binary, started by git with
+    /// the file to edit as its last argument. It needs no isolation, since it runs no git.
+    #[test]
+    fn the_rebase_editor() {
+        let Some(plan) = std::env::var_os(crate::REBASE_PLAN_ENV) else {
+            return;
+        };
+        let file = std::env::args_os().next_back().expect("git's file");
+        crate::edit_rebase_file(plan.as_ref(), file.as_ref()).expect("the prepared file");
+    }
+
     #[test]
     fn a_unit_test_is_named_by_its_module_path_without_the_crate() {
         assert_eq!(
