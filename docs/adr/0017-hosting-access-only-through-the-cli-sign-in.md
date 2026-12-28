@@ -78,8 +78,10 @@ Chosen: **2, only the CLIs.**
 - **Bad:** `glab` does not list scopes, so a missing `api` scope shows only as the host refusing the
   sign-in, with the command that signs in again.
 - The CLIs' output is not a stable interface. The parser was checked against `gh` 2.102 run for
-  real and against `glab`'s source (`internal/commands/auth/status/status.go`); a live `glab` run is
-  still open in issue #136.
+  real, and against `glab` 1.53.0 and 1.141.0 run for real with a stand-in server
+  (`docs/playbook/native-checks.md`). Current `glab` releases break their error text into lines of a
+  fixed width, so the parser reads phrases across line breaks. A signed-in gitlab.com account was
+  not available to check.
 
 ## Related
 

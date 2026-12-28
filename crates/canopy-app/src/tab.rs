@@ -2425,7 +2425,12 @@ impl RepoTab {
         self.ensure_host_with(enabled, |forge| HostWorker::spawn(forge, ctx.clone()));
     }
 
-    fn ensure_host_with(&mut self, enabled: bool, spawn: impl FnOnce(Forge) -> HostWorker) {
+    /// [`Self::ensure_host`] with what starts the thread, so tests can point one at a local host.
+    pub(crate) fn ensure_host_with(
+        &mut self,
+        enabled: bool,
+        spawn: impl FnOnce(Forge) -> HostWorker,
+    ) {
         self.reconcile_request_view_forge();
         let want = if enabled {
             self.forge().map(|(_, f)| f.clone())
@@ -2716,6 +2721,43 @@ impl RepoTab {
             });
         }
         drafts
+    }
+
+    /// The comments being written, taken out of the tab: they go where the tab goes.
+    pub fn take_request_comments(&mut self) -> Vec<RequestCommentDraft> {
+        let drafts = self.request_comment_drafts();
+        self.request_comments.clear();
+        self.requests.comment.clear();
+        drafts
+    }
+
+    /// Adds comments being written elsewhere. One for a request this tab already has a comment for
+    /// goes below it, so neither text is lost.
+    pub fn add_request_comments(&mut self, drafts: Vec<RequestCommentDraft>) {
+        for draft in drafts {
+            let open = self.requests.selected == Some(draft.number)
+                && self
+                    .host
+                    .as_ref()
+                    .is_some_and(|host| host.forge == draft.forge);
+            let kept = if open {
+                Some(&mut self.requests.comment)
+            } else {
+                self.request_comments
+                    .iter_mut()
+                    .find(|kept| kept.forge == draft.forge && kept.number == draft.number)
+                    .map(|kept| &mut kept.body)
+            };
+            match kept {
+                Some(text) if text.trim().is_empty() => *text = draft.body,
+                Some(text) if text.trim() == draft.body.trim() => {}
+                Some(text) => {
+                    text.push_str("\n\n");
+                    text.push_str(&draft.body);
+                }
+                None => self.request_comments.push(draft),
+            }
+        }
     }
 
     /// Shows one request.

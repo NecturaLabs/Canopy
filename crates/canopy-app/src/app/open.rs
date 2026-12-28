@@ -126,7 +126,8 @@ fn draft_id(path: &std::path::Path) -> egui::Id {
     egui::Id::new(("repository-draft", path))
 }
 
-/// Keeps unsent commit messages, conflict choices and comments when a tab closes or changes worktree.
+/// Keeps unsent commit messages, conflict choices and comments when a tab closes or changes worktree
+/// (the comments being written go to the worktree switched to instead).
 pub(super) fn keep_draft(ctx: &egui::Context, tab: &RepoTab) {
     let resolution = tab.resolver.as_ref().and_then(|resolver| {
         resolver.has_draft().then(|| {
@@ -494,14 +495,20 @@ impl CanopyApp {
             return;
         }
         let focused = self.tab().map(|t| t.path.clone());
-        let former = self.tabs.remove(source);
+        let mut former = self.tabs.remove(source);
         let view = former.view;
+        // A comment belongs to its request, which the other worktree shows too: it goes along. The
+        // rest of the unsaved text is about this folder's files.
+        let comments = former.take_request_comments();
         keep_draft(ctx, &former);
 
         if !self.tabs.iter().any(|t| t.path == root) {
             let mut tab = self.new_tab(ctx, root.clone());
             tab.view = view;
             self.tabs.insert(source, tab);
+        }
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.path == root) {
+            tab.add_request_comments(comments);
         }
         let next_focus = if focused.as_deref() == Some(from) {
             Some(&root)
@@ -1474,6 +1481,56 @@ mod tests {
         assert_eq!(app.tabs[0].requests.comment, "");
         app.tabs[0].select_request(7);
         assert_eq!(app.tabs[0].requests.comment, "Unsent review text");
+    }
+
+    /// #29: a comment being written belongs to the request, which both worktrees show, so it is
+    /// there in the worktree switched to, in one place, with nothing written there before lost.
+    #[test]
+    fn a_comment_being_written_follows_its_request_to_another_worktree() {
+        use crate::hosting::HostWorker;
+        use canopy_core::forge::Forge;
+
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().expect("folders");
+        let [a, b, c] = ["a", "b", "c"].map(|name| dir.path().join(name));
+        for path in [&a, &b, &c] {
+            std::fs::create_dir(path).expect("worktree folder");
+        }
+        let forge = Forge::parse("https://github.com/example/project.git", &[]).expect("a forge");
+        let write = |tab: &mut RepoTab, number, text: &str| {
+            tab.host = Some(HostWorker::detached(forge.clone()).0);
+            tab.select_request(number);
+            tab.requests.comment = text.into();
+        };
+        let read = |tab: &mut RepoTab, number| {
+            tab.host = Some(HostWorker::detached(forge.clone()).0);
+            tab.select_request(number);
+            tab.requests.comment.clone()
+        };
+        let mut app = test_app();
+        app.add_tab(&ctx, a.clone(), true);
+        write(&mut app.tabs[0], 7, "Half a thought");
+        app.replace_tab(&ctx, &a, b.clone());
+        assert_eq!(read(&mut app.tabs[0], 7), "Half a thought");
+        assert_eq!(read(&mut app.tabs[0], 8), "", "another request");
+
+        // Finished there: the first worktree does not bring the old text back.
+        write(&mut app.tabs[0], 7, "");
+        write(&mut app.tabs[0], 8, "About eight");
+        app.replace_tab(&ctx, &b, a.clone());
+        assert_eq!(read(&mut app.tabs[0], 7), "");
+        assert_eq!(read(&mut app.tabs[0], 8), "About eight");
+
+        // A worktree already open keeps its own text on the same request.
+        app.add_tab(&ctx, c.clone(), true);
+        write(&mut app.tabs[1], 8, "Written in c");
+        app.replace_tab(&ctx, &a, c);
+        assert_eq!(app.tabs.len(), 1);
+        let both = read(&mut app.tabs[0], 8);
+        assert!(
+            both.contains("Written in c") && both.contains("About eight"),
+            "{both}"
+        );
     }
 
     #[test]
