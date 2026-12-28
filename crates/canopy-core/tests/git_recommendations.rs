@@ -507,6 +507,7 @@ fn the_three_autostash_keys_let_git_run_a_rebase_a_merge_and_a_pull_over_local_c
 fn canopys_merge_stashes_what_its_choice_and_the_configuration_say_as_git_does() {
     isolate_git!(canopys_merge_stashes_what_its_choice_and_the_configuration_say_as_git_does);
     // A merge leaves the upstream alone, so the cases copy one clone for each state and share it.
+    prepared::finish_housekeeping_first();
     let [behind, diverged_clone] = [false, true].map(|diverged| {
         let world = World::new();
         let clone = world.clone_to("clone");
@@ -1105,6 +1106,7 @@ fn git_recursing_into_submodules_drops_edits_and_makes_a_push_on_demand() {
 /// A world with a superproject `super`, its branch `other` checked out and pushed, whose
 /// submodule `m` has the remote `sub.git`: what [`superproject_with_unpushed_submodule`] copies.
 fn superproject() -> World {
+    prepared::finish_housekeeping_first();
     let world = World::new();
     let root = world.root.path();
     let sub_url = root.join("sub.git");
@@ -1130,7 +1132,8 @@ fn superproject() -> World {
 /// A copy in `root` of the [`superproject`] in `template`, whose branch `other` records a commit
 /// of submodule `m` that is on no remote. The submodule is on branch `work` (`how` = "branch"),
 /// detached ("detached") or on a branch named like the superproject's ("same name"). Returns the
-/// superproject and the submodule's remote.
+/// superproject and the submodule's remote. The committed `.gitmodules` still names the template's
+/// remote, so a test must not run `submodule sync` or `submodule update --init` here.
 fn superproject_with_unpushed_submodule(
     template: &World,
     root: &Path,

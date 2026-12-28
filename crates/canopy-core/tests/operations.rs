@@ -1893,6 +1893,7 @@ struct CloneTemplate {
 
 impl CloneTemplate {
     fn new() -> Self {
+        prepared::finish_housekeeping_first();
         let (up_dir, _up, clone_dir, _clone) = upstream_and_clone();
         Self { up_dir, clone_dir }
     }
@@ -2615,6 +2616,7 @@ struct PullTemplate {
 
 impl PullTemplate {
     fn new(diverged: bool) -> Self {
+        prepared::finish_housekeeping_first();
         let (up_dir, clone_dir, _clone) = pull_scenario(&[], diverged);
         let up_head = rev_parse_head(up_dir.path());
         Self {

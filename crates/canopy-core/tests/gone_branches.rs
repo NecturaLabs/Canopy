@@ -307,6 +307,7 @@ fn nothing_goes_when_the_setting_is_off() {
 #[test]
 fn the_git_configuration_decides_whether_the_fetch_pruned() {
     isolate_git!(the_git_configuration_decides_whether_the_fetch_pruned);
+    prepared::finish_housekeeping_first();
     let template = tempfile::tempdir().expect("tempdir");
     scenario_without_worktree(template.path());
     for (fetch_prune, remote_prune, follow, prune, expect_removed) in [

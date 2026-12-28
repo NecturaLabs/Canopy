@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Adds `settings` to the configuration of the repository at `repo`, as `git config <key>
 /// <value>` would for keys it does not hold yet, and checks that they read back.
@@ -41,8 +41,33 @@ pub(crate) fn configure(repo: &Path, settings: &[(&str, &str)]) {
     }
 }
 
+/// Makes git finish its housekeeping before a command returns, in every repository of an isolated
+/// test. Git otherwise leaves it running, and it can repack a repository while [`copy_dir`] reads
+/// it. Call this before making a repository to copy.
+#[expect(
+    clippy::expect_used,
+    reason = "a failure to set up the repository fails the test"
+)]
+pub(crate) fn finish_housekeeping_first() {
+    let file = PathBuf::from(std::env::var_os("GIT_CONFIG_GLOBAL").expect("an isolated test"));
+    let home = std::env::var_os("HOME").expect("an isolated test");
+    assert_eq!(
+        file,
+        Path::new(&home).join("gitconfig"),
+        "only an isolated test has a global configuration of its own"
+    );
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .and_then(|mut f| {
+            f.write_all(b"[gc]\n\tautoDetach = false\n[maintenance]\n\tautoDetach = false\n")
+        })
+        .expect("write the private global configuration");
+}
+
 /// Copies the folder `from`, repositories included, to `to`. Close every handle on them first,
-/// so nothing holds a file while it is copied.
+/// so nothing holds a file while it is copied, and see [`finish_housekeeping_first`].
 #[expect(
     clippy::expect_used,
     reason = "a failure to set up the repository fails the test"
@@ -52,10 +77,8 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) {
     for entry in fs::read_dir(from).expect("read dir") {
         let entry = entry.expect("entry");
         let name = entry.file_name();
-        // Git's sample hooks do nothing. The lock belongs to the housekeeping git leaves running
-        // after a command returns, and can go while the folder is read.
-        if name == "maintenance.lock" || Path::new(&name).extension().is_some_and(|e| e == "sample")
-        {
+        // Git's sample hooks do nothing.
+        if Path::new(&name).extension().is_some_and(|e| e == "sample") {
             continue;
         }
         let target = to.join(name);
