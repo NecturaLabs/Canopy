@@ -87,6 +87,12 @@ pub const OVERLAYS: &[&str] = &[
     "settings-repository-diffs",
     "settings-repository-config",
     "settings-repository-hosting",
+    "settings-repository-hosting-off",
+    "settings-repository-hosting-rejected",
+    "settings-repository-hosting-rate-limited",
+    "settings-repository-hosting-working",
+    "settings-repository-hosting-no-credential",
+    "settings-repository-hosting-unknown",
     "settings-search",
     "settings-search-none",
     "about",
@@ -782,7 +788,15 @@ impl CanopyApp {
             Some("settings-keyboard-capture") => {
                 app.settings_screen = Some(SettingsScreen::capturing_a_key(&cc.egui_ctx));
             }
-            Some("settings-repository-hosting") => {
+            Some(
+                "settings-repository-hosting"
+                | "settings-repository-hosting-off"
+                | "settings-repository-hosting-rejected"
+                | "settings-repository-hosting-rate-limited"
+                | "settings-repository-hosting-working"
+                | "settings-repository-hosting-no-credential"
+                | "settings-repository-hosting-unknown",
+            ) => {
                 app.settings_screen = Some(SettingsScreen::awaiting_repository_hosting());
             }
             Some(
