@@ -352,6 +352,16 @@ fn error_help(
             "The host could not be reached. Check your connection and the remote address.",
             None,
         ))
+    } else if lower.contains("remote host identification has changed") {
+        Some((
+            "The host's SSH key is not the one you trusted before. Ask its owner before you connect.",
+            None,
+        ))
+    } else if lower.contains("host key verification failed") {
+        Some((
+            "The host's SSH key was not trusted, so Canopy did not connect.",
+            None,
+        ))
     } else if lower.contains("permission denied (publickey)") {
         Some((
             "SSH sign-in did not complete. Try again, or check that your SSH key has access to this repository.",
@@ -2294,6 +2304,25 @@ mod tests {
 
     #[test]
     fn cancelling_a_sign_in_prompt_is_not_reported_as_git_failing() {
+    /// Declining the host question, or a host whose key changed, ends in git's "Could not read from
+    /// remote repository"; the notice says which it was.
+    #[test]
+    fn a_host_key_that_was_not_accepted_is_named_as_the_reason() {
+        let end = "Host key verification failed.\nfatal: Could not read from remote repository.";
+        let (help, offer) = error_help("Could not fetch", end, None).expect("declined");
+        assert_eq!(
+            help,
+            "The host's SSH key was not trusted, so Canopy did not connect."
+        );
+        assert!(offer.is_none());
+        let changed = format!("@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\n{end}");
+        let (help, _) = error_help("Could not fetch", &changed, None).expect("changed");
+        assert_eq!(
+            help,
+            "The host's SSH key is not the one you trusted before. Ask its owner before you connect."
+        );
+    }
+
         let raw =
             "git fetch failed: error: unable to read askpass response from '/opt/canopy/canopy'";
         let (help, offer) = error_help("Could not fetch", raw, None).expect("a plain explanation");
