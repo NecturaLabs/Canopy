@@ -201,11 +201,16 @@ fn scroll_keys(ui: &Ui, view: f32) {
     let page = (view - 3.0 * theme::XL).max(view * 0.5);
     let step = theme::XL * 2.0;
     let free = ui.memory(|m| m.focused().is_none());
-    let delta = ui.input(|i| {
-        let pressed = |k: Key| i.key_pressed(k) && i.modifiers.is_none();
+    let delta = ui.input_mut(|i| {
+        if free && i.modifiers.shift && i.key_pressed(Key::Space) {
+            return page;
+        }
+        // Taken, so the pane does not scroll by them again when it has focus itself.
+        let plain = i.modifiers.is_none();
+        let mut pressed = |k: Key| plain && i.consume_key(egui::Modifiers::NONE, k);
         if pressed(Key::PageDown) || (free && pressed(Key::Space)) {
             -page
-        } else if pressed(Key::PageUp) || (free && i.key_pressed(Key::Space) && i.modifiers.shift) {
+        } else if pressed(Key::PageUp) {
             page
         } else if pressed(Key::End) {
             -TO_THE_END

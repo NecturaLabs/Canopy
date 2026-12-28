@@ -19,6 +19,8 @@ use crate::ui::kit::testkit;
 const LOADING: Duration = Duration::from_secs(60);
 /// More Tab stops than any screen has.
 const MOST_STOPS: usize = 600;
+/// How far back a walk starts from where focus is.
+const STOPS_BEFORE: usize = 4;
 /// How far to go on once everything in view had focus: controls below the fold scroll into view.
 const MORE_STOPS: usize = 12;
 /// More rows than any list of the fixture has.
@@ -133,6 +135,13 @@ impl Stage {
         self.step(Vec::new());
     }
 
+    /// Lets a scroll that a key started come to rest.
+    fn settle(&mut self) {
+        for _ in 0..6 {
+            self.step(Vec::new());
+        }
+    }
+
     /// Presses Tab until focus is on a control `wanted` names.
     fn tab_to(&mut self, wanted: impl Fn(&str) -> bool) -> bool {
         (0..MOST_STOPS).any(|_| {
@@ -172,7 +181,8 @@ impl Stage {
         )
     }
 
-    /// The enabled controls on screen that a click acts on.
+    /// The enabled controls on screen that a click acts on: a popup's alone while one is open, as
+    /// the page under it is walked by itself.
     fn clickable(&self) -> Vec<NodeId> {
         let screen = Rect::from_min_size(egui::Pos2::ZERO, self.size);
         let widgets: HashMap<NodeId, egui::WidgetRect> = self.ctx.viewport(|v| {
@@ -183,6 +193,9 @@ impl Stage {
                 .map(|widget| (widget.id.accesskit_id(), *widget))
                 .collect()
         });
+        let popup = widgets
+            .values()
+            .any(|w| w.layer_id.order > egui::Order::Background && w.sense.is_focusable());
         let menu = self.nodes.values().any(|node| node.role() == Role::Menu);
         let mut found: Vec<(NodeId, Rect)> = self
             .nodes
@@ -195,6 +208,7 @@ impl Stage {
             .filter_map(|(id, _)| {
                 let widget = widgets.get(id)?;
                 let shown = widget.enabled
+                    && (!popup || widget.layer_id.order > egui::Order::Background)
                     && widget.interact_rect.is_positive()
                     && widget.interact_rect.intersects(screen)
                     && self.ctx.memory(|m| m.allows_interaction(widget.layer_id));
@@ -261,10 +275,22 @@ impl Stage {
         let mut findings = Vec::new();
         let mut reached: HashSet<NodeId> = HashSet::new();
         let mut stops: Vec<egui::Id> = Vec::new();
+        // A page opens with focus somewhere in the middle: start from what is before it.
+        for _ in 0..STOPS_BEFORE {
+            self.press(Key::Tab, Modifiers::SHIFT);
+        }
         let mut idle = 0;
         let mut more = MORE_STOPS;
         for _ in 0..MOST_STOPS {
-            if wanted.iter().all(|id| reached.contains(id)) {
+            // A group's other rows are the arrows' to reach, once Tab is on one of them.
+            let grouped = |id: &NodeId| {
+                let role = self.nodes.get(id).map(Node::role);
+                role.is_some_and(in_groups)
+                    && reached
+                        .iter()
+                        .any(|at| self.nodes.get(at).map(Node::role) == role)
+            };
+            if wanted.iter().all(|id| reached.contains(id) || grouped(id)) {
                 if more == 0 {
                     break;
                 }
@@ -307,7 +333,7 @@ impl Stage {
                 ));
             }
             // A control below the fold scrolls into view first.
-            let shown = (0..8).any(|_| {
+            let shown = (0..16).any(|_| {
                 let at = self.ctx.read_response(id).map(|response| response.rect);
                 let shown = at.is_some_and(|rect| self.shows_focus(id, rect));
                 if !shown {
@@ -330,7 +356,19 @@ impl Stage {
         }
         // The lists: one Tab stop each, their rows by the arrows. Last first, as a list's
         // selection decides what the panes after it show.
-        for stop in stops.iter().rev() {
+        // First the stops of the same kind as what is missing: the row of a list leads to the others.
+        let role = |id: NodeId| self.nodes.get(&id).map(Node::role);
+        let missing: HashSet<_> = wanted
+            .iter()
+            .filter(|id| !reached.contains(id))
+            .map(|id| role(*id))
+            .collect();
+        let (alike, others): (Vec<_>, Vec<_>) = stops
+            .iter()
+            .rev()
+            .copied()
+            .partition(|stop| missing.contains(&role(stop.accesskit_id())));
+        for stop in alike.iter().chain(&others) {
             if wanted.iter().all(|id| reached.contains(id)) {
                 break;
             }
@@ -390,6 +428,14 @@ impl Stage {
             )
         })
     }
+}
+
+/// Whether controls of this role come in groups that the arrows go through.
+fn in_groups(role: Role) -> bool {
+    matches!(
+        role,
+        Role::ListItem | Role::TreeItem | Role::RadioButton | Role::Tab | Role::MenuItem
+    )
 }
 
 /// A repository with something in every list: branches (one ahead of a local bare `origin`), a tag, a
@@ -798,15 +844,15 @@ fn long_lists_are_walked_to_their_last_row() {
         let list = format!("ListItem {:?}", name(0));
         assert!(stage.tab_to(|name| name == list), "{view:?} has the list");
         stage.press(Key::End, Modifiers::NONE);
-        for _ in 0..3 {
-            stage.step(Vec::new());
-        }
+        stage.settle();
         let (at, seen) = stage.focus_in_view();
         assert_eq!((at, seen), (format!("ListItem {last:?}"), true), "{view:?}");
         let file = stage.app.tabs[0].file.as_ref();
         assert_eq!(file.map(|f| f.entry.path.as_str()), Some(last.as_str()));
         if view == View::History {
-            // Its diff, once it is read.
+            // The diff of the long file before it, once it is read.
+            stage.press(Key::ArrowUp, Modifiers::NONE);
+            let last = name(FILES - 1);
             stage.until(|stage| {
                 stage.app.tabs[0]
                     .diff
@@ -819,14 +865,15 @@ fn long_lists_are_walked_to_their_last_row() {
             );
             stage.press(Key::PageDown, Modifiers::NONE);
             stage.press(Key::ArrowDown, Modifiers::NONE);
+            stage.settle();
             let (at, seen) = stage.focus_in_view();
             assert!(at.contains(": before ") && seen, "{at}");
             for _ in 0..2 {
                 stage.press(Key::G, Modifiers::SHIFT);
             }
-            stage.step(Vec::new());
+            stage.settle();
             let (at, seen) = stage.focus_in_view();
-            assert!(at.contains("line 1: a new file") && seen, "{at}: {seen}");
+            assert!(at.contains("line 400: before 399") && seen, "{at}: {seen}");
         }
     }
 }

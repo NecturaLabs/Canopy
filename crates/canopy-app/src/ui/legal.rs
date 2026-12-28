@@ -304,6 +304,8 @@ pub fn show(ui: &mut Ui, doc: Document) -> Option<Link> {
         }
         previous = Some(block);
     }
+    // A link Tab reaches below the fold is brought into view with its focus ring.
+    crate::ui::kit::surface::reveal_focus(ui);
     clicked
 }
 
@@ -373,10 +375,6 @@ fn paragraph(
                 r.on_hover_cursor(egui::CursorIcon::PointingHand)
             })
             .collect();
-        // A link Tab reaches below the fold is brought into view with its focus ring.
-        if let Some(first) = responses.first().filter(|r| r.gained_focus()) {
-            first.scroll_to_me(None);
-        }
         let lit = responses.iter().any(|r| r.hovered() || r.has_focus());
         let focused = responses.iter().any(Response::has_focus);
         for area in &areas {

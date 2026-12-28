@@ -745,7 +745,6 @@ pub fn show(
                                 page.results(ui, &words, body.height());
                             }
                             result.sign_in_changed.append(&mut page.sign_in_changed);
-                            reveal_focus(ui);
                         });
                 },
             );
@@ -819,33 +818,6 @@ fn page_fade<R>(ui: &Ui, page: &egui::scroll_area::ScrollAreaOutput<R>, ground: 
                 1.0,
             ));
         }
-    }
-}
-
-/// Scrolls the page to a control of it that just took keyboard focus out of sight (Tab onto a
-/// row below the fold), so the focus ring is never hidden. Runs inside the page's scroll area.
-fn reveal_focus(ui: &Ui) {
-    let key = egui::Id::new("settings-revealed-focus");
-    let focused = ui.ctx().memory(egui::Memory::focused);
-    let seen = ui
-        .ctx()
-        .data(|d| d.get_temp::<Option<egui::Id>>(key))
-        .flatten();
-    if focused == seen {
-        return;
-    }
-    ui.ctx().data_mut(|d| d.insert_temp(key, focused));
-    let Some(rect) = focused
-        .and_then(|id| ui.ctx().read_response(id))
-        .map(|r| r.rect)
-    else {
-        return;
-    };
-    let page = ui.min_rect();
-    let inside =
-        page.x_range().contains(rect.center().x) && page.y_range().contains(rect.center().y);
-    if inside && !ui.clip_rect().contains_rect(rect) {
-        ui.scroll_to_rect(rect.expand(theme::LG), None);
     }
 }
 
@@ -7205,111 +7177,128 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                             let response = button.show(ui);
                             named(ui, response, action)
                         };
-                        // Right to left: Change is rightmost.
-                        if waiting {
-                            if shortcut_button(
-                                ui,
-                                Button::new("Cancel").ghost().id_salt(("keys-cancel", &id)),
-                                "Cancel shortcut change",
-                            )
-                            .clicked()
+                        in_reading_order(ui, ("keys-controls", &id), |ui| {
+                            if waiting {
+                                ui.label(
+                                    RichText::new(if screen.adding_key {
+                                        "Press another shortcut"
+                                    } else {
+                                        "Press the new shortcut"
+                                    })
+                                    .size(theme::metrics().meta_size)
+                                    .color(p.accent),
+                                );
+                                let cancel =
+                                    Button::new("Cancel").ghost().id_salt(("keys-cancel", &id));
+                                if shortcut_button(ui, cancel, "Cancel shortcut change").clicked() {
+                                    keymap::cancel_capture();
+                                    screen.rebinding = None;
+                                    screen.refocus_key = Some(id.clone());
+                                }
+                                return;
+                            }
+                            if keys.is_empty() {
+                                ui.label(
+                                    RichText::new("Not set")
+                                        .size(theme::metrics().meta_size)
+                                        .color(p.text_dim),
+                                );
+                            } else {
+                                for key in &keys {
+                                    Keycap::new(key.clone()).show(ui);
+                                }
+                                // A row with every key it can have keeps the button's place.
+                                let full = keys.len() >= keymap::MAX_KEYS;
+                                let add = IconButton::new(icon::PLUS, "Add another shortcut")
+                                    .size(Size::Sm)
+                                    .enabled(!full)
+                                    .disabled_reason("This action has as many shortcuts as it can")
+                                    .id_salt(("keys-add", &id))
+                                    .show(ui);
+                                if named(ui, add, "Add shortcut").clicked() {
+                                    screen.listen_for_key(ui.ctx(), &id, true);
+                                }
+                            }
+                            if keymap::is_customised(b)
+                                && shortcut_button(
+                                    ui,
+                                    Button::new("Reset").ghost().id_salt(("keys-reset", &id)),
+                                    "Reset shortcut",
+                                )
+                                .clicked()
                             {
-                                keymap::cancel_capture();
-                                screen.rebinding = None;
+                                if let Some(why) = keymap::reset_problem(b) {
+                                    screen.key_note = Some((id.clone(), why));
+                                } else {
+                                    s.keybindings.remove(&id);
+                                    screen.key_note = None;
+                                }
                                 screen.refocus_key = Some(id.clone());
                             }
-                            ui.label(
-                                RichText::new(if screen.adding_key {
-                                    "Press another shortcut"
-                                } else {
-                                    "Press the new shortcut"
-                                })
-                                .size(theme::metrics().meta_size)
-                                .color(p.accent),
-                            );
-                            return;
-                        }
-                        let (label, accessible_action) = if keys.is_empty() {
-                            ("Set", "Set shortcut")
-                        } else {
-                            ("Change", "Change shortcut")
-                        };
-                        let change = shortcut_button(
-                            ui,
-                            Button::new(label)
-                                .icon(icon::KEYBOARD)
-                                .id_salt(("keys-change", &id)),
-                            accessible_action,
-                        );
-                        if screen.refocus_key.as_ref() == Some(&id) {
-                            screen.refocus_key = None;
-                            change.request_focus();
-                        }
-                        if change.clicked() {
-                            screen.listen_for_key(ui.ctx(), &id, false);
-                        }
-                        // Closing a dialog and opening a row's menu have no other way in from the
-                        // keyboard.
-                        let needed = !keymap::is_clearable(b);
-                        if !keys.is_empty()
-                            && !needed
-                            && shortcut_button(
-                                ui,
-                                Button::new("Clear")
-                                    .ghost()
-                                    .tooltip("Remove this shortcut")
-                                    .id_salt(("keys-clear", &id)),
-                                "Clear shortcut",
-                            )
-                            .clicked()
-                        {
-                            s.keybindings.insert(id.clone(), keymap::UNBOUND.to_owned());
-                            screen.key_note = None;
-                            change.request_focus();
-                        }
-                        if keymap::is_customised(b)
-                            && shortcut_button(
-                                ui,
-                                Button::new("Reset").ghost().id_salt(("keys-reset", &id)),
-                                "Reset shortcut",
-                            )
-                            .clicked()
-                        {
-                            if let Some(why) = keymap::reset_problem(b) {
-                                screen.key_note = Some((id.clone(), why));
-                            } else {
-                                s.keybindings.remove(&id);
+                            // Closing a dialog and opening a row's menu have no other way in from
+                            // the keyboard.
+                            if !keys.is_empty()
+                                && keymap::is_clearable(b)
+                                && shortcut_button(
+                                    ui,
+                                    Button::new("Clear")
+                                        .ghost()
+                                        .tooltip("Remove this shortcut")
+                                        .id_salt(("keys-clear", &id)),
+                                    "Clear shortcut",
+                                )
+                                .clicked()
+                            {
+                                s.keybindings.insert(id.clone(), keymap::UNBOUND.to_owned());
                                 screen.key_note = None;
+                                screen.refocus_key = Some(id.clone());
                             }
-                            change.request_focus();
-                        }
-                        if keys.is_empty() {
-                            ui.label(
-                                RichText::new("Not set")
-                                    .size(theme::metrics().meta_size)
-                                    .color(p.text_dim),
-                            );
-                        } else {
-                            // A row with every key it can have keeps the button's place.
-                            let full = keys.len() >= keymap::MAX_KEYS;
-                            let add = IconButton::new(icon::PLUS, "Add another shortcut")
-                                .size(Size::Sm)
-                                .enabled(!full)
-                                .disabled_reason("This action has as many shortcuts as it can")
-                                .id_salt(("keys-add", &id))
-                                .show(ui);
-                            if named(ui, add, "Add shortcut").clicked() {
-                                screen.listen_for_key(ui.ctx(), &id, true);
+                            let (label, action) = if keys.is_empty() {
+                                ("Set", "Set shortcut")
+                            } else {
+                                ("Change", "Change shortcut")
+                            };
+                            let change = Button::new(label)
+                                .icon(icon::KEYBOARD)
+                                .id_salt(("keys-change", &id));
+                            let change = shortcut_button(ui, change, action);
+                            if screen.refocus_key.as_ref() == Some(&id) {
+                                screen.refocus_key = None;
+                                change.request_focus();
                             }
-                            for key in keys.iter().rev() {
-                                Keycap::new(key.clone()).show(ui);
+                            if change.clicked() {
+                                screen.listen_for_key(ui.ctx(), &id, false);
                             }
-                        }
+                        });
                     },
                 );
                 row_end(ui);
             }
         });
+    }
+}
+
+/// Lays `add` out left to right at the right end of a right-to-left row, so Tab meets its controls
+/// in the order they are read. The room they need is learnt from the frame before.
+fn in_reading_order(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    add: impl FnOnce(&mut Ui),
+) {
+    let key = ui.id().with(salt);
+    let width = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+    let height = ui.spacing().interact_size.y;
+    let layout = Layout::left_to_right(Align::Center);
+    let used = ui
+        .allocate_ui_with_layout(vec2(width, height), layout, |ui| {
+            add(ui);
+            ui.min_rect().width()
+        })
+        .inner;
+    if (used - width).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(key, used));
+        ui.ctx()
+            .request_discard("a settings row's controls changed width");
     }
 }
 
