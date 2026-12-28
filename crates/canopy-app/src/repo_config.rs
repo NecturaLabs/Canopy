@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use crossbeam_channel::{Receiver, bounded};
 
 use canopy_core::PullConfig;
+use canopy_core::config::{Entry, Listing, plain_bool};
 use canopy_core::identity::Source;
 
 /// One configuration value and where git found it.
@@ -306,6 +307,23 @@ fn system_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// The configuration sections [`read`] takes its values from.
+const SECTIONS: [&str; 13] = [
+    "branch",
+    "commit",
+    "core",
+    "fetch",
+    "gpg",
+    "init",
+    "merge",
+    "pull",
+    "push",
+    "rebase",
+    "remote",
+    "submodule",
+    "user",
+];
+
 /// Reads the facts now (blocking: never on the UI thread).
 pub fn read(workdir: Option<&Path>) -> GitFacts {
     let home = crate::settings::home_dir();
@@ -317,10 +335,24 @@ pub fn read(workdir: Option<&Path>) -> GitFacts {
             home.as_path()
         }
     });
-    let scope: &[&str] = if workdir.is_some() {
-        &[]
-    } else {
-        &["--global"]
+    let mut facts = GitFacts {
+        git: canopy_core::cli::version_number(),
+        ..GitFacts::default()
+    };
+    let repo = workdir.map(canopy_core::Repo::open).transpose();
+    // Also the branch a new repository has no commit on yet; none when HEAD is detached.
+    let branch = match &repo {
+        Ok(Some(repo)) => repo.head().map(|head| head.branch),
+        _ => Ok(None),
+    };
+    facts.branch = branch.as_ref().ok().cloned().flatten();
+    // One process for every value below; asking git for each took some 25.
+    let config = match Listing::read(dir, workdir.is_none(), &SECTIONS) {
+        Ok(config) => config,
+        Err(error) => {
+            facts.error = Some(error.to_string());
+            return facts;
+        }
     };
     let errors = RefCell::new(Vec::new());
     let record = |key: &str, result: Result<Option<ConfigValue>, String>| {
@@ -329,21 +361,11 @@ pub fn read(workdir: Option<&Path>) -> GitFacts {
             None
         })
     };
-    let get = |key: &str| record(key, get_value(dir, scope, key));
-    let boolean = |key: &str| record(key, get_bool(dir, scope, key));
-    let mut facts = GitFacts {
-        git: canopy_core::cli::version_number(),
-        fetch_prune: boolean("fetch.prune"),
-        ..GitFacts::default()
-    };
+    let get = |key: &str| config.get(key).map(ConfigValue::from);
+    let boolean = |key: &str| record(key, get_bool(&config, key));
+    facts.fetch_prune = boolean("fetch.prune");
     if workdir.is_some() {
-        facts.branch =
-            canopy_core::cli::run_unchecked(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-                .ok()
-                .filter(|o| o.code == Some(0))
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-                .filter(|b| !b.is_empty());
-        facts.remotes = remotes(dir);
+        facts.remotes = remotes(config.entries());
         for remote in &facts.remotes {
             if let Some(value) = boolean(&format!("remote.{}.prune", remote.name)) {
                 facts.remote_prune.push(value);
@@ -360,9 +382,12 @@ pub fn read(workdir: Option<&Path>) -> GitFacts {
                 .filter_map(|r| boolean(&format!("remote.{}.pruneTags", r.name))),
         )
         .collect();
-    let pull = match workdir {
-        Some(w) => canopy_core::Repo::open(w).and_then(|r| r.pull_config()),
-        None => canopy_core::global_pull_config(dir),
+    let (repo, pull) = match repo {
+        Ok(repo) => (
+            repo,
+            branch.and_then(|branch| canopy_core::pull_config_in(&config, branch.as_deref())),
+        ),
+        Err(error) => (None, Err(error)),
     };
     match pull {
         Ok(pull) => facts.pull = Some(pull),
@@ -375,9 +400,7 @@ pub fn read(workdir: Option<&Path>) -> GitFacts {
     if let Some(w) = workdir
         && facts.signs_commits()
     {
-        let missing = canopy_core::Repo::open(w)
-            .map(|r| r.missing_tools())
-            .unwrap_or_default();
+        let missing = repo.map(|r| r.missing_tools()).unwrap_or_default();
         facts.signing = Some(signing_from(
             &get,
             &|program| missing.iter().any(|m| m.program == program),
@@ -422,9 +445,15 @@ pub fn read(workdir: Option<&Path>) -> GitFacts {
             // reads as git reads it, a word stays as written.
             canopy_core::config::Setting::PullRebase
             | canopy_core::config::Setting::PullFastForward
-            | canopy_core::config::Setting::Autocrlf => get(setting.key()).map(|raw| {
-                mixed_config_value(raw, setting.values(), || {
-                    get_bool(dir, scope, setting.key()).ok().flatten()
+            | canopy_core::config::Setting::Autocrlf => config.get(setting.key()).map(|raw| {
+                let plain = plain_bool(raw.value.as_deref());
+                let raw = ConfigValue::from(raw);
+                mixed_config_value(raw.clone(), setting.values(), || match plain {
+                    Some(value) => Some(ConfigValue {
+                        value: value.to_string(),
+                        ..raw
+                    }),
+                    None => get_bool(&config, setting.key()).ok().flatten(),
                 })
             }),
         };
@@ -436,8 +465,8 @@ pub fn read(workdir: Option<&Path>) -> GitFacts {
             .borrow()
             .iter()
             .any(|e| e.starts_with(&format!("{key}: ")));
-        if failed && let Ok(Some(raw)) = get_value(dir, scope, key) {
-            facts.invalid.push(raw);
+        if failed {
+            facts.invalid.extend(get(key));
         }
     }
     let edit_scope = if workdir.is_some() {
@@ -474,17 +503,12 @@ pub fn read(workdir: Option<&Path>) -> GitFacts {
     facts
 }
 
-/// `git config -z --show-scope --show-origin --get <key>`: `Ok(None)` when it is not set. `-z`
-/// keeps git from C-quoting a path with non-ASCII characters; the origin is made absolute here,
-/// since git prints a repository's own file relative to its worktree root.
+/// One value as [`read`] finds it: `Ok(None)` when it is not set.
+#[cfg(test)]
 fn get_value(dir: &Path, scope: &[&str], key: &str) -> Result<Option<ConfigValue>, String> {
-    canopy_core::config::read(
-        dir,
-        scope.contains(&"--global"),
-        canopy_core::config::Query::Get(key),
-    )
-    .map(|entries| entries.into_iter().next_back().map(ConfigValue::from))
-    .map_err(|e| e.to_string())
+    Listing::read(dir, scope.contains(&"--global"), &SECTIONS)
+        .map(|config| config.get(key).map(ConfigValue::from))
+        .map_err(|e| e.to_string())
 }
 
 /// Reads each remote's pruning preference without silently dropping a failed git config read.
@@ -503,10 +527,11 @@ fn remote_prune_values(
     Ok(values)
 }
 
-/// [`get_value`] for a boolean key, with the value as git reads it: a key written without `=`
-/// is true, one with an empty value false, and both print as an empty value.
-fn get_bool(dir: &Path, scope: &[&str], key: &str) -> Result<Option<ConfigValue>, String> {
-    canopy_core::config::read_bool(dir, scope.contains(&"--global"), key)
+/// A boolean key, with the value as git reads it: a key written without `=` is true, one with an
+/// empty value false.
+fn get_bool(config: &Listing, key: &str) -> Result<Option<ConfigValue>, String> {
+    config
+        .get_bool(key)
         .map(|entry| entry.map(ConfigValue::from))
         .map_err(|error| error.to_string())
 }
@@ -524,8 +549,8 @@ fn mixed_config_value(
     normalize_bool().unwrap_or(raw)
 }
 
-impl From<canopy_core::config::Entry> for ConfigValue {
-    fn from(entry: canopy_core::config::Entry) -> Self {
+impl From<Entry> for ConfigValue {
+    fn from(entry: Entry) -> Self {
         Self {
             key: entry.key,
             value: entry.value.unwrap_or_default(),
@@ -555,26 +580,37 @@ fn parse_value(
 }
 
 /// The repository's remotes and their URLs, in configuration order.
-fn remotes(dir: &Path) -> Vec<Remote> {
-    canopy_core::cli::run_unchecked(dir, &["config", "--get-regexp", r"^remote\..*\.url$"])
-        .ok()
-        .filter(|o| o.code == Some(0))
-        .map(|o| parse_remotes(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_default()
-}
-
-/// `remote.<name>.url <url>` lines; a name may itself contain dots.
-fn parse_remotes(out: &str) -> Vec<Remote> {
-    out.lines()
-        .filter_map(|line| {
-            let (key, url) = line.split_once(' ')?;
-            let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
+fn remotes(entries: &[Entry]) -> Vec<Remote> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            // A name may itself contain dots.
+            let name = entry.key.strip_prefix("remote.")?.strip_suffix(".url")?;
             Some(Remote {
                 name: name.to_owned(),
-                url: url.trim().to_owned(),
+                url: entry.value.as_deref()?.trim().to_owned(),
             })
         })
         .collect()
+}
+
+/// [`remotes`] of `remote.<name>.url <url>` lines.
+#[cfg(test)]
+fn parse_remotes(out: &str) -> Vec<Remote> {
+    let entries: Vec<Entry> = out
+        .lines()
+        .filter_map(|line| {
+            let (key, url) = line.split_once(' ')?;
+            Some(Entry {
+                key: key.to_owned(),
+                value: Some(url.to_owned()),
+                scope: String::new(),
+                origin: String::new(),
+                file: None,
+            })
+        })
+        .collect();
+    remotes(&entries)
 }
 
 /// Runs the calling test again in a child process whose git sees no system configuration and a
@@ -844,8 +880,8 @@ mod tests {
         ) {
             return;
         }
-        // Each read starts some 25 git processes, so each key has a repository and a thread of its
-        // own. The words of the keys before it are set there too.
+        // Each key has a repository and a thread of its own, since every read starts git processes.
+        // The words of the keys before it are set there too.
         let check = |before: &[(&str, &str)], key: &str, cases: [(&str, &str); 3]| {
             let dir = tempfile::tempdir().expect("tempdir");
             let git = |args: &[&str]| {
@@ -1226,6 +1262,141 @@ mod tests {
         assert_eq!(signing.format_label(), "SSH");
         assert_eq!(signing.program, "canopy-no-such-signer");
         assert_eq!(signing.problem, Some(SigningProblem::ProgramMissing));
+        Ok(())
+    }
+
+    /// The most git processes one read may start in a repository with one remote (#457).
+    const READ_PROCESSES: usize = 8;
+
+    /// Git's own tracing writes one file for each process it starts into the folder that the
+    /// global configuration names, so the count covers whatever a read runs.
+    #[test]
+    fn one_read_starts_few_git_processes() -> std::io::Result<()> {
+        let traces = tempfile::tempdir()?;
+        // Git takes `/` on every platform; a `\` would start an escape.
+        let target = traces.path().display().to_string().replace('\\', "/");
+        let trace = format!("[trace2]\n\teventTarget = \"{target}\"\n");
+        if !in_isolated_git_env_with_config(
+            "repo_config::tests::one_read_starts_few_git_processes",
+            &trace,
+        ) {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let git = |args: &[&str]| canopy_core::cli::run(dir.path(), args).expect("git");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["remote", "add", "origin", "https://example.com/o/r.git"]);
+        git(&["config", "remote.origin.prune", "yes"]);
+        git(&["config", "pull.rebase", "on"]);
+        let target = git(&["config", "--global", "--get", "trace2.eventTarget"]);
+        let started = || std::fs::read_dir(target.trim()).map(Iterator::count);
+        for workdir in [Some(dir.path()), None] {
+            let before = started()?;
+            let facts = read(workdir);
+            assert_eq!(facts.error, None);
+            let processes = started()? - before;
+            assert!(
+                (1..=READ_PROCESSES).contains(&processes),
+                "{processes} git processes for {workdir:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Every value is the one `git config --get` reports, with its scope and file, whichever
+    /// file sets it.
+    #[test]
+    fn values_match_git_config_get() -> std::io::Result<()> {
+        if !in_isolated_git_env_with_config(
+            "repo_config::tests::values_match_git_config_get",
+            "[pull]\n\trebase = merges\n\tff = only\n[push]\n\tdefault = simple\n\
+             [merge]\n\tconflictStyle = diff3\n[fetch]\n\tprune = maybe\n\
+             [commit]\n\tcleanup = strip\n",
+        ) {
+            return Ok(());
+        }
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("höme répo");
+        std::fs::create_dir(&dir)?;
+        let git = |args: &[&str]| canopy_core::cli::run(&dir, args).expect("git");
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(
+            dir.join(".git/shared.inc"),
+            "[push]\n\tfollowTags = on\n\tdefault = current\n[rebase]\n\tautoStash = 2\n",
+        )?;
+        std::fs::write(
+            dir.join(".git/branch.inc"),
+            "[merge]\n\tconflictStyle = zdiff3\n",
+        )?;
+        std::fs::write(
+            dir.join(".git/other.inc"),
+            "[commit]\n\tcleanup = verbatim\n",
+        )?;
+        let config = dir.join(".git/config");
+        let mut text = std::fs::read_to_string(&config)?;
+        text.push_str(
+            "[include]\n\tpath = shared.inc\n\
+             [includeIf \"onbranch:main\"]\n\tpath = branch.inc\n\
+             [includeIf \"onbranch:other\"]\n\tpath = other.inc\n\
+             [pull]\n\tff = false\n\tff = true\n\
+             [submodule]\n\trecurse\n[merge]\n\tautoStash =\n\
+             [init]\n\tdefaultBranch = tr=unk\n[core]\n\thooksPath = ~/hooks\n\
+             [remote \"Team.Mirror\"]\n\turl = https://example.com/m.git\n\tpruneTags = 0\n",
+        );
+        std::fs::write(&config, text)?;
+
+        let facts = read(Some(&dir));
+        let shown = |v: &ConfigValue| (v.value.clone(), v.scope.clone(), v.file.clone());
+        let asked = |key: &str, boolean: bool| {
+            let mut args = vec!["config", "-z", "--show-origin", "--show-scope"];
+            args.extend(boolean.then_some("--type=bool"));
+            args.extend(["--get", key]);
+            let out = canopy_core::cli::run_unchecked(&dir, &args).expect("git");
+            (out.code == Some(0)).then(|| {
+                let fields: Vec<_> = out.stdout.split(|b| *b == 0).collect();
+                let text = |at: usize| String::from_utf8_lossy(fields[at]).into_owned();
+                let file = text(1).strip_prefix("file:").map(|file| dir.join(file));
+                (text(2), text(0), file)
+            })
+        };
+        let words = [
+            "pull.rebase",
+            "pull.ff",
+            "push.default",
+            "merge.conflictStyle",
+            "init.defaultBranch",
+            "commit.cleanup",
+            "core.autocrlf",
+            "gpg.format",
+        ];
+        for setting in canopy_core::config::Setting::ALL {
+            let key = setting.key();
+            let read = facts.values.iter().find(|v| v.key == key).map(shown);
+            assert_eq!(read, asked(key, !words.contains(&key)), "{key}");
+        }
+        assert_eq!(
+            facts.hooks_path.as_ref().map(shown),
+            asked("core.hooksPath", false)
+        );
+        let mirror = "remote.Team.Mirror.pruneTags";
+        assert_eq!(
+            facts.prune_tags.iter().map(shown).next(),
+            asked(mirror, true)
+        );
+        assert_eq!(facts.remotes[0].name, "Team.Mirror");
+
+        // The invalid boolean, in the global file, is reported in git's words for its own setting.
+        assert_eq!(asked("fetch.prune", true), None);
+        assert_eq!(
+            facts.invalid.iter().map(shown).collect::<Vec<_>>(),
+            asked("fetch.prune", false).into_iter().collect::<Vec<_>>()
+        );
+        let error = facts.error.expect("fetch.prune is invalid");
+        assert!(
+            error.starts_with("fetch.prune: ") && error.contains("maybe"),
+            "{error}"
+        );
+        assert_eq!(error.lines().count(), 1, "{error}");
         Ok(())
     }
 }
