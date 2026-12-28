@@ -199,8 +199,9 @@ interruption during a live swap.
   prevent the tag or publication. Dry runs do not run these tests and cannot tag.
 - CI runs the workspace tests on Linux, macOS and Windows for every push that changes code and
   for a fork's pull request. The `Tests` check required on `dev` and `main` also checks that the
-  workspace compiles on Rust 1.95 on Linux. Checks that end in "(see the push run)" are the skipped
-  copies on a pull request from a branch here and count for nothing. `CI_LINUX`, `CI_MACOS` and `CI_WINDOWS` pick the
+  workspace compiles on Rust 1.95 on Linux. Checks with "(see the push run)" in
+  their name are the skipped copies on a pull request from a branch here and count for nothing
+  (GitHub shows the whole expression as a skipped job's name). `CI_LINUX`, `CI_MACOS` and `CI_WINDOWS` pick the
   release platforms only. The mandatory release test job gates publication.
 - CI runs those tests with [cargo-nextest](https://nexte.st), on Windows shared out over three jobs
   (`--partition slice:1/3`); macOS stays one job, since only five macOS jobs run at a time. nextest
