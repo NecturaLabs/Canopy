@@ -228,7 +228,8 @@ python3 -u -m http.server --bind 127.0.0.1 0 --directory "$srv" >"$tmp/server.lo
 server_pid=$!
 port=
 i=0
-while [ -z "$port" ] && [ $i -lt 100 ]; do
+# Up to a minute: Python's first start on a busy hosted Mac takes more than ten seconds.
+while [ -z "$port" ] && [ $i -lt 600 ]; do
     if [ -s "$tmp/server.log" ]; then
         port=$(sed -n 's/.*port \([0-9][0-9]*\).*/\1/p' "$tmp/server.log" | head -n 1)
     fi

@@ -1122,7 +1122,7 @@ fn header(
     let button = |ui: &mut Ui, spec: HeaderButton<'_>| {
         if labels {
             let mut b = Button::new(spec.label)
-                .secondary()
+                .ghost()
                 .size(Size::Sm)
                 .icon(spec.glyph)
                 .enabled(spec.off.is_none())
@@ -1473,12 +1473,9 @@ fn hunk_header(
                 format!("Hunk {}: {}", h + 1, hunk.header),
             )
         });
-    // Concept 1's `.hunk`: the accent at about 7%.
-    ui.painter().rect_filled(
-        band,
-        CornerRadius::ZERO,
-        p.accent_tint().gamma_multiply(0.45),
-    );
+    // The chrome's own step: a band in the accent was colour that said nothing.
+    ui.painter()
+        .rect_filled(band, CornerRadius::ZERO, p.s().panel);
     let coordinates = FontId::monospace(m.small_size);
     let note_font = FontId::proportional(m.small_size);
     let visible_left = visible_x.min;

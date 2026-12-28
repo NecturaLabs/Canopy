@@ -9,17 +9,16 @@ use canopy_hosting::{
 use crate::action::Action;
 use crate::settings::Settings;
 use crate::ui::kit::button::icon_button_side;
-use crate::ui::kit::chip::Badge;
 use crate::ui::kit::choice::Segmented;
 use crate::ui::kit::field::SearchField;
 use crate::ui::kit::overlay::{Dialog as KitDialog, DialogResult, DialogWidth, InitialFocus};
-use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::{ListRow, RowKind};
 use crate::ui::kit::select::Select;
 use crate::ui::kit::surface::Callout;
 use crate::ui::kit::{Button, IconButton, Size, Tone};
+use crate::ui::meaning::Meaning;
 use crate::ui::theme;
-use crate::views::dialogs::{Dialog, Outcome};
+use crate::views::dialogs::{Dialog, Outcome, working};
 use crate::views::settings_screen::{Section, SettingsScreen};
 use egui_phosphor::regular as icon;
 
@@ -117,7 +116,12 @@ fn repository_row(
         })
         .label(label);
     if !visibility.is_empty() {
-        list_row = list_row.trailing_badge(Badge::new(visibility));
+        let meaning = if repo.visibility == Some(RepositoryVisibility::Public) {
+            Meaning::RepositoryPublic
+        } else {
+            Meaning::RepositoryRestricted
+        };
+        list_row = list_row.trailing_badge(meaning.badge(visibility));
     }
     let response = list_row
         .accessible_name(spoken.clone())
@@ -325,7 +329,7 @@ impl Browser {
             .body(|ui| {
                 self.choose(ui, &mut host, &mut source);
                 if active {
-                    Spinner::new().label("Loading repositories…").show(ui);
+                    working(ui, "Loading repositories…");
                 } else if let Some(problem) = &self.problem {
                     failed(ui, problem, &mut action);
                 } else {

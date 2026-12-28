@@ -9,11 +9,12 @@ use egui::{
 use egui_phosphor::regular as icon;
 
 use canopy_core::{ChangeKind, RefKind, RefLabel};
-use nectura_ui::kit::chip::{Badge, label_response, layout, radius_for};
+use nectura_ui::kit::chip::{label_response, layout, radius_for};
 use nectura_ui::kit::overlay::TooltipExt;
 use nectura_ui::kit::{ForceState, Interact, paint};
 use nectura_ui::theme::{self, Palette};
 
+use crate::ui::meaning::Meaning;
 use crate::ui::widgets;
 
 /// A grouped diff total using the same fixed-width font, spacing and inks as the kit chip. A side
@@ -385,7 +386,8 @@ impl RefOverflow {
 
     pub fn show(self, ui: &mut Ui) -> Response {
         let tip = self.hidden.join("\n");
-        Badge::new(format!("+{}", self.hidden.len()))
+        Meaning::Count
+            .badge(format!("+{}", self.hidden.len()))
             .tooltip(tip)
             .show(ui)
     }
@@ -528,10 +530,10 @@ mod tests {
                         assert_eq!(fill, branch.colors(p).0, "{} {kind:?}", p.name);
                     }
                     assert_eq!(pill.glyph_color(p), ink, "{} {kind:?}", p.name);
-                    // In the lane's own hue: gold must not turn brown, nor green grey.
+                    // A trace of the lane, in its own hue; the label carries the colour.
                     let [_, a, b] = nectura_ui::contrast::oklab(p.lane(lane));
                     let [_, x, y] = nectura_ui::contrast::oklab(fill);
-                    let share = if p.dark { 0.45 } else { 0.1 };
+                    let share = if p.dark { 0.12 } else { 0.06 };
                     assert!(
                         x.hypot(y) >= a.hypot(b) * share && a * x + b * y >= 0.0,
                         "{} lane {lane}: the pill lost its colour ({fill:?})",
@@ -588,7 +590,7 @@ mod tests {
                             .show(ui)
                             .rect
                             .height(),
-                        Badge::new("3").show(ui).rect.height(),
+                        Meaning::Count.badge("3").show(ui).rect.height(),
                         Keycap::new("K").show(ui).rect.height(),
                     ];
                 });

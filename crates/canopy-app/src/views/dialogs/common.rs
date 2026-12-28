@@ -264,7 +264,7 @@ fn path_row(
 }
 
 /// A spinner and what is running, while a dialog waits for its work.
-pub(super) fn working(ui: &mut Ui, text: &str) {
+pub(crate) fn working(ui: &mut Ui, text: &str) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     ui.horizontal(|ui| {
@@ -298,7 +298,6 @@ pub(super) fn recent_rows(
                 |n| n.to_string_lossy().into_owned(),
             );
             let r = ListRow::new(("open-recent", path))
-                .icon(icon::GIT_BRANCH)
                 .label(name)
                 .detail(tilde(path))
                 .tooltip(path.display().to_string())

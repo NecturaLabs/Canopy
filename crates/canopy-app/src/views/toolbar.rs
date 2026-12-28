@@ -8,9 +8,7 @@ use std::sync::Arc;
 use canopy_core::RemoteInfo;
 use canopy_core::forge::ForgeKind;
 use canopy_hosting::{RequestState, RequestSummary, StateFilter};
-use egui::{
-    Align, Id, Layout, RichText, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
-};
+use egui::{Align, Id, Layout, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 use egui_phosphor::regular as icon;
 
 use crate::action::{Action, AppearanceChoice};
@@ -23,6 +21,7 @@ use crate::ui::kit::field::SearchField;
 use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::tabs::{DocTab, DocTabs, DocTabsEvent};
 use crate::ui::kit::{IconButton, Size, ToolButton, focus_visible, menu, paint};
+use crate::ui::meaning::Meaning;
 use crate::ui::motion;
 use crate::ui::theme::{self, ThemeId, palette};
 use crate::ui::widgets::forge_icon;
@@ -38,26 +37,21 @@ pub fn tabs(
     contrast: crate::settings::ContrastPref,
     actions: &mut Vec<Action>,
 ) {
-    let p = palette(ui.ctx());
     let m = theme::metrics();
     let compact = ui.ctx().content_rect().width() < theme::COMPACT_WIDTH;
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = theme::XS;
         ui.add_space(theme::MD);
-        art::show(ui, art::logo(), Vec2::splat(m.icon_xl));
-        ui.label(
-            RichText::new("Canopy")
-                .font(theme::heading(m.subtitle_size))
-                .color(p.text),
-        );
-        ui.add_space(theme::MD);
+        // The mark alone: the window's title already says the name.
+        art::show(ui, art::logo(), Vec2::splat(m.icon_tool + 2.0));
+        ui.add_space(theme::SM);
         // The tools on the right keep their room; the tabs scroll in the rest, and the "+" after
         // them stays in sight.
         let tools_id = ui.id().with("tab-strip-tools");
         let tools_w: f32 = ui.data(|d| d.get_temp(tools_id)).unwrap_or(0.0);
         let open_w = Size::Sm.height() + theme::XS;
         let room = (ui.available_width() - tools_w - theme::LG - open_w).max(m.control * 2.0);
-        let docs = doc_tabs(tabs);
+        let docs = doc_tabs(tabs, active);
         let shown = DocTabs::new(&docs, active)
             .max_width(room)
             .id_salt("repository-tabs")
@@ -150,11 +144,11 @@ fn tab_detail(tab: &RepoTab, index: usize) -> String {
 
 /// The kit's document tabs for the open repositories: keyed by path, with each one's sync state,
 /// whether it is working, and its path and switch shortcut in the tooltip.
-fn doc_tabs(tabs: &[RepoTab]) -> Vec<DocTab<'_>> {
+fn doc_tabs(tabs: &[RepoTab], active: usize) -> Vec<DocTab<'_>> {
     tabs.iter()
         .enumerate()
         .map(|(i, tab)| {
-            // Commits to push and pull, like the status bar, so every tab shows its sync state.
+            // Commits to push and pull, so a tab in the background shows its sync state.
             let (ahead, behind) = tab
                 .snap
                 .as_ref()
@@ -162,6 +156,8 @@ fn doc_tabs(tabs: &[RepoTab]) -> Vec<DocTab<'_>> {
                 .filter(|b| b.upstream.is_some())
                 .map_or((0, 0), |b| (b.ahead, b.behind));
             let detail = tab_detail(tab, i);
+            // The one on screen has its counts on Push and Pull.
+            let (ahead, behind) = if i == active { (0, 0) } else { (ahead, behind) };
             let doc = DocTab::new(&tab.path, &tab.name)
                 .icon(tab.icon)
                 .sync(ahead, behind)
@@ -336,7 +332,7 @@ pub fn actions_bar(ui: &mut Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
     let bare = full_w > width + 0.5;
     let squeezed = full_w - labels > width + 0.5;
     for tool in &mut tools {
-        tool.bare = bare && tool.group == SpareGroup::Places;
+        tool.bare = tool.group == SpareGroup::Places;
     }
     let bar = ui.max_rect();
     ui.scope(|ui| {
@@ -554,10 +550,19 @@ impl Spare {
             .tooltip(self.tooltip.clone())
             .enabled(self.enabled)
             .icon_only(self.bare)
+            // Fetch, Pull and Push are found by their arrows; the others by their names.
+            .label_only(self.group == SpareGroup::Work)
             .disabled_reason(self.reason.clone());
         if let Some(badge) = &self.badge {
             // The count alone: the tool's own arrow says which way.
-            button = button.badge(badge.trim_start_matches(['↓', '↑']));
+            let waits = if badge.starts_with('↓') {
+                Meaning::Behind
+            } else {
+                Meaning::Ahead
+            };
+            button = button
+                .badge(badge.trim_start_matches(['↓', '↑']))
+                .badge_tone(waits.tone());
         }
         match self.tool {
             Some(tool) => running.show(ui, button, tool, self.shortcut),
@@ -1009,7 +1014,7 @@ fn view_tabs(
     let mut chosen = view;
     let mut tabs = ViewTabs::with_icons(&mut chosen, &options)
         .compact(compact)
-        .strong_badges(true)
+        .bare(true)
         .badge(1, changes)
         .badge(2, n)
         // The tools after the switcher keep their place as the counts come and go (a commit
@@ -2439,6 +2444,6 @@ mod tests {
         );
         assert!(tab_detail(&tabs[0], 0).starts_with("alpha"));
         assert!(!tab_detail(&tabs[1], 1).contains(note));
-        assert_eq!(doc_tabs(&tabs).len(), 2);
+        assert_eq!(doc_tabs(&tabs, 0).len(), 2);
     }
 }

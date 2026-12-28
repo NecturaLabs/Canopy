@@ -77,23 +77,25 @@ pair is also apart in lightness, green lighter than red in dark themes, so it re
 | Daylight | `#DDF6E7` / `#BDEDD2` | `#FFE9E7` / `#FFD1CE` | `#016B3B` | `#AF001A` |
 | Observatory | `#022C1D` / `#003D2A` | `#41141C` / `#5A1A27` | `#3FE0A2` | `#FF787C` |
 
-Three themes. Midnight and Daylight are round-2 concept 1, the look the owner locked: one design
-in dark and in light (`CONCEPT_ONE` in `theme.rs`, `the_default_themes_are_concept_one`).
+Three themes. Midnight and Daylight are round-2 concept 1, one design in dark and in light
+(`CONCEPT_ONE` in `theme.rs`, `the_default_themes_are_concept_one`), in Canopy's own colours: one blue
+and neutral greys instead of the concept's indigo on blue-black, which was another product's and read
+as a default nobody chose (owner, 2026-12-28).
 Observatory is the Midnight that build 690 shipped, kept as a theme of its own with its navy
 ground, periwinkle signature, selection bar, zenith lift and constellation art
 (`observatory_is_the_released_midnight`).
 
 | Theme | Idea | Ground and signature |
 |---|---|---|
-| Midnight (default) | Concept 1 | neutral blue-black `#0F1012` under `#151619` chrome, `#2A2C31` seams, an indigo `#5E6AD2` primary and `#7C86FF` focus |
-| Daylight | Concept 1 by day | white canvas `#FFFFFF` under `#F7F7F8` chrome, `#DCDCE0` seams, the same indigo primary |
+| Midnight (default) | Concept 1 | neutral near-black `#101010` under `#161616` chrome, `#2C2C2C` seams, a blue `#2A75D3` primary and `#4295FE` focus |
+| Daylight | Concept 1 by day | white canvas `#FFFFFF` under `#F7F7F7` chrome, `#DCDCDC` seams, the same blue primary |
 | Observatory | Build 690's Midnight | navy-ink `#0B0F19` under `#111723` chrome, a periwinkle `#646CD6` primary, starlight links |
 
 Custom is a fourth choice, not a palette in the table: Midnight or Daylight recoloured from the
 user's choices (`nectura-ui/src/custom_theme.rs`, saved as `custom_theme`). Settings, Appearance shows a
 "Custom theme" group when it is chosen: Based on (Midnight or Daylight), Accent (nine hue swatches),
 Accent hue (0 to 359), Accent intensity (20 to 140%), Tint (the same swatches), Tint hue and Tint
-strength (0 to 100%). The defaults are Midnight's own colours. The accent recolours the indigo
+strength (0 to 100%). The defaults are Midnight's own colours. The accent recolours the blue
 family (accent, focus, selection, the primary button and its tones) and the tint gives the grounds,
 lines and text a hue. Every colour keeps its luminance; the grounds are then kept as far apart as
 the base keeps them (Standard's panel 2.5 L* from its panes, Deeper's cards 4 L* from the window),
@@ -147,6 +149,41 @@ tall (`theme::MIN_TARGET`), WCAG 2.5.8's 24 CSS pixels read as 24 points at 100%
 `LinkButton::max_text_width` elides long labels while retaining the whole accessible name; the
 commit header uses it for long author names and provides their full text in a tooltip.
 
+### Colour by meaning
+
+A badge, a chip or a status glyph takes its colour from what it says, never from its place. The
+kit has eight tones (`kit::Tone`), and `ui/meaning.rs` in the application gives every meaning one of
+them. Views ask for `Meaning::RequestMerged.badge("Merged")`; `clippy.toml` refuses a badge or chip
+made any other way, so a new one has to say what it means.
+
+| Tone | Hue | What it says | Used for |
+|---|---|---|---|
+| `Success` | green | good, passed, ready | an open request, passed checks, an approval, a good bisect commit, signing on |
+| `Danger` | red | failed or refused | a closed request, failed checks, changes requested, a bad bisect commit, signing that will fail, conflicts, unread errors |
+| `Warning` | amber | still running, or needs the user | running checks, files not downloaded, downloads off until the folder is trusted |
+| `Done` | violet | finished and put away | a merged request |
+| `Information` | cyan | worth knowing, asks for nothing | a review without a verdict, commits to pull, a commit the upstream has, a public repository, a recommended choice, an update, an information toast |
+| `Accent` | the theme's | yours | commits to push, an overridden setting, unread notifications |
+| `Quiet` | slate | a state that is quiet on purpose | a draft, a review nobody gave yet, a skipped check or commit, signing off, a private repository, a renamed file |
+| `Neutral` | grey | no state at all | counts, `+N`, topics, checks that are not loaded |
+
+Two rules hold everywhere (tests in `ui/meaning.rs`): the states of one thing never share a tone, and
+only a label without a state is grey. Meanings of one kind do share a tone (passed checks and an
+approval are both green), and their glyphs tell them apart: colour never carries a meaning alone. In
+the sidebar the branch glyphs stay grey, because only the checked-out branch is in colour there. The
+amber and red of a line about merging say how serious it is, not what state a review is in.
+
+`information`, `done` and `quiet` are the text colours, 4.5:1 on every ground and row state; their
+washes are in `Palette::tones`. The built-in themes keep any two tones at least 0.035 apart in Oklab
+(`tones_are_told_apart_by_eye`; quiet and neutral 0.02). A custom theme keeps its base's tones, so an
+accent picked in one of their hues looks like that tone.
+
+| Theme | `information` | `done` | `quiet` |
+|---|---|---|---|
+| Midnight | `#6AD5E2` | `#D79FFF` | `#A4B4CA` |
+| Daylight | `#00626D` | `#762AA7` | `#47566D` |
+| Observatory | `#8AE2E9` | `#DFACFF` | `#B1BFD3` |
+
 ### Colour in requests
 
 A request row and the details header keep colour for what it means: the state glyph, the checks and
@@ -175,7 +212,7 @@ panel colour. Midnight's set:
 
 | Index | Hex | | Index | Hex |
 |---|---|---|---|---|
-| 0 | `#7C86FF` indigo | | 5 | `#EE8266` coral |
+| 0 | `#4295FE` blue | | 5 | `#EE8266` coral |
 | 1 | `#4CC38A` green | | 6 | `#CB81E4` orchid |
 | 2 | `#E5739F` rose | | 7 | `#43C3C3` teal |
 | 3 | `#D9A54A` gold | | 8 | `#9EBF5F` leaf |
@@ -184,7 +221,26 @@ panel colour. Midnight's set:
 Lanes 0 to 3 are concept 1's; 4 to 8 are derived at the same lightness and 9 is a near-neutral, with 6 moved the
 smallest step that keeps every pair dE 25 apart.
 
-Avatar backgrounds are picked from the same ten colours by a stable hash of the author's email.
+A ref is a tag (`radius_sm` corners) with a trace of its lane under a label in it (`Palette::pill`); only
+the checked-out branch has a full ground. Twenty solid pills were louder than the commits.
+
+### Only what earns its place
+
+What the window leaves out, and why (owner, 2026-12-28; after Linear's "don't compete for attention you
+haven't earned" and "structure should be felt, not seen"):
+
+- **Icons** stand where they say something a word beside them does not: a state (merged, gone, missing),
+  a warning, a tool without a label. Views, branches, tags, stashes, settings pages and the titles of
+  dialogs are words. Fetch, Pull and Push keep their arrows; Branch to Pop are names; Terminal,
+  Files and the host are icons with tooltips.
+- **Counts** are plain numbers, and each is shown once for the branch in front of you: Push and
+  Pull, and the sidebar. A tab shows its counts while it is in the background.
+- **Lines**: one runs round the content, with 10-point corners where it meets the sidebar
+  (`content_frame`); the bars and the sidebar are one quiet frame. A header is told apart by its
+  title, a settings row by space. High contrast draws them all.
+- **Fills** are for the one or two actions a view is for (Commit, Merge…, Approve). Other header
+  actions are words until the pointer is on them.
+- **Selection** is neutral; the accent marks what can be pressed, where you are and what is new.
 
 ## Typography
 
@@ -197,8 +253,9 @@ subset of Noto Sans CJK (everyday Han, kana and Hangul, 5.7 MB), so CJK file nam
 messages draw in a matching sans instead of missing-glyph boxes. No system font is read, so every
 symbol in Canopy's own text has to be in a bundled face; `crates/canopy-app/tests/ui_symbols.rs`
 fails on one that is not.
-Inter Regular, Medium and SemiBold distinguish body text, controls and headings; monospace is
-reserved for code and identifiers. Sizes scale with the interface zoom and display density.
+Regular is what is read, Medium what is pressed, SemiBold only a title; monospace is reserved for
+code and identifiers. Light text on a dark theme is drawn with a coverage curve of 0.78: egui's own
+thickens it by a weight, which made every dark screen look bold. Sizes scale with the interface zoom and display density.
 
 One scale, as fields of the density's metrics (`theme::metrics()`); views never write a size of
 their own. Dense shrinks the scale where noted. Icon glyphs are sized for their optical weight and
@@ -206,17 +263,17 @@ are not part of the scale.
 
 | Token | Font | Size (pt), Comfortable / Dense | Use |
 |---|---|---|---|
-| `hero_size` | Inter SemiBold | 38 | Welcome screen title |
-| `display_size` | Inter SemiBold | 24 | The About dialog's name |
-| `headline_size` | Inter SemiBold | 15.5 / 14 | The detail pane's commit subject, first-run dialog headings |
+| `hero_size` | Inter SemiBold | 38 | Unused in Canopy |
+| `display_size` | Inter SemiBold | 24 | Canopy's name in Welcome and About |
+| `headline_size` | Inter SemiBold | 15 / 14 | The detail pane's commit subject, first-run dialog headings |
 | `title_size` | Inter SemiBold | 15 | View and dialog titles, the palette query |
-| `subtitle_size` | Inter SemiBold | 14 / 13.5 | Card and group titles, the repository name |
+| `subtitle_size` | Inter SemiBold | 13 / 13.5 | Card and group titles, the repository name |
 | `lead_size` | Inter Medium or SemiBold | 13 / 12 | The text that leads a row, field labels, primary buttons |
 | `body_size` | Inter Regular or Medium | 13 / 12 | Default text, table rows, buttons |
-| `meta_size` | Inter Regular | 12.5 / 12 | Metadata beside a row's main text, toast bodies, setting descriptions |
-| `small_size` | Inter Regular or Medium | 11.5 / 11 | Hints, ref pills, status bar, section labels and table headers (`theme::section_label`) |
-| `micro_size` | JetBrains Mono Regular | 10.5 | Counts at the end of a row or a section label |
-| `mono_size` | JetBrains Mono Regular | 12.5 / 12 | Diffs, commit message editor, error output |
+| `meta_size` | Inter Regular | 12 | Metadata beside a row's main text, toast bodies, setting descriptions |
+| `small_size` | Inter Regular or Medium | 12 / 11 | Hints, ref pills, status bar, section labels and table headers (`theme::section_label`) |
+| `micro_size` | JetBrains Mono Regular | 11 | Counts at the end of a row or a section label |
+| `mono_size` | JetBrains Mono Regular | 12 | Diffs, commit message editor, error output |
 | `sha_size` | JetBrains Mono Regular | 12 | Short SHAs and History dates |
 | `chord_size` | JetBrains Mono Regular | 11 / 10.5 | Keycaps |
 
@@ -478,7 +535,7 @@ in the density's metrics:
   is one (texts "Checks passed", "Checks failed", "Checks running"; a neutral state such as a
   skipped pipeline shows nothing), otherwise from the request's remembered details ("All N checks
   passed", "N of M checks failed"…). "Review required" (GitHub only) is `USER_CIRCLE_DASHED` in
-  `Tone::Neutral`: a to-do, not a warning. A positive comment count uses the comment field
+  `Tone::Quiet`: a to-do, not a warning. A positive comment count uses the comment field
   colour and a chat icon beside these glyphs in both densities. The tooltip and accessible
   row name say the count in words; they still do when the row is too narrow for the badge.
   The title keeps its minimum space. Zero and unavailable counts have no badge.
@@ -517,13 +574,9 @@ in the density's metrics:
   at most 32% of the bar (320 points at most) and the upstream's name 24% (240 points at most);
   a longer name is cut in its middle with "…", with the full name in its tooltip and accessible name.
   An item that does not fit whole in what is left is left out, never cut.
-- Welcome offers Open, Clone and New as three cards. Each shows a plain icon aligned with
-  its shortcut, the verb and a short hint. Below 300 points of available height the actions
-  take the place of the illustration and title. Browse my GitHub repositories follows the
-  cards, with recent repositories in the same column.
-- The welcome illustration's layout bounds end just below its trunk. The stack uses the height
-  saved there to sit nearer the vertical centre at tall window sizes, keeping the title close to
-  the art and reducing the empty space below the actions.
+- Welcome is one left-aligned column of 440 points: the mark and the name, then Open, Clone, New
+  and Browse my repositories as rows with their keys, then the recent repositories. No
+  illustration, cards or keycaps: it is a list of what you can open.
 - SSH host trust uses equal outlined choices, with refusal focused when nothing else has focus.
   Host/fingerprint lead; raw SSH text is in Details. Copy and published-fingerprint comparison
   links help users verify the key; parsing never grants trust.
@@ -806,7 +859,8 @@ the name; unsigned commits have no mark.
 
 The rest of the kit, each with the states `--overlay gallery` shows:
 
-- `Badge` is a small rounded count or status label, neutral unless a `Tone` tints it;
+- `Badge` is a small rounded count or status label, neutral unless a `Tone` tints it (in the
+  application, the tone of its `Meaning`);
   `CountBadge` shows mono digits capped at `99+`.
 - `StatusDot` is a small circle with a ring of the surface behind it; `.pulse()` breathes while
   something runs (still with reduced motion).
@@ -1014,9 +1068,8 @@ Hard reset marked in danger colour and confirmed before it runs.
 ### Avatar
 
 A circle, 18/16 points in rows and lists, 24 in details, 30 in the large size and 48 on the
-author card, filled with a lane colour chosen by hashing the displayed identity after case and
-punctuation are removed. A Git author name and matching host handle therefore get the same colour
-without needing an account lookup. It always shows one initial; account pictures fill the same
+author card, on the neutral `badge` ground: a colour nobody chose says nothing about a person, and a
+column of coloured discs drew the eye to the least important part of a row. It always shows one initial; account pictures fill the same
 circle, with initials while unavailable or downloads are disabled. History and commit details share a twelve-hour local cache; a failed refresh retains
 the last picture, and an author without a picture keeps initials (never a generated pattern).
 

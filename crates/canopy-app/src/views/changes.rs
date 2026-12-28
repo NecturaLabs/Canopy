@@ -15,7 +15,6 @@ use crate::tab::{ChangesPane, FileSelection, RepoTab};
 use crate::ui::art;
 use crate::ui::kit::anim::Flip;
 use crate::ui::kit::button::Operation;
-use crate::ui::kit::chip::CountBadge;
 use crate::ui::kit::choice::Segmented;
 use crate::ui::kit::field::{TextArea, TextField};
 use crate::ui::kit::progress::Spinner;
@@ -23,6 +22,7 @@ use crate::ui::kit::row::{PAD, Roving, RowKind, Selection};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::toggle::Checkbox;
 use crate::ui::kit::{Button, IconButton, Size, Tone, menu, paint};
+use crate::ui::meaning::Meaning;
 use crate::ui::motion;
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets::head_name;
@@ -505,7 +505,7 @@ fn list_header(
                 .max_rect(Rect::from_min_max(pos2(after, rect.top()), rect.max))
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        CountBadge::new(count).tone(Tone::Danger).show(&mut badge);
+        Meaning::Conflicts.count_badge(count).show(&mut badge);
     } else {
         let format = crate::number_format::in_view(ui);
         let count = ui.painter().layout_no_wrap(
