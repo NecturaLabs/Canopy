@@ -76,6 +76,12 @@ python3 tools/notices.py --check
 # LICENSES/ (REUSE layout, which licence scanners look for) holds the root licence texts unchanged.
 cmp LICENSE-MIT LICENSES/MIT.txt
 cmp LICENSE-APACHE LICENSES/Apache-2.0.txt
+if command -v reuse >/dev/null; then
+  step "reuse lint"
+  reuse lint --quiet
+else
+  printf '\n(reuse not installed; CI runs it)\n'
+fi
 
 step "tools/check-docs.py"
 python3 tools/check-docs.py
