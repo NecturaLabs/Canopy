@@ -246,16 +246,15 @@ install or upgrade. Windows installer hardening and native verification are stil
 `.zip` (Windows), each holding one folder `canopy-build-<number>-<target>/` with `README.md`,
 `LICENSE`, `legal/` and:
 
-- Linux (`x86_64-unknown-linux-gnu`; `aarch64-unknown-linux-gnu` cross-compiled, experimental):
+- Linux (`x86_64-unknown-linux-gnu`; `aarch64-unknown-linux-gnu` cross-compiled):
   `canopy`, the desktop entry, the metainfo, and `io.necturalabs.Canopy.png`.
-- macOS (`aarch64-apple-darwin`; `x86_64-apple-darwin` cross-compiled, experimental):
+- macOS (`aarch64-apple-darwin`; `x86_64-apple-darwin` cross-compiled):
   `Canopy.app`, ad-hoc signed, not notarised. The installer downloads with curl, so Gatekeeper
   does not quarantine it; an archive downloaded in a browser is blocked the first time it opens,
   until Open Anyway is chosen in System Settings → Privacy & Security.
 - Windows (`x86_64-pc-windows-msvc`): `canopy.exe`.
 
-An experimental build may fail without holding back the release; the installer then reports
-that the platform has no build. Releases are immutable: every file is attached before a release
+Every target is required: a build that fails stops the release. Releases are immutable: every file is attached before a release
 is published, and none can be changed afterwards. The release also attaches `install.sh`,
 `install.ps1`, `toolchain.txt` and `SHA256SUMS`. A stable release commits the two scripts to
 `canopy/` in app-updates next to `latest.json`. Beta builds never replace them.

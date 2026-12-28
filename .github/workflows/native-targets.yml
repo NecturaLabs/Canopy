@@ -1,8 +1,14 @@
-name: Linux ARM64 validation
+# Tests on the processors the release cross-compiles for. CI's own test job runs on x86_64 Linux,
+# Apple silicon and Windows; Linux arm64 and Intel macOS run here before a promotion to main, every
+# week, and by hand.
+name: Native targets
 
-# Started by hand. Separate from CI's required Tests job; it does not promote a release target.
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "41 4 * * 1"
 
 permissions: {}
 
@@ -16,29 +22,36 @@ env:
 
 jobs:
   native:
-    name: Test and launch on Linux ARM64
-    runs-on: ubuntu-22.04-arm
-    timeout-minutes: 45
+    name: Tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux arm64, os: ubuntu-22.04-arm, machine: aarch64, target: aarch64-unknown-linux-gnu }
+          - { name: macOS Intel, os: macos-15-intel, machine: x86_64, target: x86_64-apple-darwin }
     steps:
-      - name: Check the runner architecture
+      - name: Check the processor
         shell: bash
-        run: |
-          test "$RUNNER_OS" = Linux
-          test "$RUNNER_ARCH" = ARM64
-          test "$(uname -m)" = aarch64
+        env:
+          MACHINE: ${{ matrix.machine }}
+        run: test "$(uname -m)" = "$MACHINE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           submodules: true
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: linux-arm64-native
+          cache-key: native-${{ matrix.target }}
       - name: Check the Rust host
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          test "$(rustc -Vv | sed -n 's/^host: //p')" = aarch64-unknown-linux-gnu
+          test "$(rustc -Vv | sed -n 's/^host: //p')" = "$TARGET"
       - name: Configure Git for tests
         shell: bash
         run: |
@@ -51,11 +64,13 @@ jobs:
       - name: Run the workspace tests
         run: cargo test --workspace --locked --no-fail-fast
       - name: Install the tools for the hidden-window check
+        if: runner.os == 'Linux'
         run: >
           sudo apt-get update && sudo apt-get install -y --no-install-recommends
           pkg-config libwayland-dev wayland-protocols libwayland-bin
           libxkbcommon0 libegl1 libegl-mesa0 libgl1-mesa-dri
       - name: Launch Canopy on the local test compositor
+        if: runner.os == 'Linux'
         run: python3 tools/stall-check.py --require
       - name: Test the installer in its disposable fixture
         run: sh packaging/test-install.sh
