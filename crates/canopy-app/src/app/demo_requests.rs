@@ -30,7 +30,7 @@ static CHOSEN: OnceLock<Scenario> = OnceLock::new();
 
 /// What `--demo-requests` accepts, for `--help` and the error message.
 pub const SPECS: &str = "list, list-all, list-closed, list-unchecked, list-overflow, list-more, list-search, filtered, no-match, \
-<number>, busy, loading, details-loading, details-error, reload-error, error, signed-out or empty; prefix gitlab: for \
+<number>, busy, loading, details-loading, details-error, details-reload-error, reload-error, error, signed-out or empty; prefix gitlab: for \
 merge requests";
 
 /// Which part of the requests view to show.
@@ -60,6 +60,8 @@ enum Scene {
     DetailsLoading,
     /// The list is loaded and the selected request's details failed.
     DetailsError,
+    /// The selected request is loaded and a reload of it failed.
+    DetailsReloadError,
     /// The list is loaded and a reload of it failed.
     ReloadError,
     /// The list failed with a server error.
@@ -116,6 +118,7 @@ impl Scenario {
             "loading" => Scene::Loading,
             "details-loading" => Scene::DetailsLoading,
             "details-error" => Scene::DetailsError,
+            "details-reload-error" => Scene::DetailsReloadError,
             "reload-error" => Scene::ReloadError,
             "error" => Scene::Error,
             "signed-out" => Scene::SignedOut,
@@ -208,6 +211,7 @@ impl Scenario {
         requests.details_loading = false;
         requests.busy = None;
         requests.refresh_error = None;
+        requests.details_error = None;
         requests.filter = StateFilter::Open;
         tab.request_view = RequestView::default();
         let requests = &mut tab.requests;
@@ -282,6 +286,12 @@ impl Scenario {
                     "connection timed out".into(),
                 )
                 .to_string()));
+            }
+            Scene::DetailsReloadError => {
+                requests.list = list(StateFilter::Open);
+                requests.selected = Some(BUSY_NUMBER);
+                requests.details = details(kind, BUSY_NUMBER, now).map(|d| Ok(Arc::new(d)));
+                requests.details_error = Some(bad_gateway());
             }
             Scene::ReloadError => {
                 requests.list = list(StateFilter::Open);
@@ -1017,6 +1027,7 @@ mod tests {
             "loading",
             "details-loading",
             "details-error",
+            "details-reload-error",
             "reload-error",
             "error",
             "signed-out",
