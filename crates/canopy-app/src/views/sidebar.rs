@@ -600,9 +600,8 @@ pub fn show_on(
             if shown.len() + first > 0 { a11y::group(ui, if tree.is_empty() { Role::List } else { Role::Tree }, "Branches"); }
             motion_state.show_lane(ui, lane_paint, MotionLane::Branches, shown.len() + first, |ui, flip| {
             if let Some(name) = unborn {
-                let label = format!("{name} (no commits yet)");
                 flip.item(ui, MotionRow::Branch(name).key(), None, |ui| {
-                    let _ = row(ui, &Row { id: ui.id().with("unborn-branch"), glyph: icon::CHECK_CIRCLE, label: &label, selected: false, current: true, ahead: 0, behind: 0, hint: Some("Current branch; make the first commit to create it"), detail: None, spoken: None }, Some((list, 0)));
+                    let _ = row(ui, &Row { id: ui.id().with("unborn-branch"), glyph: icon::CHECK_CIRCLE, label: name, selected: false, current: true, ahead: 0, behind: 0, hint: Some("Current branch; make the first commit to create it"), detail: Some("no commits yet"), spoken: None }, Some((list, 0)));
                 });
             }
             animated_rows(ui, shown.len(), row_h, flip, |i| Some(branch_motion_key(&tree[shown[i].node], &snap.branches)), |ui, vi| {
@@ -820,7 +819,7 @@ pub fn show_on(
                 let mut spoken = format!("{name}, worktree on {on}");
                 // What the row says after the folder's name: the branch, unless the name already
                 // holds it, or in its place why the folder cannot be used.
-                let mut detail = Some(on.clone()).filter(|on| !name.contains(on.as_str()));
+                let mut detail = Some(on).filter(|on| !name.contains(on.as_str()));
                 match w.state {
                     WorktreeState::Ready => {}
                     WorktreeState::Missing => {

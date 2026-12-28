@@ -3025,7 +3025,7 @@ mod tests {
                     .iter()
                     .map(|(_, n)| n)
                     .find(is)
-                    .and_then(|n| n.bounds());
+                    .and_then(egui::accesskit::Node::bounds);
                 bounds.map(|b| {
                     let point = |x, y| pos2(nectura_ui::to_f32(x), nectura_ui::to_f32(y));
                     Rect::from_min_max(point(b.x0, b.y0), point(b.x1, b.y1))

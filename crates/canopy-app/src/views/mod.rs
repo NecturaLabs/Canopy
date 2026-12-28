@@ -61,7 +61,7 @@ pub(crate) fn read_failed(ui: &mut Ui, title: &str, message: &str, action: impl 
 #[derive(Clone)]
 struct Settled {
     rect: Rect,
-    shapes: Arc<Vec<ClippedShape>>,
+    shapes: Arc<[ClippedShape]>,
     /// When what replaces it was asked for.
     waiting: Option<f64>,
 }
@@ -86,7 +86,7 @@ pub(crate) fn steady(ui: &mut Ui, key: Id, loading: bool, add: impl FnOnce(&mut 
         });
         let settled = Settled {
             rect,
-            shapes: Arc::new(shapes),
+            shapes: shapes.into(),
             waiting: None,
         };
         ui.data_mut(|d| d.insert_temp(key, settled));
