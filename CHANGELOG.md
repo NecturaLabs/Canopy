@@ -17,7 +17,8 @@ only the current build keeps a release, and the notes of every build stay in
   cherry-pick and revert, with three-way conflict resolution.
 - GitHub and GitLab (self-hosted included) pull and merge requests through your `gh` or `glab`
   sign-in, with checks and reviews; Canopy stores no token.
-- Keyboard first: a command palette, a shortcut cheatsheet, vim motions and single-key actions.
+- Keyboard first: a command palette, a shortcut cheatsheet, vim motions and single-key actions. Every
+  control can be reached without a pointer, and every action can have keys of your own.
 - Themes with high-contrast variants and an option to match the system's light or dark mode,
   interface zoom, reduced motion, and settings that show your git configuration beside Canopy's
   recommendations.

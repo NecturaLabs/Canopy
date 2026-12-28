@@ -19,7 +19,7 @@ These come from the owner (AGENTS.md) and are enforced by tests and by `keyboard
 1. **Never bind Super.** It belongs to the window manager (Omarchy's modifier). `dispatch` also
    fires nothing while Super is held, so a window-manager chord cannot reach a bare key.
 2. **Bare keys never fire while a text field has focus.** Only `Section::Anywhere` bindings work
-   while typing, so they must carry Ctrl (Cmd on macOS; the `ctrl` field of `Chord`), or be F5 or
+   while typing, so they must carry Ctrl (Cmd on macOS; the `ctrl` field of `Chord`), or be a function key or
    Escape. Every other section is a bare-key section (`Section::is_bare`): no Ctrl, except vim's
    half-page motions in lists. A focused button, checkbox or list also keeps Space, Enter and the
    arrows (`keymap::widget_key`), and an open dialog, settings screen or palette disables
@@ -90,7 +90,7 @@ In `keymap.rs`:
 ## 4. Tests (`mod tests` in `keymap.rs`)
 
 Run `cargo test -p canopy-app keymap`. The existing tests guard the rules: no chord bound twice;
-bare sections have no Ctrl and `Anywhere` chords need Ctrl, F5 or Escape; `Chord::label` reads
+bare sections have no Ctrl and `Anywhere` chords need Ctrl, a function key or Escape; `Chord::label` reads
 naturally; `matching_respects_shift`; Super never reaches bare keys; `gg` needs two presses; the
 cheatsheet lists each command once; `every_command_with_a_hint`. Extend them for the new row:
 
@@ -104,8 +104,8 @@ Never loosen one of the guard tests to fit a chord; change the chord.
 
 ## 5. Docs and look
 
-- `docs/keybindings.md` is the reference derived from the table (the module doc of `keymap.rs`
-  points at it). Update it in the same change. The README's shortcut table is a copy and goes
+- The tables of `docs/keybindings.md` are written from the table: run `CANOPY_WRITE_DOCS=1 cargo test
+  -p canopy-app the_reference_page` in the same change; the test fails while they differ. The README's shortcut table is a copy and goes
   stale: link to the reference instead of extending it.
 - `CHANGELOG.md` under `[Unreleased]`, and `docs/features.md` if the feature row changes.
 - Screenshot the cheatsheet and Settings → Keyboard (`screenshot` skill): `tools/screenshot.sh

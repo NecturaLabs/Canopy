@@ -1029,6 +1029,34 @@ mod tests {
         assert_eq!(valid.message(path), "Imported from keys.json.");
     }
 
+    /// Several keys for a row, a tab jump and a removed key travel in a file as they are; a row that
+    /// asks for one key too many, twice the same or another row's is left out whole.
+    #[test]
+    fn a_file_carries_several_keys_for_a_row() {
+        let text = file_with_keys(
+            r#"{"Fetch.Repository": "F V", "JumpTab2.Anywhere": "ctrl+J ctrl+2",
+                "CherryPick.History": "X", "Stash.Repository": "unbound",
+                "Pull.Repository": "P P", "Push.Repository": "shift+P J",
+                "NewBranch.Repository": "N F1 F2 F3 F4"}"#,
+        );
+        let imported = import(&Settings::default(), &text).unwrap();
+        assert_eq!(imported.ignored_shortcuts, 3);
+        let kept = &imported.settings.keybindings;
+        assert_eq!(
+            kept.keys().collect::<Vec<_>>(),
+            [
+                "CherryPick.History",
+                "Fetch.Repository",
+                "JumpTab2.Anywhere",
+                "Stash.Repository"
+            ]
+        );
+        assert_eq!(kept["Fetch.Repository"], "F V");
+        let again = import(&Settings::default(), &export(&imported.settings).unwrap()).unwrap();
+        assert_eq!(again.settings.keybindings, *kept);
+        assert_eq!(again.ignored_shortcuts, 0);
+    }
+
     #[test]
     fn the_message_names_what_was_kept_and_what_was_ignored() {
         let imported = Imported {

@@ -1495,16 +1495,19 @@ pub enum Desktop {
     Omarchy,
     MacOs,
     Windows,
+    /// The input method daemon many Linux desktops run for Chinese, Japanese and Korean.
+    Fcitx,
 }
 
 impl Desktop {
     #[cfg(test)]
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Gnome,
         Self::Kde,
         Self::Omarchy,
         Self::MacOs,
         Self::Windows,
+        Self::Fcitx,
     ];
 
     fn name(self) -> &'static str {
@@ -1514,6 +1517,7 @@ impl Desktop {
             Self::Omarchy => "Omarchy",
             Self::MacOs => "macOS",
             Self::Windows => "Windows",
+            Self::Fcitx => "Fcitx",
         }
     }
 
@@ -1522,7 +1526,9 @@ impl Desktop {
         match self {
             Self::MacOs => cfg!(target_os = "macos"),
             Self::Windows => cfg!(windows),
-            Self::Gnome | Self::Kde | Self::Omarchy => cfg!(all(unix, not(target_os = "macos"))),
+            Self::Gnome | Self::Kde | Self::Omarchy | Self::Fcitx => {
+                cfg!(all(unix, not(target_os = "macos")))
+            }
         }
     }
 }
@@ -1560,7 +1566,7 @@ const fn kept(desktop: Desktop, held: Modifiers, key: Key, does: &'static str) -
 /// reads nothing while it is held. No default binds one of these
 /// (`no_default_binds_a_chord_the_system_keeps`); a key the user chooses may, and Settings says so.
 const RESERVED: &[Reserved] = {
-    use Desktop::{Gnome, Kde, MacOs, Omarchy, Windows};
+    use Desktop::{Fcitx, Gnome, Kde, MacOs, Omarchy, Windows};
     &[
         kept(Gnome, ALT, Key::Tab, "switch windows"),
         kept(Gnome, ALT.plus(SHIFT), Key::Tab, "switch windows"),
@@ -1576,12 +1582,16 @@ const RESERVED: &[Reserved] = {
             "reach the top bar",
         ),
         kept(Gnome, CTRL.plus(ALT), Key::Delete, "log out"),
-        kept(Gnome, CTRL.plus(ALT), Key::T, "open a terminal"),
+        kept(
+            Gnome,
+            CTRL.plus(ALT).plus(SHIFT),
+            Key::R,
+            "record the screen",
+        ),
         kept(Gnome, CTRL.plus(ALT), Key::ArrowLeft, "switch workspaces"),
         kept(Gnome, CTRL.plus(ALT), Key::ArrowRight, "switch workspaces"),
         kept(Gnome, CTRL.plus(ALT), Key::ArrowUp, "switch workspaces"),
         kept(Gnome, CTRL.plus(ALT), Key::ArrowDown, "switch workspaces"),
-        kept(Gnome, CTRL, Key::Space, "switch input methods"),
         kept(Kde, ALT, Key::Tab, "switch windows"),
         kept(Kde, ALT.plus(SHIFT), Key::Tab, "switch windows"),
         kept(Kde, ALT, Key::F2, "open KRunner"),
@@ -1591,7 +1601,13 @@ const RESERVED: &[Reserved] = {
         kept(Kde, CTRL, Key::Escape, "show the running programs"),
         kept(Kde, CTRL.plus(ALT), Key::Escape, "force a window to quit"),
         kept(Kde, CTRL.plus(ALT), Key::Delete, "log out"),
-        kept(Kde, CTRL.plus(ALT), Key::T, "open a terminal"),
+        kept(Kde, CTRL.plus(ALT), Key::L, "lock the screen"),
+        kept(
+            Kde,
+            CTRL.plus(ALT),
+            Key::A,
+            "show a window that needs attention",
+        ),
         kept(Kde, CTRL, Key::F1, "switch desktops"),
         kept(Kde, CTRL, Key::F2, "switch desktops"),
         kept(Kde, CTRL, Key::F3, "switch desktops"),
@@ -1599,10 +1615,10 @@ const RESERVED: &[Reserved] = {
         kept(Kde, CTRL, Key::F7, "show the windows of a program"),
         kept(Kde, CTRL, Key::F9, "show the windows of a desktop"),
         kept(Kde, CTRL, Key::F10, "show every window"),
-        kept(Kde, CTRL, Key::Space, "switch input methods"),
+        kept(Kde, CTRL, Key::F12, "show the desktop"),
         kept(Omarchy, ALT, Key::Tab, "switch windows"),
         kept(Omarchy, ALT.plus(SHIFT), Key::Tab, "switch windows"),
-        kept(Omarchy, ALT, Key::Space, "open its menu"),
+        kept(Omarchy, ALT, Key::Space, "dictate"),
         kept(Omarchy, CTRL.plus(ALT), Key::Tab, "switch monitors"),
         kept(
             Omarchy,
@@ -1612,7 +1628,7 @@ const RESERVED: &[Reserved] = {
         ),
         kept(Omarchy, CTRL.plus(ALT), Key::Delete, "close every window"),
         kept(Omarchy, NONE, Key::F9, "dictate"),
-        kept(Omarchy, CTRL, Key::Space, "switch input methods"),
+        kept(Fcitx, CTRL, Key::Space, "switch input methods"),
         kept(MacOs, MAC_CMD, Key::Tab, "switch programs"),
         kept(MacOs, MAC_CMD.plus(SHIFT), Key::Tab, "switch programs"),
         kept(
@@ -1622,6 +1638,9 @@ const RESERVED: &[Reserved] = {
             "switch programs",
         ),
         kept(MacOs, MAC_CMD, Key::Backtick, "switch windows"),
+        kept(MacOs, MAC_CMD.plus(SHIFT), Key::Backtick, "switch windows"),
+        kept(MacOs, MAC_CMD.plus(SHIFT), Key::Space, "ask Siri"),
+        kept(MacOs, MAC_CONTROL, Key::F3, "go to the Dock"),
         kept(MacOs, MAC_CMD, Key::Space, "open Spotlight"),
         kept(MacOs, MAC_CMD.plus(ALT), Key::Space, "search in Finder"),
         kept(MacOs, MAC_CONTROL, Key::Space, "switch input sources"),
@@ -1671,7 +1690,7 @@ const RESERVED: &[Reserved] = {
             Key::Delete,
             "show the security screen",
         ),
-        kept(Windows, CTRL, Key::Space, "switch input methods"),
+        kept(Windows, CTRL, Key::Space, "turn an input method on and off"),
     ]
 };
 
@@ -2097,6 +2116,72 @@ fn super_held(ctx: &egui::Context) -> bool {
 mod tests {
     use super::*;
 
+    /// The tables of `docs/keybindings.md`: every row with its default keys on each platform.
+    fn reference() -> String {
+        let keys = |row: &Binding, macos| {
+            let labels: Vec<String> = row
+                .default_chords(macos)
+                .into_iter()
+                .map(|chord| format!("`{}`", row.chord_label(chord, macos)))
+                .collect();
+            if labels.is_empty() {
+                "Not set".to_owned()
+            } else {
+                labels.join(" or ")
+            }
+        };
+        let mut page = String::new();
+        for section in Section::ALL {
+            page.extend([format!(
+                "\n## {}\n\n{}\n\n| Linux and Windows | macOS | Action |\n|---|---|---|\n",
+                section.title(),
+                match section {
+                    Section::Anywhere => "Work also while a text field has focus.",
+                    Section::Plan => {
+                        "Only in the Edit commits dialog. It takes the keyboard from everything \
+                         under it, so its keys can repeat the views'."
+                    }
+                    _ => "Only while no text field has focus.",
+                }
+            )]);
+            for row in BINDINGS.iter().filter(|row| row.section == section) {
+                page.extend([format!(
+                    "| {} | {} | {} |\n",
+                    keys(row, false),
+                    keys(row, true),
+                    row.description
+                )]);
+            }
+        }
+        page
+    }
+
+    /// The reference page is this table. After a change here, write it again with
+    /// `CANOPY_WRITE_DOCS=1 cargo test -p canopy-app the_reference_page`.
+    #[test]
+    fn the_reference_page_matches_the_table() {
+        const START: &str =
+            "<!-- keys: written by the test the_reference_page_matches_the_table -->";
+        const END: &str = "<!-- keys: end -->";
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("docs")
+            .join("keybindings.md");
+        let page = std::fs::read_to_string(&path)
+            .expect("the page")
+            .replace("\r\n", "\n");
+        let (before, rest) = page.split_once(START).expect("where the tables start");
+        let (tables, after) = rest.split_once(END).expect("where the tables end");
+        let wanted = format!("\n{}\n", reference());
+        if std::env::var_os("CANOPY_WRITE_DOCS").is_some() {
+            std::fs::write(&path, format!("{before}{START}{wanted}{END}{after}"))
+                .expect("the page is written");
+        } else {
+            assert!(tables == wanted, "docs/keybindings.md is behind the keymap");
+        }
+    }
+
     #[test]
     fn labels_read_naturally() {
         assert_eq!(
@@ -2348,7 +2433,7 @@ mod tests {
         for desktop in Desktop::ALL {
             let macos = desktop == Desktop::MacOs;
             let kept = RESERVED.iter().filter(|kept| kept.desktop == desktop);
-            assert!(kept.clone().count() > 5, "{desktop:?} keeps shortcuts too");
+            assert!(kept.clone().count() > 0, "{desktop:?} keeps shortcuts too");
             for kept in kept {
                 leaves_alone(desktop.name(), kept.key, kept.held, macos, None);
             }
@@ -3045,7 +3130,7 @@ mod tests {
         assert_eq!(rebind_problem(palette, ctrl(Key::Space)), None);
         assert_eq!(
             system_use(ctrl(Key::Space)).as_deref(),
-            Some("GNOME uses Ctrl+Space to switch input methods, so it may not reach Canopy.")
+            Some("Fcitx uses Ctrl+Space to switch input methods, so it may not reach Canopy.")
         );
         assert_eq!(system_use(ctrl(Key::K)), None);
     }

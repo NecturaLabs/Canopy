@@ -29,7 +29,8 @@ pub struct Entry {
     pub command: Option<crate::keymap::Command>,
 }
 
-fn category(entry: &Entry) -> Option<&str> {
+/// The heading an entry stands under; `None` for a recent repository, whose detail is its path.
+pub(crate) fn category(entry: &Entry) -> Option<&str> {
     match entry.detail.as_str() {
         "Requests" | "History" | "Repository" | "Appearance" | "Canopy" | "Help" | "View"
         | "Branch" | "Stash" | "Changes" | "Git LFS" | "Remote" | "Remote branch" | "Tab"

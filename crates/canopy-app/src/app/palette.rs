@@ -1344,6 +1344,270 @@ fn file_history_action(sel: &crate::tab::FileSelection) -> Option<Action> {
 mod tests {
     use super::*;
 
+    /// A repository with something for nearly every command: a commit selected under the
+    /// checked-out one, a hosting remote, git-flow, Git LFS, a submodule, a worktree that is gone,
+    /// an operation to undo, and changed files.
+    fn full_tab(view: View) -> RepoTab {
+        use canopy_core::{ChangeKind, CommitSummary, FileEntry, Oid, Signature};
+        let commit = |byte: u8, parent: Option<u8>| CommitSummary {
+            oid: Oid::from_bytes(&[byte; 20]).expect("an id"),
+            summary: format!("Commit {byte}"),
+            author: Signature {
+                name: "Ada".into(),
+                email: "ada@example.com".into(),
+                time: 0,
+                offset_minutes: 0,
+            },
+            parents: parent
+                .map(|byte| Oid::from_bytes(&[byte; 20]).expect("an id"))
+                .into_iter()
+                .collect(),
+        };
+        let file = |path: &str| FileEntry {
+            path: path.into(),
+            old_path: None,
+            kind: ChangeKind::Modified,
+            additions: 1,
+            deletions: 0,
+            lfs: false,
+            old_mode: None,
+            new_mode: None,
+        };
+        let branch = |name: &str, is_head| canopy_core::BranchInfo {
+            name: name.into(),
+            target: None,
+            is_head,
+            upstream: is_head.then(|| format!("origin/{name}")),
+            ahead: 0,
+            behind: 0,
+            worktree: None,
+        };
+        let mut snap = canopy_core::RepoSnapshot {
+            commits: vec![commit(1, Some(2)), commit(2, None)],
+            branches: vec![branch("feature/x", true), branch("main", false)],
+            worktrees: vec![canopy_core::WorktreeInfo {
+                path: "/work/gone".into(),
+                branch: None,
+                head: None,
+                current: false,
+                main: false,
+                state: canopy_core::WorktreeState::Missing,
+                locked: None,
+            }],
+            remotes: vec![canopy_core::RemoteInfo {
+                name: "origin".into(),
+                url: None,
+                default_branch: None,
+            }],
+            submodules: vec![canopy_core::SubmoduleInfo {
+                name: "vendor".into(),
+                path: "vendor".into(),
+                path_os: "vendor".into(),
+                url: None,
+                head_id: None,
+                index_id: None,
+                workdir_id: None,
+                conflicted: false,
+                dirty: None,
+            }],
+            ..Default::default()
+        };
+        snap.head = canopy_core::HeadInfo {
+            branch: Some("feature/x".into()),
+            oid: Some(snap.commits[0].oid),
+            detached: false,
+        };
+        snap.workflow.flow = Some(canopy_core::FlowConfig::default());
+        snap.workflow.head_base = Some("origin/main".into());
+        snap.status.unstaged = vec![file("src/main.rs")];
+        let selected = snap.commits[1].oid;
+        let mut tab = test_tab(snap);
+        tab.view = view;
+        tab.trust = RepoTrust::Trusted;
+        tab.selected_commit = Some(selected);
+        tab.lfs.set(std::sync::Arc::new(crate::worker::LfsInfo {
+            in_use: true,
+            ..Default::default()
+        }));
+        tab.forges = vec![(
+            "origin".to_owned(),
+            canopy_core::forge::Forge::parse("https://github.com/acme/widgets.git", &[])
+                .expect("a GitHub remote"),
+        )];
+        tab.file = Some(crate::tab::FileSelection {
+            source: canopy_core::DiffSource::Unstaged,
+            entry: file("src/main.rs"),
+            conflicted: false,
+        });
+        let made = Op::CreateBranch {
+            name: "topic".into(),
+            start: None,
+            checkout: false,
+        };
+        let step = canopy_core::undo::UndoStep::DeleteBranch {
+            name: "topic".into(),
+            tip: Oid::ZERO_SHA1,
+        };
+        tab.undo = Some(crate::undo::Named::new(&made).finished(step));
+        tab
+    }
+
+    /// The states whose palettes together hold every command.
+    fn every_palette() -> Vec<Vec<(Entry, Action)>> {
+        let mut palettes = Vec::new();
+        let mut show = |tabs: Vec<RepoTab>| {
+            let mut app = test_app();
+            app.tabs = tabs;
+            palettes.push(app.palette_entries());
+        };
+        show(Vec::new());
+        show(vec![full_tab(View::History), full_tab(View::Changes)]);
+        show(vec![full_tab(View::Changes)]);
+        show(vec![full_tab(View::Requests)]);
+        // Before git-flow, without a remote, stopped in a rebase.
+        let mut plain = full_tab(View::History);
+        plain.forges.clear();
+        if let Some(snap) = plain.snap.as_mut().map(std::sync::Arc::make_mut) {
+            snap.workflow.flow = None;
+            snap.remotes.clear();
+            snap.state = canopy_core::RepoState::Rebase;
+        }
+        show(vec![plain]);
+        // A conflict in a merge that is ready to be committed.
+        let mut merging = full_tab(View::Changes);
+        merging.commit_summary = "Merge topic".into();
+        if let Some(snap) = merging.snap.as_mut().map(std::sync::Arc::make_mut) {
+            snap.state = canopy_core::RepoState::Merge;
+        }
+        if let Some(file) = &mut merging.file {
+            file.conflicted = true;
+        }
+        merging.resolver = Some(crate::tab::Resolver::new("src/main.rs".into()));
+        show(vec![merging]);
+        palettes
+    }
+
+    /// #176: every command is in the palette while there is something for it to do. What moves
+    /// through a list or answers a dialog is only a key.
+    #[test]
+    fn every_command_is_in_the_palette() {
+        use Command as C;
+        let offered: Vec<Command> = every_palette()
+            .iter()
+            .flatten()
+            .filter_map(|(entry, _)| entry.command)
+            .collect();
+        let missing: Vec<Command> = keymap::BINDINGS
+            .iter()
+            .map(|row| row.command)
+            .filter(|command| !offered.contains(command))
+            .filter(|command| {
+                !matches!(
+                    command,
+                    // Keys of a list, a pane or a dialog.
+                    C::Palette
+                        | C::Dismiss
+                        | C::ContextMenu
+                        | C::NextPane
+                        | C::PrevPane
+                        | C::Down
+                        | C::Up
+                        | C::PageDown
+                        | C::PageUp
+                        | C::First
+                        | C::Last
+                        | C::PlanNext
+                        | C::PlanPrev
+                        | C::PlanPick
+                        | C::PlanReword
+                        | C::PlanEdit
+                        | C::PlanSquash
+                        | C::PlanFixup
+                        | C::PlanDrop
+                        | C::PlanLater
+                        | C::PlanEarlier
+                        // The entries of tabs three to nine are those of more open tabs.
+                        | C::JumpTab(3..)
+                        // Offered with a diff, or during a bisect; their own tests cover them.
+                        | C::FocusChangedLine
+                        | C::BisectFirstGood
+                        | C::BisectMarkGood
+                        | C::BisectMarkBad
+                        | C::BisectSkip
+                        | C::BisectReset
+                )
+            })
+            .collect();
+        assert!(missing.is_empty(), "not in the palette: {missing:?}");
+    }
+
+    /// #176: an entry without a command is about one named thing (a branch, a repository, a theme),
+    /// and every entry but those of recent repositories stands under a heading of its own.
+    #[test]
+    fn only_entries_about_one_thing_have_no_command() {
+        let mut app = test_app();
+        app.settings.recent = vec![PathBuf::from("/work/recent")];
+        let mut palettes = every_palette();
+        palettes.push(app.palette_entries());
+        for (entry, action) in palettes.iter().flatten() {
+            let named = matches!(
+                action,
+                Action::SetTheme(_)
+                    | Action::SetAppearance(_)
+                    | Action::OpenRepo(_)
+                    | Action::RemoveWorktree(_)
+                    | Action::Op(Op::Checkout(_) | Op::CheckoutRemote { .. } | Op::Merge(..))
+            );
+            assert_eq!(entry.command.is_none(), named, "{}", entry.label);
+            assert_eq!(
+                crate::ui::palette::category(entry).is_none(),
+                matches!(action, Action::OpenRepo(_)),
+                "{} is under {}",
+                entry.label,
+                entry.detail
+            );
+        }
+    }
+
+    /// A key does what the palette's entry does, and nothing while the palette has none.
+    #[test]
+    fn a_commands_key_runs_its_palette_entry() {
+        let ctx = egui::Context::default();
+        let run = |app: &mut CanopyApp, command| {
+            let mut actions = Vec::new();
+            app.command(&ctx, command, &mut actions);
+            actions
+        };
+        let mut app = test_app();
+        for command in [Command::Blame, Command::CherryPick, Command::UndoLast] {
+            assert!(
+                run(&mut app, command).is_empty(),
+                "{command:?} without a tab"
+            );
+        }
+        app.tabs.push(full_tab(View::History));
+        let picked = app.tabs[0].selected_commit.expect("a commit");
+        assert!(matches!(
+            run(&mut app, Command::CherryPick).as_slice(),
+            [Action::Op(Op::CherryPick(oid))] if *oid == picked
+        ));
+        assert!(matches!(
+            run(&mut app, Command::ResetHard).as_slice(),
+            [Action::Confirm { danger: true, .. }]
+        ));
+        assert!(matches!(
+            run(&mut app, Command::BranchHere).as_slice(),
+            [Action::OpenDialog(Dialog::NewBranch { .. })]
+        ));
+        // Out of History no commit is in sight, so no key acts on one.
+        app.tabs[0].view = View::Changes;
+        assert!(run(&mut app, Command::CherryPick).is_empty());
+        assert!(matches!(
+            run(&mut app, Command::OpenFile).as_slice(),
+            [Action::OpenInEditor(path)] if path.ends_with("src/main.rs")
+        ));
+    }
+
     fn labels(entries: &[(Entry, Action)]) -> Vec<&str> {
         entries.iter().map(|(e, _)| e.label.as_str()).collect()
     }

@@ -12789,6 +12789,74 @@ mod tests {
         }
     }
 
+    /// #176: + gives a row one more key, a taken or a repeated one is refused with the reason, and
+    /// a key the desktop uses is taken with a warning. Focus goes back to the row's button.
+    #[test]
+    fn the_keyboard_page_adds_a_key_to_a_row() {
+        use crate::keymap;
+        use egui::{Key, Modifiers};
+        let ctx = crate::ui::kit::testkit::ctx();
+        ctx.enable_accesskit();
+        let mut settings = Settings::default();
+        let mut screen = SettingsScreen::default();
+        let mut press = |screen: &mut SettingsScreen, id: &str, key, held| {
+            screen.listen_for_key(&ctx, id, true);
+            let mut focused = None;
+            for events in [crate::ui::kit::testkit::key_with(key, held), Vec::new()] {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(1000.0, 10_000.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        keymap::capture_key(ui.ctx());
+                        keyboard(ui, screen, &mut settings);
+                        keymap::apply_saved(&settings.keybindings);
+                    },
+                );
+                out.textures_delta.clear();
+                let tree = out.platform_output.accesskit_update.expect("a tree");
+                focused = tree
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == tree.focus)
+                    .and_then(|(_, node)| node.label().map(str::to_owned));
+            }
+            let note = screen.key_note.as_ref().map(|(_, why)| why.clone());
+            (settings.keybindings.get(id).cloned(), note, focused)
+        };
+        let row = "Fetch.Repository";
+        let none = Modifiers::NONE;
+        let (keys, note, focused) = press(&mut screen, row, Key::V, none);
+        assert_eq!(keys.as_deref(), Some("F V"), "beside the key it had");
+        assert_eq!(note, None);
+        assert_eq!(
+            focused.as_deref(),
+            Some("Change shortcut: Fetch (Repository actions)")
+        );
+        let (keys, note, _) = press(&mut screen, row, Key::J, none);
+        assert_eq!(keys.as_deref(), Some("F V"));
+        assert!(note.is_some_and(|why| why.ends_with("already uses j.")));
+        let (keys, note, _) = press(&mut screen, row, Key::V, none);
+        assert_eq!(keys.as_deref(), Some("F V"));
+        assert!(note.is_some_and(|why| why.contains("already has v")));
+        if cfg!(all(unix, not(target_os = "macos"))) {
+            let (keys, note, _) = press(
+                &mut screen,
+                "Palette.Anywhere",
+                Key::Space,
+                Modifiers::COMMAND,
+            );
+            assert_eq!(keys.as_deref(), Some("ctrl+K ctrl+P ctrl+Space"));
+            assert!(note.is_some_and(|why| why.contains("Fcitx uses Ctrl+Space")));
+        }
+        keymap::apply_saved(&std::collections::BTreeMap::new());
+    }
+
     /// #55: Change listens for the next key, a free key is saved under the row and moves the
     /// command, a taken key is refused with the row that has it, and Reset removes it.
     #[test]
