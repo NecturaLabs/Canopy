@@ -146,6 +146,7 @@ thread.
 | `build_info.rs` | The build number and short commit hash embedded by `build.rs`, and the release notes the release workflow embeds. |
 | `crash_reports.rs` | Opt-in, scrubbed crash reports to Sentry, and what a report may carry (`DATA_VERSION`). |
 | `logging.rs` | Structured per-run JSON-lines logs, timed spans, local crash files and the diagnostics Settings copies. |
+| `mangled.rs` | Tests only: damaged copies of a good input, the same ones every run, for the parsers of files other people write (settings import, update archives). |
 | `highlight.rs` | Syntax highlighting of diffs, blame and conflicts (`syntect`; a blamed file is one hunk of added lines, `whole_file`; a conflicted one a diff of its sides, ancestors and hand edits, `conflict_file`) on two shared highlighter threads, cached per file revision; stale requests are abandoned. |
 | `hostile.rs` | Test only (Unix): one hostile repository per program source (hooks, filters, merge driver, submodule update command, `core.sshCommand`, credential helper, `gpg.program`). Ordinary git runs the program, the repository thread of an untrusted repository refuses the action and starts nothing, a trusted one runs it as in a terminal. |
 | `keymap.rs` | Every keyboard shortcut in one table (`BINDINGS`) that dispatches keys and renders the cheatsheet and Settings → Keyboard; the keys the user changed (`Settings::keybindings`) are applied on top of it each frame (`apply_saved`) and Settings → Keyboard listens for a new key with `capture_key`; see `docs/keybindings.md`. |
@@ -614,6 +615,14 @@ tries again. Repository state is never cached on disk; it is always read from th
   outside `nectura-ui/src/theme.rs`.
 
 ## Testing strategy
+
+Parsers of what other people write are also fed random input. `fuzz/` is a workspace of its own with
+`cargo-fuzz` targets for conflict files, git's configuration output, remote addresses and the update
+manifest (`cargo +nightly fuzz run <target> -- -max_total_time=60`); `fuzz.yml` runs them for a
+minute on a pull request that touches them and a quarter of an hour each every week. A failing input
+is never printed there, since the log is public. The settings import and the updater's unpacking are
+in the application, which has no library to link: ordinary tests feed them damaged copies of good
+files (`mangled.rs`).
 
 - **canopy-core**: every operation is tested against a temporary repository (`tempfile`) created
   in the test, with a fixed identity. Tests assert on repository state (refs, index, working tree)
