@@ -965,8 +965,6 @@ mod tests {
         );
     }
 
-    /// The branch workflows are in the palette: git-flow set up until it is, then Start and Finish;
-    /// Update from base names the base and only appears for a branch that has one.
     /// A merge is finished as from the composer, once it can be; giving it up asks first.
     #[test]
     fn the_palette_finishes_a_merge_like_the_composer_and_asks_before_aborting() {
@@ -991,6 +989,8 @@ mod tests {
         );
     }
 
+    /// The branch workflows are in the palette: git-flow set up until it is, then Start and Finish;
+    /// Update from base names the base and only appears for a branch that has one.
     #[test]
     fn the_palette_offers_the_branch_workflows_the_repository_allows() {
         let mut app = test_app();

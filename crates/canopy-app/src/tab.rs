@@ -140,7 +140,7 @@ fn stopped_body(autostashed: bool, stash: bool) -> String {
         );
     }
     let mut body = String::from(
-        "Resolve each conflicted file in Changes, then continue, or abort to go back to where you were.",
+        "Resolve each conflicted file in Changes, then finish there, or abort to go back to where you were.",
     );
     if autostashed {
         body.push_str(

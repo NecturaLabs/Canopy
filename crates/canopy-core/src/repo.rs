@@ -52,6 +52,14 @@ fn signature(s: &git2::Signature<'_>) -> Signature {
     }
 }
 
+/// The comment character `line` stands behind when it heads the list of conflicts git adds to a
+/// message it prepares ("# Conflicts:").
+fn conflicts_comment(line: &str) -> Option<&str> {
+    line.strip_suffix(" Conflicts:").filter(|comment| {
+        !comment.is_empty() && !comment.contains(|c: char| c.is_alphanumeric() || c == ' ')
+    })
+}
+
 impl Repo {
     /// Opens the repository containing `path`, searching parent directories like `git` does.
     pub fn open(path: &Path) -> Result<Self> {
@@ -221,6 +229,35 @@ impl Repo {
         Some(String::from_utf8_lossy(&message).into_owned())
     }
 
+    /// The message of the merge in progress as git would commit it: without its comment lines, the
+    /// list of conflicts among them. `None` when git prepared none.
+    pub fn pending_merge_message(&self) -> Result<Option<String>> {
+        let message = match std::fs::read(self.git.path().join("MERGE_MSG")) {
+            Ok(message) => String::from_utf8_lossy(&message).into_owned(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        // The character the list of conflicts stands behind is the one git used here; a message
+        // without the list has the configured one (`auto` picks one only when it adds comments).
+        let used = message.lines().find_map(conflicts_comment);
+        let configured = || {
+            let config = self.git.config().ok()?;
+            ["core.commentString", "core.commentChar"]
+                .iter()
+                .find_map(|key| config.get_string(key).ok())
+                .filter(|c| !c.is_empty() && c != "auto")
+        };
+        let comment = used
+            .map(str::to_owned)
+            .or_else(configured)
+            .unwrap_or_else(|| "#".to_owned());
+        let kept: Vec<&str> = message
+            .lines()
+            .filter(|line| !line.starts_with(&comment))
+            .collect();
+        Ok(Some(kept.join("\n").trim_end().to_owned()))
+    }
+
     /// What the merge in progress brings in, by the `refs` at its commit: the one git's message
     /// names, else the first.
     fn merged_name(&self, refs: &HashMap<Oid, Vec<RefLabel>>) -> Option<String> {
@@ -236,9 +273,13 @@ impl Repo {
         let labels = refs.get(&oid).map_or(&[][..], Vec::as_slice);
         let message = self.prepared_message().unwrap_or_default();
         let subject = message.lines().next().unwrap_or_default();
+        let quoted = subject.split('\'').nth(1).unwrap_or_default();
+        let on_remote = format!("/{quoted}");
         labels
             .iter()
-            .find(|label| subject.contains(&format!("'{}'", label.name)))
+            .find(|label| label.name == quoted)
+            // "branch 'main' of <remote>" names the remote's branch.
+            .or_else(|| labels.iter().find(|label| label.name.ends_with(&on_remote)))
             .or_else(|| labels.first())
             .map(|label| label.name.clone())
             .or_else(|| Some(short_id(oid)))
@@ -249,12 +290,9 @@ impl Repo {
     fn stopped_by_conflicts(&self) -> bool {
         self.state() != RepoState::Clean
             && self.prepared_message().is_some_and(|message| {
-                message.lines().any(|line| {
-                    line.strip_suffix(" Conflicts:").is_some_and(|comment| {
-                        !comment.is_empty()
-                            && !comment.contains(|c: char| c.is_alphanumeric() || c == ' ')
-                    })
-                })
+                message
+                    .lines()
+                    .any(|line| conflicts_comment(line).is_some())
             })
     }
 

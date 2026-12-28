@@ -516,7 +516,7 @@ impl CanopyApp {
                                 ToastKind::Info,
                                 Topic::Attention,
                                 format!("{path} still has conflicts"),
-                                "Choose a version for each one, then save the resolved file.",
+                                "Choose a version for each one, then mark the file resolved.",
                             );
                             return;
                         }

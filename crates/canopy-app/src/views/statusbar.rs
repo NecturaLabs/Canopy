@@ -412,13 +412,15 @@ pub(crate) fn push_publishes(
     snap: &canopy_core::RepoSnapshot,
     branch: &canopy_core::BranchInfo,
 ) -> bool {
-    let to = pushes_to(snap);
+    // With several remotes and none called origin, a push without an upstream is refused.
+    let Some(to) = pushes_to(snap) else {
+        return false;
+    };
     branch.upstream.is_none()
-        && !snap.remotes.is_empty()
         && !snap
             .remote_branches
             .iter()
-            .any(|r| r.branch == branch.name && to.is_none_or(|to| r.remote == to))
+            .any(|r| r.branch == branch.name && r.remote == to)
 }
 
 /// What the status bar says about a branch with no upstream, and a tooltip for it: that it is
@@ -430,11 +432,13 @@ fn unpublished(
 ) -> (String, String, Option<String>) {
     let pushes_to = pushes_to(snap);
     let Some((name, same)) = untracked_remote(snap, branch) else {
-        return (
-            "Not published".to_owned(),
-            "No remote has this branch. Publish pushes it.".to_owned(),
-            None,
-        );
+        let tip = if pushes_to.is_some() || snap.remotes.is_empty() {
+            "No remote has this branch. Publish pushes it."
+        } else {
+            "No remote has this branch. With several remotes and no origin, Push cannot choose one: \
+             set it with git push -u."
+        };
+        return ("Not published".to_owned(), tip.to_owned(), None);
     };
     let there = name.strip_suffix(&format!("/{}", branch.name));
     let text = format!("Not tracking {name}");
@@ -464,6 +468,43 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+
+    /// Push says Publish only where the push goes through: with several remotes and none called
+    /// origin git has nowhere to send a branch without an upstream.
+    #[test]
+    fn publish_is_offered_only_where_a_push_has_somewhere_to_go() {
+        let branch = canopy_core::BranchInfo {
+            name: "topic".into(),
+            target: None,
+            is_head: true,
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            worktree: None,
+        };
+        for (remotes, publishes) in [
+            (&["origin"][..], true),
+            (&["fork"], true),
+            (&["fork", "origin"], true),
+            (&["fork", "upstream"], false),
+            (&[], false),
+        ] {
+            let snap = canopy_core::RepoSnapshot {
+                remotes: remotes
+                    .iter()
+                    .map(|name| canopy_core::RemoteInfo {
+                        name: (*name).into(),
+                        url: None,
+                        default_branch: None,
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            assert_eq!(push_publishes(&snap, &branch), publishes, "{remotes:?}");
+            let refused = unpublished(&snap, &branch).1.contains("cannot choose");
+            assert_eq!(refused, remotes.len() > 1 && !publishes, "{remotes:?}");
+        }
+    }
 
     /// A branch with no upstream is "not published" only when no remote has it.
     #[test]

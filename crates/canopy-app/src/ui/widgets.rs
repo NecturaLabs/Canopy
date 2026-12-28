@@ -188,7 +188,7 @@ pub fn wrapped_fact(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
 mod tests {
     use super::*;
 
-    /// F12: "· updated …" moves to the next line as one unit and drops its separator there.
+    /// A long branch name in a menu entry is cut in its middle.
     #[test]
     fn a_menu_entry_keeps_both_ends_of_a_long_branch_name() {
         let ctx = egui::Context::default();
@@ -230,6 +230,7 @@ mod tests {
         assert_eq!(head_name(&head), "main");
     }
 
+    /// F12: "· updated …" moves to the next line as one unit and drops its separator there.
     #[test]
     fn a_fact_wraps_whole_and_drops_its_separator() {
         let ctx = crate::ui::kit::testkit::ctx();

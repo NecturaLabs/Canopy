@@ -1100,7 +1100,7 @@ Refresh is disabled and explains how to install Git LFS.
 
 ### Git identity
 
-Settings → Git starts with an "Your name and email" group built from the ordinary settings
+Settings → Git starts with a "Your name and email" group built from the ordinary settings
 rows: Name and Email, each with a text field and a note mark saying where Git takes the value from
 ("From your global Git config (~/.gitconfig)."); a Committer row only when the committer
 differs; a "Save to" choice between this repository and all repositories (only with a repository

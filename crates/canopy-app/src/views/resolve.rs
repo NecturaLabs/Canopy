@@ -1918,7 +1918,7 @@ mod tests {
             ToastKind::Attention,
             Topic::Attention,
             "Cherry-picking stopped on conflicts",
-            "Resolve each conflicted file in Changes, then continue, or abort to go back to where you were.",
+            "Resolve each conflicted file in Changes, then finish there, or abort to go back to where you were.",
         );
         for frame in 0..3 {
             let mut output = ctx.run_ui(

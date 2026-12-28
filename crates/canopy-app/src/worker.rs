@@ -1983,21 +1983,13 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         emit(Event::HeadMessage(m));
                     }
                 }
-                Job::MergeMessage => {
-                    match std::fs::read_to_string(repo.git().path().join("MERGE_MSG")) {
-                        Ok(message) => emit(Event::MergeMessage(
-                            message
-                                .lines()
-                                .filter(|line| !line.starts_with('#'))
-                                .collect::<Vec<_>>()
-                                .join("\n"),
-                        )),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(error) => emit(Event::Failed(format!(
-                            "Could not read the merge message: {error}"
-                        ))),
-                    }
-                }
+                Job::MergeMessage => match repo.pending_merge_message() {
+                    Ok(Some(message)) => emit(Event::MergeMessage(message)),
+                    Ok(None) => {}
+                    Err(error) => emit(Event::Failed(format!(
+                        "Could not read the merge message: {error}"
+                    ))),
+                },
                 Job::CommitTemplate => emit(Event::CommitTemplate(if allowed() {
                     repo.commit_template().map_err(|e| e.to_string())
                 } else {

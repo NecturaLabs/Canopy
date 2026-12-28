@@ -1835,6 +1835,36 @@ fn a_merge_in_progress_names_what_it_brings_in() {
     git(p, &["remote", "add", "origin", "https://example.invalid/r"]);
     git(p, &["update-ref", "refs/remotes/origin/main", &id]);
     assert_eq!(merging(&id).as_deref(), Some("origin/main"));
+
+    // Of two branches at that commit, the one the message means is the remote's.
+    git(p, &["branch", "side", &id]);
+    repo.merge(&id, MergeMode::Default).unwrap_err();
+    let message = "Merge branch 'main' of origin\n";
+    fs::write(p.join(".git/MERGE_MSG"), message).unwrap();
+    let snap = repo.snapshot(10).unwrap();
+    git(p, &["merge", "--abort"]);
+    assert_eq!(snap.merging.as_deref(), Some("origin/main"));
+}
+
+/// The message Canopy fills in for a merge is the one git would commit: without the conflicts git
+/// lists behind the comment character, whatever character the user's configuration sets.
+#[test]
+fn the_merge_message_leaves_out_gits_comments() {
+    isolate_git!(the_merge_message_leaves_out_gits_comments);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    conflicting_side(p);
+    assert_eq!(repo.pending_merge_message().unwrap(), None);
+    for comment in ["#", ";", "auto"] {
+        git(p, &["config", "core.commentChar", comment]);
+        repo.merge("side", MergeMode::Default).unwrap_err();
+        let message = repo.pending_merge_message().unwrap().unwrap();
+        git(p, &["merge", "--abort"]);
+        assert_eq!(
+            message, "Merge branch 'side'",
+            "core.commentChar = {comment}"
+        );
+    }
 }
 
 /// Only an operation that conflicts stopped has had any: one paused for another reason has not,

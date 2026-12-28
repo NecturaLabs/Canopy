@@ -559,6 +559,14 @@ fn clean_title(snap: &canopy_core::RepoSnapshot) -> &'static str {
     }
 }
 
+/// The commit just made, while its receipt shows: on the commit button, or as the title of the
+/// clean page when it left nothing to commit.
+fn just_committed(tab: &RepoTab) -> Option<(String, std::time::Instant)> {
+    tab.committed
+        .clone()
+        .filter(|(_, at)| at.elapsed().as_secs_f32() < motion::OUTCOME_HOLD)
+}
+
 /// A clean tree's page. [`EmptyState`]'s action is always a primary button, which would call for
 /// a fetch nobody needs, so the page lays itself out the same way with `button` as given.
 struct CleanPage<'a> {
@@ -735,8 +743,18 @@ fn clean_home(
     };
     let amendable =
         snap.head.oid.is_some() && snap.state == canopy_core::RepoState::Clean && !tab.amend;
+    // A commit that took every change has its receipt here, for as long as the button would.
+    let title = just_committed(tab).map_or_else(
+        || clean_title(snap).to_owned(),
+        |(id, at)| {
+            let left = (motion::OUTCOME_HOLD - at.elapsed().as_secs_f32()).max(0.0);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f32(left));
+            format!("Committed {id}")
+        },
+    );
     let page = CleanPage {
-        title: clean_title(snap),
+        title: &title,
         body: status,
         button: button.id_salt("clean-page-action"),
         link: amendable.then_some("Amend last commit"),
@@ -1459,11 +1477,9 @@ fn composer(
     };
     let labels = commit_labels(ui.ctx(), snap, tab.amend);
     // Until the next message is begun or a file is staged for it.
-    let receipt = tab
-        .committed
-        .clone()
-        .filter(|(_, at)| at.elapsed().as_secs_f32() < motion::OUTCOME_HOLD)
-        .filter(|_| staged == 0 && tab.commit_summary.is_empty() && !tab.amend);
+    let receipt = just_committed(tab)
+        .filter(|_| staged == 0 && !tab.amend)
+        .filter(|_| tab.commit_summary.is_empty() && tab.commit_body.is_empty());
     let warning = identity_notice(tab.identity.as_ref(), tab.identity_error.is_some());
     let tip = warning.map(|w| format!("{w} Correct it in Settings → Git. Without a usable name and email, Git refuses the commit."));
     let footer = |ui: &mut Ui, actions: &mut Vec<Action>| {
@@ -4231,9 +4247,12 @@ mod tests {
             });
             out.textures_delta.clear();
             let tree = out.platform_output.accesskit_update.expect("a tree");
-            tree.nodes
-                .iter()
-                .any(|(_, n)| n.label().is_some_and(|l| l.contains("Committed 4493e18")))
+            tree.nodes.iter().any(|(_, n)| {
+                [n.label(), n.value()]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| text.contains("Committed 4493e18"))
+            })
         };
         assert!(!says(&mut tab));
         tab.committed = Some(("4493e18".into(), std::time::Instant::now()));
@@ -4241,6 +4260,16 @@ mod tests {
         tab.commit_summary = "fix: the next one".into();
         assert!(!says(&mut tab), "a new message takes the button back");
         tab.commit_summary.clear();
+        tab.commit_body = "Begun with the description".into();
+        assert!(!says(&mut tab), "so does a description");
+        tab.commit_body.clear();
+        // Everything was committed: the clean page has the receipt.
+        let changed = tab.snap.take();
+        let mut clean = canopy_core::RepoSnapshot::default();
+        clean.head.oid = Some(oid(1));
+        tab.snap = Some(std::sync::Arc::new(clean));
+        assert!(says(&mut tab), "on the clean page");
+        tab.snap = changed;
         let past = std::time::Duration::from_secs_f32(motion::OUTCOME_HOLD + 0.1);
         tab.committed = std::time::Instant::now()
             .checked_sub(past)
