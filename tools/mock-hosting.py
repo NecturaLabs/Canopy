@@ -4,22 +4,24 @@
 A stand-in for the GitHub REST API with a few canned pull requests, so the pull request view can
 be developed and screenshotted without a network or a token. Point Canopy at it with
 CANOPY_HOSTING_API_BASE=http://127.0.0.1:<port> (development builds and --screenshot honour it).
-Every repository gets the same pull requests. POST /graphql answers the request list's checks and
-reviews (the rollup query) in GitHub's GraphQL shape; other POST/PUT/PATCH requests succeed and
-are logged.
-``--gitlab`` serves the same requests as read-only GitLab merge requests and counts detail loads.
+Every repository starts with the same pull requests and keeps its own copy: creating, commenting,
+approving, closing, reopening and merging change what later reads return, until the mock stops.
+POST /graphql answers the request list's checks and reviews (the rollup query) in GitHub's GraphQL
+shape. Writes are logged with their body.
+``--gitlab`` serves the same requests as GitLab merge requests and numbers each detail load.
 ``--avatar-authors`` reads a JSON object of commit IDs to fixture author emails. Unmapped commits
 return no author picture when a mapping is supplied. ``--avatar-delay`` holds image replies
 without holding the pull request routes.
 """
 import argparse
+import copy
 import json
 import re
 import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import RLock
 from urllib.parse import parse_qs, unquote, urlsplit
 
 NOW = datetime.now(timezone.utc)
@@ -61,9 +63,9 @@ PULLS = [
 ROLLUP = {
     42: {"comments": {"totalCount": 2}, "statusCheckRollup": {"state": "PENDING"}, "reviewDecision": "APPROVED",
          "latestOpinionatedReviews": {"nodes": [{"state": "APPROVED"}]}},
-    41: {"comments": {"totalCount": 1}, "statusCheckRollup": {"state": "SUCCESS"}, "reviewDecision": "REVIEW_REQUIRED",
+    41: {"comments": {"totalCount": 2}, "statusCheckRollup": {"state": "SUCCESS"}, "reviewDecision": "REVIEW_REQUIRED",
          "latestOpinionatedReviews": {"nodes": []}},
-    39: {"comments": {"totalCount": 0}, "statusCheckRollup": None, "reviewDecision": None,
+    39: {"comments": {"totalCount": 2}, "statusCheckRollup": None, "reviewDecision": None,
          "latestOpinionatedReviews": {"nodes": []}},
     37: {"statusCheckRollup": {"state": "FAILURE"}, "reviewDecision": None,
          "latestOpinionatedReviews": {"nodes": [{"state": "APPROVED"}, {"state": "CHANGES_REQUESTED"}]}},
@@ -80,7 +82,111 @@ BODY = """Adds a theme toggle to the header and remembers the choice.
 - Unit tests for the token loader"""
 
 
+VIEWER = "maya-chen"
+
+
+class Refused(Exception):
+    """A write the provider would refuse, with its status and message."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status, self.message = status, message
+
+
+class Project:
+    """One repository's requests and what was done to them."""
+
+    def __init__(self):
+        self.pulls = copy.deepcopy(PULLS)
+        self.reviews = {p["number"]: [(VIEWER, "APPROVED"), ("sam-okafor", "COMMENTED")] for p in self.pulls}
+        self.comments = {p["number"]: [
+            ("sam-okafor", "Looks great. Could the toggle remember the choice per device?", ago(hours=3)),
+            ("lucia-ortega", "Done in the latest commit: it uses local storage.", ago(hours=2)),
+        ] for p in self.pulls}
+        self.rollup = copy.deepcopy(ROLLUP)
+        self.reads = {}
+
+    def pull(self, number):
+        found = next((p for p in self.pulls if p["number"] == number), None)
+        if found is None:
+            raise Refused(404, "Not Found")
+        return found
+
+    def listed(self, state):
+        """The requests in `state` (open, closed, all), most recently updated first."""
+        rows = [p for p in self.pulls if state == "all" or p["state"] == state]
+        return sorted(rows, key=lambda p: p["updated_at"], reverse=True)
+
+    def touch(self, pull):
+        pull["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def create(self, title, head, base, body, draft):
+        if not title or not head or not base:
+            raise Refused(422, "Validation Failed: title, head and base are required")
+        number = max(p["number"] for p in self.pulls) + 1
+        made = pull(number, title, VIEWER, head, base=base, draft=bool(draft))
+        made["body"] = body
+        self.touch(made)
+        self.pulls.append(made)
+        self.reviews[number], self.comments[number] = [], []
+        self.rollup[number] = {"comments": {"totalCount": 0}, "statusCheckRollup": None, "reviewDecision": None,
+                               "latestOpinionatedReviews": {"nodes": []}}
+        return made
+
+    def comment(self, number, body):
+        pull = self.pull(number)
+        if not body:
+            raise Refused(422, "Validation Failed: body is required")
+        self.touch(pull)
+        self.comments[number].append((VIEWER, body, pull["updated_at"]))
+        self.rollup[number]["comments"] = {"totalCount": len(self.comments[number])}
+
+    def approve(self, number):
+        pull = self.pull(number)
+        self.touch(pull)
+        self.reviews[number].append((VIEWER, "APPROVED"))
+        self.rollup[number]["reviewDecision"] = "APPROVED"
+
+    def set_open(self, number, is_open):
+        pull = self.pull(number)
+        if pull["merged_at"]:
+            raise Refused(422, "Validation Failed: a merged request cannot be reopened or closed")
+        pull["state"] = "open" if is_open else "closed"
+        self.touch(pull)
+
+    def merge(self, number, sha):
+        pull = self.pull(number)
+        if pull["state"] != "open" or pull["draft"]:
+            raise Refused(405, "Pull Request is not mergeable")
+        if sha and sha != pull["head"]["sha"]:
+            raise Refused(409, "Head branch was modified. Review and try the merge again.")
+        pull["state"] = "closed"
+        self.touch(pull)
+        pull["merged_at"] = pull["updated_at"]
+
+
+class MockServer(ThreadingHTTPServer):
+    """The fixture's state, one project per path, shared by the request threads."""
+
+    def __init__(self, address, handler):
+        super().__init__(address, handler)
+        self.avatar_authors = None
+        self.avatar_delay = 0
+        self.lock = RLock()
+        self.projects = {}
+
+    def project(self, path):
+        return self.projects.setdefault(path.lower(), Project())
+
+
 class Handler(BaseHTTPRequestHandler):
+    def parse_request(self):
+        """Also answers under a self-hosted instance's API root, where its CLI looks."""
+        parsed = super().parse_request()
+        if parsed:
+            self.path = re.sub(r"^/api/(v[34]|(?=graphql))/?", "/", self.path)
+        return parsed
+
     def reply(self, data, status=200):
         body = json.dumps(data).encode()
         self.send_response(status)
@@ -118,22 +224,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if path == "/user":
-            return self.reply({"login": "maya-chen"})
-        if len(parts) == 4 and parts[3] == "pulls":
-            return self.reply(PULLS)
-        if len(parts) == 5 and parts[3] == "pulls":
-            p = next((p for p in PULLS if p["number"] == int(parts[4])), None)
-            if not p:
-                return self.reply({"message": "Not Found"}, 404)
-            return self.reply(dict(p, body=BODY, mergeable=not p["draft"]))
-        if parts[-1] == "reviews":
-            return self.reply([{"user": {"login": "maya-chen"}, "state": "APPROVED"},
-                               {"user": {"login": "sam-okafor"}, "state": "COMMENTED"}])
-        if parts[-1] == "comments":
-            return self.reply([
-                {"user": {"login": "sam-okafor"}, "body": "Looks great. Could the toggle remember the choice per device?", "created_at": ago(hours=3)},
-                {"user": {"login": "lucia-ortega"}, "body": "Done in the latest commit: it uses local storage.", "created_at": ago(hours=2)},
-            ])
+            return self.reply({"login": VIEWER})
+        if len(parts) >= 4 and parts[0] == "repos" and parts[3] in {"pulls", "issues"}:
+            return self.answer(self.read_requests, "/".join(parts[1:3]), parts[4:])
         if parts[-1] == "check-runs":
             return self.reply({"check_runs": [
                 {"name": "build (ubuntu)", "status": "completed", "conclusion": "success", "html_url": "https://example.invalid/1"},
@@ -144,20 +237,82 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"statuses": []})
         return self.reply({"message": "Not Found"}, 404)
 
+    def answer(self, handle, *args):
+        """Replies with what `handle` returns (data, or data and a status) or the refusal it raises."""
+        try:
+            with self.server.lock:
+                result = handle(*args)
+                data, status = result if isinstance(result, tuple) else (result, 200)
+                # A copy: another request may change the project once the lock is gone.
+                data = copy.deepcopy(data)
+        except Refused as refused:
+            data, status = {"message": refused.message}, refused.status
+        self.reply(data, status)
+
+    def read_requests(self, repo, rest):
+        """`/pulls`, `/pulls/N`, `/pulls/N/reviews` and `/issues/N/comments` of one repository."""
+        project = self.server.project(repo)
+        if not rest:
+            state = parse_qs(urlsplit(self.path).query).get("state", ["open"])[0]
+            return project.listed(state)
+        number = request_number(rest[0])
+        found = project.pull(number)
+        if rest[1:] == ["reviews"]:
+            return [{"user": {"login": who}, "state": state} for who, state in project.reviews[number]]
+        if rest[1:] == ["comments"]:
+            return [{"user": {"login": who}, "body": body, "created_at": at}
+                    for who, body, at in project.comments[number]]
+        if rest[1:]:
+            raise Refused(404, "Not Found")
+        body = BODY if found["body"] is None else found["body"]
+        return dict(found, body=body, mergeable=found["state"] == "open" and not found["draft"])
+
+    def body(self):
+        text = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        self.log_message("%s", text)
+        return json.loads(text or "{}")
+
     def do_POST(self):
-        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
-        self.log_message("%s", body)
+        body = self.body()
         if self.path.split("?")[0] == "/graphql":
-            return self.graphql(json.loads(body or "{}"))
-        self.reply(dict(PULLS[0], number=43, title="Created from Canopy"), 201)
+            return self.answer(self.graphql, body)
+        self.answer(self.write, body)
+
+    def write(self, body):
+        """The writes Canopy sends: create, merge, close, reopen, comment and approve."""
+        parts = self.path.split("?")[0].strip("/").split("/")
+        if len(parts) < 4 or parts[0] != "repos":
+            raise Refused(404, "Not Found")
+        project, rest = self.server.project("/".join(parts[1:3])), parts[3:]
+        if self.command == "POST" and rest == ["pulls"]:
+            return project.create(body.get("title"), body.get("head"), body.get("base"),
+                                  body.get("body"), body.get("draft")), 201
+        if len(rest) < 2 or rest[0] not in {"pulls", "issues"}:
+            raise Refused(404, "Not Found")
+        number, action = request_number(rest[1]), (self.command, rest[0], *rest[2:])
+        if action == ("PATCH", "pulls"):
+            project.set_open(number, body.get("state") == "open")
+            return project.pull(number)
+        if action == ("PUT", "pulls", "merge"):
+            project.merge(number, body.get("sha"))
+            return {"merged": True}
+        if action == ("POST", "issues", "comments"):
+            project.comment(number, body.get("body"))
+            return {}, 201
+        if action == ("POST", "pulls", "reviews") and body.get("event") == "APPROVE":
+            project.approve(number)
+            return {}
+        raise Refused(404, "Not Found")
 
     def graphql(self, request):
         """The request list's rollup: `pN: pullRequest(number: N)` per listed pull request."""
+        variables = request.get("variables") or {}
+        rollup = self.server.project(f"{variables.get('owner')}/{variables.get('name')}").rollup
         found, errors = {}, []
         for alias, number in re.findall(r"(p\d+): pullRequest\(number: (\d+)\)", request.get("query", "")):
             number = int(number)
-            if number in ROLLUP:
-                found[alias] = dict(ROLLUP[number], number=number)
+            if number in rollup:
+                found[alias] = dict(rollup[number], number=number)
             else:
                 found[alias] = None
                 errors.append({"type": "NOT_FOUND", "path": ["repository", alias],
@@ -165,19 +320,26 @@ class Handler(BaseHTTPRequestHandler):
         answer = {"data": {"repository": found}}
         if errors:
             answer["errors"] = errors
-        self.reply(answer)
+        return answer
 
     do_PUT = do_PATCH = do_POST
+
+
+def request_number(text):
+    if not text.isdigit():
+        raise Refused(404, "Not Found")
+    return int(text)
 
 
 def merge_request(pull_request, project, *, reads=None):
     """Translate the shared fixture into the fields used by GitLab's REST adapter."""
     iid = pull_request["number"]
+    state = "merged" if pull_request["merged_at"] else {"open": "opened"}.get(pull_request["state"], "closed")
     return {
         "iid": iid,
         "title": pull_request["title"],
         "author": {"username": pull_request["user"]["login"]},
-        "state": "opened",
+        "state": state,
         "draft": pull_request["draft"],
         "source_branch": pull_request["head"]["ref"],
         "target_branch": pull_request["base"]["ref"],
@@ -192,43 +354,69 @@ def merge_request(pull_request, project, *, reads=None):
 
 
 class GitLabHandler(Handler):
-    project_pattern = re.compile(r"/projects/([^/]+(?:/[^/]+)+)/merge_requests(?:/(\d+)(/notes|/approvals)?)?")
-    counts = {}
-    counts_lock = Lock()
+    route = re.compile(r"/projects/([^/]+(?:/[^/]+)+)/merge_requests(?:/(\d+)(?:/(\w+))?)?")
+
+    def requested(self):
+        """The project, request number and last path segment of a merge request URL."""
+        match = self.route.fullmatch(unquote(urlsplit(self.path).path))
+        if not match:
+            raise Refused(404, "404 Not Found")
+        path, iid, part = match.groups()
+        return path, self.server.project(path), iid and int(iid), part
 
     def do_GET(self):
-        url = urlsplit(self.path)
-        if url.path == "/user":
+        if urlsplit(self.path).path == "/user":
             return self.reply({"id": 1, "username": "canopy-fixture"})
-        match = self.project_pattern.fullmatch(unquote(url.path))
-        if not match:
-            return self.reply({"message": "Not found"}, 404)
-        project, iid, suffix = match.groups()
+        self.answer(self.read_merge_requests)
+
+    def read_merge_requests(self):
+        path, project, iid, part = self.requested()
         if iid is None:
-            states = parse_qs(url.query).get("state", ["opened"])
-            return self.reply(
-                [merge_request(pr, project) for pr in PULLS] if states[0] in {"opened", "all"} else []
-            )
-        pr = next((pr for pr in PULLS if str(pr["number"]) == iid), None)
-        if not pr:
-            return self.reply({"message": "Not found"}, 404)
-        if suffix == "/approvals":
-            return self.reply({"approved_by": []})
-        if suffix == "/notes":
-            return self.reply([])
-        key = (project, iid)
-        with self.counts_lock:
-            reads = self.counts.get(key, 0) + 1
-            self.counts[key] = reads
-        return self.reply(merge_request(pr, project, reads=reads))
+            state = parse_qs(urlsplit(self.path).query).get("state", ["opened"])[0]
+            rows = [merge_request(pr, path) for pr in project.listed("all")]
+            return [row for row in rows if state in {"all", row["state"]}]
+        found = project.pull(iid)
+        if part == "approvals":
+            # An approval counts once however often it is given.
+            names = dict.fromkeys(who for who, state in project.reviews[iid] if state == "APPROVED")
+            return {"approved_by": [{"user": {"username": who}} for who in names]}
+        if part == "notes":
+            return [{"author": {"username": who}, "body": body, "created_at": at, "system": False}
+                    for who, body, at in project.comments[iid]]
+        if part:
+            raise Refused(404, "404 Not Found")
+        project.reads[iid] = project.reads.get(iid, 0) + 1
+        return merge_request(found, path, reads=project.reads[iid])
 
-    def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        if urlsplit(self.path).path != "/graphql":
-            return self.reply({"message": "This fixture is read-only"}, 405)
-        return self.reply({"data": {"project": {"mergeRequests": {"nodes": []}}}})
+    def graphql(self, _request):
+        return {"data": {"project": {"mergeRequests": {"nodes": []}}}}
 
-    do_PUT = do_PATCH = do_POST
+    def write(self, body):
+        path, project, iid, part = self.requested()
+        action = (self.command, part)
+        if iid is None and self.command == "POST":
+            title = body.get("title") or ""
+            made = project.create(title, body.get("source_branch"), body.get("target_branch"),
+                                  body.get("description"), title.lower().startswith("draft:"))
+            return merge_request(made, path), 201
+        if iid is None:
+            raise Refused(404, "404 Not Found")
+        if action == ("PUT", None):
+            project.set_open(iid, body.get("state_event") == "reopen")
+        elif action == ("PUT", "merge"):
+            project.merge(iid, body.get("sha"))
+        elif action == ("PUT", "rebase"):
+            project.pull(iid)
+            return {"rebase_in_progress": True}, 202
+        elif action == ("POST", "notes"):
+            project.comment(iid, body.get("body"))
+            return {}, 201
+        elif action == ("POST", "approve"):
+            project.approve(iid)
+            return {}, 201
+        else:
+            raise Refused(404, "404 Not Found")
+        return merge_request(project.pull(iid), path)
 
 
 def main():
@@ -254,7 +442,7 @@ def main():
         ):
             parser.error("--avatar-authors must map commit IDs to nonempty email strings")
     forge, handler = ("GitLab", GitLabHandler) if args.gitlab else ("GitHub", Handler)
-    with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
+    with MockServer(("127.0.0.1", args.port), handler) as server:
         server.avatar_authors = authors
         server.avatar_delay = args.avatar_delay
         print(f"mock {forge} API on http://127.0.0.1:{server.server_port}", flush=True)

@@ -86,26 +86,29 @@ Never `pkill -f` a pattern that appears in your own command line: it kills the s
 Recipes for single flows in the running app, each with its last result, are in
 [playbook/native-checks.md](playbook/native-checks.md).
 
-### Verify the merge request details cache
+### Verify the request details cache and drafts
 
-Use a development build and a disposable Canopy profile and repository.
-Give the repository a `gitlab.com` remote, set `GIT_ALLOW_PROTOCOL=file`,
-and disable update checks and account pictures. Start a fresh loopback fixture
-with `tools/mock-hosting.py 8787 --gitlab`. Start Canopy with
-`CANOPY_HOSTING_API_BASE=http://127.0.0.1:8787` and a stub `glab` on its
-PATH that reports a fictional account. Do not use real credentials.
+Use a disposable Canopy profile and a fixture repository with a linked worktree. Point its `origin`
+at `https://github.com/acme/demo.git` (or a `gitlab.com` address for merge requests), set
+`GIT_ALLOW_PROTOCOL=file` so git itself reaches nothing, and turn update checks and profile pictures
+off. Start `tools/mock-hosting.py 8787` (`--gitlab` for merge requests), and Canopy with
+`CANOPY_HOSTING_API_BASE=http://127.0.0.1:8787` and a stub `gh` or `glab` on its PATH that reports a
+fictional account. Do not use real credentials.
 
-1. In Merge requests, open !42, then !41, then !42 again within a minute.
-   The description for !42 should still say **load 1**. The fixture log
-   should show only one GET for the !42 details endpoint.
-2. Click Refresh. !42 should say **load 2** and the mock should log one
-   additional details GET for it. An approvals or notes GET is not a
-   details load.
-3. Select !41, wait more than a minute after the last !42 details GET,
-   then reopen !42 without clicking Refresh. It should say **load 3**.
+1. Open request 42, then 41, then 42 again within a minute. The mock's log should show one GET for
+   `pulls/42` (GitLab: the description of !42 still says **load 1**).
+2. Click Refresh. The log should show one more details GET for 42, and it is the same request open.
+3. Select 41, wait more than a minute after the last details GET for 42, then open 42 again: one more
+   GET. Reading reviews, notes or approvals is not a details load.
+4. Write a comment on 41 without sending it and double-click the other worktree. Request 41 there
+   shows the same text. Point `origin` at `acme/other`: its request 41 has an empty field and its own
+   conversation. Point it back and the text returns.
+5. Stop the mock and click Refresh: the rows and the open request stay, with the error over them.
+   Start the mock again and use Retry: the error goes.
 
-This checks caching and refresh in the running app, not a real GitLab
-account, token switch, or remote write.
+On Linux (2026-12-28) the counts were 1, 2 and 3 for GitHub, as they were for GitLab before. This
+checks caching, refresh and drafts in the running app; `request_sync.rs` compares every field shown
+with what the host holds after each action. Neither is a real account.
 
 ## User simulation review (before every release)
 

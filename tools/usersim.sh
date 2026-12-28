@@ -13,7 +13,8 @@
 # binary and launches it. The first launch shows the real first-run questions; answer them with
 # `x` like a user. `stop` quits the app, stops Xvfb and deletes the scratch folder. The app starts
 # with a clean environment; `--env` (repeatable) adds TERMINAL, VISUAL, EDITOR, XDG_DATA_DIRS or
-# XDG_CONFIG_DIRS to it, to stage the launcher lists of another machine.
+# XDG_CONFIG_DIRS to it, to stage the launcher lists of another machine, or CANOPY_HOSTING_API_BASE,
+# to use tools/mock-hosting.py as the GitHub or GitLab API.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -59,8 +60,8 @@ start)
       --kind) kind=$2; shift 2 ;;
       --size) size=$2; shift 2 ;;
       --env)
-        [[ ${2:-} =~ ^(TERMINAL|VISUAL|EDITOR|XDG_DATA_DIRS|XDG_CONFIG_DIRS)=. ]] \
-          || die "--env takes TERMINAL, VISUAL, EDITOR, XDG_DATA_DIRS or XDG_CONFIG_DIRS as NAME=VALUE"
+        [[ ${2:-} =~ ^(TERMINAL|VISUAL|EDITOR|XDG_DATA_DIRS|XDG_CONFIG_DIRS|CANOPY_HOSTING_API_BASE)=. ]] \
+          || die "--env takes TERMINAL, VISUAL, EDITOR, XDG_DATA_DIRS, XDG_CONFIG_DIRS or CANOPY_HOSTING_API_BASE as NAME=VALUE"
         SIM_ENV+=("$2"); shift 2 ;;
       *) die "unknown option $1" ;;
     esac
@@ -130,7 +131,7 @@ stop)
   echo "usersim: stopped, $SIM removed"
   ;;
 *)
-  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
   ;;
 esac

@@ -362,6 +362,36 @@ impl HostWorker {
         (worker, tx, job_rx)
     }
 
+    /// A real hosting thread for `forge` whose requests go to a local server at `base`, with no CLI
+    /// asked and no author pictures.
+    #[cfg(test)]
+    pub fn against(
+        forge: Forge,
+        token: Option<String>,
+        base: &str,
+    ) -> (Self, std::thread::JoinHandle<()>) {
+        let (jobs, job_rx) = unbounded::<HostJob>();
+        let (tx, events) = unbounded::<HostEvent>();
+        let on = Arc::new(AtomicBool::new(true));
+        let client = Client::with_api_base(&forge, token, base).with_switch(Arc::clone(&on));
+        let thread_forge = forge.clone();
+        let thread = std::thread::spawn(move || {
+            let (avatar_jobs, _) = unbounded();
+            serve(&client, &thread_forge, &job_rx, &avatar_jobs, &|e| {
+                tx.send(e).is_ok()
+            });
+        });
+        let worker = Self {
+            forge,
+            jobs,
+            events,
+            avatars_enabled: Arc::new(AtomicBool::new(false)),
+            on,
+            ctx: egui::Context::default(),
+        };
+        (worker, thread)
+    }
+
     /// Bind a user action only to a worker for the tab's current validated forge.
     pub fn target(&self, repo: &std::path::Path, forge: &Forge) -> Option<Box<HostTarget>> {
         (forge == &self.forge && self.on.load(Ordering::SeqCst)).then(|| {
@@ -1228,27 +1258,7 @@ esac"#,
             port: None,
             path: "o/r".into(),
         };
-        let (jobs, job_rx) = unbounded::<HostJob>();
-        let (tx, events) = unbounded::<HostEvent>();
-        let on = Arc::new(AtomicBool::new(true));
-        let client = Client::with_api_base(&forge, Some("tok-secret".into()), base)
-            .with_switch(Arc::clone(&on));
-        let thread_forge = forge.clone();
-        let thread = std::thread::spawn(move || {
-            let (avatar_jobs, _) = unbounded();
-            serve(&client, &thread_forge, &job_rx, &avatar_jobs, &|e| {
-                tx.send(e).is_ok()
-            });
-        });
-        let worker = HostWorker {
-            forge,
-            jobs,
-            events,
-            avatars_enabled: Arc::new(AtomicBool::new(false)),
-            on,
-            ctx: egui::Context::default(),
-        };
-        (worker, thread)
+        HostWorker::against(forge, Some("tok-secret".into()), base)
     }
 
     #[test]
