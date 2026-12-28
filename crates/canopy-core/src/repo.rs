@@ -3,14 +3,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use git2::{BranchType, Oid, Repository, Revwalk, Sort};
+use git2::{BranchType, Oid, Repository, Revwalk};
 
 use crate::diff::{self, DiffSource, FileDiff, Whitespace};
-use crate::graph;
 use crate::model::{
-    BranchInfo, BranchUpstream, ChangeKind, CommitDetails, CommitSummary, FileEntry, HeadInfo,
-    RefKind, RefLabel, RemoteBranchInfo, RemoteInfo, RepoSnapshot, RepoState, Signature, StashInfo,
-    StatusUnavailable, TagInfo, UntrackedListing, WorkingStatus, WorktreeInfo, WorktreeState,
+    BranchInfo, BranchUpstream, ChangeKind, CommitDetails, FileEntry, HeadInfo, RefKind, RefLabel,
+    RemoteBranchInfo, RemoteInfo, RepoSnapshot, RepoState, Signature, StashInfo, StatusUnavailable,
+    TagInfo, UntrackedListing, WorkingStatus, WorktreeInfo, WorktreeState,
 };
 use crate::options::GitOptions;
 use crate::partial::{self, MissingObjects};
@@ -19,8 +18,6 @@ use crate::{Error, Result, short_id, status};
 /// A commit that changes more files than this is not worth downloading every blob for in a
 /// partial clone: [`Repo::commit_details`] returns its file list without line counts.
 pub const MAX_STAT_FILES: usize = 200;
-/// The most commits a history read reserves room for up front, however many it may return.
-const MAX_PREALLOCATED_COMMITS: usize = 4096;
 /// A configuration read before init must not delay repository creation indefinitely.
 const INIT_CONFIG_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -33,6 +30,8 @@ pub struct Repo {
     pub(crate) excludes_overlay: Option<crate::ignore_overlay::ExcludesOverlay>,
     /// How operations have git behave ([`Repo::set_options`]).
     options: std::cell::Cell<GitOptions>,
+    /// The last walk of the history ([`Repo::history`]).
+    pub(crate) history: std::cell::RefCell<crate::history::History>,
 }
 
 impl std::fmt::Debug for Repo {
@@ -43,7 +42,7 @@ impl std::fmt::Debug for Repo {
     }
 }
 
-fn signature(s: &git2::Signature<'_>) -> Signature {
+pub(crate) fn signature(s: &git2::Signature<'_>) -> Signature {
     Signature {
         name: String::from_utf8_lossy(s.name_bytes()).into_owned(),
         email: String::from_utf8_lossy(s.email_bytes()).into_owned(),
@@ -77,6 +76,7 @@ impl Repo {
             workdir,
             excludes_overlay,
             options: std::cell::Cell::default(),
+            history: std::cell::RefCell::default(),
         })
     }
 
@@ -606,37 +606,6 @@ impl Repo {
             .collect()
     }
 
-    /// Reads up to `max_commits` commits reachable from `HEAD`, branches, remote branches and
-    /// tags, newest first in topological order. Returns whether more exist.
-    pub fn commits(&self, max_commits: usize) -> Result<(Vec<CommitSummary>, bool)> {
-        let mut walk = self.git.revwalk()?;
-        walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
-        let _ = walk.push_head();
-        push_refs(
-            &self.git,
-            &mut walk,
-            &["refs/heads/*", "refs/remotes/*", "refs/tags/*"],
-        )?;
-        let mut out = Vec::with_capacity(max_commits.min(MAX_PREALLOCATED_COMMITS));
-        let mut truncated = false;
-        for oid in walk {
-            let oid = oid?;
-            if out.len() >= max_commits {
-                truncated = true;
-                break;
-            }
-            let commit = self.git.find_commit(oid)?;
-            out.push(CommitSummary {
-                oid,
-                summary: String::from_utf8_lossy(commit.summary_bytes().unwrap_or_default())
-                    .into_owned(),
-                author: signature(&commit.author()),
-                parents: commit.parent_ids().collect(),
-            });
-        }
-        Ok((out, truncated))
-    }
-
     /// Whether `git branch -d` refuses the local branch `name` as not fully merged: it exists, is
     /// checked out in no working folder (git refuses that first), and its commit is not in its
     /// upstream, or in `HEAD` when the upstream does not resolve (git's own rule). Read from the
@@ -705,8 +674,7 @@ impl Repo {
             tracing::warn!(error = %e, "could not read the submodules");
             Vec::new()
         });
-        let (commits, truncated) = self.commits(max_commits)?;
-        let graph = graph::layout(commits.iter().map(|c| (c.oid, c.parents.as_slice())));
+        let (commits, graph, truncated) = self.history(max_commits)?;
         // History never depends on status: a partial clone that lacks the tree of `HEAD` still
         // shows its commits, with the reason the changes are missing.
         let (status, status_unavailable) = match status::collect(&self.git) {
