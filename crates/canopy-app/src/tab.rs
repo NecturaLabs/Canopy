@@ -3869,6 +3869,9 @@ impl RepoTab {
                                 self.blur_composer = true;
                                 self.amend = false;
                                 self.selected_commit = None;
+                                if let Some(search) = &mut self.history_search {
+                                    search.end_at_head();
+                                }
                             }
                             if let OpKind::Squash(target) = &kind {
                                 // Nothing is committed yet: prefill the message and show the

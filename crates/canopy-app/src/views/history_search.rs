@@ -69,6 +69,14 @@ impl HistorySearch {
         }
     }
 
+    /// The checked-out commit moved by the user's own commit: it is the place to go back to now.
+    pub fn end_at_head(&mut self) {
+        self.selected = None;
+        self.file = None;
+        self.first = None;
+        self.picked = false;
+    }
+
     /// The user chose the result that is selected.
     pub fn choose(&mut self) {
         self.picked = true;
@@ -97,11 +105,10 @@ impl HistorySearch {
             if let Some(file) = self.file.filter(|file| tab.file.as_ref() != Some(file)) {
                 tab.select_file(file);
             }
-        } else if tab.selected_commit.is_none()
-            && let Some(head) = snap
-                .head
-                .oid
-                .or_else(|| snap.commits.first().map(|commit| commit.oid))
+        } else if let Some(head) = snap
+            .head
+            .oid
+            .or_else(|| snap.commits.first().map(|commit| commit.oid))
         {
             tab.select_commit(head);
             tab.scroll_to_selected = true;

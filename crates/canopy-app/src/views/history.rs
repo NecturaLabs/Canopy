@@ -3306,6 +3306,36 @@ mod tests {
         assert_eq!(tab.commit_limit, 110);
     }
 
+    /// A commit is what the user turned to since the search began: the search ends there, whether
+    /// History was drawn before the new commit arrived or after.
+    #[test]
+    fn a_search_ends_on_a_commit_made_meanwhile() {
+        for drawn_before in [false, true] {
+            let (ctx, mut tab, _dir) = searching_from_ten();
+            tab.take_event(crate::worker::Event::OpFinished {
+                label: "Commit".into(),
+                kind: crate::worker::OpKind::Commit,
+                announce: false,
+                result: Ok(String::new()),
+            });
+            if drawn_before {
+                visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+            }
+            let mut snap = (**tab.snap.as_ref().expect("snapshot")).clone();
+            let mut made = snap.commits[0].clone();
+            made.oid = Oid::from_bytes(&[200; 20]).expect("fixture oid");
+            made.summary = "Brand new".into();
+            snap.head.oid = Some(made.oid);
+            snap.commits.insert(0, made);
+            let head = snap.head.oid;
+            tab.take_snapshot(snap);
+            visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+            let visible = search(&ctx, &mut tab, "");
+            assert_eq!(tab.selected_commit, head, "drawn before: {drawn_before}");
+            assert!(visible.iter().any(|t| t == "Brand new"), "{visible:?}");
+        }
+    }
+
     /// Two crosses stood 38 points apart, one to clear and one to close.
     #[test]
     fn the_search_shows_one_cross() {
