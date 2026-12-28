@@ -3319,7 +3319,8 @@ impl RepoTab {
         }
     }
 
-    /// Asks again for the diff that could not be downloaded (the Retry button of the diff pane).
+    /// Asks again for the diff that could not be downloaded (the Retry button of the diff pane),
+    /// and for the commit's line counts when they are missing too.
     pub fn retry_diff(&mut self) {
         if let Some(key) = self.failed_diff.take()
             && key.image_candidate()
@@ -3330,6 +3331,15 @@ impl RepoTab {
             self.worker.send(Job::RetryImageDiff(key));
         } else {
             self.reload_diff();
+        }
+        // The commit's line counts were not downloaded either. They come after the diff: the
+        // worker leaves them out while another job waits.
+        if let (View::History, Some(oid), Some(details)) =
+            (self.view, self.selected_commit, &self.details)
+            && details.oid == oid
+            && !details.stats_known
+        {
+            self.worker.send(Job::Details(oid));
         }
     }
 
@@ -6701,6 +6711,56 @@ mod tests {
         tab.poll(&[]);
         assert!(tab.diff_error.is_none());
         assert!(!tab.not_downloaded.contains(&marker), "the mark goes");
+        Ok(())
+    }
+
+    /// Offline, a partial clone misses a commit's diff and its line counts together. Retry asks for
+    /// both, so the file list does not go on saying "line counts not downloaded" beside the diff.
+    #[test]
+    fn retry_asks_for_the_missing_line_counts_after_the_diff()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir()?;
+        let mut tab = RepoTab::new(dir.path().to_path_buf(), &ctx, 100, DiffPrefs::default());
+        let (worker, _events, jobs) = Worker::detached();
+        tab.worker = worker;
+        let oid = Oid::from_bytes(&[1; 20])?;
+        let author = canopy_core::Signature {
+            name: "Ada".into(),
+            email: "ada@example.com".into(),
+            time: 0,
+            offset_minutes: 0,
+        };
+        for stats_known in [false, true] {
+            tab.view = View::History;
+            tab.selected_commit = Some(oid);
+            tab.details = Some(Arc::new(CommitDetails {
+                oid,
+                message: "Offline".into(),
+                author: author.clone(),
+                committer: author.clone(),
+                parents: Vec::new(),
+                files: Vec::new(),
+                stats_known,
+            }));
+            tab.file = Some(open_unstaged_file());
+            jobs.try_iter().for_each(drop);
+            tab.retry_diff();
+            let asked: Vec<_> = jobs
+                .try_iter()
+                .filter_map(|job| match job {
+                    Job::Diff(_) => Some("diff"),
+                    Job::Details(o) if o == oid => Some("counts"),
+                    _ => None,
+                })
+                .collect();
+            let expected: &[_] = if stats_known {
+                &["diff"]
+            } else {
+                &["diff", "counts"]
+            };
+            assert_eq!(asked, expected);
+        }
         Ok(())
     }
 
