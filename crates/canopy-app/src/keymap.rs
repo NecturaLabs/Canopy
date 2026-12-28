@@ -377,7 +377,7 @@ pub const BINDINGS: &[Binding] = &[
         S::Anywhere,
         C::Filter,
         &[ctrl(Key::F)],
-        "Search History, or filter the requests",
+        "Search history, or filter the requests",
     ),
     b(
         S::Anywhere,
@@ -398,7 +398,7 @@ pub const BINDINGS: &[Binding] = &[
         S::Anywhere,
         C::Dismiss,
         &[bare(Key::Escape)],
-        "Close the dialog, palette, cheatsheet or search",
+        "Close what is open",
     ),
     // Lists and views.
     b(
@@ -459,7 +459,7 @@ pub const BINDINGS: &[Binding] = &[
         S::Navigate,
         C::Filter,
         &[symbol(Key::Slash)],
-        "Search History, or filter the requests",
+        "Search history, or filter the requests",
     ),
     b(S::Navigate, C::Refresh, &[shifted(Key::R)], "Refresh"),
     b(
@@ -479,13 +479,13 @@ pub const BINDINGS: &[Binding] = &[
         S::History,
         C::SearchChanges,
         &[shifted(Key::F)],
-        "Search the history for changed text",
+        "Search history for changed text",
     ),
     b(
         S::History,
         C::CopySha,
         &[bare(Key::Y)],
-        "Copy the selected commit's SHA",
+        "Copy the selected commit's ID",
     ),
     b(
         S::History,
@@ -497,13 +497,13 @@ pub const BINDINGS: &[Binding] = &[
         S::History,
         C::BisectStartFromGood,
         &[],
-        "Start bisect with the selected commit as good",
+        "Start bisect: the selected commit works",
     ),
     b(
         S::History,
         C::BisectFirstGood,
         &[],
-        "Use the selected commit as known good for bisect",
+        "Bisect: the selected commit works",
     ),
     // Changes.
     b(
@@ -602,25 +602,25 @@ pub const BINDINGS: &[Binding] = &[
         S::Repository,
         C::BisectStart,
         &[],
-        "Start bisect with the current commit as bad",
+        "Start bisect: the current commit is broken",
     ),
     b(
         S::Repository,
         C::BisectMarkGood,
         &[],
-        "Mark the bisect candidate good",
+        "Bisect: mark the checked-out commit good",
     ),
     b(
         S::Repository,
         C::BisectMarkBad,
         &[],
-        "Mark the bisect candidate bad",
+        "Bisect: mark the checked-out commit bad",
     ),
     b(
         S::Repository,
         C::BisectSkip,
         &[],
-        "Skip the bisect candidate",
+        "Bisect: skip the checked-out commit",
     ),
     b(S::Repository, C::BisectReset, &[], "Reset bisect"),
     b(S::Repository, C::Fetch, &[bare(Key::F)], "Fetch"),

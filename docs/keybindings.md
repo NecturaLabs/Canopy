@@ -123,7 +123,7 @@ Works also while typing.
 | Ctrl+= (also Ctrl++) / Ctrl+− | Zoom in / out |
 | Ctrl+0 | Reset zoom |
 | Ctrl+Q | Quit Canopy |
-| Esc | Close the dialog, palette, cheatsheet or History search (in the request filter: clear it, then leave it) |
+| Esc | Close what is open: a dialog, the palette, the cheatsheet or History search (in the request filter: clear it, then leave it) |
 
 ## Lists and views
 
@@ -148,8 +148,8 @@ Only when no text field has focus.
 | Keys | Action |
 |---|---|
 | Shift+T | Tag the selected commit |
-| Shift+F | Search the history for changed text |
-| Y | Copy the selected commit's SHA |
+| Shift+F | Search history for changed text |
+| Y | Copy the selected commit's ID |
 | O | Open the commit (or request) on GitHub or GitLab |
 
 ## Changes

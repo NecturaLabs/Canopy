@@ -137,12 +137,11 @@ fn header(ui: &mut Ui, sel: &FileSelection, rev: Option<canopy_core::Oid>) -> bo
                     )
                     .kit_tooltip(&sel.entry.path)
                     .show();
-                    let at = rev.map_or_else(|| "working tree".to_owned(), short_id);
-                    ui.label(
-                        RichText::new(format!("at {at}"))
-                            .size(m.meta_size)
-                            .color(p.text_faint),
+                    let at = rev.map_or_else(
+                        || "with uncommitted changes".to_owned(),
+                        |oid| format!("at {}", short_id(oid)),
                     );
+                    ui.label(RichText::new(at).size(m.meta_size).color(p.text_faint));
                 });
             });
         });
@@ -185,7 +184,7 @@ fn spoken(number: usize, commit: &BlameCommit, text: &str, iso: bool) -> String 
 
 fn tooltip(commit: &BlameCommit, iso: bool) -> String {
     if commit.is_uncommitted() {
-        return "This line is changed in the working tree and not committed yet.".into();
+        return "This line has a change that is not committed yet.".into();
     }
     format!(
         "{}\n{} <{}>\n{}\nOpen the commit in History",

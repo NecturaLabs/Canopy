@@ -19,7 +19,7 @@ use crate::ui::kit::row::{
 };
 use crate::ui::kit::{Button, KitResponse, Size, Tone, a11y, menu};
 use crate::ui::theme::{self, palette};
-use crate::ui::widgets::forge_icon;
+use crate::ui::widgets::{forge_icon, head_name, two_names};
 use crate::views::commit_detail::virtual_rows;
 use crate::views::dialogs::Dialog;
 use crate::worker::{IntegrationRequest, Op};
@@ -98,7 +98,7 @@ fn no_remotes(ui: &mut Ui, actions: &mut Vec<Action>) {
             });
             ui.add(
                 egui::Label::new(
-                    RichText::new("No remote connected to this repository.")
+                    RichText::new("This repository has no remote.")
                         .size(m.meta_size)
                         .color(p.text_dim),
                 )
@@ -306,9 +306,15 @@ fn branch_drop(
     };
     let rebase_only = target.is_remote();
     let label = if rebase {
-        format!("Drop to review rebase of {head_name} onto {}", other.name)
+        format!(
+            "Drop to rebase {head_name} onto {}. You confirm first.",
+            other.name
+        )
     } else {
-        format!("Drop to review merge of {} into {head_name}", other.name)
+        format!(
+            "Drop to merge {} into {head_name}. You confirm first.",
+            other.name
+        )
     };
     Ok((
         Action::BranchDrop {
@@ -487,7 +493,7 @@ pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground
             if m.item(icon::GIT_MERGE, "Clean up merged branches…").show(m.ui).clicked() {
                 actions.push(Action::CleanMerged);
             }
-            if m.item(icon::TRASH, "Clean up stale…").show(m.ui).clicked() {
+            if m.item(icon::TRASH, "Clean up old branches and worktrees…").show(m.ui).clicked() {
                 actions.push(Action::CleanStale);
             }
             m.separator();
@@ -629,6 +635,7 @@ pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground
                 }
                 let name = b.name.clone();
                 let is_head = b.is_head;
+                let head = head_name(&snap.head);
                 let head_base = is_head.then(|| snap.workflow.head_base.clone()).flatten();
                 let finish_kind = snap.workflow.flow.as_ref().and_then(|f| f.classify(&b.name)).map(|(kind, _)| kind);
                 let has_upstream = b.upstream.is_some();
@@ -656,11 +663,11 @@ pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground
                         } else if m.item(icon::SIGN_IN, "Check out").show(m.ui).clicked() {
                             actions.push(Action::Op(Op::Checkout(name.clone())));
                         }
-                        if m.item(icon::GIT_MERGE, "Merge into current branch").show(m.ui).clicked() {
+                        if m.item(icon::GIT_MERGE, two_names(m.ui, "Merge", &name, "into", head)).show(m.ui).clicked() {
                             actions.push(Action::Op(Op::Merge(name.clone(), MergeMode::Default)));
                         }
-                        if m.item(icon::GIT_PULL_REQUEST, "Rebase current branch onto this").show(m.ui).clicked() {
-                            actions.push(Action::Confirm { title: format!("Rebase onto {name}?"), body: format!("The current branch's commits are rewritten on top of {name}."), confirm: "Rebase branch".into(), danger: false, op: Op::Rebase(name.clone()) });
+                        if m.item(icon::GIT_PULL_REQUEST, two_names(m.ui, "Rebase", head, "onto", &name)).show(m.ui).clicked() {
+                            actions.push(Action::Confirm { title: format!("Rebase {head} onto {name}?"), body: format!("The commits only {head} has are rewritten on top of {name}, with new IDs."), confirm: "Rebase".into(), danger: false, op: Op::Rebase(name.clone()) });
                         }
                         m.separator();
                     }
@@ -916,7 +923,7 @@ pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground
                         if m.item(icon::CHECK, "Check out as local branch").show(m.ui).clicked() {
                             actions.push(Action::Op(Op::CheckoutRemote { remote: remote.clone(), branch: branch.clone() }));
                         }
-                        if m.item(icon::GIT_MERGE, "Merge into current branch").show(m.ui).clicked() {
+                        if m.item(icon::GIT_MERGE, two_names(m.ui, "Merge", &format!("{remote}/{branch}"), "into", head_name(&snap.head))).show(m.ui).clicked() {
                             actions.push(Action::Op(Op::Merge(format!("{remote}/{branch}"), MergeMode::Default)));
                         }
                         if m.item(icon::COPY, "Copy name").show(m.ui).clicked() {
@@ -960,7 +967,7 @@ pub fn show_on(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>, ground
                         }
                     }
                     if let Some(oid) = target
-                        && m.item(icon::CHECK, "Check out (detached)").show(m.ui).clicked() {
+                        && m.item(icon::CHECK, "Check out this tag").show(m.ui).clicked() {
                             actions.push(Action::Op(Op::CheckoutDetached(oid)));
                         }
                     if let Some(r) = &remote
