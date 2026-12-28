@@ -148,7 +148,7 @@ jobs:
         include:
           - { os: Linux, hosted: ubuntu-latest }
           - { os: macOS, hosted: macos-latest }
-          # One Windows job takes 12 minutes, about 10 of them running tests. macOS stays whole: the plan runs five macOS jobs at a time.
+          # One Windows job would spend about 7 minutes running tests. macOS stays whole: the plan runs five macOS jobs at a time.
           - { os: Windows, hosted: windows-latest, shard: 1 }
           - { os: Windows, hosted: windows-latest, shard: 2 }
           - { os: Windows, hosted: windows-latest, shard: 3 }
@@ -181,6 +181,18 @@ jobs:
         if: runner.os == 'Windows' && matrix.shard == 1
         shell: powershell
         run: .\packaging\test-purge-confirmation.ps1
+      # The runner's D: is faster than its C:, where the temporary folder is. That folder has a short
+      # 8.3 name (`RUNNER~1`), which some tests are there to cover, so this one gets one as well.
+      - name: Keep the tests' temporary files on the faster disk
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          fsutil 8dot3name set (Split-Path -Qualifier $env:RUNNER_TEMP) 0
+          if ($LASTEXITCODE -ne 0) { throw "fsutil could not turn on short names" }
+          $dir = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "canopy-tests")
+          $short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($dir.FullName).ShortPath
+          if ($short -notlike "*~1") { throw "no short name: $short" }
+          "TEMP=$short", "TMP=$short" >> $env:GITHUB_ENV
       # cargo-nextest runs tests of every binary at once; cargo test runs one binary after another
       # and waits for each one's slowest test. Every test runs even after one fails, so a run
       # reports every failure at once.
