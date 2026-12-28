@@ -63,7 +63,7 @@ step "stress report regressions (synthetic logs only)"
 python3 -B tools/test-stress-report.py
 
 step "Debian package builder regressions"
-python3 -B -m unittest discover -s packaging/linux/deb
+python3 -B -m unittest discover -s packaging/linux
 
 step "mock hosting server regressions (loopback only)"
 python3 -B tools/test-mock-hosting.py

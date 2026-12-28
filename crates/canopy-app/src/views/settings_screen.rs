@@ -6804,10 +6804,9 @@ fn update_status(
     let p = palette(ui.ctx());
     let m = theme::metrics();
     if !Updater::enabled() {
-        ui.label(
-            RichText::new("This build of Canopy is updated by your package manager.")
-                .color(p.text_dim),
-        );
+        let package = crate::selfupdate::package::current()
+            .unwrap_or(crate::selfupdate::package::Package::Manager);
+        ui.label(RichText::new(package.how()).color(p.text_dim));
         return;
     }
     let installed = match install {

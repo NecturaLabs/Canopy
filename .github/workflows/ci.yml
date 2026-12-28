@@ -326,7 +326,7 @@ jobs:
           python3 -B tools/test-mock-hosting.py
       - name: Debian package builder tests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && needs.changes.outputs.code == 'true' }}
-        run: python3 -B -m unittest discover -s packaging/linux/deb
+        run: python3 -B -m unittest discover -s packaging/linux
       # A pinned, checksum-verified ShellCheck, so every runner reports the same findings.
       # packaging/ is held to every rule; tools/ to warnings and errors.
       - name: ShellCheck
