@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import RLock
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 NOW = datetime.now(timezone.utc)
 
@@ -83,6 +83,7 @@ BODY = """Adds a theme toggle to the header and remembers the choice.
 
 
 VIEWER = "maya-chen"
+ABOUT = {"description": "A paste service with a small API and a dark theme", "topics": ["paste", "rust", "self-hosted"]}
 
 
 class Refused(Exception):
@@ -187,9 +188,11 @@ class Handler(BaseHTTPRequestHandler):
             self.path = re.sub(r"^/api/(v[34]|(?=graphql))/?", "/", self.path)
         return parsed
 
-    def reply(self, data, status=200):
+    def reply(self, data, status=200, headers=()):
         body = json.dumps(data).encode()
         self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -225,6 +228,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/user":
             return self.reply({"login": VIEWER})
+        if len(parts) == 3 and parts[0] == "repos":
+            return self.answer(self.read_repository, "/".join(parts[1:3]))
         if len(parts) >= 4 and parts[0] == "repos" and parts[3] in {"pulls", "issues"}:
             return self.answer(self.read_requests, "/".join(parts[1:3]), parts[4:])
         if parts[-1] == "check-runs":
@@ -238,23 +243,50 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply({"message": "Not Found"}, 404)
 
     def answer(self, handle, *args):
-        """Replies with what `handle` returns (data, or data and a status) or the refusal it raises."""
+        """Replies with what `handle` returns (data, data and a status, or those and headers) or the
+        refusal it raises."""
+        headers = ()
         try:
             with self.server.lock:
                 result = handle(*args)
-                data, status = result if isinstance(result, tuple) else (result, 200)
+                data, status, *rest = result if isinstance(result, tuple) else (result, 200)
+                headers = rest[0] if rest else ()
                 # A copy: another request may change the project once the lock is gone.
                 data = copy.deepcopy(data)
         except Refused as refused:
             data, status = {"message": refused.message}, refused.status
-        self.reply(data, status)
+        self.reply(data, status, headers)
+
+    def page(self, rows, base):
+        """The page of `rows` the query asks for, with GitHub's links and GitLab's totals."""
+        query = parse_qs(urlsplit(self.path).query)
+        size, number = (int(query.get(key, [default])[0]) for key, default in (("per_page", "100"), ("page", "1")))
+        last = max(1, -(-len(rows) // size))
+        kept = [(k, v[0]) for k, v in query.items() if k != "page"]
+        address = f"http://127.0.0.1:{self.server.server_port}{base}?{urlencode(kept)}"
+        links = [f'<{address}&page={to}>; rel="{rel}"' for rel, to in (("next", number + 1), ("last", last))
+                 if number < last]
+        headers = [("X-Total", str(len(rows))), ("X-Next-Page", str(number + 1) if number < last else "")]
+        if links:
+            headers.append(("Link", ", ".join(links)))
+        return rows[(number - 1) * size:number * size], 200, headers
+
+    def read_repository(self, repo):
+        """What GitHub says about one repository; its issue count holds the pull requests too."""
+        requests = len(self.server.project(repo).listed("open"))
+        return {"id": 7, "full_name": repo, "description": ABOUT["description"], "topics": ABOUT["topics"],
+                "visibility": "public", "private": False, "archived": False, "fork": True,
+                "parent": {"full_name": "upstream-org/demo"}, "stargazers_count": 2310, "forks_count": 1,
+                "subscribers_count": 48, "has_issues": True, "open_issues_count": 17 + requests,
+                "default_branch": "main", "license": {"name": "MIT License", "spdx_id": "MIT"},
+                "language": "Rust", "pushed_at": ago(hours=3)}
 
     def read_requests(self, repo, rest):
         """`/pulls`, `/pulls/N`, `/pulls/N/reviews` and `/issues/N/comments` of one repository."""
         project = self.server.project(repo)
         if not rest:
             state = parse_qs(urlsplit(self.path).query).get("state", ["open"])[0]
-            return project.listed(state)
+            return self.page(project.listed(state), f"/repos/{repo}/pulls")
         number = request_number(rest[0])
         found = project.pull(number)
         if rest[1:] == ["reviews"]:
@@ -354,6 +386,7 @@ def merge_request(pull_request, project, *, reads=None):
 
 
 class GitLabHandler(Handler):
+    project_route = re.compile(r"/projects/([^/]+(?:/[^/]+)+?)(/languages)?")
     route = re.compile(r"/projects/([^/]+(?:/[^/]+)+)/merge_requests(?:/(\d+)(?:/(\w+))?)?")
 
     def requested(self):
@@ -367,14 +400,28 @@ class GitLabHandler(Handler):
     def do_GET(self):
         if urlsplit(self.path).path == "/user":
             return self.reply({"id": 1, "username": "canopy-fixture"})
+        project = self.project_route.fullmatch(unquote(urlsplit(self.path).path))
+        if project and "/merge_requests" not in project[1]:
+            return self.answer(self.read_project, project[1], project[2])
         self.answer(self.read_merge_requests)
+
+    def read_project(self, path, languages):
+        if languages:
+            return {"Rust": 91.5, "Shell": 8.5}
+        self.server.project(path)
+        return {"id": 9, "path_with_namespace": path, "description": ABOUT["description"], "topics": ABOUT["topics"],
+                "visibility": "internal", "archived": False, "star_count": 12, "forks_count": 2,
+                "open_issues_count": 5, "default_branch": "main",
+                "license": {"key": "mit", "name": "MIT License", "nickname": None},
+                "last_activity_at": ago(hours=1)}
 
     def read_merge_requests(self):
         path, project, iid, part = self.requested()
         if iid is None:
             state = parse_qs(urlsplit(self.path).query).get("state", ["opened"])[0]
             rows = [merge_request(pr, path) for pr in project.listed("all")]
-            return [row for row in rows if state in {"all", row["state"]}]
+            rows = [row for row in rows if state in {"all", row["state"]}]
+            return self.page(rows, f"/projects/{quote(path, safe='')}/merge_requests")
         found = project.pull(iid)
         if part == "approvals":
             # An approval counts once however often it is given.

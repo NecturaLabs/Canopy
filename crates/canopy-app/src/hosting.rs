@@ -16,8 +16,8 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 
 use canopy_core::forge::{Forge, ForgeKind};
 use canopy_hosting::{
-    CliAccount, CliError, Client, MergeMethod, NewRequest, RequestDetails, RequestQuery,
-    RequestSummary, StateFilter,
+    CliAccount, CliError, Client, MergeMethod, NewRequest, RepositoryDetails, RequestDetails,
+    RequestQuery, RequestSummary, StateFilter,
 };
 
 /// Deletes what builds before ADR 0017 saved: a `tokens.json` of plaintext tokens (and a leftover
@@ -190,6 +190,8 @@ impl From<StateFilter> for ListKey {
 #[derive(Debug, Clone)]
 pub enum HostJob {
     Avatar(canopy_core::Oid, String, crate::avatars::Lookup),
+    /// What the host says about the repository, for the sidebar's About section.
+    Repository,
     List(ListKey),
     /// Page (2 or later) of the list for this key: the pages already loaded stay as they are.
     /// GitHub's search continues from the cursor the page before reported.
@@ -209,6 +211,7 @@ impl HostJob {
         let n = kind.request_abbrev();
         match self {
             Self::Avatar(..) => "Loading an author picture".into(),
+            Self::Repository => "Loading the repository's details".into(),
             Self::List(_) => format!("Loading {}s", kind.request_noun()),
             Self::ListMore(..) => format!("Loading more {}s", kind.request_noun()),
             Self::Details(i, _) => format!("Loading {n} #{i}"),
@@ -230,6 +233,8 @@ pub enum HostEvent {
         email: String,
         result: crate::avatars::Cached,
     },
+    /// The answer to [`HostJob::Repository`].
+    Repository(Box<Result<RepositoryDetails, String>>),
     /// What the provider's CLI said about its sign-in, sent once when the thread starts.
     Cli(CliState),
     /// The host answered a list with a rate limit; sent just before that list's failure. `reset`
@@ -309,6 +314,9 @@ pub struct HostWorker {
     jobs: Sender<HostJob>,
     pub events: Receiver<HostEvent>,
     avatars_enabled: Arc<AtomicBool>,
+    /// The repository's details may be read; the requests for them check it right before they are
+    /// sent, so turning the setting off stops one under way.
+    repository_enabled: Arc<AtomicBool>,
     /// On while this handle lives: the thread's requests check it right before they are sent, so
     /// a job under way when the tab lets the thread go sends nothing more.
     on: Arc<AtomicBool>,
@@ -322,9 +330,11 @@ impl HostWorker {
         let (tx, events) = unbounded::<HostEvent>();
         let thread_forge = forge.clone();
         let avatars_enabled = Arc::new(AtomicBool::new(false));
+        let repository_enabled = Arc::new(AtomicBool::new(false));
         let on = Arc::new(AtomicBool::new(true));
         let switches = Switches {
             avatars: Arc::clone(&avatars_enabled),
+            repository: Arc::clone(&repository_enabled),
             on: Arc::clone(&on),
         };
         let thread_ctx = ctx.clone();
@@ -341,6 +351,7 @@ impl HostWorker {
             jobs,
             events,
             avatars_enabled,
+            repository_enabled,
             on,
             ctx,
         }
@@ -356,6 +367,7 @@ impl HostWorker {
             jobs,
             events,
             avatars_enabled: Arc::new(AtomicBool::new(false)),
+            repository_enabled: Arc::new(AtomicBool::new(false)),
             on: Arc::new(AtomicBool::new(true)),
             ctx: egui::Context::default(),
         };
@@ -373,11 +385,23 @@ impl HostWorker {
         let (jobs, job_rx) = unbounded::<HostJob>();
         let (tx, events) = unbounded::<HostEvent>();
         let on = Arc::new(AtomicBool::new(true));
-        let client = Client::with_api_base(&forge, token, base).with_switch(Arc::clone(&on));
+        let repository_enabled = Arc::new(AtomicBool::new(false));
+        let client =
+            Client::with_api_base(&forge, token.clone(), base).with_switch(Arc::clone(&on));
+        let details =
+            Client::with_api_base(&forge, token, base).with_switch(Arc::clone(&repository_enabled));
         let thread_forge = forge.clone();
         let thread = std::thread::spawn(move || {
-            let (avatar_jobs, _) = unbounded();
-            serve(&client, &thread_forge, &job_rx, &avatar_jobs, &|e| {
+            let lanes = Lanes {
+                avatars: unbounded().0,
+                repository: repository_lane(
+                    details,
+                    &thread_forge,
+                    tx.clone(),
+                    egui::Context::default(),
+                ),
+            };
+            serve(&client, &thread_forge, &job_rx, &lanes, &|e| {
                 tx.send(e).is_ok()
             });
         });
@@ -386,6 +410,7 @@ impl HostWorker {
             jobs,
             events,
             avatars_enabled: Arc::new(AtomicBool::new(false)),
+            repository_enabled,
             on,
             ctx: egui::Context::default(),
         };
@@ -415,6 +440,11 @@ impl HostWorker {
         self.avatars_enabled.load(Ordering::SeqCst)
     }
 
+    /// Whether the repository's details may be asked for ([`HostJob::Repository`]).
+    pub fn set_repository_enabled(&self, enabled: bool) {
+        self.repository_enabled.store(enabled, Ordering::SeqCst);
+    }
+
     pub fn context(&self) -> &egui::Context {
         &self.ctx
     }
@@ -431,6 +461,7 @@ impl HostWorker {
             jobs,
             events,
             avatars_enabled: Arc::new(AtomicBool::new(false)),
+            repository_enabled: Arc::new(AtomicBool::new(false)),
             on: Arc::new(AtomicBool::new(false)),
             ctx,
         }
@@ -440,6 +471,7 @@ impl HostWorker {
 impl Drop for HostWorker {
     fn drop(&mut self) {
         self.set_avatars_enabled(false);
+        self.set_repository_enabled(false);
         self.on.store(false, Ordering::SeqCst);
     }
 }
@@ -448,6 +480,8 @@ impl Drop for HostWorker {
 struct Switches {
     /// Author pictures may be looked up ([`HostWorker::set_avatars_enabled`]).
     avatars: Arc<AtomicBool>,
+    /// The repository's details may be read ([`HostWorker::set_repository_enabled`]).
+    repository: Arc<AtomicBool>,
     /// The tab still holds the handle; off once it lets the thread go.
     on: Arc<AtomicBool>,
 }
@@ -465,6 +499,7 @@ fn run(
 ) {
     let Switches {
         avatars: avatars_enabled,
+        repository: repository_enabled,
         on,
     } = switches;
     let emit = |e: HostEvent| {
@@ -492,6 +527,9 @@ fn run(
         Err(_) => Client::new(&forge, token),
     };
     let client = build_client(token.clone()).with_switch(Arc::clone(&on));
+    // Its own switch is off too once the tab lets the thread go.
+    let details = build_client(token.clone()).with_switch(repository_enabled);
+    let repository = repository_lane(details, &forge, events.clone(), ctx.clone());
     // Author pictures have a thread of their own: a slow or black-holed picture host (a request
     // can take tens of seconds) must not hold up a pull or merge request action queued behind it.
     // Its client stops with the same switch, besides its own `avatars_enabled`.
@@ -523,7 +561,41 @@ fn run(
         }
         jobs
     };
-    serve(&client, &forge, &jobs, &avatar_jobs, &emit);
+    let lanes = Lanes {
+        avatars: avatar_jobs,
+        repository,
+    };
+    serve(&client, &forge, &jobs, &lanes, &emit);
+}
+
+/// Reads the repository's details on a thread of its own, one request to do so at a time, so they
+/// never hold up a pull or merge request queued behind them. The thread ends with the sender.
+fn repository_lane(
+    client: Client,
+    forge: &Forge,
+    events: Sender<HostEvent>,
+    ctx: egui::Context,
+) -> Sender<()> {
+    let (jobs, job_rx) = unbounded::<()>();
+    let spawned = std::thread::Builder::new()
+        .name(format!("repository:{}", forge.host))
+        .spawn(move || {
+            while job_rx.recv().is_ok() {
+                let result = client.repository().map_err(|e| e.to_string());
+                let _ = events.send(HostEvent::Repository(Box::new(result)));
+                ctx.request_repaint();
+            }
+        });
+    if let Err(e) = &spawned {
+        tracing::error!("could not start the repository-details thread: {e}");
+    }
+    jobs
+}
+
+/// The threads that take work off the hosting thread, so it never waits for them.
+struct Lanes {
+    avatars: Sender<(canopy_core::Oid, String, crate::avatars::Lookup)>,
+    repository: Sender<()>,
 }
 
 /// Logs that author pictures stopped for the repository on `host`, and the kind of answer that
@@ -563,7 +635,8 @@ fn last_list(last: &LastList) -> std::sync::MutexGuard<'_, u64> {
 }
 
 /// Runs `jobs` against `client` until the tab drops its end of the queue. `emit` reports an event
-/// to the tab and says whether it got there; author pictures go to `avatar_jobs`.
+/// to the tab and says whether it got there; author pictures and the repository's details go to
+/// `lanes`.
 ///
 /// A loaded list's checks and reviews (one query that can take seconds) wait for
 /// [`ROLLUP_DELAY`] and for every job queued by then, such as the details of the request the list
@@ -575,7 +648,7 @@ fn serve(
     client: &Client,
     forge: &Forge,
     jobs: &Receiver<HostJob>,
-    avatar_jobs: &Sender<(canopy_core::Oid, String, crate::avatars::Lookup)>,
+    lanes: &Lanes,
     emit: &(dyn Fn(HostEvent) -> bool + Sync),
 ) {
     let last = LastList::new(0);
@@ -590,7 +663,7 @@ fn serve(
         if let Err(e) = &lane {
             tracing::error!("could not start the request-checks thread: {e}");
         }
-        serve_jobs(client, forge, jobs, avatar_jobs, &rollups, &last, emit);
+        serve_jobs(client, forge, jobs, lanes, &rollups, &last, emit);
         // Ends the lane once its query, if any, is done.
         drop(rollups);
     });
@@ -644,7 +717,7 @@ fn serve_jobs(
     client: &Client,
     forge: &Forge,
     jobs: &Receiver<HostJob>,
-    avatar_jobs: &Sender<(canopy_core::Oid, String, crate::avatars::Lookup)>,
+    lanes: &Lanes,
     rollups: &Sender<Shown>,
     last: &LastList,
     emit: &(dyn Fn(HostEvent) -> bool + Sync),
@@ -674,11 +747,17 @@ fn serve_jobs(
         let s = |e: canopy_hosting::Error| e.to_string();
         match job {
             HostJob::Avatar(oid, email, lookup) => {
-                if let Err(unsent) = avatar_jobs.send((oid, email, lookup)) {
+                if let Err(unsent) = lanes.avatars.send((oid, email, lookup)) {
                     // No picture thread: end the request so the tab does not wait for it.
                     let (oid, email, _) = unsent.into_inner();
                     let result = crate::avatars::unavailable(jiff::Timestamp::now().as_second());
                     send(HostEvent::Avatar { oid, email, result });
+                }
+            }
+            HostJob::Repository => {
+                if lanes.repository.send(()).is_err() {
+                    let why = "Canopy could not start the thread that reads them.".to_owned();
+                    send(HostEvent::Repository(Box::new(Err(why))));
                 }
             }
             HostJob::List(key) => {

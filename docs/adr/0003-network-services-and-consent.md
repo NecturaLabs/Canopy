@@ -4,7 +4,9 @@
 amended by [ADR 0011](0011-request-list-rollup-through-graphql.md): the hosting API row also covers
 one GraphQL query per request-list refresh on the same host, GitHub's GraphQL search for a
 request filter, and one signed-in, same-host GitHub query for the current verdict only when the
-review history exceeds the page limit.
+review history exceeds the page limit; and by
+[ADR 0027](0027-show-what-the-host-says-about-a-repository.md): what the repository's own host says
+about it, when the user opens the About section.
 **Date:** 2026-10-01
 
 ## Context and problem statement

@@ -295,6 +295,7 @@ remote its upstream is on. A remote base is compared as last fetched, so fetch f
 | In-app credential and SSH passphrase prompts | Done | Yes | Yes | Yes |
 | Pull request integration (GitHub) | Done | ? | Yes | ? |
 | Merge request integration (GitLab, including self-hosted) | Done | ? | ? | ? |
+| The sidebar's About section shows what GitHub or GitLab says about the repository: description, topics, visibility, fork origin, stars, forks, watchers (GitHub), open issues and requests, default branch, licence, main language and last push. It starts closed and asks the host only while it is open, keeps the answer in memory for twelve hours, hides what the host leaves out, and has its own switch (Settings → Integrations → Repository details) | Done | Yes | ? | ? |
 | Open a commit, branch or remote on GitHub or GitLab | Done | ? | ? | ? |
 
 ## Commits, tags and stashes

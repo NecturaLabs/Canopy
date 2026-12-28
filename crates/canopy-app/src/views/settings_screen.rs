@@ -1165,6 +1165,9 @@ fn synonyms(title: &str) -> &'static str {
         "Clone protocol" => "ssh https url remote",
         "Self-hosted GitLab" => "gitlab host enterprise server",
         "Pull and merge requests" => "pr mr github gitlab api hosting offline",
+        "Repository details" => {
+            "about description topics stars forks watchers licence github gitlab sidebar offline"
+        }
         "Browse my GitHub repositories" => "repository picker clone github account hosting offline",
         "Terminal" => "default console shell command line $terminal kitty alacritty",
         "Editor" => "default ide vscode code zed sublime vim open file $editor $visual",
@@ -5740,6 +5743,21 @@ fn integrations(
                 "Pull and merge requests",
             );
             switch(ui, &mut s.hosting_api, "Pull and merge requests");
+        },
+    );
+    row_explained(
+        ui,
+        "Repository details",
+        "Shows what GitHub or GitLab says about a repository under About in the sidebar.",
+        "Description, topics, visibility and counts. Needs Pull and merge requests. Canopy asks the repository's host when you open About, and keeps the answer in memory.",
+        |ui| {
+            revert(
+                ui,
+                &mut s.repository_details,
+                &DEFAULTS.repository_details,
+                "Repository details",
+            );
+            switch(ui, &mut s.repository_details, "Repository details");
         },
     );
     row_explained(

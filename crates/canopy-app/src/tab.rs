@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use canopy_core::forge::{Forge, ForgeKind};
 use canopy_core::{CommitDetails, DiffSource, FileDiff, FileEntry, Oid, PullConfig, RepoSnapshot};
-use canopy_hosting::{MergeMethod, RequestDetails, RequestQuery, RequestSummary, StateFilter};
+use canopy_hosting::{
+    MergeMethod, RepositoryDetails, RequestDetails, RequestQuery, RequestSummary, StateFilter,
+};
 
 use crate::highlight::Highlights;
 use crate::hosting::{
@@ -108,6 +110,11 @@ fn merged_key(snap: &RepoSnapshot, bases: &[String]) -> u64 {
 /// set lists the closed sections, so a section added here opens in repositories that have one.
 const SIDEBAR_CLOSED_AT_START: [&str; 5] =
     ["worktrees", "remotes", "tags", "stashes", "submodules"];
+
+/// In [`RepoTab::collapsed`] while the sidebar's About section is open. The other sections are
+/// there while they are closed; opening this one asks the host, so it is closed unless the user
+/// opened it, in repositories whose sections were saved before it existed too.
+const ABOUT_OPEN: &str = "about:open";
 
 /// The notice for an operation (`label`) that stopped on conflicts. For a cherry-pick or revert,
 /// the subject of its `commit` leads the body, as it does in a finished commit's notice.
@@ -945,6 +952,24 @@ pub struct RequestCommentDraft {
     body: String,
 }
 
+/// How long the host's words about a repository are shown before the open About section asks again.
+const REPOSITORY_DETAILS_TTL: Duration = Duration::from_hours(12);
+
+/// What the host says about the repository ([`RepositoryDetails`]), for the sidebar's About
+/// section. Kept in memory with the tab.
+#[derive(Debug, Default)]
+pub struct About {
+    /// The setting is on, and so is Pull and merge requests.
+    pub enabled: bool,
+    pub details: Option<Arc<RepositoryDetails>>,
+    /// When `details` were read.
+    pub loaded_at: Option<Instant>,
+    pub loading: bool,
+    /// Why the newest read failed; `details` are then the ones from before it. The section asks
+    /// again only when the user does.
+    pub error: Option<String>,
+}
+
 /// Pull or merge requests of the tab's forge.
 #[derive(Debug)]
 pub struct Requests {
@@ -1474,6 +1499,8 @@ pub struct RepoTab {
     /// The sidebar sections and remotes the user (or the tab's start, [`SIDEBAR_CLOSED_AT_START`])
     /// closed, by key.
     pub collapsed: HashSet<String>,
+    /// What the host says about the repository, for the sidebar's About section.
+    pub about: About,
     /// The saved sidebar state has been applied after the first repository snapshot.
     pub sidebar_restored: bool,
     /// A section was toggled this frame, awaiting persistence by the app.
@@ -1703,6 +1730,7 @@ impl RepoTab {
             reveal_selected: false,
             last_bisect_candidate: None,
             collapsed: SIDEBAR_CLOSED_AT_START.map(str::to_owned).into(),
+            about: About::default(),
             sidebar_restored: false,
             sidebar_changed: false,
             request_view: RequestView::default(),
@@ -2398,10 +2426,65 @@ impl RepoTab {
     }
 
     fn clear_host(&mut self) {
+        self.forget_repository_details();
         self.request_comments = self.request_comment_drafts();
         self.host = None;
         self.requests = Requests::default();
         self.avatars = crate::avatars::Avatars::default();
+    }
+
+    /// Turns the About section on or off. Off, what it showed is dropped and nothing more is sent
+    /// for it, a read under way included.
+    pub fn set_repository_details_enabled(&mut self, enabled: bool) {
+        if let Some(host) = &self.host {
+            host.set_repository_enabled(enabled);
+        }
+        if self.about.enabled != enabled {
+            self.forget_repository_details();
+            self.about.enabled = enabled;
+        }
+    }
+
+    fn forget_repository_details(&mut self) {
+        self.about = About {
+            enabled: self.about.enabled,
+            ..About::default()
+        };
+    }
+
+    /// Whether the sidebar has an About section: the setting is on and the repository is on a
+    /// host that Canopy may ask.
+    pub fn has_about(&self) -> bool {
+        self.about.enabled && self.host.is_some()
+    }
+
+    pub fn about_is_open(&self) -> bool {
+        self.collapsed.contains(ABOUT_OPEN)
+    }
+
+    pub fn set_about_open(&mut self, open: bool) {
+        self.set_sidebar_open(ABOUT_OPEN, !open);
+    }
+
+    /// Asks for the repository's details when the open About section has none, or old ones. A
+    /// failure waits for the user to ask again.
+    pub fn show_repository_details(&mut self) {
+        let fresh = self
+            .about
+            .loaded_at
+            .is_some_and(|at| at.elapsed() < REPOSITORY_DETAILS_TTL);
+        if !fresh && self.about.error.is_none() {
+            self.load_repository_details();
+        }
+    }
+
+    /// Asks for the repository's details, unless an answer is on its way. What is shown stays
+    /// until it comes.
+    pub fn load_repository_details(&mut self) {
+        if self.has_about() && !self.about.loading {
+            self.about.loading = true;
+            self.host_job(HostJob::Repository);
+        }
     }
 
     /// Requests one visible author picture, without I/O on the UI thread.
@@ -2420,6 +2503,7 @@ impl RepoTab {
         self.requests.comment.clear();
         // Details loaded with the old sign-in may differ from what the new one is allowed to see.
         self.requests.details_cache.clear();
+        self.forget_repository_details();
         self.host = None;
         self.ensure_host(ctx, enabled);
     }
@@ -4165,6 +4249,19 @@ impl RepoTab {
             match ev {
                 HostEvent::Avatar { oid, email, result } => {
                     self.avatars.finish(&ctx, oid, email, result);
+                }
+                HostEvent::Repository(result) => {
+                    // Turned off, or let go, since it was asked for: there is nothing to show.
+                    if std::mem::take(&mut self.about.loading) {
+                        match *result {
+                            Ok(details) => {
+                                self.about.details = Some(Arc::new(details));
+                                self.about.loaded_at = Some(Instant::now());
+                                self.about.error = None;
+                            }
+                            Err(error) => self.about.error = Some(error),
+                        }
+                    }
                 }
                 HostEvent::Cli(state) => {
                     self.requests.cli = Some(state);
@@ -9824,6 +9921,112 @@ mod tests {
         // Refresh schedules the list and may refresh the currently selected request too.
         drop(jobs_of(&host_jobs));
         open_request(&mut tab, &host_events, &host_jobs, 9);
+    }
+
+    /// How often the host was asked about the repository, and the tab with an About section.
+    fn tab_with_about() -> (
+        RepoTab,
+        crossbeam_channel::Sender<HostEvent>,
+        crossbeam_channel::Receiver<HostJob>,
+    ) {
+        let (mut tab, host_events, host_jobs) = tab_on_a_fresh_host();
+        tab.set_repository_details_enabled(true);
+        (tab, host_events, host_jobs)
+    }
+
+    fn about_jobs(host_jobs: &crossbeam_channel::Receiver<HostJob>) -> usize {
+        jobs_of(host_jobs)
+            .iter()
+            .filter(|job| matches!(job, HostJob::Repository))
+            .count()
+    }
+
+    fn stars(n: u64) -> HostEvent {
+        HostEvent::Repository(Box::new(Ok(RepositoryDetails {
+            stars: Some(n),
+            ..RepositoryDetails::default()
+        })))
+    }
+
+    #[test]
+    fn the_open_about_section_asks_once_and_again_after_twelve_hours_or_a_refresh() {
+        let (mut tab, answers, jobs) = tab_with_about();
+        assert!(!tab.about_is_open(), "opening it is the user's choice");
+        for _ in 0..3 {
+            tab.show_repository_details();
+        }
+        assert_eq!(about_jobs(&jobs), 1, "not again while it loads");
+        answer(&mut tab, &answers, stars(1));
+        tab.show_repository_details();
+        assert_eq!(about_jobs(&jobs), 0, "kept in memory");
+        tab.load_repository_details();
+        assert_eq!(about_jobs(&jobs), 1, "the user asked");
+        assert_eq!(
+            tab.about.details.as_ref().and_then(|d| d.stars),
+            Some(1),
+            "shown until the answer comes"
+        );
+        answer(&mut tab, &answers, stars(2));
+        let long_ago = Instant::now().checked_sub(REPOSITORY_DETAILS_TTL);
+        // A machine that started less than twelve hours ago has no such instant.
+        tab.about.loaded_at = long_ago;
+        tab.show_repository_details();
+        assert_eq!(about_jobs(&jobs), 1, "old");
+    }
+
+    #[test]
+    fn a_failed_read_of_the_details_keeps_them_and_waits_for_the_user() {
+        let (mut tab, answers, jobs) = tab_with_about();
+        let failure = || HostEvent::Repository(Box::new(Err("resting".into())));
+        tab.show_repository_details();
+        answer(&mut tab, &answers, stars(1));
+        tab.load_repository_details();
+        answer(&mut tab, &answers, failure());
+        assert_eq!(tab.about.error.as_deref(), Some("resting"));
+        assert_eq!(tab.about.details.as_ref().and_then(|d| d.stars), Some(1));
+        drop(jobs_of(&jobs));
+        tab.about.loaded_at = None;
+        tab.show_repository_details();
+        assert_eq!(about_jobs(&jobs), 0, "no retry on its own");
+        tab.load_repository_details();
+        assert_eq!(about_jobs(&jobs), 1);
+        answer(&mut tab, &answers, stars(3));
+        assert_eq!(tab.about.error, None);
+    }
+
+    #[test]
+    fn details_turned_off_are_dropped_with_the_answer_on_its_way() {
+        let (mut tab, answers, jobs) = tab_with_about();
+        tab.show_repository_details();
+        answer(&mut tab, &answers, stars(1));
+        tab.load_repository_details();
+        drop(jobs_of(&jobs));
+        tab.set_repository_details_enabled(false);
+        answer(&mut tab, &answers, stars(2));
+        assert!(tab.about.details.is_none() && !tab.about.loading);
+        assert!(!tab.has_about());
+        tab.show_repository_details();
+        tab.load_repository_details();
+        assert_eq!(about_jobs(&jobs), 0, "off sends nothing");
+        // Another sign-in may be shown something else.
+        tab.set_repository_details_enabled(true);
+        tab.show_repository_details();
+        answer(&mut tab, &answers, stars(1));
+        tab.restart_host(&egui::Context::default(), false);
+        assert!(tab.about.details.is_none());
+        assert!(!tab.has_about(), "no host to ask");
+    }
+
+    /// Repositories whose sections were saved before About existed do not start asking for it.
+    #[test]
+    fn about_stays_closed_in_a_repository_with_saved_sections() {
+        let (mut tab, _answers, _jobs) = tab_with_about();
+        tab.collapsed = std::iter::once("tags".to_owned()).collect();
+        assert!(!tab.about_is_open());
+        tab.set_about_open(true);
+        assert!(tab.about_is_open() && tab.collapsed.contains("tags"));
+        tab.set_about_open(false);
+        assert_eq!(tab.collapsed.len(), 1);
     }
 
     #[test]

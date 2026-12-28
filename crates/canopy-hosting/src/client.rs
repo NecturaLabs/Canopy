@@ -215,6 +215,16 @@ impl Client {
         }
     }
 
+    /// What the host says about this repository: description, topics, visibility, counts and the
+    /// like. Sends the project's path, with the token when there is one, in two requests to
+    /// GitHub (the repository, and one pull request to learn how many are open) or three to GitLab
+    /// (the project, one merge request, and the languages). Only the first failing is an error; a
+    /// part that cannot be read is left out. Follows no redirect, except to the same project's
+    /// number on the same API when it was renamed.
+    pub fn repository(&self) -> Result<crate::RepositoryDetails> {
+        crate::repository::details(&self.http, self.kind, &self.project)
+    }
+
     /// Up to `limit` requests matching `filter`, most recently updated first.
     pub fn list(&self, filter: StateFilter, limit: usize) -> Result<Vec<RequestSummary>> {
         if limit == 0 {

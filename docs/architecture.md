@@ -106,6 +106,7 @@ thread.
 | `model.rs` | Provider-neutral request, label, review, check and comment types; labels keep only visible text and optional validated RGB; `Rollup`/`ReviewDecision` (a list row's checks and review). |
 | `preview.rs` | `description_preview`: a request's description flattened to one line of plain text (at most `PREVIEW_CHARS`), from the list response's own body, for a row and its text filter. |
 | `token.rs` | `TOKEN_PREFIXES`, the shapes of GitHub and GitLab tokens, for scrubbing logs, errors and crash reports. Nothing here finds a token. |
+| `repository.rs` | What a host says about a repository (`Client::repository`): GitHub's repository or GitLab's project resource mapped to `RepositoryDetails`, every field optional, plus the number of open requests; follows a renamed project to its number on the same API only (ADR 0027). |
 | `account_repositories.rs` | A project-free, no-redirect client for one named GitHub.com account, returning only that account’s validated owned repositories and bounded page numbers (ADR 0025). |
 | `cli_token.rs` | The only credential source (ADR 0017): the sign-in of the `gh` or `glab` CLI. `login_from_cli` runs `auth status` and the token command for a host through argv (no shell, host as one argument, no token variables in the child's environment, ten seconds in all, output capped) and returns a `CliLogin` whose `Debug` hides the token and whose `CliAccount` (account, listed scopes) may be shown, or a `CliError` (not installed, signed out, missing scope, failed) in words for the user, with `fix_command` (the command to run) and `install_page`. The parser reads `gh`'s and `glab`'s current `auth status` words. Tests use fake executables in a temporary directory. |
 | `updates.rs` | Canopy's own update manifest, fetched anonymously from the public `NecturaLabs/app-updates` repository with its minisign signature, and trusted only when that verifies against a built-in key (ADR 0021). |
@@ -175,6 +176,7 @@ thread.
 | `views/welcome.rs` | Welcome screen and recent repositories. |
 | `views/toolbar.rs` | Tab strip and top toolbar: fetch, pull, push, branch, stash, view switch. |
 | `branch_tree.rs` | The sidebar's Branches as a tree: names grouped into folders by their `/` prefixes, built once per snapshot (`SnapIndex::branch_tree`), and the rows the open folders show. |
+| `views/repository_about.rs` | The sidebar's About section: what the host says about the repository (`RepoTab::about`), asked for on a thread of its own while the section is open and the setting is on (ADR 0027). |
 | `views/sidebar.rs` | Branches (a tree of prefix folders with merged markers), worktrees, remotes, tags, stashes and submodules; expansion changes are persisted per shared Git directory, supplied by the repository worker snapshot. |
 | `views/history.rs` | Virtualised commit-graph table. |
 | `views/history_search.rs` | The History search: its bar, the result it selects, what clearing it gives back, and the state shown when nothing matches. |

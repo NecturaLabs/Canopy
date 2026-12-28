@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 22 December 2026
+Last updated: 28 December 2026
 
 This policy explains what Canopy sends over the internet, who receives it and what you can do about it.
 
@@ -81,6 +81,8 @@ Canopy uses an update file only when its signature verifies against a key built 
 ## GitHub and GitLab
 
 When you open a repository whose remote is on GitHub (github.com) or GitLab (gitlab.com or a self-hosted GitLab server), Canopy loads its pull or merge requests from that service's API. When you comment, review, merge or create a request in Canopy, it sends that to the same API. When Canopy has a sign-in for that server, each time it loads the list of requests it also asks the same server, in one request, where each listed request's checks and reviews stand; that request names the project and the request numbers and carries your token like the others. Without a sign-in, Canopy does not send it. If a GitHub pull request’s review history exceeds the five-page limit, Canopy may ask GitHub once per details load for the current review decision, with the same sign-in, project and request number. Canopy also reads comment counts from GitLab’s list and from GitHub’s signed-in status and search responses. It sends no extra request for those counts. Canopy reads label names and colours from responses it already requests. It does not request label details separately or use label descriptions or their HTML. When a repository has more requests than the first page of the list and you type in the request filter or choose a draft, author or sort filter, Canopy sends those words and choices to the same server to search the requests that are not loaded yet. To stop all of this, turn off Pull and merge requests in the Integrations section of Settings.
+
+The About section of the sidebar shows what that server says about the open repository. It is closed until you open it. While it is open, Canopy asks the same server's API for the repository's description, topics, visibility, fork origin, licence, main language, default branch, the numbers of its stars, forks, watchers, issues and open requests, and the time of its last push or activity. The requests name the project and carry your token when you are signed in. Canopy asks once, again after twelve hours if the section is still open, and when you choose Refresh or Retry there. It keeps the answer in memory only, until you close the repository or Canopy. To stop this, turn off Repository details in Integrations; it is also off while Pull and merge requests is off.
 
 If you turn on Browse my GitHub repositories in Integrations, Canopy can show repositories owned by your signed-in account on github.com. It checks only the active GitHub CLI sign-in, without refreshing the credential, when you open the list or ask for another page or a refresh, and calls GitHub's API with that account's credential. The list reads repository names, visibility and fork state. Canopy keeps the list only in memory while it is open. The text you type to filter the list stays on your computer. Canopy clones a repository only after you confirm in the Clone dialog. Both the Pull and merge requests and Browse my GitHub repositories switches must be on.
 

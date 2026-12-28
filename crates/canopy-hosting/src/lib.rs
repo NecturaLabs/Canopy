@@ -36,6 +36,7 @@ mod gitlab;
 mod http;
 mod model;
 mod preview;
+mod repository;
 #[cfg(test)]
 mod test_server;
 mod token;
@@ -55,5 +56,6 @@ pub use model::{
     ReviewDecision, Rollup, SearchOrder, StateFilter, checkout_ref,
 };
 pub use preview::{PREVIEW_CHARS, description_preview};
+pub use repository::RepositoryDetails;
 pub use token::TOKEN_PREFIXES;
 pub use transport::default_agent;

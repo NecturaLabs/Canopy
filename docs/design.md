@@ -506,6 +506,10 @@ in the density's metrics:
   grid as other settings; its description explains the save boundary.
 - The view switcher always includes Requests, disabled with an explanation until a GitHub or
   GitLab remote is available.
+- The sidebar's About section (what the host says about the repository) is lines of words, not rows
+  to pick: a glyph in `text_faint` and wrapped `text_dim` words at body size, the description in
+  `text` first, topics as muted badges, and nothing for a field the host leaves out. It never widens
+  the sidebar; a callout there has one action.
 - Sidebar remote actions (Publish and Add remote) use outlined compact buttons; local-only
   status is a non-interactive dim label above them, without a card ground. The toolbar's
   local-only status uses the tools' icon/caption alignment and density, separated by a quiet

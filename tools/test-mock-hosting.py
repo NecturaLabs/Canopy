@@ -137,6 +137,9 @@ class Writes(unittest.TestCase):
             status, created = call("POST", f"{repo}/pulls", made)
             self.assertEqual((status, created["number"]), (201, 43))
             self.assertEqual(call("GET", f"{repo}/pulls/43")[1]["body"], "Why")
+            about = call("GET", repo)[1]
+            self.assertEqual((about["full_name"], about["open_issues_count"]), ("acme/demo", 17 + 4))
+            self.assertEqual(len(call("GET", f"{repo}/pulls?state=open&per_page=1")[1]), 1)
             # Another repository keeps its own requests.
             other = call("GET", "/repos/acme/other/pulls/41")[1]
             self.assertEqual((other["state"], other["merged_at"]), ("open", None))
@@ -160,6 +163,9 @@ class Writes(unittest.TestCase):
             self.assertEqual(call("PUT", f"{path}/41/merge", {"sha": first["sha"]})[0], 200)
             self.assertEqual(call("GET", f"{path}/41")[1]["state"], "merged")
             self.assertEqual([m["iid"] for m in call("GET", f"{path}?state=merged")[1]], [41])
+            project = call("GET", "/projects/acme%2Fteam%2Fdemo?license=true")[1]
+            self.assertEqual((project["path_with_namespace"], project["visibility"]), ("acme/team/demo", "internal"))
+            self.assertEqual(max(call("GET", "/projects/acme%2Fteam%2Fdemo/languages")[1].items(), key=lambda i: i[1])[0], "Rust")
             other = call("GET", "/projects/acme%2Fother/merge_requests/41")[1]
             self.assertEqual(other["state"], "opened")
 
