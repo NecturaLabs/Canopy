@@ -528,7 +528,7 @@ impl Repo {
             IgnoreTarget::Global => Ok(IgnoreDestination {
                 file: effective_global_excludes(self.workdir())?.ok_or_else(|| {
                     Error::invalid(
-                        "Your git configuration turns the global ignore file off: core.excludesFile is empty.",
+                        "Your Git configuration turns the global ignore file off: core.excludesFile is empty.",
                     )
                 })?,
                 base: String::new(),

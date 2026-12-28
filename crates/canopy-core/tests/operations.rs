@@ -1806,6 +1806,90 @@ fn a_rebase_in_progress_names_its_branch() {
     assert_eq!(snap.rebasing.as_deref(), Some("feat/side"));
 }
 
+/// The snapshot names what a merge brings in by a ref at its commit: git's message says which of
+/// several, a pull's `main` is the remote's, and a bare commit has only its ID.
+#[test]
+fn a_merge_in_progress_names_what_it_brings_in() {
+    isolate_git!(a_merge_in_progress_names_what_it_brings_in);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    let side = conflicting_side(p);
+    assert_eq!(repo.snapshot(10).unwrap().merging, None);
+    git(p, &["branch", "another", "side"]);
+    let merging = |target: &str| {
+        repo.merge(target, MergeMode::Default).unwrap_err();
+        let snap = repo.snapshot(10).unwrap();
+        assert_eq!(snap.state, RepoState::Merge);
+        git(p, &["merge", "--abort"]);
+        snap.merging
+    };
+    assert_eq!(merging("side").as_deref(), Some("side"));
+    assert_eq!(merging("another").as_deref(), Some("another"));
+
+    git(p, &["branch", "-D", "another"]);
+    git(p, &["branch", "-D", "side"]);
+    let id = side.to_string();
+    assert_eq!(merging(&id), Some(canopy_core::short_id(side)));
+
+    // A pull's message does not name origin/main either ("branch 'main' of <address>").
+    git(p, &["remote", "add", "origin", "https://example.invalid/r"]);
+    git(p, &["update-ref", "refs/remotes/origin/main", &id]);
+    assert_eq!(merging(&id).as_deref(), Some("origin/main"));
+}
+
+/// Only an operation that conflicts stopped has had any: one paused for another reason has not,
+/// and neither has the next stop of a rebase whose conflicts are behind it.
+#[test]
+fn the_snapshot_says_whether_conflicts_stopped_the_operation() {
+    isolate_git!(the_snapshot_says_whether_conflicts_stopped_the_operation);
+    let (dir, repo) = fixture();
+    let p = dir.path();
+    let side = conflicting_side(p);
+    let stopped = || {
+        let snap = repo.snapshot(10).unwrap();
+        (snap.state, snap.stopped_by_conflicts)
+    };
+    let resolve = || {
+        fs::write(p.join("both.txt"), "resolved\n").unwrap();
+        git(p, &["add", "both.txt"]);
+    };
+    assert_eq!(stopped(), (RepoState::Clean, false));
+
+    repo.merge("side", MergeMode::Default).unwrap_err();
+    assert_eq!(stopped(), (RepoState::Merge, true));
+    resolve();
+    assert_eq!(stopped(), (RepoState::Merge, true), "resolved since");
+    git(p, &["merge", "--abort"]);
+
+    repo.cherry_pick(side).unwrap_err();
+    assert_eq!(stopped(), (RepoState::CherryPick, true));
+    git(p, &["cherry-pick", "--abort"]);
+
+    git(p, &["switch", "-qc", "apart", "main~1"]);
+    fs::write(p.join("apart.txt"), "apart\n").unwrap();
+    git(p, &["add", "apart.txt"]);
+    git(p, &["commit", "-qm", "apart"]);
+    git(p, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
+    assert_eq!(stopped(), (RepoState::Merge, false), "--no-commit");
+    git(p, &["merge", "--abort"]);
+
+    git(p, &["switch", "-q", "side"]);
+    fs::write(p.join("later.txt"), "later\n").unwrap();
+    git(p, &["add", "later.txt"]);
+    git(p, &["commit", "-qm", "later"]);
+    repo.rebase("main").unwrap_err();
+    assert_eq!(stopped(), (RepoState::Rebase, true));
+    git(p, &["-c", "core.editor=true", "rebase", "--edit-todo"]);
+    let todo = p.join(".git/rebase-merge/git-rebase-todo");
+    let list = fs::read_to_string(&todo)
+        .unwrap()
+        .replacen("pick", "edit", 1);
+    fs::write(&todo, list).unwrap();
+    resolve();
+    repo.continue_or_abort(RepoState::Rebase, false).unwrap();
+    assert_eq!(stopped(), (RepoState::Rebase, false), "a commit to edit");
+}
+
 #[test]
 fn push_and_fetch_against_a_local_remote() {
     isolate_git!(push_and_fetch_against_a_local_remote);
@@ -2969,7 +3053,7 @@ fn pull_config_names_the_setting_its_value_and_where_it_is_set() {
     assert!(source.file.as_ref().is_some_and(|f| f.is_absolute()));
     assert_eq!(
         config.describe().as_deref(),
-        Some("pull.rebase=merges (your global git config)")
+        Some("pull.rebase=merges (your global Git config)")
     );
 
     // The repository's own value is read after the global one and wins.

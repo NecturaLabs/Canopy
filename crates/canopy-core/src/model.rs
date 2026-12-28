@@ -595,6 +595,12 @@ pub struct RepoSnapshot {
     pub state: RepoState,
     /// The branch being rebased: `HEAD` is detached meanwhile.
     pub rebasing: Option<String>,
+    /// What a merge in progress brings in: a branch or tag at its commit, else the short commit
+    /// ID. `None` without a merge, and for one of several branches at once.
+    pub merging: Option<String>,
+    /// The operation in progress stopped on conflicts, resolved since or not. One that stopped
+    /// for another reason (a commit to edit, `--no-commit`) never had any.
+    pub stopped_by_conflicts: bool,
     /// The candidate or result read by the trusted worker for an ordinary checkout bisect.
     pub bisect: Option<crate::BisectView>,
     /// The ordinary bisect session the trusted worker observed.

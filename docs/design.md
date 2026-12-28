@@ -401,7 +401,7 @@ in the density's metrics:
   Back to history or Esc slides them down to the height they had. Both controls sit beside the commit summary and remain
   available while files load or no file is selected. When that readable split cannot fit, History and Commit details
   share the area through two explicit mode controls; a selected commit initially shows its details.
-- Commit details keep the author's picture and name, the copyable commit id and the parent links
+- Commit details keep the author's picture and name, the copyable commit ID and the parent links
   at the left of the pane header, before the summary. The summary takes the remaining width and
   elides, with its full text in a tooltip; when the ids alone leave the summary too little room,
   they take their own row and the summary goes below. Dates remain in the History row's tooltip. Compact
@@ -524,7 +524,7 @@ in the density's metrics:
   wider than the conflict scroll sideways and fade out at its edge. A file both sides deleted
   offers one "Delete it", not one per side.
 - A repository that is not trusted leads History, Changes and Requests with the kit warning
-  `Banner` "Read-only: this repository is not trusted" and a Trust… ghost action at its right end
+  `Banner` "Read-only until you trust this repository" and a Trust… ghost action at its right end
   (`views/state_banner.rs`); it stacks above the operation banner. Settings shows the kit `Callout`
   in the danger tone, "Trust safety is off" with Turn on, at the top of every page while the
   switch is off. The Trust prompt is a form-width dialog (shield icon, what a repository can do, what
@@ -532,9 +532,12 @@ in the density's metrics:
   confirmation.
 - The shared operation banner (merge, rebase, cherry-pick) leads History, Changes and Requests,
   drawn the same way in all three (`views/state_banner.rs`): the kit warning `Banner` with
-  Continue and Abort as ghost buttons at its right end.
+  Continue and Abort as ghost buttons at its right end. A merge has only Abort: the composer's
+  Commit merge finishes it. The title names the branches ("Merging topic into main"). Once every
+  conflict is resolved the banner takes the success tone and says "All conflicts resolved"; an
+  operation that never had conflicts keeps the warning tone and says "No conflicts".
   State and conflict count precede Continue; unresolved conflicts or active work disable it.
-  Abort is separated and confirmed. The merge composer says Conclude merge and starts with
+  Abort is separated and confirmed. The merge composer says Commit merge and starts with
   Git's pending message when no draft exists.
 - Changes list headers: "Stage all" and "Unstage all" are small ghost buttons (`Size::Sm`).
   Ctrl-click toggles and Shift-click extends a selection of several unstaged files from the open
@@ -573,17 +576,20 @@ in the density's metrics:
 - A chosen version's button has a check and the versions left out are dimmed. A Result strip
   appears only for text that is not already on screen (both, or an edit). The block the keys act
   on has an accent edge when the file has several.
-- "Save resolved file" is the resolver's one Primary; "Save progress" shows only while some
+- "Mark resolved" is the resolver's one Primary; its file row says "Ready to save" in the success
+  tone while every conflict has a choice that is not written yet. An accepted version's button says
+  so ("Current accepted") and takes the choice back; "Save progress" shows only while some
   conflicts are resolved and others are not.
 - Without a GitHub or GitLab remote, Requests offers Publish… (no remote at all) or Add remote…
   (remotes elsewhere) under its empty-state illustration.
-- A clean working tree uses one kit `EmptyState` across the main pane, with the clean
-  illustration (the check icon in short panes), branch sync status and Push, Pull or Fetch.
-  A local-only repository offers Publish. Amend last commit is a quiet secondary link into
+- A clean working tree uses one page across the main pane (`CleanPage`, laid out like the kit's
+  `EmptyState`), with the clean illustration (the check icon in short panes), branch sync status
+  and Publish, Push or Pull as the Primary. Up to date, it offers Fetch as a Ghost button:
+  nothing needs doing. A local-only repository offers Publish…. Amend last commit is a quiet secondary link into
   the composer; empty file lists and composer fields stay out of this state.
 
 - Short clean panes use the kit’s compact icon instead of the illustration, keeping the sync
-  and amend actions reachable. The primary action uses `EmptyState::action_min_width` to keep
+  and amend actions reachable. The action has a minimum width (`CTA_MIN_WIDTH`) to keep
   its button width even with a short label. The conflict resolver’s body can shrink below its
   normal scroll minimum rather than painting code across its fixed Save footer. In a
   pane under 360 points tall (`resolve::PINNED_MIN`), and for a whole-file choice, the header, the
@@ -1094,9 +1100,9 @@ Refresh is disabled and explains how to install Git LFS.
 
 ### Git identity
 
-Settings → Git starts with an "Identity for future commits" group built from the ordinary settings
+Settings → Git starts with an "Your name and email" group built from the ordinary settings
 rows: Name and Email, each with a text field and a note mark saying where Git takes the value from
-("From your global git config (~/.gitconfig)."); a Committer row only when the committer
+("From your global Git config (~/.gitconfig)."); a Committer row only when the committer
 differs; a "Save to" choice between this repository and all repositories (only with a repository
 open); Save identity, which stays disabled until both fields have text; and Clear…, which asks first
 in a `danger` confirmation. A `warning` line with the warning icon sits above the rows when Git
@@ -1124,8 +1130,8 @@ is an ordinary dialog opened once after the consent dialogs. History's column he
 ### Repository settings navigation
 
 Settings groups repository pages under a left-aligned **This repository** label only while a repository is open.
-Overview identifies the current repository. Remotes and hosting, Git behavior, Diffs and Git
-configuration keep the remaining controls in their own pages. Editable settings can still be
+Overview identifies the current repository. Remotes and hosting, Pull, push and commit,
+Diffs and Git configuration keep the remaining controls in their own pages. Editable settings can still be
 changed directly in search results.
 The arrow beside a repository result opens its page and scrolls to that setting.
 
@@ -1133,7 +1139,7 @@ The arrow beside a repository result opens its page and scrolls to that setting.
 
 The Git page edits the main global Git file; This repository → Git configuration edits the common local Git file.
 Rows use the existing Select/TextField and row layout, with where a value is set in a note mark,
-named by scope and path ("your global git config (~/.gitconfig)"), or by path alone for an
+named by scope and path ("your global Git config (~/.gitconfig)"), or by path alone for an
 included file. A row's select reads "Value (Recommended)" while the value is the recommended one,
 set or unset (an unset row shows the recommendation), and the bare value otherwise; where Canopy
 leaves the choice to Git it shows the value Git uses. Enumerated values have one option each; unsupported configured values

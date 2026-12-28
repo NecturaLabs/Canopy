@@ -5,7 +5,7 @@ use crate::action::AppearanceChoice;
 use crate::tab::RepoTrust;
 use crate::ui::motion::MotionPref;
 use crate::ui::theme::{Density, Style};
-use crate::ui::widgets::forge_icon;
+use crate::ui::widgets::{forge_icon, head_name};
 
 impl CanopyApp {
     /// Sets an Appearance option the way Settings → Appearance does: the setting changes and the
@@ -246,19 +246,19 @@ impl CanopyApp {
                 };
                 v.extend([
                     (
-                        lfs_entry(icon::DOWNLOAD_SIMPLE, "LFS: Pull (download files)"),
+                        lfs_entry(icon::DOWNLOAD_SIMPLE, "Download LFS files"),
                         lfs_op(Op::LfsPull),
                     ),
                     (
-                        lfs_entry(icon::CLOUD_ARROW_DOWN, "LFS: Fetch objects"),
+                        lfs_entry(icon::CLOUD_ARROW_DOWN, "Fetch LFS objects only"),
                         lfs_op(Op::LfsFetch),
                     ),
                     (
-                        lfs_entry(icon::HARD_DRIVES, "LFS: Files and tracked patterns…"),
+                        lfs_entry(icon::HARD_DRIVES, "LFS files and tracked patterns…"),
                         Action::Lfs(dialogs::LfsPage::Patterns),
                     ),
                     (
-                        lfs_entry(icon::LOCK_SIMPLE, "LFS: Locks…"),
+                        lfs_entry(icon::LOCK_SIMPLE, "LFS locks…"),
                         Action::Lfs(dialogs::LfsPage::Locks),
                     ),
                 ]);
@@ -276,7 +276,7 @@ impl CanopyApp {
             }
             if let Some(s) = tab.snap.as_ref() {
                 v.push((
-                    e(icon::GIT_MERGE, "Branch: Clean up merged…", "Branch", None),
+                    e(icon::GIT_MERGE, "Clean up merged branches…", "Branch", None),
                     Action::CleanMerged,
                 ));
                 // Removing a linked working folder: each one that is here, not open in this tab
@@ -300,7 +300,7 @@ impl CanopyApp {
                     v.push((
                         e(
                             icon::TRASH,
-                            &format!("Worktree: Remove {}…", folder_of(&w.path)),
+                            &format!("Remove worktree {}…", folder_of(&w.path)),
                             "Worktree",
                             None,
                         ),
@@ -312,7 +312,7 @@ impl CanopyApp {
                     .any(|w| w.state == canopy_core::WorktreeState::Missing && w.locked.is_none())
                 {
                     v.push((
-                        e(icon::TRASH, "Worktree: Forget missing…", "Worktree", None),
+                        e(icon::TRASH, "Forget missing worktrees…", "Worktree", None),
                         Action::ForgetWorktrees,
                     ));
                 }
@@ -320,7 +320,7 @@ impl CanopyApp {
                     v.push((
                         e(
                             icon::ARROW_FAT_LINES_DOWN,
-                            &format!("Branch: Update from {base}…"),
+                            &format!("Update {} from {base}…", head_name(&s.head)),
                             "Branch",
                             None,
                         ),
@@ -329,22 +329,27 @@ impl CanopyApp {
                 }
                 match &s.workflow.flow {
                     None => v.push((
-                        e(
-                            icon::TREE_STRUCTURE,
-                            "Flow: Set up git-flow…",
-                            "Branch",
-                            None,
-                        ),
+                        e(icon::TREE_STRUCTURE, "Set up git-flow…", "Branch", None),
                         Action::FlowInit,
                     )),
                     Some(flow) => {
                         v.push((
-                            e(icon::TREE_STRUCTURE, "Flow: Start…", "Branch", None),
+                            e(
+                                icon::TREE_STRUCTURE,
+                                "Start a git-flow branch…",
+                                "Branch",
+                                None,
+                            ),
                             Action::FlowStart(None),
                         ));
                         if s.branches.iter().any(|b| flow.classify(&b.name).is_some()) {
                             v.push((
-                                e(icon::FLAG_CHECKERED, "Flow: Finish…", "Branch", None),
+                                e(
+                                    icon::FLAG_CHECKERED,
+                                    "Finish a git-flow branch…",
+                                    "Branch",
+                                    None,
+                                ),
                                 Action::FlowFinish(None),
                             ));
                         }
@@ -379,13 +384,13 @@ impl CanopyApp {
                             canopy_core::DiffSource::Unstaged => Some((
                                 icon::PLUS,
                                 if tab.stage_targets().len() > 1 {
-                                    "Stage selected files"
+                                    "Stage the selected files"
                                 } else {
-                                    "Stage selected file"
+                                    "Stage the selected file"
                                 },
                             )),
                             canopy_core::DiffSource::Staged => {
-                                Some((icon::MINUS, "Unstage selected file"))
+                                Some((icon::MINUS, "Unstage the selected file"))
                             }
                             canopy_core::DiffSource::Commit(_) => None,
                         };
@@ -400,17 +405,20 @@ impl CanopyApp {
                 View::History => v.push((
                     e(
                         icon::FUNNEL_SIMPLE,
-                        "Filter history",
+                        "Search history",
                         "History",
                         Some(C::Filter),
                     ),
                     Action::Command(C::Filter),
                 )),
                 View::Requests => {
+                    let request = tab
+                        .forge()
+                        .map_or("request", |(_, forge)| forge.kind.request_noun());
                     v.push((
                         e(
                             icon::CHECK,
-                            "Approve selected request",
+                            &format!("Approve the selected {request}"),
                             "Requests",
                             Some(C::ApproveRequest),
                         ),
@@ -419,7 +427,7 @@ impl CanopyApp {
                     v.push((
                         e(
                             icon::GIT_MERGE,
-                            "Merge selected request…",
+                            &format!("Merge the selected {request}…"),
                             "Requests",
                             Some(C::MergeRequest),
                         ),
@@ -519,7 +527,12 @@ impl CanopyApp {
                     Action::AddRemoteDialog,
                 ),
                 (
-                    e(icon::TRASH, "Clean up stale…", "Repository", None),
+                    e(
+                        icon::TRASH,
+                        "Clean up old branches and worktrees…",
+                        "Repository",
+                        None,
+                    ),
                     Action::CleanStale,
                 ),
                 (
@@ -659,7 +672,7 @@ impl CanopyApp {
                     v.push((
                         e(
                             icon::GIT_BRANCH,
-                            "Start bisect with current commit as bad…",
+                            "Start bisect: the current commit is broken…",
                             "Repository",
                             Some(Command::BisectStart),
                         ),
@@ -690,7 +703,15 @@ impl CanopyApp {
                         ));
                     }
                 }
-                if let Some(op) = s.state.command().map(|_| s.state) {
+                if s.state == canopy_core::RepoState::Merge {
+                    // As the composer's button, with the message written there.
+                    if tab.can_commit() {
+                        v.push((
+                            e(icon::CHECK, "Commit merge", "Repository", Some(C::Commit)),
+                            Action::Commit,
+                        ));
+                    }
+                } else if let Some(op) = s.state.command().map(|_| s.state) {
                     v.push((
                         e(
                             icon::PLAY,
@@ -703,17 +724,19 @@ impl CanopyApp {
                             abort: false,
                         }),
                     ));
+                }
+                if let Some(command) = s.state.command() {
                     v.push((
                         e(
                             icon::X_CIRCLE,
-                            &format!("Abort {}", op.label().to_lowercase()),
+                            &format!(
+                                "Abort {}…",
+                                crate::views::state_banner::noun(s.state, command)
+                            ),
                             "Repository",
                             None,
                         ),
-                        Action::Op(Op::ContinueOrAbort {
-                            state: op,
-                            abort: true,
-                        }),
+                        crate::views::state_banner::abort(s.state, command),
                     ));
                 }
                 if !s.submodules.is_empty() {
@@ -754,7 +777,7 @@ impl CanopyApp {
                     v.push((
                         e(
                             icon::GIT_MERGE,
-                            &format!("Merge {} into current", b.name),
+                            &format!("Merge {} into {}", b.name, head_name(&s.head)),
                             "Branch",
                             None,
                         ),
@@ -850,7 +873,7 @@ mod tests {
     fn the_palette_offers_repository_commands_only_with_a_tab() {
         let mut app = test_app();
         let alone = app.palette_entries();
-        assert!(!labels(&alone).contains(&"Clean up stale…"));
+        assert!(!labels(&alone).contains(&"Clean up old branches and worktrees…"));
         assert!(labels(&alone).contains(&"Open repository…"));
         assert!(
             !labels(&alone).contains(&"Pop latest stash"),
@@ -866,12 +889,9 @@ mod tests {
             "a new tab rebuilds the entries"
         );
         let with_tab = app.palette_entries();
-        assert!(
-            with_tab
-                .iter()
-                .any(|(entry, action)| entry.label == "Clean up stale…"
-                    && matches!(action, Action::CleanStale))
-        );
+        assert!(with_tab.iter().any(|(entry, action)| entry.label
+            == "Clean up old branches and worktrees…"
+            && matches!(action, Action::CleanStale)));
         let pop = with_tab
             .iter()
             .find(|(e, _)| e.label == "Pop latest stash")
@@ -915,10 +935,7 @@ mod tests {
         }));
         let entries = app.palette_entries();
         let labels = labels(&entries);
-        assert!(
-            labels.contains(&"Worktree: Remove work/free…"),
-            "{labels:?}"
-        );
+        assert!(labels.contains(&"Remove worktree work/free…"), "{labels:?}");
         assert!(
             !labels
                 .iter()
@@ -926,11 +943,11 @@ mod tests {
             "{labels:?}"
         );
         assert!(
-            labels.contains(&"Worktree: Remove x/dup…")
-                && labels.contains(&"Worktree: Remove y/dup…"),
+            labels.contains(&"Remove worktree x/dup…")
+                && labels.contains(&"Remove worktree y/dup…"),
             "two folders of one name are told apart: {labels:?}"
         );
-        assert!(!labels.contains(&"Worktree: Forget missing…"));
+        assert!(!labels.contains(&"Forget missing worktrees…"));
         app.tabs.clear();
         app.tabs.push(test_tab(canopy_core::RepoSnapshot {
             worktrees: vec![
@@ -943,30 +960,51 @@ mod tests {
         assert!(
             entries
                 .iter()
-                .any(|(e, a)| e.label == "Worktree: Forget missing…"
+                .any(|(e, a)| e.label == "Forget missing worktrees…"
                     && matches!(a, Action::ForgetWorktrees))
         );
     }
 
     /// The branch workflows are in the palette: git-flow set up until it is, then Start and Finish;
     /// Update from base names the base and only appears for a branch that has one.
+    /// A merge is finished as from the composer, once it can be; giving it up asks first.
+    #[test]
+    fn the_palette_finishes_a_merge_like_the_composer_and_asks_before_aborting() {
+        let mut app = test_app();
+        app.tabs.push(test_tab(canopy_core::RepoSnapshot {
+            state: canopy_core::RepoState::Merge,
+            ..Default::default()
+        }));
+        let commits = |app: &CanopyApp| {
+            app.palette_entries()
+                .iter()
+                .any(|(e, a)| e.label == "Commit merge" && matches!(a, Action::Commit))
+        };
+        assert!(!commits(&app), "without a subject");
+        app.tabs[0].commit_summary = "Merge topic".into();
+        assert!(commits(&app));
+        let entries = app.palette_entries();
+        assert!(!entries.iter().any(|(e, _)| e.label.starts_with("Continue")));
+        assert!(
+            entries.iter().any(|(e, a)| e.label == "Abort merge…"
+                && matches!(a, Action::Confirm { danger: true, .. }))
+        );
+    }
+
     #[test]
     fn the_palette_offers_the_branch_workflows_the_repository_allows() {
         let mut app = test_app();
         let mut snap = canopy_core::RepoSnapshot::default();
+        snap.head.branch = Some("topic".into());
         app.tabs.push(test_tab(snap.clone()));
         let entries = app.palette_entries();
         let has = |entries: &[(Entry, Action)], label: &str| {
             entries.iter().any(|(e, _)| e.label == label)
         };
-        assert!(has(&entries, "Branch: Clean up merged…"));
-        assert!(has(&entries, "Flow: Set up git-flow…"));
-        assert!(!has(&entries, "Flow: Start…"));
-        assert!(
-            !entries
-                .iter()
-                .any(|(e, _)| e.label.starts_with("Branch: Update from"))
-        );
+        assert!(has(&entries, "Clean up merged branches…"));
+        assert!(has(&entries, "Set up git-flow…"));
+        assert!(!has(&entries, "Start a git-flow branch…"));
+        assert!(!entries.iter().any(|(e, _)| e.label.starts_with("Update ")));
 
         snap.workflow.flow = Some(canopy_core::FlowConfig::default());
         snap.workflow.head_base = Some("origin/main".into());
@@ -981,13 +1019,13 @@ mod tests {
         }];
         app.tabs[0] = test_tab(snap);
         let entries = app.palette_entries();
-        assert!(!has(&entries, "Flow: Set up git-flow…"));
-        assert!(has(&entries, "Flow: Start…"));
-        assert!(has(&entries, "Flow: Finish…"));
+        assert!(!has(&entries, "Set up git-flow…"));
+        assert!(has(&entries, "Start a git-flow branch…"));
+        assert!(has(&entries, "Finish a git-flow branch…"));
         assert!(
             entries
                 .iter()
-                .any(|(e, a)| e.label == "Branch: Update from origin/main…"
+                .any(|(e, a)| e.label == "Update topic from origin/main…"
                     && matches!(a, Action::UpdateFromBase))
         );
     }
@@ -1042,8 +1080,8 @@ mod tests {
             keymap::UNBOUND.to_owned(),
         )]));
         for (source, label) in [
-            (DiffSource::Unstaged, "Stage selected file"),
-            (DiffSource::Staged, "Unstage selected file"),
+            (DiffSource::Unstaged, "Stage the selected file"),
+            (DiffSource::Staged, "Unstage the selected file"),
         ] {
             app.tabs[0].file = Some(FileSelection {
                 source,

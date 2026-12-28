@@ -172,39 +172,85 @@ pub(super) fn show(
     let busy = tab.is_none_or(|tab| tab.running.is_some());
     let counts = candidates.map_or((0, 0), |candidates| form.counts(candidates));
     let changed = std::cell::Cell::new(false);
-    let result = KitDialog::new(salt).title("Clean up stale worktrees and branches").icon(icon::TRASH)
-        .width(DialogWidth::Form).destructive().initial_focus(InitialFocus::Cancel)
+    let result = KitDialog::new(salt)
+        .title("Clean up old branches and worktrees")
+        .icon(icon::TRASH)
+        .width(DialogWidth::Form)
+        .destructive()
+        .initial_focus(InitialFocus::Cancel)
         .body(|ui| {
-            note(ui, format!("Last commit older than {} days. Change the period in Settings → Git.", form.older_than_days), p.text_dim);
+            note(
+                ui,
+                format!(
+                    "Last commit older than {} days. Change the period in Settings → Git.",
+                    form.older_than_days
+                ),
+                p.text_dim,
+            );
             let Some(tab) = tab else {
-                note(ui, "This preview is no longer available. Reopen cleanup from the repository.", p.danger);
+                note(
+                    ui,
+                    "This list is no longer available. Reopen it from the repository.",
+                    p.danger,
+                );
                 return;
             };
             match &tab.stale_result {
                 None => working(ui, "Checking worktrees and branches…"),
                 Some(Err(error)) => note(ui, error, p.danger),
-                Some(Ok(candidates)) if candidates.is_empty() => note(ui, "No stale worktrees or branches.", p.text_dim),
+                Some(Ok(candidates)) if candidates.is_empty() => {
+                    note(ui, "No old branches or worktrees.", p.text_dim);
+                }
                 Some(Ok(candidates)) => {
                     let m = theme::metrics();
-                    let detail_height = ui.fonts_mut(|fonts| fonts.row_height(&FontId::proportional(m.meta_size)));
+                    let detail_height =
+                        ui.fonts_mut(|fonts| fonts.row_height(&FontId::proportional(m.meta_size)));
                     // The checkbox line and one line of detail, with a gap between rows: the row
                     // Clean up merged uses.
                     let row_height = m.control_sm + detail_height + theme::SM;
-                    egui::ScrollArea::vertical().id_salt(("stale-candidates", form.serial))
-                        .max_height(CANDIDATE_LIST_HEIGHT).show(ui, |ui| {
-                            crate::views::commit_detail::virtual_rows(ui, candidates.len(), row_height, |ui, index| {
-                                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row_height), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                    ui.set_min_height(row_height);
-                                    if candidate_row(ui, &candidates[index], &mut form.selected[index], index, busy) { changed.set(true); }
-                                });
-                            });
+                    egui::ScrollArea::vertical()
+                        .id_salt(("stale-candidates", form.serial))
+                        .max_height(CANDIDATE_LIST_HEIGHT)
+                        .show(ui, |ui| {
+                            crate::views::commit_detail::virtual_rows(
+                                ui,
+                                candidates.len(),
+                                row_height,
+                                |ui, index| {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(ui.available_width(), row_height),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_min_height(row_height);
+                                            if candidate_row(
+                                                ui,
+                                                &candidates[index],
+                                                &mut form.selected[index],
+                                                index,
+                                                busy,
+                                            ) {
+                                                changed.set(true);
+                                            }
+                                        },
+                                    );
+                                },
+                            );
                         });
-                    note(ui, "Selected worktree folders and local branch references will be removed. This cannot be undone here. Safety is checked again before removal.", p.text_dim);
+                    note(
+                        ui,
+                        "Removes the selected folders and local branches. This cannot be undone.",
+                        p.text_dim,
+                    );
                 }
             }
-        }).footer(|footer| {
+        })
+        .footer(|footer| {
             let (worktrees, branches) = counts;
-            let worktree_word = if worktrees == 1 { "worktree" } else { "worktrees" };
+            let worktree_word = if worktrees == 1 {
+                "worktree"
+            } else {
+                "worktrees"
+            };
             let branch_word = if branches == 1 { "branch" } else { "branches" };
             footer.cancel().confirm(match (worktrees, branches) {
                 (0, 0) => "Remove".to_owned(),
@@ -213,9 +259,14 @@ pub(super) fn show(
                 _ => format!("Remove {worktrees} {worktree_word}, {branches} {branch_word}"),
             });
             if busy || worktrees + branches == 0 {
-                footer.confirm_disabled(if busy { "Wait for repository operations to finish" } else { "Select an unprotected worktree or branch" });
+                footer.confirm_disabled(if busy {
+                    "Wait for repository operations to finish"
+                } else {
+                    "Select a branch or worktree"
+                });
             }
-        }).show(ctx);
+        })
+        .show(ctx);
     match result {
         DialogResult::Confirm if !busy && !changed.get() && counts != (0, 0) => {
             let chosen = candidates.map_or_else(Vec::new, |candidates| form.selection(candidates));

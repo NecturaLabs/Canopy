@@ -418,7 +418,7 @@ impl Op {
                 }
             ),
             Self::UpdateFromBase { base, .. } => format!("Updating from {base}"),
-            Self::CleanStale { .. } => "Cleaning up stale worktrees and branches".into(),
+            Self::CleanStale { .. } => "Cleaning up old branches and worktrees".into(),
             Self::RemoveWorktree { removal, .. } => {
                 format!("Removing worktree {}", removal.path.display())
             }
@@ -2643,11 +2643,11 @@ fn read_only_message(programs: &[String]) -> String {
             String::new()
         };
         facts.push(format!(
-            "its own files make git run programs ({shown}{more})"
+            "its own files make Git run programs ({shown}{more})"
         ));
     }
     if !unreadable.is_empty() {
-        facts.push("its git configuration could not be read".to_owned());
+        facts.push("its Git configuration could not be read".to_owned());
     }
     let because = if facts.is_empty() {
         String::new()
@@ -2956,7 +2956,7 @@ fn perform_op(
                 jiff::Timestamp::now().as_second(),
             )?;
             Ok(format!(
-                "Removed {} stale worktrees and branches",
+                "Removed {} old branches and worktrees",
                 candidates.len()
             ))
         }
@@ -3071,7 +3071,7 @@ fn perform_op(
         Op::DeleteBranch { name, force: true } => done(repo.force_delete_branch(&name)),
         Op::DeleteBranch { name, force: false } => done(repo.delete_merged_branch(&name)),
         Op::ApprovedIntegration { .. } => Err(canopy_core::Error::Invalid(
-            "Canopy couldn’t verify this confirmation. Close it and try again.".into(),
+            "Canopy could not check this confirmation. Close it and try again.".into(),
         )),
         Op::Merge(t, mode) => repo.merge(&t, mode),
         Op::Rebase(t) => repo.rebase(&t),
@@ -3163,9 +3163,9 @@ fn exported_message(files: &[PathBuf], dir: &Path, merges: usize) -> String {
         .collect();
     let skipped = match merges {
         0 => String::new(),
-        1 => " Skipped 1 merge commit: git writes no patch for a merge.".into(),
+        1 => " Skipped 1 merge commit: Git writes no patch for a merge.".into(),
         n => format!(
-            " Skipped {} merge commits: git writes no patch for a merge.",
+            " Skipped {} merge commits: Git writes no patch for a merge.",
             crate::number_format::count_in_message(n)
         ),
     };
@@ -3314,23 +3314,23 @@ mod tests {
         let found = read_only_message(&["hook pre-commit".into(), "core.sshcommand".into()]);
         assert!(
             found.starts_with(
-                "This repository is not trusted, so it is read-only: its own files make git run \
+                "This repository is not trusted, so it is read-only: its own files make Git run \
                  programs (hook pre-commit, core.sshcommand)."
             ),
             "{found}"
         );
         let unreadable = read_only_message(&[canopy_core::programs::UNREADABLE.into()]);
         assert!(
-            unreadable.contains("its git configuration could not be read"),
+            unreadable.contains("its Git configuration could not be read"),
             "{unreadable}"
         );
-        assert!(!unreadable.contains("make git run"), "{unreadable}");
+        assert!(!unreadable.contains("make Git run"), "{unreadable}");
         let both = read_only_message(&[
             "hook pre-commit".into(),
             canopy_core::programs::UNREADABLE.into(),
         ]);
         assert!(
-            both.contains("(hook pre-commit); its git configuration"),
+            both.contains("(hook pre-commit); its Git configuration"),
             "{both}"
         );
     }

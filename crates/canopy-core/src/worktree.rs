@@ -132,7 +132,7 @@ impl Repo {
             .is_some_and(|main| same_folder(main, path))
         {
             return Err(Error::invalid(format!(
-                "{} is the main working folder, which git never removes.",
+                "{} is the main working folder, which Git never removes.",
                 path.display()
             )));
         }
@@ -290,7 +290,7 @@ impl Repo {
         removal.fingerprint = hasher.finish();
         if !nested.is_empty() {
             removal.blocked = Some(format!(
-                "It contains another repository ({}). Removing the folder, which git does only with --force, would delete it with any work that is not pushed.",
+                "It contains another repository ({}). Removing the folder, which Git does only with --force, would delete it with any work that is not pushed.",
                 nested.join(", ")
             ));
             return Ok(removal);
@@ -528,7 +528,7 @@ impl Repo {
         }
         if now != *expected {
             return Err(Error::invalid(
-                "The missing worktrees changed since the confirmation. Open Forget again to see which ones git would forget.",
+                "The missing worktrees changed since the confirmation. Open Forget again to see which ones Git would forget.",
             ));
         }
         if now.entries.is_empty() {

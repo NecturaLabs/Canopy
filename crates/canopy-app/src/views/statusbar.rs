@@ -132,9 +132,9 @@ fn left(ui: &mut Ui, tab: Option<&RepoTab>, bar_width: f32, actions: &mut Vec<Ac
             if let Some(b) = s.current_branch() {
                 whole(ui, "sync", |ui| match &b.upstream {
                     Some(u) if b.ahead == 0 && b.behind == 0 => {
-                        let before = format!("{}  up to date with ", icon::CHECK);
+                        let before = format!("{}  Up to date with ", icon::CHECK);
                         let (shown, cut) = fit(ui, &font, upstream_max, &before, u, "");
-                        let spoken = format!("up to date with {u}");
+                        let spoken = format!("Up to date with {u}");
                         let label = spoken_label(ui, small(shown, p.text_faint), &spoken);
                         if cut {
                             label.kit_tooltip(spoken.as_str()).show();
@@ -162,7 +162,7 @@ fn left(ui: &mut Ui, tab: Option<&RepoTab>, bar_width: f32, actions: &mut Vec<Ac
                     }
                     None if s.remotes.is_empty() => {
                         without_icons(ui.label(small(
-                            format!("{}  local only", icon::HARD_DRIVES),
+                            format!("{}  Local only", icon::HARD_DRIVES),
                             p.text_faint,
                         )))
                         .kit_tooltip("This repository has no remote")
@@ -339,7 +339,7 @@ fn right_cluster(
                 .icon(icon::ARROW_CLOCKWISE)
                 .tone(Tone::Accent)
                 .id_salt("status-restart")
-                .tooltip("Close Canopy and start the updated build"),
+                .tooltip("Close Canopy and start the new build"),
             "Restart to finish updating",
         );
         if resp.clicked() {
@@ -376,7 +376,7 @@ fn right_cluster(
     // The version itself is in About; here only its absence, which breaks every change.
     if !git_version.is_empty() && !git_version.starts_with("git version ") {
         without_icons(ui.label(small(format!("{}  {git_version}", icon::WARNING), p.danger)))
-            .kit_tooltip("Install git and make sure it is on PATH")
+            .kit_tooltip("Install Git and make sure it is on your PATH")
             .show();
     }
 }
@@ -406,6 +406,21 @@ fn pushes_to(snap: &canopy_core::RepoSnapshot) -> Option<&str> {
     }
 }
 
+/// Whether pushing `branch`, which has no upstream, puts it on a remote that lacks it: Push then
+/// says Publish.
+pub(crate) fn push_publishes(
+    snap: &canopy_core::RepoSnapshot,
+    branch: &canopy_core::BranchInfo,
+) -> bool {
+    let to = pushes_to(snap);
+    branch.upstream.is_none()
+        && !snap.remotes.is_empty()
+        && !snap
+            .remote_branches
+            .iter()
+            .any(|r| r.branch == branch.name && to.is_none_or(|to| r.remote == to))
+}
+
 /// What the status bar says about a branch with no upstream, and a tooltip for it: that it is
 /// not published, or, when a remote branch of the same name exists, that it is there but not
 /// tracked.
@@ -416,27 +431,27 @@ fn unpublished(
     let pushes_to = pushes_to(snap);
     let Some((name, same)) = untracked_remote(snap, branch) else {
         return (
-            "not published".to_owned(),
-            "No remote has this branch. Push publishes it.".to_owned(),
+            "Not published".to_owned(),
+            "No remote has this branch. Publish pushes it.".to_owned(),
             None,
         );
     };
     let there = name.strip_suffix(&format!("/{}", branch.name));
-    let text = format!("not tracking {name}");
+    let text = format!("Not tracking {name}");
     let tip = if same && pushes_to == there {
         format!(
             "This branch has no upstream. Push sets {name}, at the same commit, as its upstream."
         )
     } else if let Some(remote) = pushes_to.filter(|r| Some(*r) != there) {
         format!(
-            "This branch has no upstream, and {name} is not where Push goes: it publishes the \
-             branch to {remote}/{} and sets that as its upstream.",
+            "This branch has no upstream, and {name} is not where Publish pushes: it \
+             creates {remote}/{} and sets that as its upstream.",
             branch.name
         )
     } else if pushes_to.is_none() {
         format!(
-            "This branch has no upstream, and {name} exists. With several remotes and no origin \
-             Push refuses: set one with git push -u."
+            "This branch has no upstream, and {name} exists. With several remotes and no origin, \
+             Push cannot choose one: set it with git push -u."
         )
     } else {
         format!("This branch has no upstream, and {name} is at another commit.")
@@ -473,13 +488,13 @@ mod tests {
             target: Some(target),
         };
         let mut snap = canopy_core::RepoSnapshot::default();
-        assert_eq!(unpublished(&snap, &branch).0, "not published");
+        assert_eq!(unpublished(&snap, &branch).0, "Not published");
         snap.remote_branches = vec![remote("origin", "main", a)];
-        assert_eq!(unpublished(&snap, &branch).0, "not published");
+        assert_eq!(unpublished(&snap, &branch).0, "Not published");
         snap.remote_branches = vec![remote("origin", "feature/graph", a)];
         assert_eq!(
             unpublished(&snap, &branch).0,
-            "not tracking origin/feature/graph"
+            "Not tracking origin/feature/graph"
         );
         let there = |same| Some(("origin/feature/graph".to_owned(), same));
         assert_eq!(untracked_remote(&snap, &branch), there(true));
@@ -487,8 +502,53 @@ mod tests {
         assert_eq!(untracked_remote(&snap, &branch), there(false));
         assert_eq!(
             unpublished(&snap, &branch).0,
-            "not tracking origin/feature/graph"
+            "Not tracking origin/feature/graph"
         );
+    }
+
+    /// Push says Publish only where it puts the branch on a remote that lacks it.
+    #[test]
+    fn push_says_publish_only_when_it_publishes() {
+        let branch = |upstream: Option<&str>| canopy_core::BranchInfo {
+            name: "topic".into(),
+            target: None,
+            is_head: true,
+            upstream: upstream.map(str::to_owned),
+            ahead: 0,
+            behind: 0,
+            worktree: None,
+        };
+        let publishes = |remotes: &[&str], there: &[&str], upstream| {
+            let snap = canopy_core::RepoSnapshot {
+                remotes: remotes
+                    .iter()
+                    .map(|name| canopy_core::RemoteInfo {
+                        name: (*name).into(),
+                        url: None,
+                        default_branch: None,
+                    })
+                    .collect(),
+                remote_branches: there
+                    .iter()
+                    .map(|remote| canopy_core::RemoteBranchInfo {
+                        remote: (*remote).into(),
+                        branch: "topic".into(),
+                        target: None,
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            push_publishes(&snap, &branch(upstream))
+        };
+        assert!(publishes(&["origin"], &[], None));
+        assert!(!publishes(&["origin"], &["origin"], None), "already there");
+        assert!(!publishes(&["origin"], &[], Some("origin/topic")));
+        assert!(
+            publishes(&["origin", "fork"], &["fork"], None),
+            "it goes to origin, which lacks it"
+        );
+        assert!(!publishes(&["a", "b"], &["b"], None), "nowhere to go");
+        assert!(!publishes(&[], &[], None), "no remote");
     }
 
     /// The tooltip promises an upstream only where a push without one would really set it: to
@@ -724,7 +784,7 @@ mod tests {
                 );
             }
             if width >= 900.0 {
-                find("not published");
+                find("Not published");
                 find("3 changed");
             }
         }

@@ -14,7 +14,7 @@ use crate::model::{
 };
 use crate::options::GitOptions;
 use crate::partial::{self, MissingObjects};
-use crate::{Error, Result, status};
+use crate::{Error, Result, short_id, status};
 
 /// A commit that changes more files than this is not worth downloading every blob for in a
 /// partial clone: [`Repo::commit_details`] returns its file list without line counts.
@@ -213,6 +213,49 @@ impl Repo {
         };
         let name = read("rebase-merge").or_else(|| read("rebase-apply"))?;
         name.trim().strip_prefix("refs/heads/").map(str::to_owned)
+    }
+
+    /// The message git prepared for the commit that finishes the operation in progress.
+    fn prepared_message(&self) -> Option<String> {
+        let message = std::fs::read(self.git.path().join("MERGE_MSG")).ok()?;
+        Some(String::from_utf8_lossy(&message).into_owned())
+    }
+
+    /// What the merge in progress brings in, by the `refs` at its commit: the one git's message
+    /// names, else the first.
+    fn merged_name(&self, refs: &HashMap<Oid, Vec<RefLabel>>) -> Option<String> {
+        if self.state() != RepoState::Merge {
+            return None;
+        }
+        let heads = std::fs::read_to_string(self.git.path().join("MERGE_HEAD")).ok()?;
+        let mut heads = heads.lines();
+        let oid = Oid::from_str(heads.next()?.trim()).ok()?;
+        if heads.next().is_some() {
+            return None;
+        }
+        let labels = refs.get(&oid).map_or(&[][..], Vec::as_slice);
+        let message = self.prepared_message().unwrap_or_default();
+        let subject = message.lines().next().unwrap_or_default();
+        labels
+            .iter()
+            .find(|label| subject.contains(&format!("'{}'", label.name)))
+            .or_else(|| labels.first())
+            .map(|label| label.name.clone())
+            .or_else(|| Some(short_id(oid)))
+    }
+
+    /// Whether the operation in progress stopped on conflicts: git lists them at the end of the
+    /// message it prepares, behind the comment character the user's configuration sets.
+    fn stopped_by_conflicts(&self) -> bool {
+        self.state() != RepoState::Clean
+            && self.prepared_message().is_some_and(|message| {
+                message.lines().any(|line| {
+                    line.strip_suffix(" Conflicts:").is_some_and(|comment| {
+                        !comment.is_empty()
+                            && !comment.contains(|c: char| c.is_alphanumeric() || c == ' ')
+                    })
+                })
+            })
     }
 
     /// Whether git holds uncommitted changes aside for the merge or rebase in progress
@@ -686,6 +729,8 @@ impl Repo {
             name: self.name(),
             state: self.state(),
             rebasing: self.rebased_branch(),
+            merging: self.merged_name(&refs),
+            stopped_by_conflicts: self.stopped_by_conflicts(),
             bisect: None,
             bisect_reset: None,
             bisect_waiting_for_good: None,
