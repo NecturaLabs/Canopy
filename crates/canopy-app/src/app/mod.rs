@@ -200,6 +200,8 @@ pub struct Launch {
     pub high_contrast: Option<bool>,
     pub custom_theme: Option<crate::ui::custom_theme::CustomTheme>,
     pub motion: Option<crate::ui::motion::MotionPref>,
+    /// `--system dark|light`: Match system on, with this as the system's answer.
+    pub system_dark: Option<bool>,
     /// The gallery page (window heights scrolled) for `--overlay gallery`.
     pub gallery_page: usize,
     /// `--glass-soak N` (debug builds): paint floating layers, glass when Translucent surfaces is
@@ -299,6 +301,14 @@ pub struct CanopyApp {
     trust_seen: u64,
     /// The theme and appearance installed in egui, so they are re-applied only when they change.
     applied: Option<(ThemeId, bool, theme::CustomTheme, theme::Appearance)>,
+    /// Where Match system's answer comes from.
+    system: SystemMode,
+    /// Whether the system is being followed: Match system is on and the answer is not fixed.
+    following_system: bool,
+    /// The mode the window toolkit reported last, so only a change replaces the known answer.
+    seen_system: Option<egui::Theme>,
+    /// The light or dark mode last asked of the native window's frame.
+    window_theme: Option<egui::SystemTheme>,
     system_high_contrast: Option<bool>,
     contrast_query: Option<Receiver<Option<bool>>>,
     /// The gallery overlay (`--overlay gallery`) and the page it shows.
@@ -408,6 +418,10 @@ impl CanopyApp {
         }
         if let Some(t) = launch.theme {
             settings.theme = t;
+            settings.match_system = false;
+        }
+        if launch.system_dark.is_some() {
+            settings.match_system = true;
         }
         if let Some(zoom) = launch.zoom {
             settings.zoom = zoom;
@@ -423,7 +437,12 @@ impl CanopyApp {
         // which saved commands name a program file that is gone.
         crate::system_apps::refresh(None, &settings.launcher_commands());
         crate::ui::fonts::install(&cc.egui_ctx);
-        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        cc.egui_ctx.options_mut(|o| {
+            o.zoom_with_keyboard = false;
+            // `match_window_frame` does it: egui would fix the window's mode even while it follows
+            // the system's, and macOS then stops saying when that changes.
+            o.sync_window_theme = false;
+        });
         if let Some(style) = launch.style {
             settings.style = style;
         }
@@ -504,6 +523,13 @@ impl CanopyApp {
                 start_askpass(&cc.egui_ctx)
             },
             applied: None,
+            system: match (launch.system_dark, shooting) {
+                (None, false) => SystemMode::Live,
+                (fixed, _) => SystemMode::Fixed(fixed),
+            },
+            following_system: false,
+            seen_system: None,
+            window_theme: None,
             system_high_contrast: None,
             contrast_query: None,
             gallery: (launch.overlay.as_deref() == Some("gallery")).then_some(launch.gallery_page),
@@ -995,9 +1021,73 @@ impl CanopyApp {
         self.tabs.iter_mut().find(|t| t.path == repo)
     }
 
+    /// Shows the theme the user picked by name, which ends Match system: the pick would
+    /// otherwise last only until the system's answer is next applied.
     fn set_theme(&mut self, ctx: &egui::Context, id: ThemeId) {
         self.settings.theme = id;
+        self.settings.match_system = false;
         self.apply_look(ctx);
+    }
+
+    /// Whether the system is dark, for Match system (`None` while it has not said).
+    fn system_dark(&self) -> Option<bool> {
+        match self.system {
+            SystemMode::Live => crate::system_theme::dark(),
+            SystemMode::Fixed(dark) => dark,
+        }
+    }
+
+    /// With Match system on, shows the theme the system asks for, asking it first when the switch
+    /// was just turned on (by whatever changed the settings) or Canopy just started.
+    fn follow_system(&mut self, ctx: &egui::Context) {
+        let follow = self.settings.match_system && self.system == SystemMode::Live;
+        if follow != self.following_system {
+            self.following_system = follow;
+            // Not announced when it may be old: the system is asked, and the window tells more.
+            self.seen_system = if misses_changes(self.window_theme, cfg!(target_os = "macos")) {
+                ctx.system_theme()
+            } else {
+                None
+            };
+            if follow {
+                self.ask_system(ctx);
+            } else {
+                crate::system_theme::stop();
+            }
+        }
+        if follow {
+            let reported = ctx.system_theme();
+            if reported != self.seen_system {
+                self.seen_system = reported;
+                if let Some(theme) = reported {
+                    crate::system_theme::report(theme == egui::Theme::Dark);
+                }
+            }
+        }
+        let system_dark = self.system_dark();
+        self.settings.follow_system(system_dark);
+    }
+
+    /// Listens for the system's changes and asks for its mode now, while it is being followed.
+    fn ask_system(&self, ctx: &egui::Context) {
+        if self.following_system {
+            crate::system_theme::follow(ctx);
+        }
+    }
+
+    /// Gives the native window's frame the theme's light or dark mode when that changes.
+    fn match_window_frame(&mut self, ctx: &egui::Context) {
+        let wanted = window_theme(
+            self.settings.is_dark(self.settings.theme),
+            self.following_system,
+            cfg!(target_os = "macos"),
+        );
+        if self.window_theme != Some(wanted) {
+            self.window_theme = Some(wanted);
+            for theme in window_theme_steps(wanted, ctx.system_theme()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(theme));
+            }
+        }
     }
 
     /// What the settings, the system's motion and transparency answers and the graphics backend
@@ -1055,6 +1145,7 @@ impl CanopyApp {
 
     /// Installs the theme and appearance when a setting or system preference changes.
     fn apply_look(&mut self, ctx: &egui::Context) {
+        self.follow_system(ctx);
         let high_contrast = self.high_contrast();
         theme::set_high_contrast(high_contrast);
         theme::set_custom(self.settings.custom_theme);
@@ -1093,7 +1184,16 @@ impl CanopyApp {
                 .map_or("(not written)".to_owned(), |f| f.display().to_string())
         );
         let _ = writeln!(t, "Log detail: {}", self.settings.log_level.label());
-        let _ = writeln!(t, "Theme: {}", self.settings.theme.name());
+        let _ = writeln!(
+            t,
+            "Theme: {}{}",
+            self.settings.theme.name(),
+            if self.settings.match_system {
+                " (matching the system)"
+            } else {
+                ""
+            }
+        );
         let _ = writeln!(
             t,
             "High contrast: {}",
@@ -1205,6 +1305,51 @@ impl CanopyApp {
 fn name_window(ctx: &egui::Context, repository: Option<&str>) {
     let name = repository.map_or_else(|| "Canopy".to_owned(), |r| format!("{r} — Canopy"));
     ctx.accesskit_node_builder(egui::accesskit_root_id(), |node| node.set_label(name));
+}
+
+/// The mode to give the native window's frame: the theme's own. A followed macOS window keeps the
+/// system's instead, which is the same one: macOS announces a change only to such a window.
+fn window_theme(dark: bool, following: bool, macos: bool) -> egui::SystemTheme {
+    match (following && macos, dark) {
+        (true, _) => egui::SystemTheme::SystemDefault,
+        (false, true) => egui::SystemTheme::Dark,
+        (false, false) => egui::SystemTheme::Light,
+    }
+}
+
+/// Whether the mode the toolkit last reported may be old: macOS announces no change to a window
+/// that has a mode of its own.
+fn misses_changes(window_theme: Option<egui::SystemTheme>, macos: bool) -> bool {
+    macos && window_theme.is_some_and(|theme| theme != egui::SystemTheme::SystemDefault)
+}
+
+/// The modes to set, in order, to leave the window at `wanted`. Handing the window back to the
+/// system goes through the mode egui last heard of: the toolkit announces only a difference to
+/// the window's mode before, and it announced nothing while the window had one of its own. So
+/// egui hears the system's mode now if it missed a change, and every later change is one to it.
+fn window_theme_steps(
+    wanted: egui::SystemTheme,
+    heard: Option<egui::Theme>,
+) -> impl Iterator<Item = egui::SystemTheme> {
+    let first = match (wanted, heard) {
+        (egui::SystemTheme::SystemDefault, Some(egui::Theme::Dark)) => {
+            Some(egui::SystemTheme::Dark)
+        }
+        (egui::SystemTheme::SystemDefault, Some(egui::Theme::Light)) => {
+            Some(egui::SystemTheme::Light)
+        }
+        _ => None,
+    };
+    first.into_iter().chain(std::iter::once(wanted))
+}
+
+/// Where Match system's answer comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SystemMode {
+    /// The system itself.
+    Live,
+    /// A fixed answer: `--system`'s, and none in a screenshot or a test, which never ask.
+    Fixed(Option<bool>),
 }
 
 /// The settings whose change needs more than a repaint, as they were before Settings drew a
@@ -1321,6 +1466,7 @@ impl eframe::App for CanopyApp {
         update_window_minimum(&ctx);
         self.poll_system_contrast();
         self.apply_look(&ctx);
+        self.match_window_frame(&ctx);
         let p = palette(&ctx);
         let compact = ctx.content_rect().width() < theme::COMPACT_WIDTH;
         self.poll(&ctx);
@@ -1357,6 +1503,7 @@ impl eframe::App for CanopyApp {
         });
         if focused && !was {
             self.refresh_system_contrast(&ctx);
+            self.ask_system(&ctx);
         }
         if focused
             && !was
@@ -1396,6 +1543,7 @@ impl eframe::App for CanopyApp {
                     &self.tabs,
                     self.active,
                     self.settings.theme,
+                    self.settings.match_system,
                     self.settings.contrast,
                     &mut actions,
                 );
@@ -1700,6 +1848,7 @@ impl eframe::App for CanopyApp {
         if let Some(writer) = &mut self.settings_writer {
             writer.finish();
         }
+        crate::system_theme::stop();
         // Stop every repository's threads, then wait for them all at once.
         self.tabs.clear();
         crate::worker::wait_for_threads(Duration::from_secs(1));
@@ -2162,6 +2311,10 @@ pub(super) fn test_app() -> CanopyApp {
         askpass: None,
         trust_seen: 0,
         applied: None,
+        system: SystemMode::Fixed(None),
+        following_system: false,
+        seen_system: None,
+        window_theme: None,
         system_high_contrast: None,
         contrast_query: None,
         gallery: None,

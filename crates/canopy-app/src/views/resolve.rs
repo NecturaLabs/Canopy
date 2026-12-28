@@ -84,8 +84,9 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     if rebasing {
         rebase_note(ui);
     }
-    footer(ui, r, actions);
+    let foot = reserve_footer(ui, r);
     body(ui, r);
+    draw_footer(ui, foot, r, actions);
 }
 
 /// Whether the file is resolved conflict by conflict, not as a whole.
@@ -200,31 +201,91 @@ fn header(ui: &mut Ui, r: &mut Resolver, abs: &std::path::Path, actions: &mut Ve
             if width >= HEADER_ONE_ROW {
                 ui.horizontal(|ui| {
                     ui.set_height(m.control_sm);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = theme::SM;
-                        open_in_editor(ui, abs, actions);
-                        ancestor_toggle(ui, r);
-                        progress(ui, r);
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), name);
-                    });
+                    let row = ui.max_rect();
+                    let right_id = ui.id().with(("resolve-header-right", &path));
+                    let right_w: f32 = ui.ctx().data(|d| d.get_temp(right_id)).unwrap_or(0.0);
+                    let left_max = (row.right() - right_w - theme::SM).max(row.left());
+                    let left_rect =
+                        egui::Rect::from_min_max(row.min, egui::pos2(left_max, row.bottom()));
+                    let mut left = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("resolve-header-name")
+                            .max_rect(left_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    left.set_clip_rect(left_rect.intersect(ui.clip_rect()));
+                    name(&mut left);
+                    // Anchored at the right edge but laid out left to right so Tab visits
+                    // Ancestor before Open in editor.
+                    let right_rect = egui::Rect::from_min_max(
+                        egui::pos2((row.right() - right_w).max(row.left()), row.top()),
+                        row.max,
+                    );
+                    let mut right = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("resolve-header-controls")
+                            .max_rect(right_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    right.spacing_mut().item_spacing.x = theme::SM;
+                    progress(&mut right, r);
+                    ancestor_toggle(&mut right, r);
+                    open_in_editor(&mut right, abs, actions);
+                    let used = right.min_rect().width();
+                    if (used - right_w).abs() > 0.5 {
+                        ui.ctx().data_mut(|d| d.insert_temp(right_id, used));
+                        ui.ctx().request_discard("resolver header controls width");
+                    }
+                    ui.advance_cursor_after_rect(row);
                 });
             } else {
                 ui.spacing_mut().item_spacing.y = theme::XS;
                 ui.horizontal(name);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::SM;
-                    progress(ui, r);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = theme::XS;
-                        if IconButton::new(icon::ARROW_SQUARE_OUT, OPEN_IN_EDITOR)
-                            .size(Size::Sm)
-                            .show(ui)
-                            .clicked()
-                        {
-                            actions.push(Action::OpenInEditor(abs.to_path_buf()));
-                        }
-                        ancestor_toggle(ui, r);
-                    });
+                    // As tall as its tallest control.
+                    ui.set_height(crate::ui::kit::button::icon_button_side(Size::Sm));
+                    let row = ui.max_rect();
+                    let right_id = ui.id().with(("resolve-header-narrow-right", &path));
+                    let right_w: f32 = ui.ctx().data(|d| d.get_temp(right_id)).unwrap_or(0.0);
+                    let mut left = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("resolve-header-progress")
+                            .max_rect(egui::Rect::from_min_max(
+                                row.min,
+                                egui::pos2(
+                                    (row.right() - right_w - theme::SM).max(row.left()),
+                                    row.bottom(),
+                                ),
+                            ))
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    left.spacing_mut().item_spacing.x = theme::SM;
+                    progress(&mut left, r);
+                    let right_rect = egui::Rect::from_min_max(
+                        egui::pos2((row.right() - right_w).max(row.left()), row.top()),
+                        row.max,
+                    );
+                    let mut right = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("resolve-header-narrow-controls")
+                            .max_rect(right_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    right.spacing_mut().item_spacing.x = theme::XS;
+                    ancestor_toggle(&mut right, r);
+                    if IconButton::new(icon::ARROW_SQUARE_OUT, OPEN_IN_EDITOR)
+                        .size(Size::Sm)
+                        .show(&mut right)
+                        .clicked()
+                    {
+                        actions.push(Action::OpenInEditor(abs.to_path_buf()));
+                    }
+                    let used = right.min_rect().width();
+                    if (used - right_w).abs() > 0.5 {
+                        ui.ctx().data_mut(|d| d.insert_temp(right_id, used));
+                        ui.ctx().request_discard("resolver narrow controls width");
+                    }
+                    ui.advance_cursor_after_rect(row);
                 });
             }
         });
@@ -433,26 +494,66 @@ fn side_name(side: Side) -> &'static str {
 /// lines.
 const PINNED_MIN: f32 = 360.0;
 
-fn footer(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
+/// Reserves the bottom footer panel before [`body`] runs, returning its inner rectangle so
+/// [`draw_footer`] can paint and register the save buttons after the conflicts in Tab order.
+fn reserve_footer(ui: &mut Ui, r: &Resolver) -> egui::Rect {
     let s = theme::surfaces(ui.ctx());
+    let height_id = egui::Id::new(("resolve-footer-height", &r.path));
+    let inner_height = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(height_id))
+        .unwrap_or_else(|| theme::metrics().control);
     let shown = egui::Panel::bottom(egui::Id::new(("resolve-footer", &r.path)))
-        .frame(
-            egui::Frame::new()
-                .fill(s.panel)
-                .inner_margin(egui::Margin::symmetric(14, 10)),
-        )
-        .show(ui, |ui| {
-            let top = ui.max_rect().top() - 10.0;
-            paint::seam_h(
-                ui.painter(),
-                ui.max_rect().expand2(vec2(14.0, 0.0)).x_range(),
-                top + 0.5,
-                s.border,
-            );
-            footer_buttons(ui, r, actions);
-        });
+        .exact_size(inner_height + 2.0 * FOOTER_PAD.y)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(egui::Frame::new().fill(s.panel).inner_margin(FOOTER_PAD))
+        .show(ui, |ui| ui.max_rect());
     // The conflict notice that brought the user here must not cover Save resolved file (#253).
     crate::ui::toast::keep_clear(ui.ctx(), shown.response.rect);
+    shown.inner
+}
+
+/// The padding around the footer's buttons, where their focus rings are drawn.
+const FOOTER_PAD: egui::Vec2 = vec2(14.0, 10.0);
+
+/// Draws the footer buttons inside the rectangle reserved by [`reserve_footer`].
+fn draw_footer(ui: &mut Ui, rect: egui::Rect, r: &mut Resolver, actions: &mut Vec<Action>) {
+    let s = theme::surfaces(ui.ctx());
+    let top = rect.top() - FOOTER_PAD.y;
+    paint::seam_h(
+        ui.painter(),
+        rect.expand2(FOOTER_PAD).x_range(),
+        top + 0.5,
+        s.border,
+    );
+    let mut foot = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("resolve-footer-content", &r.path))
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    foot.set_clip_rect(rect.expand2(FOOTER_PAD).intersect(ui.clip_rect()));
+    let used = foot
+        .vertical(|ui| footer_buttons(ui, r, actions))
+        .response
+        .rect
+        .height();
+    let height_id = egui::Id::new(("resolve-footer-height", &r.path));
+    let known = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(height_id))
+        .unwrap_or_else(|| theme::metrics().control);
+    if (used - known).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(height_id, used));
+        ui.ctx().request_discard("resolver footer height");
+    }
+}
+
+#[cfg(test)]
+fn footer(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
+    let rect = reserve_footer(ui, r);
+    draw_footer(ui, rect, r, actions);
 }
 
 fn footer_buttons(ui: &mut Ui, r: &mut Resolver, actions: &mut Vec<Action>) {
@@ -2644,6 +2745,414 @@ mod tests {
         assert!(
             estimate_card(&layout, &[3, 6], shape, 15.0)
                 > estimate_card(&layout, &[3], (false, false, false), 15.0)
+        );
+    }
+
+    fn diff3_text() -> String {
+        let mut s = String::new();
+        for i in 0..10 {
+            let _ = writeln!(s, "preamble {i}");
+        }
+        s.push_str(
+            "<<<<<<< HEAD\nours 0\n||||||| base\nbase 0\n=======\ntheirs 0\n>>>>>>> topic\n\
+             middle\n\
+             <<<<<<< HEAD\nours 1\n||||||| base\nbase 1\n=======\ntheirs 1\n>>>>>>> topic\n",
+        );
+        s
+    }
+
+    fn resolver_tab(
+        kind: Option<ConflictKind>,
+        file: Result<&str, &str>,
+        state: canopy_core::RepoState,
+    ) -> RepoTab {
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let mut tab = RepoTab::with_worker(
+            "resolver-fixture".into(),
+            100,
+            crate::settings::DiffPrefs::default(),
+            worker,
+        );
+        let mut snap = canopy_core::RepoSnapshot {
+            state,
+            ..Default::default()
+        };
+        snap.head.branch = Some("main".into());
+        tab.snap = Some(Arc::new(snap));
+        let mut resolver = Resolver::new("src/retry.rs".into());
+        resolver.reload(
+            kind,
+            file.map(|src| Arc::new(ConflictFile::parse(src)))
+                .map_err(str::to_owned),
+        );
+        tab.resolver = Some(resolver);
+        tab
+    }
+
+    /// #63: every control rendered by the whole conflict resolver (header, folded lines, conflict
+    /// cards, hand editor, whole-file choice, markers-removed screen, and footer) has a non-empty
+    /// AccessKit name and appropriate role.
+    #[test]
+    fn every_control_in_the_resolver_view_has_a_name() {
+        use crate::ui::kit::testkit::Spoken;
+        use egui::accesskit::{Action as AkAction, Role, Toggled};
+
+        let control_roles = [
+            Role::Button,
+            Role::CheckBox,
+            Role::ComboBox,
+            Role::Link,
+            Role::ListItem,
+            Role::MenuItem,
+            Role::RadioButton,
+            Role::Splitter,
+            Role::Switch,
+            Role::Tab,
+            Role::TextInput,
+            Role::MultilineTextInput,
+        ];
+
+        let run = |tab: &mut RepoTab, size: egui::Vec2| -> Vec<Spoken> {
+            let ctx = context();
+            theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+            ctx.enable_accesskit();
+            let mut spoken = Vec::new();
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(ui, |ui| show(ui, tab, &mut Vec::new()));
+                    },
+                );
+                out.textures_delta.clear();
+                let update = out.platform_output.accesskit_update.expect("accesskit");
+                let unnamed_operable: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .map(|(_, n)| n)
+                    .filter(|n| {
+                        n.supports_action(AkAction::Click) || n.supports_action(AkAction::Focus)
+                    })
+                    .filter(|n| !matches!(n.role(), Role::Window | Role::GenericContainer))
+                    .filter(|n| {
+                        n.label().is_none_or(|l| l.trim().is_empty())
+                            && n.value().is_none_or(|v| v.trim().is_empty())
+                    })
+                    .map(|n| format!("{:?}", n.role()))
+                    .collect();
+                assert!(
+                    unnamed_operable.is_empty(),
+                    "unnamed operable nodes at {size:?}: {unnamed_operable:?}"
+                );
+                spoken = update
+                    .nodes
+                    .iter()
+                    .map(|(_, n)| Spoken {
+                        role: n.role(),
+                        label: n.label().map(str::to_owned),
+                        toggled: n.toggled(),
+                        selected: n.is_selected(),
+                        expanded: n.is_expanded(),
+                        value: n.value().map(str::to_owned),
+                        numeric: n.numeric_value(),
+                        disabled: n.is_disabled(),
+                        description: n.description().map(str::to_owned),
+                        invalid: n.invalid().is_some(),
+                        bounds: None,
+                    })
+                    .collect();
+            }
+            let unnamed: Vec<_> = spoken
+                .iter()
+                .filter(|n| control_roles.contains(&n.role))
+                .filter(|n| n.label.as_deref().is_none_or(|l| l.trim().is_empty()))
+                .map(|n| format!("{:?}", n.role))
+                .collect();
+            assert!(
+                unnamed.is_empty(),
+                "controls with no name at {size:?}: {unnamed:?}"
+            );
+            spoken
+        };
+
+        // 1. Line-by-line diff3 conflict with folded lines, one resolved, ancestor visible.
+        let src = diff3_text();
+        for size in [vec2(1000.0, 900.0), vec2(400.0, 900.0)] {
+            let mut tab = resolver_tab(
+                Some(ConflictKind::BothModified),
+                Ok(&src),
+                canopy_core::RepoState::Rebase,
+            );
+            if let Some(r) = tab.resolver.as_mut() {
+                r.choices[0] = Some(Choice::Ours);
+                r.show_base = true;
+            }
+            let nodes = run(&mut tab, size);
+            for (role, label) in [
+                (Role::Button, "Open in editor"),
+                (Role::Button, "Ancestor"),
+                (Role::Button, "7 unchanged lines"),
+                (Role::Button, "Accept current"),
+                (Role::Button, "Accept incoming"),
+                (Role::Button, "Accept ancestor"),
+                (Role::Button, "Accept both"),
+                (Role::Button, "Edit"),
+                (Role::Button, "Save progress"),
+                (Role::Button, "Undo all choices"),
+                (Role::Group, "Conflict 1 of 2, Current"),
+                (Role::Group, "Conflict 2 of 2, unresolved"),
+            ] {
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|n| n.role == role && n.label.as_deref() == Some(label)),
+                    "missing {role:?} named {label:?} at {size:?}"
+                );
+            }
+            assert!(
+                nodes.iter().any(|n| {
+                    n.role == Role::Button
+                        && n.disabled
+                        && n.label
+                            .as_deref()
+                            .is_some_and(|l| l.starts_with("Save resolved file"))
+                }),
+                "disabled Save resolved file should be named with its reason at {size:?}"
+            );
+            assert!(
+                nodes.iter().any(|n| {
+                    n.role == Role::Button
+                        && n.label.as_deref() == Some("Ancestor")
+                        && n.toggled == Some(Toggled::True)
+                }),
+                "Ancestor toggle should expose toggled state at {size:?}"
+            );
+            // Once all conflicts are resolved, Save resolved file is enabled with its plain name.
+            if let Some(r) = tab.resolver.as_mut() {
+                r.choices[1] = Some(Choice::Theirs);
+            }
+            let ready = run(&mut tab, size);
+            assert!(
+                ready.iter().any(|n| {
+                    n.role == Role::Button
+                        && !n.disabled
+                        && n.label.as_deref() == Some("Save resolved file")
+                }),
+                "enabled Save resolved file missing at {size:?}"
+            );
+        }
+
+        // 2. Hand-edit mode open on conflict 2.
+        let mut edit_tab = resolver_tab(
+            Some(ConflictKind::BothModified),
+            Ok(&src),
+            canopy_core::RepoState::Merge,
+        );
+        if let Some(r) = edit_tab.resolver.as_mut() {
+            r.edit(1);
+            r.focus_editor = false;
+        }
+        let edit_nodes = run(&mut edit_tab, vec2(1000.0, 900.0));
+        for (role, label) in [
+            (Role::MultilineTextInput, "Resolved text"),
+            (Role::Button, "Use this text"),
+            (Role::Button, "Cancel"),
+        ] {
+            assert!(
+                edit_nodes
+                    .iter()
+                    .any(|n| n.role == role && n.label.as_deref() == Some(label)),
+                "missing hand-edit {role:?} named {label:?}"
+            );
+        }
+
+        // 3. Whole-file conflict choice.
+        let mut whole_tab = resolver_tab(
+            Some(ConflictKind::DeletedByThem),
+            Ok("clean\n"),
+            canopy_core::RepoState::Merge,
+        );
+        let whole_nodes = run(&mut whole_tab, vec2(1000.0, 800.0));
+        for (role, label) in [
+            (Role::Button, "Open in editor"),
+            (Role::Button, "Keep current version"),
+            (Role::Button, "Delete the file"),
+        ] {
+            assert!(
+                whole_nodes
+                    .iter()
+                    .any(|n| n.role == role && n.label.as_deref() == Some(label)),
+                "missing whole-file {role:?} named {label:?}"
+            );
+        }
+
+        // 4. No conflict markers left.
+        let mut done_tab = resolver_tab(
+            Some(ConflictKind::BothModified),
+            Ok("resolved\n"),
+            canopy_core::RepoState::Merge,
+        );
+        let done_nodes = run(&mut done_tab, vec2(1000.0, 800.0));
+        for (role, label) in [
+            (Role::Button, "Open in editor"),
+            (Role::Button, "Mark resolved"),
+        ] {
+            assert!(
+                done_nodes
+                    .iter()
+                    .any(|n| n.role == role && n.label.as_deref() == Some(label)),
+                "missing resolved {role:?} named {label:?}"
+            );
+        }
+    }
+
+    /// The focus ring is drawn around its button, in the padding of the footer.
+    #[test]
+    fn the_footer_leaves_room_for_the_focus_ring() {
+        const RING: f32 = 4.0;
+        let ctx = context();
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut r = Resolver::new("f".into());
+        r.reload(None, Ok(Arc::new(ConflictFile::parse(&text(1, 2)))));
+        let mut clips = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    footer(ui, &mut r, &mut Vec::new());
+                });
+            });
+            out.textures_delta.clear();
+            clips = out
+                .shapes
+                .iter()
+                .filter(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => text.galley.text() == "Save resolved file",
+                    _ => false,
+                })
+                .map(|shape| shape.clip_rect)
+                .collect();
+        }
+        let id = egui::Id::new(("resolve-footer", &r.path));
+        let panel = egui::containers::panel::PanelState::load(&ctx, id).expect("the footer");
+        let inner = panel.outer_rect.shrink2(vec2(FOOTER_PAD.x, FOOTER_PAD.y));
+        assert!(!clips.is_empty(), "the button is drawn");
+        for clip in clips {
+            assert!(
+                clip.contains_rect(inner.expand(RING)),
+                "{clip:?} cuts {inner:?}"
+            );
+        }
+    }
+
+    /// #63: Tab walks the conflict resolver in reading order: header controls left to right,
+    /// conflicts top to bottom, then footer save actions.
+    #[test]
+    fn resolver_focus_order_follows_reading_order() {
+        use egui::accesskit::Role;
+
+        let walk = |size: egui::Vec2, choices: Vec<Option<Choice>>| {
+            let ctx = context();
+            theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+            ctx.enable_accesskit();
+            let src = diff3_text();
+            let mut tab = resolver_tab(
+                Some(ConflictKind::BothModified),
+                Ok(&src),
+                canopy_core::RepoState::Merge,
+            );
+            if let Some(r) = tab.resolver.as_mut() {
+                r.choices = choices;
+                r.show_base = true;
+            }
+            let mut step = |events: Vec<egui::Event>| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(ui, |ui| show(ui, &mut tab, &mut Vec::new()));
+                    },
+                );
+                out.textures_delta.clear();
+                let update = out.platform_output.accesskit_update.expect("accesskit");
+                update
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == update.focus)
+                    .map(|(id, n)| (*id, n.role(), n.label().unwrap_or("").to_owned()))
+            };
+            for _ in 0..3 {
+                step(Vec::new());
+            }
+            let mut stops = Vec::new();
+            let mut seen = Vec::new();
+            for _ in 0..40 {
+                step(crate::ui::kit::testkit::key(egui::Key::Tab));
+                let Some((id, role, label)) = step(Vec::new()) else {
+                    break;
+                };
+                if seen.contains(&id) {
+                    break;
+                }
+                seen.push(id);
+                stops.push((role, label));
+            }
+            stops
+        };
+
+        // Wide and narrow headers both run Ancestor -> Open in editor -> conflicts -> footer.
+        for size in [vec2(1000.0, 900.0), vec2(400.0, 900.0)] {
+            let stops = walk(size, vec![Some(Choice::Ours), Some(Choice::Theirs)]);
+            assert_eq!(
+                stops,
+                vec![
+                    (Role::Button, "Ancestor".into()),
+                    (Role::Button, "Open in editor".into()),
+                    (Role::Button, "7 unchanged lines".into()),
+                    (Role::Label, "Unchanged lines 8 to 10".into()),
+                    (Role::Button, "Accept current".into()),
+                    (Role::Label, "Current version".into()),
+                    (Role::Button, "Accept incoming".into()),
+                    (Role::Label, "Incoming version".into()),
+                    (Role::Button, "Accept ancestor".into()),
+                    (Role::Label, "Ancestor".into()),
+                    (Role::Button, "Accept both".into()),
+                    (Role::Button, "Edit".into()),
+                    (Role::Label, "Unchanged line 18".into()),
+                    (Role::Button, "Accept current".into()),
+                    (Role::Label, "Current version".into()),
+                    (Role::Button, "Accept incoming".into()),
+                    (Role::Label, "Incoming version".into()),
+                    (Role::Button, "Accept ancestor".into()),
+                    (Role::Label, "Ancestor".into()),
+                    (Role::Button, "Accept both".into()),
+                    (Role::Button, "Edit".into()),
+                    (Role::Button, "Save resolved file".into()),
+                    (Role::Button, "Undo all choices".into()),
+                ],
+                "unexpected Tab order at {size:?}"
+            );
+        }
+
+        // Partial resolution exposes Save progress and Undo all choices at the end.
+        let partial = walk(vec2(1000.0, 900.0), vec![Some(Choice::Ours), None]);
+        let tail: Vec<_> = partial.iter().rev().take(2).cloned().collect();
+        assert_eq!(
+            tail,
+            vec![
+                (Role::Button, "Undo all choices".into()),
+                (Role::Button, "Save progress".into()),
+            ],
+            "footer must come last with Save progress before Undo all choices: {partial:?}"
         );
     }
 }

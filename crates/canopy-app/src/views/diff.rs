@@ -1467,22 +1467,29 @@ fn hunk_header(
         (DiffSource::Commit(_), _) => Vec::new(),
     };
     let actions_right = right.min(visible_left + HUNK_ACTIONS_MAX_X);
+    let icon_only = visible_x.span() < HUNK_ACTIONS_ICON_ONLY;
+    // Hunks whose buttons read the same share one width, so scrolling to a new one measures nothing.
+    let labels: Vec<&str> = buttons.iter().map(|(_, _, label)| label.as_str()).collect();
+    let width_id = ui.id().with(("hunk-actions-width", icon_only, labels));
+    let known: f32 = ui.ctx().data(|d| d.get_temp(width_id)).unwrap_or(0.0);
     let area = Rect::from_min_max(
-        pos2(visible_left, band.top()),
+        pos2((actions_right - known).max(visible_left), band.top()),
         pos2(actions_right.max(visible_left), band.bottom()),
     );
+    // Anchored at the right edge but laid out left to right so Tab visits Stage before Discard.
     let mut row = ui.new_child(
         UiBuilder::new()
             .id_salt(("hunk-actions", h))
             .max_rect(area)
-            .layout(Layout::right_to_left(Align::Center)),
+            .layout(Layout::left_to_right(Align::Center)),
     );
     row.spacing_mut().item_spacing.x = 0.0;
-    let icon_only = visible_x.span() < HUNK_ACTIONS_ICON_ONLY;
-    let mut gap = 0.0;
-    for (action, glyph, label) in buttons.iter().rev() {
-        row.add_space(gap);
+    for (i, (action, glyph, label)) in buttons.iter().enumerate() {
         let danger = *action == Some(HunkAction::Discard);
+        if i > 0 {
+            // Discard sits apart from Stage so a slip toward one never lands on the other.
+            row.add_space(if danger { theme::LG } else { theme::SM });
+        }
         let tone = danger.then_some(Tone::Danger);
         let salt = ("hunk", h, label.as_str());
         let resp = if icon_only {
@@ -1567,13 +1574,16 @@ fn hunk_header(
                 }
             }
         }
-        // Discard sits apart from Stage so a slip toward one never lands on the other.
-        gap = if danger { theme::LG } else { theme::SM };
+    }
+    let used = row.min_rect().width();
+    if (used - known).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(width_id, used));
+        ui.ctx().request_discard("hunk actions width");
     }
     let bx = if buttons.is_empty() {
         actions_right
     } else {
-        row.min_rect().left()
+        (actions_right - used).max(visible_left)
     };
     let title_left = visible_left + 12.0;
     let title_room = bx - theme::SM - title_left;
