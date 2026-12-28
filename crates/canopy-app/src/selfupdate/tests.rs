@@ -104,11 +104,13 @@ fn no_damaged_archive_writes_outside_its_folder() {
         file("top/legal/privacy.md", "p"),
     ]);
     let mut tar = Vec::new();
-    io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&good[..]), &mut tar).expect("tar");
+    flate2::read::GzDecoder::new(&*good)
+        .read_to_end(&mut tar)
+        .expect("tar");
     for (round, bytes) in crate::mangled::mangled(&tar, 400) {
         // The headers are what decides where a file goes: damaged before compression.
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        io::Write::write_all(&mut gz, &bytes).expect("gzip");
+        gz.write_all(&bytes).expect("gzip");
         let (dir, _result) = unpack_bytes(&gz.finish().expect("gzip"), "top");
         let mut names: Vec<_> = fs::read_dir(dir.path())
             .expect("the folder around it")
