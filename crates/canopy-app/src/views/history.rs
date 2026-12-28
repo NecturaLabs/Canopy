@@ -18,7 +18,6 @@ use crate::ui::kit::anim::{self, Flip};
 use crate::ui::kit::avatar::{self, Person};
 use crate::ui::kit::chip::Badge;
 use crate::ui::kit::choice::Segmented;
-use crate::ui::kit::field::SearchField;
 use crate::ui::kit::git::RefPill;
 use crate::ui::kit::graph::{self, Lanes, Marks};
 use crate::ui::kit::menu::{self, Menu};
@@ -27,7 +26,7 @@ use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::{ListRow, Roving, RowKind, caps_galley};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{EmptyState, HeaderKind, PaneHeader};
-use crate::ui::kit::{Button, IconButton, Tone, paint};
+use crate::ui::kit::{Button, Tone, paint};
 use crate::ui::motion;
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets::{forge_icon, head_name, menu_name};
@@ -36,6 +35,7 @@ use crate::views::{commit_detail, dialogs::Dialog, diff, state_banner};
 use crate::worker::Op;
 
 use super::history_minimap as minimap;
+use super::history_search as search;
 
 pub(crate) use minimap::KeepFocus;
 
@@ -91,7 +91,7 @@ fn viewport_parent(path: &std::path::Path) -> egui::Id {
     egui::Id::new(("history-viewport", path))
 }
 
-fn scroll_id(path: &std::path::Path) -> egui::Id {
+pub(super) fn scroll_id(path: &std::path::Path) -> egui::Id {
     viewport_parent(path).with(egui::IdSalt::new("history-rows"))
 }
 
@@ -118,8 +118,6 @@ const AVATAR_GAP: f32 = 8.0;
 const DETAIL_MIN: f32 = 260.0;
 /// The shortest the details pane can be dragged: its header and a few lines of the diff.
 const DETAIL_DRAG_MIN: f32 = 160.0;
-/// The id `RepoTab::filter_history` focuses; the filter field takes focus from it.
-const FILTER_ID: &str = "history-filter";
 
 /// Which half of History a compact window shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +145,7 @@ pub fn show(
         loading(ui, tab);
         return None;
     }
+    search::follow(ui.ctx(), tab);
     state_banner::show(ui, tab, actions);
     if tab
         .snap
@@ -172,7 +171,9 @@ pub fn show(
     let table_min = table_preferred.min((h - DETAIL_MIN).max(table_required));
     tab.history_layout.compact = compact;
     let mut layout = tab.history_layout;
-    let selected = tab.selected_commit.is_some();
+    // One state takes the place of both panes, whatever commit is selected behind it.
+    let nothing = search::found_nothing(tab);
+    let selected = tab.selected_commit.is_some() && !nothing;
     if compact {
         egui::Panel::top("history-detail-controls")
             .exact_size(theme::XL + theme::SM)
@@ -202,7 +203,11 @@ pub fn show(
                 .label("History pane")
                 .id_salt("history-compact-pane")
                 .enabled(selected)
-                .disabled_reason("Select a commit to see its details")
+                .disabled_reason(if nothing {
+                    "No commit matches the search"
+                } else {
+                    "Select a commit to see its details"
+                })
                 .show(&mut row);
                 match (before, pane) {
                     (CompactPane::Details, CompactPane::History) => {
@@ -251,7 +256,7 @@ pub fn show(
             motion::BASE,
         )
     };
-    if compact || (layout.expanded && grown >= 1.0) {
+    if compact || nothing || (layout.expanded && grown >= 1.0) {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(s.pane))
             .show(ui, |ui| {
@@ -384,49 +389,6 @@ fn loading(ui: &mut Ui, tab: &RepoTab) {
         Spinner::new().label("the repository").show(ui);
         ui.label(RichText::new("Reading repository…").color(p.text_dim));
     });
-}
-
-/// The search field over the table, and its close button.
-fn filter_bar(ui: &mut Ui, tab: &mut RepoTab) {
-    let mut close_search = false;
-    egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: 14,
-            right: 14,
-            top: 10,
-            bottom: 8,
-        })
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                // The filter command focuses `FILTER_ID`; the field takes that focus over.
-                let wants_focus = tab.focus_history_filter
-                    || ui.memory(|m| m.has_focus(egui::Id::new(FILTER_ID)));
-                let field = SearchField::new(&mut tab.filter)
-                    .placeholder("Search by message, author or commit ID…")
-                    .name("Search history")
-                    .shortcut(Command::Filter)
-                    .width((ui.available_width() - 48.0).clamp(120.0, 340.0))
-                    .id_salt(FILTER_ID)
-                    .show(ui);
-                if wants_focus {
-                    field.request_focus();
-                    tab.focus_history_filter = false;
-                }
-                ui.data_mut(|d| d.insert_temp(filter_field_key(), field.id));
-                close_search = IconButton::new(icon::X, "Close search")
-                    .id_salt("history-filter-close")
-                    .show(ui)
-                    .clicked();
-            });
-        });
-    if close_search {
-        tab.close_history_filter(ui.ctx());
-    }
-}
-
-/// Where the filter field's own id is kept, for code that asks whether it has focus.
-fn filter_field_key() -> egui::Id {
-    egui::Id::new(FILTER_ID).with("field")
 }
 
 /// The widest a commit's date can read, as `date_text` writes it: what the Date column must hold
@@ -642,12 +604,15 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     let m = theme::metrics();
     let row_h = RowKind::History.height();
     if tab.history_filter_open {
-        filter_bar(ui, tab);
+        search::bar(ui, tab);
+    }
+    if search::found_nothing(tab) {
+        search::empty(ui, tab, actions);
+        return false;
     }
 
-    // Refresh the filter cache, then borrow it (and everything else) without copying: a frame
-    // must not do work proportional to the number of commits.
-    tab.filtered_rows();
+    // `search::follow` keeps the results current. They are borrowed, like everything else,
+    // without copying: a frame must not do work proportional to the number of commits.
     let forge = tab.forge().map(|(_, f)| f.clone());
     let Some(snap) = tab.snap.clone() else {
         return false;
@@ -1284,6 +1249,9 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     }
     if let Some(oid) = clicked {
         tab.select_commit(oid);
+        if let Some(search) = &mut tab.history_search {
+            search.picked = true;
+        }
         return true;
     }
     false
@@ -2327,7 +2295,7 @@ mod tests {
     }
 
     fn filter_field(ctx: &egui::Context) -> Option<egui::Id> {
-        let id = ctx.data(|d| d.get_temp::<egui::Id>(filter_field_key()));
+        let id = ctx.data(|d| d.get_temp::<egui::Id>(search::field_key()));
         assert!(id.is_some(), "the filter field has been shown");
         id
     }
@@ -2961,6 +2929,162 @@ mod tests {
             filter_field(&ctx),
             "closing search must return keyboard focus to History"
         );
+    }
+
+    /// Types `query` into the open search, as the field does, and draws History.
+    fn search(ctx: &egui::Context, tab: &mut RepoTab, query: &str) -> Vec<String> {
+        query.clone_into(&mut tab.filter);
+        visible_details(ctx, tab, vec2(1440.0, 900.0))
+    }
+
+    fn searching(commits: u8) -> (egui::Context, RepoTab, tempfile::TempDir) {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let (mut tab, dir) = populated_tab(&ctx);
+        let snap = std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot"));
+        let author = snap.commits[0].author.clone();
+        snap.commits = (0..commits)
+            .map(|i| canopy_core::CommitSummary {
+                oid: Oid::from_bytes(&[i + 1; 20]).expect("fixture oid"),
+                summary: format!("Commit {i}"),
+                author: author.clone(),
+                parents: Vec::new(),
+            })
+            .collect();
+        tab.commit_limit = usize::from(commits);
+        visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+        tab.filter_history(&ctx);
+        visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+        (ctx, tab, dir)
+    }
+
+    /// A search with no result left the table blank over the details of a commit that is not a
+    /// result: one state replaces both, and says how to get out of it.
+    #[test]
+    fn a_search_with_no_match_replaces_the_table_and_the_details() {
+        for size in [vec2(1440.0, 900.0), vec2(900.0, 560.0), vec2(562.5, 350.0)] {
+            let (ctx, mut tab, _dir) = searching(10);
+            tab.filter = "zxxyzz".into();
+            let visible = visible_details(&ctx, &mut tab, size);
+            let says = |text: &str| visible.iter().any(|t| t == text);
+            assert!(
+                says("No commits match “zxxyzz”"),
+                "at {size:?}: {visible:?}"
+            );
+            assert!(says("Clear search"), "at {size:?}: {visible:?}");
+            for gone in ["DESCRIPTION", "Commit 0", "Selected commit", "file.rs"] {
+                assert!(!says(gone), "{gone} still shows at {size:?}: {visible:?}");
+            }
+            assert_eq!(
+                ctx.memory(egui::Memory::focused),
+                filter_field(&ctx),
+                "the search keeps the focus at {size:?}"
+            );
+        }
+    }
+
+    /// Only loaded commits are searched, and loading more is not an answer yet.
+    #[test]
+    fn a_search_still_reading_commits_is_not_called_empty() {
+        let (ctx, mut tab, _dir) = searching(10);
+        std::sync::Arc::make_mut(tab.snap.as_mut().expect("snapshot")).truncated = true;
+        let done = search(&ctx, &mut tab, "zxxyzz");
+        assert!(
+            done.iter().any(|t| t == "Load more commits"),
+            "the search covers loaded commits only: {done:?}"
+        );
+        tab.commit_limit += 10;
+        let running = visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+        assert!(
+            running.iter().all(|t| !t.starts_with("No commits match")),
+            "{running:?}"
+        );
+        assert!(
+            running.iter().any(|t| t == "Searching more commits…"),
+            "{running:?}"
+        );
+    }
+
+    /// Clearing a search gives back the commit, its file and the place in the list.
+    #[test]
+    fn clearing_a_search_returns_to_the_commit_and_the_place_in_the_list() {
+        let (ctx, mut tab, _dir) = searching(200);
+        let picked = tab.snap.as_ref().expect("snapshot").commits[90].oid;
+        let file = tab.file.clone();
+        tab.selected_commit = Some(picked);
+        let id = scroll_id(&tab.path);
+        let mut state = egui::scroll_area::State::load(&ctx, id).expect("scrolled list");
+        state.offset.y = 85.0 * RowKind::History.height() + 5.0;
+        let place = state.offset.y;
+        state.store(&ctx, id);
+        let size = vec2(1440.0, 900.0);
+        visible_details(&ctx, &mut tab, size);
+        for queries in [&["zxxyzz"][..], &["Commit 1"], &["C", "Commit 7", "none"]] {
+            for query in queries {
+                search(&ctx, &mut tab, query);
+            }
+            search(&ctx, &mut tab, "");
+            assert_eq!(tab.selected_commit, Some(picked), "after {queries:?}");
+            assert_eq!(tab.file, file, "after {queries:?}");
+            let now = egui::scroll_area::State::load(&ctx, id).expect("scrolled list");
+            assert!(
+                (now.offset.y - place).abs() < 1.0,
+                "the list moved from {place} to {} after {queries:?}",
+                now.offset.y
+            );
+        }
+        // A result the user chose is why they searched: it stays, in view.
+        search(&ctx, &mut tab, "Commit 15");
+        tab.move_commit(1);
+        let chosen = tab.selected_commit;
+        assert_eq!(
+            chosen,
+            Some(tab.snap.as_ref().expect("snapshot").commits[150].oid)
+        );
+        let visible = search(&ctx, &mut tab, "");
+        assert_eq!(tab.selected_commit, chosen);
+        assert!(visible.iter().any(|t| t == "Commit 150"), "{visible:?}");
+    }
+
+    /// The details under a search belong to one of its results.
+    #[test]
+    fn a_search_selects_its_first_result_and_counts_them() {
+        let (ctx, mut tab, _dir) = searching(29);
+        let oid = |tab: &RepoTab, i: usize| tab.snap.as_ref().map(|s| s.commits[i].oid);
+        let visible = search(&ctx, &mut tab, "commit 2");
+        assert_eq!(tab.selected_commit, oid(&tab, 2));
+        assert!(
+            visible.iter().any(|t| t == "10 of 29 commits"),
+            "{visible:?}"
+        );
+        // A result picked by hand stays while it still matches.
+        tab.move_commit(3);
+        assert_eq!(tab.selected_commit, oid(&tab, 22));
+        search(&ctx, &mut tab, "commit 22");
+        assert_eq!(tab.selected_commit, oid(&tab, 22));
+        search(&ctx, &mut tab, "commit 7");
+        assert_eq!(tab.selected_commit, oid(&tab, 7));
+        // The same words again, after a clear, search again.
+        search(&ctx, &mut tab, "");
+        let again = search(&ctx, &mut tab, "commit 7");
+        assert!(again.iter().any(|t| t == "1 of 29 commits"), "{again:?}");
+        // A refresh does not take the selection back to the first result.
+        search(&ctx, &mut tab, "commit 2");
+        tab.move_commit(3);
+        tab.filter_for = "\u{0}".into();
+        visible_details(&ctx, &mut tab, vec2(1440.0, 900.0));
+        assert_eq!(tab.selected_commit, oid(&tab, 22));
+    }
+
+    /// Two crosses stood 38 points apart, one to clear and one to close.
+    #[test]
+    fn the_search_shows_one_cross() {
+        let (ctx, mut tab, _dir) = searching(29);
+        let visible = search(&ctx, &mut tab, "commit 2");
+        let crosses = visible.iter().filter(|t| t.as_str() == icon::X).count();
+        assert_eq!(crosses, 1, "{visible:?}");
+        assert!(visible.iter().any(|t| t == "Close search"), "{visible:?}");
     }
 
     #[test]

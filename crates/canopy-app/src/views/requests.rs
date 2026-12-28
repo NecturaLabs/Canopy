@@ -7,7 +7,7 @@ use std::sync::Arc;
 use egui::text::LayoutJob;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Galley, Id, Layout, Margin, Painter, Rect,
-    Response, RichText, Sense, Ui, pos2, vec2,
+    Response, RichText, Sense, Ui, UiBuilder, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 
@@ -26,7 +26,7 @@ use crate::request_view::{
     self, ChecksChoice, DraftChoice, RequestDensity, RequestSort, RequestView, ReviewChoice,
     Standing,
 };
-use crate::tab::{RepoTab, host_unreachable};
+use crate::tab::{RepoTab, credential_refused, host_failed, host_unreachable};
 use crate::ui::art;
 use crate::ui::kit::avatar::{Avatar, AvatarSize, Person};
 use crate::ui::kit::button::{LinkButton, icon_button_side};
@@ -41,6 +41,7 @@ use crate::ui::kit::select::{self, Select};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{Callout, EmptyAction, EmptyState, NoticeAction};
 use crate::ui::kit::{self, Button, IconButton, Size, Tone, a11y, paint};
+use crate::ui::motion;
 use crate::ui::theme::{self, Palette, Style, palette};
 use crate::ui::widgets::{self, forge_icon};
 use crate::views::dialogs::Dialog;
@@ -167,6 +168,33 @@ pub fn show(
     let mut width = split::dragged_size(ui.ctx(), handle_id, SplitAxis::Columns, false, lo..=hi)
         .unwrap_or(stored)
         .clamp(lo, hi);
+    if tab.requests.selected.is_none() && nothing_listed(tab) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(s.pane))
+            .show(ui, |ui| {
+                // The controls keep the place they have over a list.
+                let strip = ui.painter().add(egui::Shape::Noop);
+                let room = ui.available_rect_before_wrap();
+                let inset = f32::from(half_gutter);
+                let over_list = room.with_max_x(room.left() + width - inset);
+                let mut over_list = ui.new_child(UiBuilder::new().max_rect(over_list));
+                controls(&mut over_list, tab, kind, actions);
+                let bottom = over_list.min_rect().bottom();
+                ui.painter().set(
+                    strip,
+                    egui::epaint::RectShape::filled(
+                        room.with_max_y(bottom),
+                        CornerRadius::ZERO,
+                        list_ground,
+                    ),
+                );
+                paint::seam_h(ui.painter(), room.x_range(), bottom + 0.5, s.border);
+                let below = room.with_min_y(bottom + 1.0).shrink2(vec2(theme::MD, 0.0));
+                let mut below = ui.new_child(UiBuilder::new().max_rect(below));
+                without_list(&mut below, tab, kind, actions);
+            });
+        return None;
+    }
     let list_panel = egui::Panel::left(panel_id)
         .resizable(false)
         .show_separator_line(false)
@@ -571,7 +599,41 @@ fn list(
     actions: &mut Vec<Action>,
 ) {
     let s = theme::surfaces(ui.ctx());
-    let m = theme::metrics();
+    controls(ui, tab, kind, actions);
+    let r = ui.available_rect_before_wrap();
+    paint::seam_h(ui.painter(), r.x_range(), r.min.y + 0.5, s.border);
+
+    match tab.requests.list.clone() {
+        None => placeholder_rows(ui, tab.request_density, kind),
+        Some(Ok(items)) if items.is_empty() && !tab.requests.query.is_empty() => {
+            let clicked = EmptyState::filtered("No requests match these filters")
+                .compact(true)
+                .id_salt("request-list-searched")
+                .show(ui)
+                .value;
+            if clicked == Some(EmptyAction::Primary) {
+                tab.request_view.clear_filters();
+                tab.request_view_changed();
+                remember_view(tab, actions);
+            }
+        }
+        Some(Ok(items)) if !items.is_empty() => rows(ui, tab, kind, &items, ground, actions),
+        Some(_) => without_list(ui, tab, kind, actions),
+    }
+}
+
+/// Whether there is no list to show beside a request: it did not load, or the host has nothing.
+fn nothing_listed(tab: &RepoTab) -> bool {
+    match &tab.requests.list {
+        None => false,
+        Some(Err(_)) => true,
+        Some(Ok(items)) => items.is_empty() && tab.requests.query.is_empty(),
+    }
+}
+
+/// What stands over the list: which requests, how they show, their filter, and a reload that
+/// failed.
+fn controls(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Action>) {
     if let Some(wait) = tab.run_search_if_due() {
         ui.ctx().request_repaint_after(wait);
     }
@@ -646,79 +708,150 @@ fn list(
                     }
                 });
             });
-            // A search that found nothing keeps its field, so it can be changed.
-            if let Some(Ok(items)) = &tab.requests.list.clone()
-                && (!items.is_empty() || !tab.requests.query.is_empty())
-            {
+            // A search that found nothing keeps its field, so it can be changed, and a list on its
+            // way has it from the start, so its rows arrive where the placeholders stand.
+            let items = match &tab.requests.list {
+                None => Some(Arc::from([])),
+                Some(Ok(items)) if !items.is_empty() || !tab.requests.query.is_empty() => {
+                    Some(Arc::clone(items))
+                }
+                Some(_) => None,
+            };
+            if let Some(items) = items {
                 ui.add_space(theme::XS);
-                filter_bar(ui, tab, items, actions);
+                filter_bar(ui, tab, &items, actions);
             } else {
                 // No field to take the caret: the request must not wait for a later list's.
                 tab.requests.focus_filter = false;
             }
-        });
-    let r = ui.available_rect_before_wrap();
-    paint::seam_h(ui.painter(), r.x_range(), r.min.y + 0.5, s.border);
-
-    match tab.requests.list.clone() {
-        None => {
-            // Rows in the shape of the real ones, once the wait is long enough to notice.
-            egui::Frame::new()
-                .inner_margin(Margin::symmetric(
-                    crate::ui::points_i8(m.sidebar_pad),
-                    crate::ui::points_i8(theme::XS),
-                ))
-                .show(ui, |ui| {
-                    Skeleton::rows(LOADING_ROWS)
-                        .row_height(match tab.request_density {
-                            RequestDensity::Comfortable => RowKind::Request.height(),
-                            RequestDensity::Dense => RowKind::List.height(),
-                        })
-                        .id_salt("requests-skeleton")
-                        .show(ui);
-                });
-        }
-        Some(Err(message)) => {
-            // The details pane carries the message and the way out; the list only says it is empty.
-            EmptyState::new(if needs_sign_in(tab, &message) {
-                "Sign-in needed".to_owned()
-            } else {
-                "Nothing to list".to_owned()
-            })
-            .icon(if needs_sign_in(tab, &message) {
-                icon::SIGN_IN
-            } else {
-                icon::WARNING_OCTAGON
-            })
-            .compact(true)
-            .id_salt("request-list-error")
-            .show(ui);
-        }
-        Some(Ok(items)) if items.is_empty() && !tab.requests.query.is_empty() => {
-            let clicked =
-                EmptyState::filtered(format!("No {}s match these filters", kind.request_noun()))
-                    .compact(true)
-                    .id_salt("request-list-searched")
-                    .show(ui)
-                    .value;
-            if clicked == Some(EmptyAction::Primary) {
-                tab.request_view.clear_filters();
-                tab.request_view_changed();
-                remember_view(tab, actions);
+            if matches!(tab.requests.list, Some(Ok(_))) {
+                refresh_failed(ui, tab);
             }
-        }
-        Some(Ok(items)) if items.is_empty() => {
-            EmptyState::new(format!(
-                "No {} {}s",
-                tab.requests.filter.label().to_lowercase(),
-                kind.request_noun()
-            ))
-            .icon(icon::CHECK_CIRCLE)
-            .compact(true)
-            .show(ui);
-        }
-        Some(Ok(items)) => rows(ui, tab, kind, &items, ground, actions),
+        });
+}
+
+/// Why the rows below are not the newest, when the reload that was asked for failed.
+fn refresh_failed(ui: &mut Ui, tab: &mut RepoTab) {
+    let Some(error) = &tab.requests.refresh_error else {
+        return;
+    };
+    let mut text = format!("{}.", error.trim_end_matches('.'));
+    if let Some(loaded) = tab.requests.loaded_at {
+        let now = jiff::Timestamp::now().as_second();
+        let age = i64::try_from(loaded.elapsed().as_secs()).unwrap_or(i64::MAX);
+        let when = widgets::relative_time(now.saturating_sub(age), now);
+        text = format!("{text} This list was loaded {when}.");
     }
+    ui.add_space(theme::SM);
+    let retry = Callout::new(Tone::Warning, text)
+        .title("Could not refresh")
+        .action("Retry")
+        .id_salt("requests-refresh-failed")
+        .show_actions(ui)
+        .value;
+    if retry.is_some() {
+        tab.load_requests();
+    }
+}
+
+/// The title and description the placeholder rows are laid out for, in turn.
+const PLACEHOLDERS: [(&str, &str); 3] = [
+    (
+        "A request with a title about this long",
+        "And one line that says what the change does.",
+    ),
+    ("A shorter request title", "What it does, in fewer words."),
+    (
+        "One more request, titled like so",
+        "A sentence about it that runs a little further on.",
+    ),
+];
+/// How thick a placeholder bar is, as a share of the line of text it stands for.
+const PLACEHOLDER_BAR: f32 = 0.5;
+
+/// Rows laid out like the real ones, each line of their text a still bar, while the first list is
+/// on its way: nothing moves when it arrives. They wait `LOADING_DELAY`, so a quick load never
+/// flashes them.
+fn placeholder_rows(ui: &mut Ui, density: RequestDensity, kind: ForgeKind) {
+    let m = theme::metrics();
+    let p = palette(ui.ctx());
+    egui::Frame::new()
+        .inner_margin(Margin::symmetric(
+            crate::ui::points_i8(m.sidebar_pad),
+            crate::ui::points_i8(theme::XS),
+        ))
+        .show(ui, |ui| {
+            let room = ui.available_rect_before_wrap();
+            let response = ui.allocate_rect(room, Sense::hover());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, true, "Loading")
+            });
+            if !loading_is_noticed(ui.ctx(), response.id) {
+                return;
+            }
+            let color = Skeleton::fill_at(p, None);
+            let content = room.width() - 2.0 * row::PAD;
+            let now = jiff::Timestamp::now().as_second();
+            let mut top = room.top();
+            for (title, description) in PLACEHOLDERS.into_iter().cycle().take(LOADING_ROWS) {
+                let request = RequestSummary {
+                    number: 100,
+                    title: title.to_owned(),
+                    author: "someone".to_owned(),
+                    state: RequestState::Open,
+                    draft: false,
+                    source_branch: String::new(),
+                    target_branch: String::new(),
+                    from_fork: false,
+                    created_at: now,
+                    updated_at: now,
+                    web_url: String::new(),
+                    labels: Vec::new(),
+                    description: description.to_owned(),
+                    comment_count: None,
+                    rollup: None,
+                };
+                let layout = RowLayout::new(ui.painter(), &request, kind, 1, content, now, density);
+                let left = room.left() + row::PAD + m.icon_md + theme::SM;
+                let mut y = top + (layout.height - layout.text_height) / 2.0;
+                let texts = [
+                    Some(&layout.title),
+                    layout.meta.as_ref(),
+                    layout.description.as_ref(),
+                ];
+                for text in texts.into_iter().flatten() {
+                    for line in &text.rows {
+                        let line = line.rect().translate(vec2(left, y));
+                        let bar =
+                            line.shrink2(vec2(0.0, line.height() * (1.0 - PLACEHOLDER_BAR) / 2.0));
+                        ui.painter()
+                            .rect_filled(bar, CornerRadius::same(m.radius_sm), color);
+                    }
+                    y += text.size().y + theme::XS;
+                }
+                top += layout.height;
+            }
+        });
+}
+
+/// Whether what `id` stands for has loaded for `LOADING_DELAY` without a break (at once with
+/// reduced motion): a wait worth showing.
+fn loading_is_noticed(ctx: &egui::Context, id: Id) -> bool {
+    let now = ctx.input(|i| i.time);
+    let pass = ctx.cumulative_pass_nr();
+    let since = ctx.data_mut(|d| {
+        let (since, last) = d.get_temp_mut_or_insert_with(id.with("loading-since"), || (now, pass));
+        if *last + 1 < pass {
+            *since = now;
+        }
+        *last = pass;
+        *since
+    });
+    let left = motion::time(motion::LOADING_DELAY) - crate::ui::to_f32(now - since);
+    if left > 0.0 {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(left));
+    }
+    left <= 0.0
 }
 
 /// The filter field, the filters' popover and the sort menu, and what the filters have left.
@@ -801,7 +934,7 @@ fn filter_bar(ui: &mut Ui, tab: &mut RepoTab, items: &[RequestSummary], actions:
     let shown = tab.requests.shown.as_ref().map(Vec::len);
     // With nothing left the empty state below carries the same way out.
     if view.filters() > 0
-        && let Some(shown) = shown.filter(|&n| n > 0)
+        && let Some(shown) = shown.filter(|&n| n > 0 && !items.is_empty())
     {
         ui.add_space(theme::XS);
         ui.horizontal(|ui| {
@@ -1653,62 +1786,73 @@ fn name_row(ui: &Ui, response: &Response, selected: bool, name: &str) {
 
 // ------------------------------------------------------------------------------------ the details
 
-/// The right pane when no request is selected: what the list is waiting for, or why it has nothing.
-fn unselected(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Action>) {
+/// The right pane when no request is selected: how to fill it, once there are rows to choose
+/// from. A list on its way, or one its filters leave empty, says what it has to say itself.
+fn unselected(ui: &mut Ui, tab: &RepoTab, kind: ForgeKind) {
+    let listed = matches!(&tab.requests.list, Some(Ok(items)) if !items.is_empty());
+    if listed
+        && tab
+            .requests
+            .shown
+            .as_ref()
+            .is_none_or(|shown| !shown.is_empty())
+    {
+        EmptyState::new(format!("Select a {}", kind.request_noun()))
+            .icon(icon::GIT_PULL_REQUEST)
+            .compact(true)
+            .show(ui);
+    }
+}
+
+/// What the view says with no list: why it did not load and the way out, or that the host has
+/// none of these requests.
+fn without_list(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Action>) {
     let noun = kind.request_noun();
-    match &tab.requests.list {
-        Some(Err(message)) => {
-            // Why, in the host's own words, and the way out; the list beside it only says "none".
-            // A host that cannot be reached is not asked for a sign-in.
-            let sign_in = needs_sign_in(tab, message);
-            let title = if sign_in {
-                format!("Sign in to see {noun}s")
-            } else {
-                format!("Could not load {noun}s")
-            };
-            // Why: the CLI's state first when that is the reason, then the host's own words.
-            let body = match &tab.requests.cli {
-                Some(Err(error)) if sign_in => format!(
-                    "{}. {}.",
-                    crate::views::settings_screen::account_status(kind, &Err(error.clone())).0,
-                    message.trim_end_matches('.')
-                ),
-                _ => message.clone(),
-            };
-            // The main action leads: the sign-in when that is missing, else another try.
-            let (main, other) = if sign_in {
-                ("Open Accounts", "Retry")
-            } else {
-                ("Retry", "Open Accounts")
-            };
-            // Not signed in is a step to take, not a failure.
-            let state = if sign_in {
-                EmptyState::new(title).icon(icon::SIGN_IN)
-            } else {
-                EmptyState::new(title)
-                    .art(art::empty_error())
-                    .icon(icon::WARNING_OCTAGON)
-            };
-            let clicked = state
-                .body(body)
-                .action(main)
-                .link(other)
-                .id_salt("request-error")
-                .show(ui)
-                .value;
-            match clicked {
-                Some(EmptyAction::Primary) if sign_in => actions.push(ACCOUNTS),
-                Some(EmptyAction::Link) if !sign_in => actions.push(ACCOUNTS),
-                Some(_) => tab.load_requests(),
-                None => {}
-            }
+    let Some(Err(message)) = &tab.requests.list else {
+        let all = tab.requests.filter == StateFilter::All;
+        let mut state = EmptyState::new(if all {
+            format!("No {noun}s")
+        } else {
+            format!("No {} {noun}s", tab.requests.filter.label().to_lowercase())
+        })
+        .icon(icon::GIT_PULL_REQUEST)
+        .id_salt("requests-none");
+        if !all {
+            state = state.action("Show all");
         }
-        _ => {
-            EmptyState::new(format!("Select a {noun}"))
-                .icon(icon::GIT_PULL_REQUEST)
-                .compact(true)
-                .show(ui);
+        if state.show(ui).value.is_some() {
+            tab.requests.filter = StateFilter::All;
+            tab.requests.list = None;
+            tab.load_requests();
         }
+        return;
+    };
+    let sign_in = needs_sign_in(tab, message);
+    // Why: the CLI's state first when that is the reason, then the host's own words.
+    let body = match &tab.requests.cli {
+        Some(Err(error)) if sign_in => format!(
+            "{}. {}.",
+            crate::views::settings_screen::account_status(kind, &Err(error.clone())).0,
+            message.trim_end_matches('.')
+        ),
+        _ => message.clone(),
+    };
+    // Not signed in is a step to take, not a failure.
+    let state = if sign_in {
+        EmptyState::new(format!("Sign in to see {noun}s"))
+            .icon(icon::SIGN_IN)
+            .action("Open Accounts")
+            .link("Retry")
+    } else {
+        EmptyState::new(format!("Could not load {noun}s"))
+            .art(art::empty_error())
+            .icon(icon::WARNING_OCTAGON)
+            .action("Retry")
+    };
+    match state.body(body).id_salt("request-error").show(ui).value {
+        Some(EmptyAction::Primary) if sign_in => actions.push(ACCOUNTS),
+        Some(_) => tab.load_requests(),
+        None => {}
     }
 }
 
@@ -1766,7 +1910,7 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
         // Its text wraps clear of the pane's edges.
         egui::Frame::NONE
             .inner_margin(Margin::symmetric(crate::ui::points_i8(theme::MD), 0))
-            .show(ui, |ui| unselected(ui, tab, kind, actions));
+            .show(ui, |ui| unselected(ui, tab, kind));
         return;
     };
     let summary = match &tab.requests.list {
@@ -2333,10 +2477,13 @@ fn credential_problem(tab: &RepoTab) -> Option<CredentialProblem> {
     }
 }
 
-/// The list failed and the CLI gave no credential, so the sign-in is what to look at; a host that
-/// cannot be reached is not asked for one.
+/// Whether signing in would change the answer `message`, a failed list's text: the host refused
+/// the sign-in it was given, or it was given none and the failure is not its own.
 fn needs_sign_in(tab: &RepoTab, message: &str) -> bool {
-    tab.requests.has_credential() == Some(false) && !host_unreachable(message)
+    credential_refused(message)
+        || (tab.requests.has_credential() == Some(false)
+            && !host_unreachable(message)
+            && !host_failed(message))
 }
 
 /// Opens Settings at the page that says what to do about the CLI's sign-in.
@@ -3204,7 +3351,7 @@ mod tests {
         ));
         tab.requests.cli = Some(signed_out(ForgeKind::GitHub));
         let frame = render(theme::ThemeId::Midnight, SCREEN, |ui| {
-            detail(ui, &mut tab, ForgeKind::GitHub, &mut Vec::new());
+            without_list(ui, &mut tab, ForgeKind::GitHub, &mut Vec::new());
         });
         assert!(
             frame.mentions(
@@ -3221,14 +3368,14 @@ mod tests {
         assert_eq!(said, 1, "{:?}", frame.texts);
     }
 
-    /// F6: when the list could not load, the right pane says why instead of "Select a ...".
+    /// F6: when the list could not load, the view says why instead of "Select a ...".
     #[test]
-    fn a_failed_list_is_explained_in_the_details_pane() {
+    fn a_failed_list_is_explained() {
         let mut tab = test_tab();
         tab.requests.list = Some(Err("Not Found".into()));
         tab.requests.cli = Some(signed_out(ForgeKind::GitHub));
         let frame = render(theme::ThemeId::Midnight, SCREEN, |ui| {
-            detail(ui, &mut tab, ForgeKind::GitHub, &mut Vec::new());
+            without_list(ui, &mut tab, ForgeKind::GitHub, &mut Vec::new());
         });
         assert!(
             !frame.mentions("Select a pull request"),
@@ -3249,8 +3396,8 @@ mod tests {
         assert!(frame.has("Open Accounts"), "{:?}", frame.texts);
     }
 
-    /// #74: a host that cannot be reached is not a missing sign-in: both panes say the list could
-    /// not load, with git's own cause and Retry first, even when the CLI is signed out.
+    /// #74: a host that cannot be reached is not a missing sign-in: the view says the list could
+    /// not load, with git's own cause and Retry, even when the CLI is signed out.
     #[test]
     fn an_unreachable_host_is_not_asked_for_a_sign_in() {
         let mut tab = test_tab();
@@ -3261,7 +3408,7 @@ mod tests {
         tab.requests.list = Some(Err(cause));
         tab.requests.cli = Some(signed_out(ForgeKind::GitLab));
         let details = render(theme::ThemeId::Midnight, SCREEN, |ui| {
-            detail(ui, &mut tab, ForgeKind::GitLab, &mut Vec::new());
+            without_list(ui, &mut tab, ForgeKind::GitLab, &mut Vec::new());
         });
         assert!(
             details.mentions("Could not load merge requests"),
@@ -3276,7 +3423,7 @@ mod tests {
             .map(|(t, _)| t.as_str())
             .filter(|t| *t == "Retry" || *t == "Open Accounts")
             .collect();
-        assert_eq!(order.first(), Some(&"Retry"), "{order:?}");
+        assert_eq!(order, ["Retry"]);
         let list = render(theme::ThemeId::Midnight, SCREEN, |ui| {
             list(
                 ui,
@@ -3959,27 +4106,16 @@ mod tests {
         );
     }
 
-    /// F6: with the list failed, the list pane stays short and leaves the way out to the details
-    /// pane, so the two never repeat each other.
+    /// F6: with the list failed, the reason and the way out are said in one place.
     #[test]
     fn a_failed_list_offers_its_retry_once() {
-        let mut tab = test_tab();
+        let mut tab = on_github(test_tab());
         tab.requests.list = Some(Err("Bad Gateway".into()));
-        let list_frame = render(theme::ThemeId::Midnight, SCREEN, |ui| {
-            list(
-                ui,
-                &mut tab,
-                ForgeKind::GitHub,
-                Color32::BLACK,
-                &mut Vec::new(),
-            );
-        });
-        let detail_frame = render(theme::ThemeId::Midnight, SCREEN, |ui| {
-            detail(ui, &mut tab, ForgeKind::GitHub, &mut Vec::new());
-        });
-        assert!(!list_frame.has("Retry"), "{:?}", list_frame.texts);
-        assert!(detail_frame.has("Retry"), "{:?}", detail_frame.texts);
-        assert!(detail_frame.mentions("Bad Gateway"));
+        let (frame, _) = whole(&mut tab, SCREEN);
+        for once in ["Retry", "Bad Gateway"] {
+            let times = frame.texts.iter().filter(|(t, _)| t == once).count();
+            assert_eq!(times, 1, "{once}: {:?}", frame.texts);
+        }
     }
 
     /// #197: the end of a list the host holds more of asks for the next page by itself, with a
@@ -4468,6 +4604,191 @@ mod tests {
         tab.request_view.author = Some("sam".into());
         let (order, _) = numbers_shown(&mut tab);
         assert_eq!(order, ["#27"]);
+    }
+
+    /// `tab` with a GitHub remote, so the whole view shows.
+    fn on_github(mut tab: RepoTab) -> RepoTab {
+        tab.forges = vec![(
+            "origin".to_owned(),
+            canopy_core::forge::Forge::parse("https://github.com/acme/widgets.git", &[])
+                .expect("a GitHub remote"),
+        )];
+        tab
+    }
+
+    /// The whole view at `size`, and whether it is split into the list and the details.
+    fn whole(tab: &mut RepoTab, size: egui::Vec2) -> (Frame, bool) {
+        let mut split = false;
+        let frame = render(theme::ThemeId::Midnight, size, |ui| {
+            split = show(ui, tab, true, &mut Vec::new()).is_some();
+        });
+        (frame, split)
+    }
+
+    /// A list that did not load is not an empty one: one state across both panes says what
+    /// happened, with Retry, and Open Accounts only where a sign-in would change the answer.
+    #[test]
+    fn a_list_that_did_not_load_is_said_once_across_both_panes() {
+        use canopy_hosting::Error;
+        let signed_in = || Some(Ok(crate::hosting::demo_account()));
+        let api = |status| Error::Api {
+            status,
+            message: "Bad Gateway".into(),
+        };
+        let network = || Error::Network("timed out".into());
+        let refused = || Error::Unauthorized("Bad credentials".into());
+        for (error, cli, sign_in) in [
+            (api(502), signed_in(), false),
+            (api(502), Some(signed_out(ForgeKind::GitHub)), false),
+            (network(), signed_in(), false),
+            (network(), Some(signed_out(ForgeKind::GitHub)), false),
+            (refused(), signed_in(), true),
+            (
+                Error::NotFound("Not Found".into()),
+                Some(signed_out(ForgeKind::GitHub)),
+                true,
+            ),
+        ] {
+            for size in [vec2(1200.0, 700.0), vec2(640.0, 460.0)] {
+                let mut tab = on_github(test_tab());
+                tab.requests.list = Some(Err(error.to_string()));
+                tab.requests.cli.clone_from(&cli);
+                let (frame, split) = whole(&mut tab, size);
+                let case = format!("{error} at {size:?}: {:?}", frame.texts);
+                assert!(!split, "{case}");
+                let title = if sign_in {
+                    "Sign in to see pull requests"
+                } else {
+                    "Could not load pull requests"
+                };
+                let times = |text: &str| frame.texts.iter().filter(|(t, _)| t == text).count();
+                assert_eq!(times(title), 1, "{case}");
+                assert_eq!(times("Retry"), 1, "{case}");
+                assert_eq!(times("Open Accounts"), usize::from(sign_in), "{case}");
+                for wrong in ["Nothing to list", "Sign-in needed", "Select a pull request"] {
+                    assert!(!frame.mentions(wrong), "{wrong}: {case}");
+                }
+                assert!(frame.has("Closed"), "the state switch stays: {case}");
+            }
+        }
+    }
+
+    /// An empty list says so once and offers the other requests, never a selection nobody can
+    /// make; with every request asked for there is nothing more to offer.
+    #[test]
+    fn an_empty_list_offers_all_requests_and_no_selection() {
+        for (filter, title, all) in [
+            (StateFilter::Open, "No open pull requests", 1),
+            (StateFilter::Closed, "No closed pull requests", 1),
+            (StateFilter::All, "No pull requests", 0),
+        ] {
+            let mut tab = on_github(tab_with(Vec::new()));
+            tab.requests.filter = filter;
+            let (frame, split) = whole(&mut tab, vec2(1200.0, 700.0));
+            assert!(!split);
+            assert!(frame.has(title), "{:?}", frame.texts);
+            let offers = frame.texts.iter().filter(|(t, _)| t == "Show all").count();
+            assert_eq!(offers, all, "{:?}", frame.texts);
+            assert!(!frame.mentions("Select a"), "{:?}", frame.texts);
+        }
+        // Nothing can be selected while the list loads or while its filters leave nothing.
+        let mut loading = on_github(test_tab());
+        loading.requests.loading = true;
+        let mut narrowed = on_github(tab_with(vec![request(1, "Add help", "ann", "")]));
+        narrowed.request_view.text = "no such request".into();
+        for tab in [&mut loading, &mut narrowed] {
+            let (frame, _) = whole(tab, vec2(1200.0, 700.0));
+            assert!(!frame.mentions("Select a"), "{:?}", frame.texts);
+        }
+    }
+
+    /// A reload that failed leaves the rows and says so over them.
+    #[test]
+    fn a_failed_reload_is_said_over_the_rows_it_kept() {
+        let mut tab = on_github(tab_with(vec![request(1, "Add help", "ann", "")]));
+        tab.requests.refresh_error = Some("Bad Gateway".into());
+        let (frame, split) = whole(&mut tab, vec2(1200.0, 700.0));
+        assert!(split);
+        for text in ["#1 Add help", "Could not refresh", "Retry"] {
+            assert!(frame.has(text), "{text}: {:?}", frame.texts);
+        }
+        assert!(frame.mentions("Bad Gateway"), "{:?}", frame.texts);
+    }
+
+    /// The placeholder rows stand where the real ones will: under the same filter field, their
+    /// bars on the lines of a request's text, so nothing moves when the list arrives.
+    #[test]
+    fn the_placeholder_rows_have_the_places_of_the_real_ones() {
+        for density in [RequestDensity::Comfortable, RequestDensity::Dense] {
+            let draw = |tab: &mut RepoTab| {
+                tab.request_density = density;
+                let ctx = kit::testkit::ctx();
+                ctx.enable_accesskit();
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(480.0, 700.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| list(ui, tab, ForgeKind::GitHub, Color32::BLACK, &mut Vec::new()),
+                );
+                out.textures_delta.clear();
+                let tree = out.platform_output.accesskit_update.expect("a tree");
+                let field = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.role() == egui::accesskit::Role::TextInput)
+                    .and_then(|(_, n)| n.bounds())
+                    .expect("the filter field");
+                (out.shapes, (field.y0, field.y1))
+            };
+            let p = palette(&kit::testkit::ctx());
+            let mut loading = test_tab();
+            loading.requests.loading = true;
+            let (shapes, field) = draw(&mut loading);
+            let bar = Skeleton::fill_at(p, None);
+            let bars: Vec<Rect> = shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r) if r.fill == bar => Some(r.rect),
+                    _ => None,
+                })
+                .collect();
+            let real = request(7, "Add help", "ann", "One line of what it does.");
+            let (shapes, real_field) = draw(&mut tab_with(vec![real]));
+            assert_eq!(field, real_field, "the filter field moved");
+            let lines: Vec<Rect> = shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t)
+                        if ["#7 Add help", "One line of what it does."]
+                            .contains(&t.galley.text())
+                            || t.galley.text().starts_with("ann  ·") =>
+                    {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                lines.len(),
+                if density == RequestDensity::Dense {
+                    1
+                } else {
+                    3
+                }
+            );
+            assert!(bars.len() >= 3 * lines.len(), "{bars:?}");
+            for (line, bar) in lines.iter().zip(&bars) {
+                assert!(
+                    (line.center().y - bar.center().y).abs() < 1.5
+                        && (line.left() - bar.left()).abs() < 0.5,
+                    "{bar:?} does not stand for {line:?}"
+                );
+            }
+        }
     }
 
     #[test]

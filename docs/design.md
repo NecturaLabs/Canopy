@@ -380,7 +380,8 @@ in the density's metrics:
 ```
 
 - Sidebar defaults to 250 points (resizable, 190–460). Below 1000 logical points it moves into
-  the toolbar's navigation menu, preserving room for repository content. It stays open for
+  the toolbar's navigation menu, preserving room for repository content. The menu is as tall as
+  its content, or, past 70% of the window, ends under its last whole row. It stays open for
   section toggles, double-click checkout and context menus. A section's items sit one
   `tree_indent` right of its header's icon (the header reads as their parent; a remote's branches
   one level further). At each level of a tree a folder and a branch share one glyph column (the
@@ -446,6 +447,13 @@ in the density's metrics:
   popover holds its own open state and takes back the click that picks an option). A filtered
   list gets a faint "N of M shown" line with Clear filters; an empty result is
   `EmptyState::filtered`.
+- While the first list loads, its filter row is there and `placeholder_rows` paints rows laid out
+  like the real ones (`RowLayout`, in the density chosen), each line of text a still bar in the
+  skeleton's fill, so nothing moves when the list arrives.
+- With no list (it did not load, or the host has none of these requests) the controls keep their
+  place and one `EmptyState` spans both panes. A failed reload is a warning `Callout` under the
+  filter field, over the rows it kept. The details pane asks for a selection only while there are
+  rows to select.
 - The right-aligned glyphs on a request row's title line come from the list's rollup when there
   is one (texts "Checks passed", "Checks failed", "Checks running"; a neutral state such as a
   skipped pipeline shows nothing), otherwise from the request's remembered details ("All N checks
@@ -460,8 +468,11 @@ in the density's metrics:
 - History hides date, author and SHA columns as space decreases; full metadata remains in
   commit details and row tooltips. Row content is clipped to the table's scroll viewport.
 - History search stays hidden until Ctrl+F or `/` opens it and focuses the field. The same
-  shortcut, Esc or the close button hides it and clears the query. The commit count does not
-  occupy the table header; an in-progress operation banner remains visible without search.
+  shortcut, Esc or the Close search button hides it and clears the query; the field's own cross,
+  the only one in the bar, clears the words. The number of results stands beside the field
+  ("2 of 29 commits"). The commit count does not occupy the table header; an in-progress
+  operation banner remains visible without search. With no result, one `EmptyState` takes the
+  place of the table and the details, and the field keeps its place and the focus.
 - The action toolbar is one row of tools, each an icon beside its label, in groups parted by a gap
   instead of a line; Terminal, Files and the host are icons at the right end. With every label it fits a
   1280 point window. The tab strip and the toolbar are one surface: the only seam is the one over the
@@ -520,6 +531,9 @@ in the density's metrics:
   options, layout switch, Blame and the file's action keep to the right edge. From 720 points it
   is one row, the name cut to leave the controls their room; narrower, it is one row when both
   parts fit whole (measured on the two-row layout for that file) and two rows otherwise.
+- A pane narrower than 760 points (`SPLIT_MIN_WIDTH`) shows a diff unified whatever the stored
+  layout, which it leaves alone; the switch shows what is on screen, and choosing Side by side
+  there applies there (`RepoTab::split_anyway`).
 - The versions of a conflict (no line numbers) drop the indentation their lines share. Lines
   wider than the conflict scroll sideways and fade out at its edge. A file both sides deleted
   offers one "Delete it", not one per side.
@@ -641,7 +655,8 @@ Unfiltered History uses a focused header when scrolling hides the focused commit
 identity by SHA across refreshes. Its offscreen menu only copies that commit's SHA or message. Arrow keys
 reveal the selection, even at either end of the list.
 In a long, unfiltered History pane, the minimap sits in its own gutter. Its outline shows the
-visible range. A click or drag scrolls without picking a commit or taking a Tab stop. The
+visible range; the selected commit's mark stands inside it, clear of the outline, which nothing
+breaks. A click or drag scrolls without picking a commit or taking a Tab stop. The
 miniature graph combines nearby rows to keep painting bounded even for large histories.
 
 Linux's adapter drops two states, so there the name carries them: a disclosure's ", expanded" or
@@ -948,9 +963,10 @@ the last picture, and an author without a picture keeps initials (never a genera
 
 ### Toast
 
-Overlay cards (glass with Translucent surfaces on) share a bounded bottom-right scroll stack, at
-most 408 points wide, so five errors remain reachable even in a compact zoomed window. Newest
-notices lead the stack. A view's row of actions at the bottom of the window (the resolver's Save
+Overlay cards (glass with Translucent surfaces on) share a bottom-right stack, at most 408 points
+wide and 30% of the height above the status bar tall (`STACK_SHARE`; one card always shows).
+Newest notices lead the stack; the older ones that do not fit fold into a "2 more" button under it,
+with the danger glyph while a failure is among them, that opens the notification center. A view's row of actions at the bottom of the window (the resolver's Save
 resolved file) stays clear: the stack rises `LG` above it while it shows
 (`ui::toast::keep_clear`). Every card has one layout in every theme, padded `toast_pad` (tighter in
 Dense) and shaped like the other floating layers of the style: the kind's glyph (`icon_toast`,
@@ -964,8 +980,9 @@ failures lead with a plain explanation (a missing identity offers Open Git setti
 other error shows git's message under its title from its reason on, with the lines that continue
 it (the files a refusal names after its colon), and git's output is in the notification
 center (its tooltip, up to 1,200 characters, and Copy, all of it). A card and a center row show
-at most 4 lines and 280 characters of a body (`BODY_LINES`, `BODY_CHARS`), with "…" where a
-sentence is cut. Screen readers hear an error as an alert with its
+at most 4 lines, counted as drawn after wrapping, and 280 characters of a body (`BODY_LINES`,
+`BODY_CHARS`), with "…" where a sentence is cut; Canopy's own explanation of an error and what a
+decision is about are never cut. Screen readers hear an error as an alert with its
 message. A stop that waits on the user (a conflict to resolve) is not a failure: its card takes
 the `warning` tone and `WARNING` glyph instead of `danger` and `WARNING_CIRCLE`, lasts as long as
 an error, and is announced politely.
@@ -983,8 +1000,9 @@ waits on the user; a decision
 stays 15 seconds, then waits in the center and counts on the bell. Design systems settle on these
 ranges (Atlassian flags 5 to 15 s, Canva 5 s up to 10, SAP Fiori 4 to 10), and as WCAG 2.2.1 asks,
 the timers run only while the pointer is off the stack, no card button has keyboard focus and the
-window has focus. The stack retains five notices; a sixth pushes out the oldest routine one, then
-the oldest error, and a pending decision last. A card enters from the right and leaves to the
+window has focus. A folded card's timer waits until it has been on screen. The stack retains five
+notices; a sixth pushes out the oldest routine one, then the oldest error, and a pending decision
+last; one pushed out before it was seen counts on the bell. A card enters from the right and leaves to the
 right as it fades, and the cards above one that left slide into its place (`TOAST_SHIFT`, instant
 with reduced motion).
 

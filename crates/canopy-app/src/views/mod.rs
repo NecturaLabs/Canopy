@@ -7,6 +7,7 @@ pub mod dialogs;
 pub mod diff;
 pub mod history;
 mod history_minimap;
+pub mod history_search;
 pub mod requests;
 pub mod resolve;
 pub mod settings_screen;

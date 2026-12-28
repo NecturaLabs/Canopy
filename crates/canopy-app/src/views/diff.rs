@@ -206,6 +206,24 @@ impl DiffLayout {
         self.tops.last().copied().unwrap_or(0.0)
     }
 
+    /// The column of the first character that differs between the halves of `row`, tabs counted
+    /// as four; `None` for a row with one half.
+    fn differs_at(&self, row: usize) -> Option<usize> {
+        let Row::Pair(h, Some(left), Some(right)) = self.rows[row] else {
+            return None;
+        };
+        let lines = &self.diff.hunks[h].lines;
+        Some(
+            lines[left]
+                .text
+                .chars()
+                .zip(lines[right].text.chars())
+                .take_while(|(old, new)| old == new)
+                .map(|(c, _)| if c == '\t' { 4 } else { 1 })
+                .sum(),
+        )
+    }
+
     fn reveal_offset(&self, row: usize, viewport_height: f32) -> f32 {
         let top = self.tops[row];
         let bottom = self.tops[row + 1];
@@ -513,6 +531,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         super::blame::show(ui, tab, &sel, actions);
         return;
     }
+    let pane = ui.available_width();
     header(ui, tab, &sel, actions);
 
     if let Some(e) = tab.diff_error.clone() {
@@ -615,7 +634,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
 
     let (show_old, show_new) = gutters(&d);
     // A new or deleted file has nothing to set beside its lines: one column, whatever the toggle.
-    let split = tab.split_diff && !sel.conflicted && show_old && show_new;
+    let split = shows_split(tab, pane) && !sel.conflicted && show_old && show_new;
     let scroll_key = ("diff", &tab.path, &sel.entry.path);
     let anchor = tab
         .diff_layout
@@ -690,7 +709,22 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         } else {
             ui.spacing().scroll.allocated_width()
         };
-        scroll.vertical_scroll_offset(layout.reveal_offset(row, visible.height() - bar_space))
+        let scroll =
+            scroll.vertical_scroll_offset(layout.reveal_offset(row, visible.height() - bar_space));
+        if let Some(column) = layout.differs_at(row).filter(|_| split) {
+            // Both halves from their beginning when the change shows there, else from just
+            // before it.
+            let half = pane_width / 2.0 - num_w - 24.0;
+            let shown = crate::ui::count_f32(column + JUMP_LEAD) * char_w <= half;
+            let from = if shown {
+                0
+            } else {
+                column.saturating_sub(JUMP_LEAD)
+            };
+            scroll.horizontal_scroll_offset(crate::ui::count_f32(from) * char_w)
+        } else {
+            scroll
+        }
     } else {
         scroll
     };
@@ -821,6 +855,18 @@ fn gutters(d: &FileDiff) -> (bool, bool) {
     }
 }
 
+/// The narrowest pane that shows a diff side by side by itself: under it, each half cuts most
+/// lines before what changed in them.
+const SPLIT_MIN_WIDTH: f32 = 760.0;
+/// How many characters a jump keeps visible on either side of the first one that differs.
+const JUMP_LEAD: usize = 8;
+
+/// Whether a diff in a pane `width` wide shows side by side: the user's choice, which a narrow
+/// pane follows only when it was made there.
+fn shows_split(tab: &RepoTab, width: f32) -> bool {
+    tab.split_diff && (width >= SPLIT_MIN_WIDTH || tab.split_anyway)
+}
+
 /// From this width a diff header always takes one row.
 const HEADER_ONE_ROW_WIDTH: f32 = 720.0;
 
@@ -840,7 +886,8 @@ fn header(
     // A wide header always takes one row, its name cut to leave the controls their room; a
     // narrower one takes one row when the name, counts and controls fit there whole, as
     // measured when they last laid out on two rows for this file.
-    let wide = ui.available_width() >= HEADER_ONE_ROW_WIDTH;
+    let pane = ui.available_width();
+    let wide = pane >= HEADER_ONE_ROW_WIDTH;
     let parts_id = ui.id().with((
         "diff-header-parts",
         &sel.entry.path,
@@ -951,7 +998,11 @@ fn header(
                             .diff
                             .as_deref()
                             .is_some_and(|d| gutters(d) != (true, true));
-                        layout_toggle(ui, tab.split_diff, one_column, wide, actions);
+                        let split = shows_split(tab, pane);
+                        if let Some(split) = layout_toggle(ui, split, one_column, wide) {
+                            tab.split_anyway = split && pane < SPLIT_MIN_WIDTH;
+                            actions.push(Action::SetSplitDiff(split));
+                        }
                     }
                     if Button::new("Blame")
                         .secondary()
@@ -1082,13 +1133,7 @@ fn header(
 /// Unified / side-by-side switch, with labels when the header has room for them. For a new or
 /// deleted file, which is always one column, it is shown off on Unified and the choice is kept
 /// for the next modified file.
-fn layout_toggle(
-    ui: &mut Ui,
-    split: bool,
-    one_column: bool,
-    labels: bool,
-    actions: &mut Vec<Action>,
-) {
+fn layout_toggle(ui: &mut Ui, split: bool, one_column: bool, labels: bool) -> Option<bool> {
     const OPTIONS: [(bool, &str, &str); 2] = [
         (false, icon::ROWS, "Unified"),
         (true, icon::COLUMNS, "Side by side"),
@@ -1111,9 +1156,7 @@ fn layout_toggle(
         )
         .show(ui)
         .changed();
-    if changed {
-        actions.push(Action::SetSplitDiff(value));
-    }
+    changed.then_some(value)
 }
 
 /// Paints one line (or one side of a pair). Returns the click modifiers when the user picked it.
@@ -2562,6 +2605,7 @@ mod tests {
                         (0o100_644, 0o160_000, "original text", pointer.as_str())
                     };
                     tab.split_diff = split;
+                    tab.split_anyway = split;
                     tab.file = Some(crate::tab::FileSelection {
                         source,
                         entry: canopy_core::FileEntry {
@@ -2772,6 +2816,7 @@ mod tests {
         pair.lines[1].text = new.clone();
         let mut tab = diff_tab(vec![pair]);
         tab.split_diff = true;
+        tab.split_anyway = true;
         let mut frame = |wheel, width| {
             let mut events = vec![egui::Event::PointerMoved(pos2(300.0, 165.0))];
             if wheel {
@@ -2838,6 +2883,130 @@ mod tests {
         for line in [&old, &new] {
             let (text, clip) = painted(&widened, line);
             assert!(text.left() >= clip.left() - 1.0 && text.right() <= clip.right() + 1.0);
+        }
+    }
+
+    /// Two halves of a narrow pane hide what changed: it shows unified there, and the choice
+    /// stands for when there is room again. Asked for anyway, side by side it is.
+    #[test]
+    fn a_narrow_pane_shows_unified_and_keeps_the_choice_of_side_by_side() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        let mut pair = hunk("-+");
+        pair.lines[0].old_no = Some(1);
+        pair.lines[1].new_no = Some(1);
+        let mut tab = diff_tab(vec![pair]);
+        tab.split_diff = true;
+        let ctx = ctx();
+        let frame = |tab: &mut RepoTab, width: f32, choose: Option<&str>| {
+            let mut actions = Vec::new();
+            let mut draw = |ui: &mut Ui| {
+                ui.set_max_width(width);
+                show(ui, tab, &mut actions);
+            };
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes = spoken(&ctx, &mut draw);
+            }
+            if let Some(choose) = choose {
+                let at = nodes
+                    .iter()
+                    .find(|n| n.label.as_deref() == Some(choose))
+                    .and_then(|n| n.bounds)
+                    .expect("the layout switch")
+                    .center();
+                crate::ui::kit::testkit::click(&ctx, at, &mut draw);
+            }
+            actions.iter().find_map(|a| match a {
+                Action::SetSplitDiff(split) => Some(*split),
+                _ => None,
+            })
+        };
+        let split = |tab: &RepoTab| tab.diff_layout.as_ref().expect("laid out").split;
+        assert_eq!(frame(&mut tab, 740.0, None), None);
+        assert!(!split(&tab), "two halves of 370 points");
+        assert!(tab.split_diff, "the choice is not touched");
+        assert_eq!(frame(&mut tab, 780.0, None), None);
+        assert!(split(&tab), "room again, so the choice applies");
+
+        assert_eq!(frame(&mut tab, 740.0, Some("Side by side")), Some(true));
+        frame(&mut tab, 740.0, None);
+        assert!(split(&tab), "asked for in this very pane");
+        assert_eq!(frame(&mut tab, 740.0, Some("Unified")), Some(false));
+        tab.split_diff = false;
+        frame(&mut tab, 740.0, None);
+        assert!(!split(&tab));
+        tab.split_diff = true;
+        frame(&mut tab, 740.0, None);
+        assert!(!split(&tab), "choosing Unified ends the exception");
+    }
+
+    /// Side by side in a narrow pane, a jump to a change shows the first character that differs
+    /// in both halves, not their common beginning.
+    #[test]
+    fn jumping_to_a_change_shows_where_the_halves_differ() {
+        let same = "let handler = signal::ctrl_c().await.map_err(into).unwrap_or_log(shutdown)";
+        for (old, new) in [
+            (format!("{same};"), format!("{same}.expect(\"installed\");")),
+            (format!("\t\t{same}old();"), format!("\t\t{same}new();")),
+            ("short".to_owned(), "shore".to_owned()),
+        ] {
+            let ctx = themed();
+            let mut tab = focus_fixture(true, 2);
+            tab.split_anyway = true;
+            let edit = Arc::make_mut(tab.diff.as_mut().expect("fixture diff"));
+            edit.hunks[0].lines[2].text.clone_from(&old);
+            edit.hunks[0].lines[3].text.clone_from(&new);
+            let frame = |tab: &mut RepoTab, jump: bool| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(560.0, 400.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if jump {
+                            let target = FocusChangedLine::for_tab(tab).expect("a change");
+                            target.request(ui.ctx(), tab);
+                        }
+                        show(ui, tab, &mut Vec::new());
+                    },
+                );
+                out.textures_delta.clear();
+                out.shapes
+            };
+            frame(&mut tab, false);
+            frame(&mut tab, false);
+            frame(&mut tab, true);
+            frame(&mut tab, false);
+            let shapes = frame(&mut tab, false);
+            let differs = old
+                .chars()
+                .zip(new.chars())
+                .take_while(|(a, b)| a == b)
+                .count();
+            for text in [&old, &new] {
+                let shown = text.replace('\t', "    ");
+                let column =
+                    differs + 3 * text.chars().take(differs).filter(|c| *c == '\t').count();
+                let (at, clip) = shapes
+                    .iter()
+                    .find_map(|c| match &c.shape {
+                        egui::Shape::Text(t) if t.galley.text() == shown => {
+                            let cursor = egui::text::CCursor::new(column);
+                            let x = t.galley.pos_from_cursor(cursor).left() + t.pos.x;
+                            Some((x, c.clip_rect))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{shown:?} is not painted"));
+                assert!(
+                    at >= clip.left() && at + 8.0 <= clip.right(),
+                    "{shown:?} differs at {at}, out of {clip:?}"
+                );
+            }
         }
     }
 
@@ -2908,6 +3077,7 @@ mod tests {
         );
         for split in [true, false] {
             tab.split_diff = split;
+            tab.split_anyway = split;
             let _ = frame(&mut tab, Vec::new());
             assert_eq!(
                 frame(&mut tab, Vec::new()),
@@ -3166,6 +3336,7 @@ mod tests {
                 worker,
             );
             tab.split_diff = split;
+            tab.split_anyway = split;
             tab.file = Some(crate::tab::FileSelection {
                 source: DiffSource::Unstaged,
                 entry: canopy_core::FileEntry {
@@ -3312,6 +3483,7 @@ mod tests {
         );
         tab.view = crate::tab::View::Changes;
         tab.split_diff = split;
+        tab.split_anyway = split;
         let entry = canopy_core::FileEntry {
             path: "offscreen.txt".into(),
             old_path: None,
@@ -3840,7 +4012,11 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| layout_toggle(ui, true, true, true, actions),
+                |ui| {
+                    if let Some(split) = layout_toggle(ui, true, true, true) {
+                        actions.push(Action::SetSplitDiff(split));
+                    }
+                },
             );
             out.textures_delta.clear();
             out.platform_output
