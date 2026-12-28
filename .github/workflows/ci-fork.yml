@@ -1,0 +1,49 @@
+name: CI for forks
+
+# Runs CI for a pull request from a fork, which has no push run in this repository (ci.yml). It gets
+# no secrets and a read-only token. For a pull request from a branch of this repository every job is
+# skipped: that branch's push run is the one that counts.
+on:
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ci-fork-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: CI
+    if: github.event.pull_request.head.repo.full_name != github.repository
+    permissions:
+      contents: read
+      # Listing CI's earlier runs.
+      actions: read
+    uses: ./.github/workflows/ci.yml
+
+  # A called workflow's checks are named "CI / Clippy" and so on, and the rulesets require the plain
+  # names. When these jobs are skipped, GitHub reports one job called `matrix.check`, so a skipped run
+  # cannot satisfy the rulesets.
+  required:
+    name: ${{ matrix.check }}
+    needs: ci
+    if: always() && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - What changed
+          - Clippy
+          - Format, docs, tooling and dependencies
+          - Tests
+    steps:
+      - name: CI passed
+        env:
+          RESULT: ${{ needs.ci.result }}
+        run: |
+          echo "CI: $RESULT"
+          [[ $RESULT == success ]]
