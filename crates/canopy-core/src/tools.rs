@@ -39,44 +39,58 @@ pub enum ToolGuide {
     GnuPg,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetOs {
+    Linux,
+    MacOs,
+    Windows,
+}
+
+impl TargetOs {
+    const CURRENT: Self = if cfg!(target_os = "macos") {
+        Self::MacOs
+    } else if cfg!(target_os = "windows") {
+        Self::Windows
+    } else {
+        Self::Linux
+    };
+}
+
 impl ToolGuide {
     fn steps(self) -> Vec<String> {
-        let (linux, mac, windows): (&str, &str, &str) = match self {
-            Self::GitLfs => (
-                "Install git-lfs with your package manager (sudo pacman -S git-lfs, sudo apt install git-lfs or sudo dnf install git-lfs), then run git lfs install once.",
-                "Run brew install git-lfs, then git lfs install.",
-                "Run winget install --id GitHub.GitLFS, or reinstall Git for Windows, which includes it.",
-            ),
-            Self::OpenSsh => (
-                "Install OpenSSH with your package manager: sudo pacman -S openssh, sudo apt install openssh-client or sudo dnf install openssh-clients.",
-                "macOS ships ssh in /usr/bin; run xcode-select --install if it is gone.",
-                "Turn on OpenSSH Client under Settings, Optional features, or reinstall Git for Windows.",
-            ),
-            Self::GnuPg => (
-                "Install GnuPG with your package manager: sudo pacman -S gnupg, sudo apt install gnupg or sudo dnf install gnupg2.",
-                "Run brew install gnupg.",
-                "Run winget install --id GnuPG.Gpg4win.",
-            ),
-        };
-        let mut steps = vec![
-            if cfg!(target_os = "macos") {
-                mac
-            } else if cfg!(target_os = "windows") {
-                windows
-            } else {
-                linux
+        self.steps_for(TargetOs::CURRENT)
+    }
+
+    fn steps_for(self, os: TargetOs) -> Vec<String> {
+        let install = match (self, os) {
+            (Self::GitLfs, TargetOs::Linux) => {
+                "Install git-lfs with your package manager (sudo pacman -S git-lfs, sudo apt install git-lfs or sudo dnf install git-lfs), then run git lfs install once."
             }
-            .to_owned(),
-        ];
-        if cfg!(target_os = "macos") {
-            steps.push(
-                "Apps opened from the Finder do not get your shell's PATH: if it is installed but not found, start Canopy from a terminal."
-                    .to_owned(),
-            );
+            (Self::GitLfs, TargetOs::MacOs) => "Run brew install git-lfs, then git lfs install.",
+            (Self::GitLfs, TargetOs::Windows) => {
+                "Run winget install --id GitHub.GitLFS, or reinstall Git for Windows, which includes it."
+            }
+            (Self::OpenSsh, TargetOs::Linux) => {
+                "Install OpenSSH with your package manager: sudo pacman -S openssh, sudo apt install openssh-client or sudo dnf install openssh-clients."
+            }
+            (Self::OpenSsh, TargetOs::MacOs) => {
+                "macOS ships ssh in /usr/bin; run xcode-select --install if it is gone."
+            }
+            (Self::OpenSsh, TargetOs::Windows) => {
+                "Turn on OpenSSH Client under Settings, Optional features, or reinstall Git for Windows."
+            }
+            (Self::GnuPg, TargetOs::Linux) => {
+                "Install GnuPG with your package manager: sudo pacman -S gnupg, sudo apt install gnupg or sudo dnf install gnupg2."
+            }
+            (Self::GnuPg, TargetOs::MacOs) => "Run brew install gnupg.",
+            (Self::GnuPg, TargetOs::Windows) => "Run winget install --id GnuPG.Gpg4win.",
+        };
+        let path_note = if os == TargetOs::MacOs {
+            "Apps opened from the Finder do not get your shell's PATH: if it is installed but not found, start Canopy from a terminal."
         } else {
-            steps.push("Then restart Canopy so it sees the new PATH.".to_owned());
-        }
-        steps
+            "Then restart Canopy so it sees the new PATH."
+        };
+        vec![install.to_owned(), path_note.to_owned()]
     }
 }
 
@@ -480,6 +494,179 @@ mod tests {
             );
             if guide.is_some() {
                 assert!(missing[0].install.len() >= 2);
+            }
+        }
+    }
+
+    #[test]
+    fn tool_install_steps_cover_macos_finder_note_and_windows_winget() {
+        struct Case {
+            guide: ToolGuide,
+            os: TargetOs,
+            install: &'static [&'static str],
+            path_note: &'static [&'static str],
+            forbidden: &'static [&'static str],
+        }
+        isolate_git!(tool_install_steps_cover_macos_finder_note_and_windows_winget);
+        let cases = [
+            Case {
+                guide: ToolGuide::GitLfs,
+                os: TargetOs::MacOs,
+                install: &["brew install git-lfs", "git lfs install"],
+                path_note: &["Finder", "PATH", "terminal"],
+                forbidden: &[],
+            },
+            Case {
+                guide: ToolGuide::OpenSsh,
+                os: TargetOs::MacOs,
+                install: &["/usr/bin", "xcode-select --install"],
+                path_note: &["Finder", "PATH", "terminal"],
+                forbidden: &[],
+            },
+            Case {
+                guide: ToolGuide::GnuPg,
+                os: TargetOs::MacOs,
+                install: &["brew install gnupg"],
+                path_note: &["Finder", "PATH", "terminal"],
+                forbidden: &[],
+            },
+            Case {
+                guide: ToolGuide::GitLfs,
+                os: TargetOs::Windows,
+                install: &["winget install --id GitHub.GitLFS", "Git for Windows"],
+                path_note: &["restart Canopy", "PATH"],
+                forbidden: &["Finder"],
+            },
+            Case {
+                guide: ToolGuide::OpenSsh,
+                os: TargetOs::Windows,
+                install: &["OpenSSH Client", "Git for Windows"],
+                path_note: &["restart Canopy", "PATH"],
+                forbidden: &["winget", "Finder"],
+            },
+            Case {
+                guide: ToolGuide::GnuPg,
+                os: TargetOs::Windows,
+                install: &["winget install --id GnuPG.Gpg4win"],
+                path_note: &["restart Canopy", "PATH"],
+                forbidden: &["Finder"],
+            },
+            Case {
+                guide: ToolGuide::GitLfs,
+                os: TargetOs::Linux,
+                install: &[
+                    "pacman -S git-lfs",
+                    "apt install git-lfs",
+                    "dnf install git-lfs",
+                    "git lfs install",
+                ],
+                path_note: &["restart Canopy", "PATH"],
+                forbidden: &["Finder"],
+            },
+            Case {
+                guide: ToolGuide::OpenSsh,
+                os: TargetOs::Linux,
+                install: &[
+                    "pacman -S openssh",
+                    "apt install openssh-client",
+                    "dnf install openssh-clients",
+                ],
+                path_note: &["restart Canopy", "PATH"],
+                forbidden: &["Finder"],
+            },
+            Case {
+                guide: ToolGuide::GnuPg,
+                os: TargetOs::Linux,
+                install: &["pacman -S gnupg", "apt install gnupg", "dnf install gnupg2"],
+                path_note: &["restart Canopy", "PATH"],
+                forbidden: &["Finder"],
+            },
+        ];
+
+        for case in cases {
+            let steps = case.guide.steps_for(case.os);
+            let [install, path_note] = steps.as_slice() else {
+                panic!(
+                    "{:?} on {:?}: expected two steps, got {steps:?}",
+                    case.guide, case.os
+                );
+            };
+            for needle in case.install {
+                assert!(
+                    install.contains(needle),
+                    "{:?} on {:?}: expected {needle:?} in {install:?}",
+                    case.guide,
+                    case.os
+                );
+            }
+            for needle in case.path_note {
+                assert!(
+                    path_note.contains(needle),
+                    "{:?} on {:?}: expected {needle:?} in {path_note:?}",
+                    case.guide,
+                    case.os
+                );
+            }
+            for needle in case.forbidden {
+                assert!(
+                    !install.contains(needle) && !path_note.contains(needle),
+                    "{:?} on {:?}: unexpected {needle:?} in {steps:?}",
+                    case.guide,
+                    case.os
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tool_install_steps_match_the_compiled_target() {
+        isolate_git!(tool_install_steps_match_the_compiled_target);
+        for guide in [ToolGuide::GitLfs, ToolGuide::OpenSsh, ToolGuide::GnuPg] {
+            let steps = guide.steps();
+            assert_eq!(steps, guide.steps_for(TargetOs::CURRENT), "{guide:?}");
+            let [install, path_note] = steps.as_slice() else {
+                panic!("{guide:?}: expected two steps, got {steps:?}");
+            };
+            if cfg!(target_os = "macos") {
+                assert!(
+                    path_note.contains("Finder")
+                        && path_note.contains("PATH")
+                        && path_note.contains("terminal"),
+                    "{guide:?}: {path_note:?}"
+                );
+            } else if cfg!(target_os = "windows") {
+                match guide {
+                    ToolGuide::GitLfs => {
+                        assert!(
+                            install.contains("winget install --id GitHub.GitLFS"),
+                            "{install:?}"
+                        );
+                    }
+                    ToolGuide::OpenSsh => {
+                        assert!(
+                            install.contains("OpenSSH Client")
+                                && install.contains("Git for Windows"),
+                            "{install:?}"
+                        );
+                    }
+                    ToolGuide::GnuPg => {
+                        assert!(
+                            install.contains("winget install --id GnuPG.Gpg4win"),
+                            "{install:?}"
+                        );
+                    }
+                }
+                assert!(
+                    path_note.contains("restart Canopy") && !path_note.contains("Finder"),
+                    "{guide:?}: {path_note:?}"
+                );
+            } else {
+                assert!(
+                    install.contains("pacman -S")
+                        && path_note.contains("restart Canopy")
+                        && !path_note.contains("Finder"),
+                    "{guide:?}: {steps:?}"
+                );
             }
         }
     }
