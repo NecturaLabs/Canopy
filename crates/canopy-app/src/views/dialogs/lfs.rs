@@ -393,11 +393,24 @@ fn locks(
     });
 }
 
-/// A list that could not be read: what failed in Canopy's words, then what git printed.
+/// A list that could not be read: what failed in Canopy's words, then what git printed, as it
+/// printed it.
 fn failed(ui: &mut Ui, what: &str, error: &str) {
+    let m = theme::metrics();
     let p = palette(ui.ctx());
-    note(ui, what, p.danger);
-    note(ui, error, p.text_dim);
+    Callout::new(Tone::Danger, "")
+        .title(what)
+        .id_salt(("lfs-failed", what))
+        .show_with(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(error.trim())
+                        .font(FontId::monospace(m.small_size))
+                        .color(p.text_dim),
+                )
+                .wrap(),
+            );
+        });
 }
 
 #[cfg(test)]

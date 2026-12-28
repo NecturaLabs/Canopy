@@ -2229,6 +2229,10 @@ fn confirm_button(
     confirmed
 }
 
+/// What a page keeps free at its right for the scroll bar: controls, cards, notes and the seams
+/// between rows all end before it.
+const PAGE_GUTTER: f32 = theme::LG;
+
 /// The seam between two rows (nothing when the search left the row out).
 fn row_end(ui: &mut Ui) {
     if !last_row_shown(ui) {
@@ -2236,8 +2240,11 @@ fn row_end(ui: &mut Ui) {
     }
     let s = theme::surfaces(ui.ctx());
     ui.add_space(theme::SM);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), paint::SEAM), Sense::hover());
-    paint::seam_h(ui.painter(), rect.x_range(), rect.center().y, s.border);
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, paint::SEAM), Sense::hover());
+    // It ends where the rows' controls do.
+    let line = rect.left()..=rect.right() - PAGE_GUTTER;
+    paint::seam_h(ui.painter(), line.into(), rect.center().y, s.border);
     ui.add_space(theme::SM);
     let at = (ui.ctx().cumulative_pass_nr(), ui.cursor().min.y);
     ui.data_mut(|d| d.insert_temp(last_seam_id(), at));
@@ -2388,7 +2395,7 @@ fn laid_out_row(
                 egui::Label::new(
                     RichText::new(&note.text)
                         .size(m.meta_size)
-                        .color(if note.warn { p.warning } else { p.text }),
+                        .color(if note.warn { p.warning } else { p.text_dim }),
                 )
                 .wrap(),
             );
@@ -3138,7 +3145,7 @@ fn theme_cards(ui: &mut Ui, s: &mut Settings) {
     let m = theme::metrics();
     // Whole cards per row, stretched to fill it, with a gutter clear of the scroll bar.
     let gap = m.card_gap;
-    let usable = ui.available_width() - theme::LG;
+    let usable = ui.available_width() - PAGE_GUTTER;
     let columns =
         crate::ui::saturate_usize(((usable + gap) / (THEME_CARD_MIN + gap)).floor()).max(1);
     let card_width = ((usable - gap * crate::ui::count_f32(columns - 1))
@@ -4820,6 +4827,7 @@ fn repo_remotes(
             "",
             |ui| {
                 // Right to left: Save, then the field, together as wide as the other fields.
+                ui.set_row_height(theme::metrics().control_lg);
                 let right = ui.cursor().max.x;
                 save = Button::new("Save")
                     .primary()
@@ -6246,12 +6254,15 @@ fn accounts(
     let live = settings.hosting_api && crate::ui::legal::pending(settings).is_none();
     if !settings.hosting_api {
         ui.add_space(theme::SM);
-        Callout::new(
-            Tone::Neutral,
-            "Pull and merge requests are turned off in Integrations, so Canopy does not run the CLIs.",
-        )
-        .icon(icon::INFO)
-        .show(ui);
+        ui.scope(|ui| {
+            ui.set_max_width(ui.available_width() - PAGE_GUTTER);
+            Callout::new(
+                Tone::Neutral,
+                "Pull and merge requests are turned off in Integrations, so Canopy does not run the CLIs.",
+            )
+            .icon(icon::INFO)
+            .show(ui);
+        });
     }
     ui.add_space(theme::MD);
 
@@ -6316,7 +6327,7 @@ fn accounts(
         }
     }
 
-    let width = ui.available_width();
+    let width = ui.available_width() - PAGE_GUTTER;
     for forge in &page.hosts {
         let kind = forge.kind;
         let host = forge.authority();

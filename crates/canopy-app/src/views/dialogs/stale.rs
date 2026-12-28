@@ -130,20 +130,28 @@ fn candidate_row(
     let full = path
         .as_ref()
         .map_or_else(|| facts.clone(), |path| format!("{facts} · {path}"));
-    if let Some(reason) = &candidate.protected {
-        detail(ui, reason, &format!("{reason}\n{full}"), p.warning);
-    } else if let Some(path) = &path {
-        let font = FontId::proportional(theme::metrics().meta_size);
-        let lead = format!("{facts} · ");
-        let room = ui.available_width() - crate::ui::widgets::text_width(ui, &lead, &font);
-        let shown = format!(
-            "{lead}{}",
-            crate::ui::widgets::elide_middle(ui, path, &font, room)
-        );
-        detail(ui, &shown, &full, p.text_dim);
-    } else {
-        detail(ui, &facts, &full, p.text_dim);
-    }
+    // Under the name it belongs to, not under the checkbox.
+    let indent = theme::metrics().checkbox + ui.spacing().item_spacing.x;
+    let under = egui::Margin {
+        left: crate::ui::points_i8(indent),
+        ..egui::Margin::ZERO
+    };
+    egui::Frame::NONE.inner_margin(under).show(ui, |ui| {
+        if let Some(reason) = &candidate.protected {
+            detail(ui, reason, &format!("{reason}\n{full}"), p.warning);
+        } else if let Some(path) = &path {
+            let font = FontId::proportional(theme::metrics().meta_size);
+            let lead = format!("{facts} · ");
+            let room = ui.available_width() - crate::ui::widgets::text_width(ui, &lead, &font);
+            let shown = format!(
+                "{lead}{}",
+                crate::ui::widgets::elide_middle(ui, path, &font, room)
+            );
+            detail(ui, &shown, &full, p.text_dim);
+        } else {
+            detail(ui, &facts, &full, p.text_dim);
+        }
+    });
     changed
 }
 
@@ -198,7 +206,12 @@ pub(super) fn show(
             let (worktrees, branches) = counts;
             let worktree_word = if worktrees == 1 { "worktree" } else { "worktrees" };
             let branch_word = if branches == 1 { "branch" } else { "branches" };
-            footer.cancel().confirm(format!("Remove {worktrees} {worktree_word}, {branches} {branch_word}"));
+            footer.cancel().confirm(match (worktrees, branches) {
+                (0, 0) => "Remove".to_owned(),
+                (_, 0) => format!("Remove {worktrees} {worktree_word}"),
+                (0, _) => format!("Remove {branches} {branch_word}"),
+                _ => format!("Remove {worktrees} {worktree_word}, {branches} {branch_word}"),
+            });
             if busy || worktrees + branches == 0 {
                 footer.confirm_disabled(if busy { "Wait for repository operations to finish" } else { "Select an unprotected worktree or branch" });
             }
@@ -291,7 +304,7 @@ mod tests {
             .find(|node| {
                 node.label
                     .as_deref()
-                    .is_some_and(|label| label.starts_with("Remove 0 worktrees, 1 branch"))
+                    .is_some_and(|label| label.starts_with("Remove 1 branch"))
             })
             .expect("confirm with counts");
         assert!(!confirm.disabled);
@@ -306,7 +319,7 @@ mod tests {
                 && node
                     .label
                     .as_deref()
-                    .is_some_and(|label| label.starts_with("Remove 0 worktrees, 1 branch"))
+                    .is_some_and(|label| label.starts_with("Remove 1 branch"))
         }));
     }
     #[test]
@@ -397,7 +410,7 @@ mod tests {
         assert!(nodes.iter().any(|node| {
             node.label
                 .as_deref()
-                .is_some_and(|label| label.starts_with("Remove 0 worktrees, 10000 branches"))
+                .is_some_and(|label| label.starts_with("Remove 10000 branches"))
         }));
     }
 }

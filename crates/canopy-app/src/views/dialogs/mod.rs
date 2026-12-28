@@ -1873,13 +1873,14 @@ pub fn show(
                     ] {
                         ui.label(RichText::new(line).size(m.body_size).color(p.text_dim));
                     }
+                    ui.add_space(theme::XS);
                     paint::seam_h(
                         ui.painter(),
                         ui.max_rect().x_range(),
-                        ui.cursor().top() + theme::XS,
+                        ui.cursor().top(),
                         theme::surfaces(ui.ctx()).border,
                     );
-                    ui.add_space(theme::SM);
+                    ui.add_space(theme::MD);
                     note(
                         ui,
                         if folders.iter().any(|folder| outside(&folder)) {
