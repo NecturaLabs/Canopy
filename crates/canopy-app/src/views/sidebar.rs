@@ -1197,6 +1197,7 @@ pub fn show_on(
         ui.data_mut(|d| d.insert_temp(state_id, motion_state));
         ui.add_space(theme::LG);
         drag_feedback(ui, &tab.path, drop_hint.as_deref());
+        crate::ui::kit::surface::reveal_focus(ui);
     });
     if pick.is_some() {
         tab.sidebar_pick = pick;

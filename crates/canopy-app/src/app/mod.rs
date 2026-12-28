@@ -15,6 +15,7 @@ use canopy_hosting::{NewRequest, RequestSummary};
 use crate::hosting::HostJob;
 use crate::identity_worker::{IdentityWorker, Job as IdentityJob};
 use crate::keymap::{self, Command};
+use crate::panes::Pane;
 use crate::settings::{self, Settings};
 use crate::tab::{RepoTab, View};
 use crate::ui::cheatsheet::Cheatsheet;
@@ -36,6 +37,8 @@ mod create_repository;
 pub mod demo_requests;
 mod dispatch;
 mod input;
+#[cfg(test)]
+mod keyboard_walk;
 mod open;
 mod palette;
 mod request_flow;
@@ -1637,6 +1640,7 @@ impl eframe::App for CanopyApp {
                 .show_separator_line(false)
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
+                    crate::panes::mark(ui.ctx(), Pane::Toolbar, ui.max_rect());
                     if compact {
                         ui.horizontal_centered(|ui| {
                             ui.add_space(theme::SM);
@@ -1657,55 +1661,14 @@ impl eframe::App for CanopyApp {
             .clone
             .as_ref()
             .map(|(url, _, s)| format!("Cloning {url}  ·  {s}"));
-        egui::Panel::bottom("status")
+        // The bar takes its place first and is drawn after the panes, so Tab meets them in the
+        // order they stand.
+        let bar = egui::Panel::bottom("status")
             .exact_size(m.status_bar_height)
             .show_separator_line(false)
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                // Standard: chrome with a top seam. Deeper: on the ground, no seam.
-                let bar = ui.max_rect();
-                if !deeper {
-                    ui.painter()
-                        .rect_filled(bar, egui::CornerRadius::ZERO, s.panel);
-                    let seam = crate::ui::kit::paint::edge_seam(p, s.border);
-                    let w = seam.width;
-                    crate::ui::kit::paint::seam_line_h(
-                        ui.painter(),
-                        bar.x_range(),
-                        bar.top() + w * 0.5,
-                        seam,
-                    );
-                }
-                if let Some(s) = &clone_status {
-                    ui.horizontal_centered(|ui| {
-                        ui.add_space(theme::SM);
-                        crate::ui::kit::progress::Spinner::new()
-                            .size(crate::ui::kit::Size::Xs)
-                            .label("the clone")
-                            .show(ui);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            statusbar::bell(ui, &mut self.toasts, &mut actions);
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    let text = RichText::new(s).size(m.meta_size).color(p.accent);
-                                    ui.add(egui::Label::new(text).truncate());
-                                },
-                            );
-                        });
-                    });
-                } else {
-                    statusbar::show(
-                        ui,
-                        self.tabs.get(self.active),
-                        &self.git_version,
-                        &self.updater.state,
-                        &self.updater.install,
-                        &mut self.toasts,
-                        &mut actions,
-                    );
-                }
-            });
+            .show(ui, |ui| ui.max_rect())
+            .inner;
 
         if let Some(tab) = self.tabs.get_mut(self.active) {
             repository_panes(ui, tab, &self.settings, &mut actions, compact);
@@ -1716,6 +1679,56 @@ impl eframe::App for CanopyApp {
                 welcome::show(ui, &self.settings, &mut actions);
                 None
             });
+        }
+
+        let mut bar_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("status-bar")
+                .max_rect(bar)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        bar_ui.shrink_clip_rect(bar);
+        {
+            let ui = &mut bar_ui;
+            // Standard: chrome with a top seam. Deeper: on the ground, no seam.
+            if !deeper {
+                ui.painter()
+                    .rect_filled(bar, egui::CornerRadius::ZERO, s.panel);
+                let seam = crate::ui::kit::paint::edge_seam(p, s.border);
+                let w = seam.width;
+                crate::ui::kit::paint::seam_line_h(
+                    ui.painter(),
+                    bar.x_range(),
+                    bar.top() + w * 0.5,
+                    seam,
+                );
+            }
+            if let Some(s) = &clone_status {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(theme::SM);
+                    crate::ui::kit::progress::Spinner::new()
+                        .size(crate::ui::kit::Size::Xs)
+                        .label("the clone")
+                        .show(ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        statusbar::bell(ui, &mut self.toasts, &mut actions);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let text = RichText::new(s).size(m.meta_size).color(p.accent);
+                            ui.add(egui::Label::new(text).truncate());
+                        });
+                    });
+                });
+            } else {
+                statusbar::show(
+                    ui,
+                    self.tabs.get(self.active),
+                    &self.git_version,
+                    &self.updater.state,
+                    &self.updater.install,
+                    &mut self.toasts,
+                    &mut actions,
+                );
+            }
         }
 
         // Overlays.
@@ -2082,6 +2095,7 @@ fn repository_panes(
                         seam,
                     );
                 }
+                crate::panes::mark(ui.ctx(), Pane::Sidebar, ui.max_rect());
                 sidebar::show(ui, tab, actions);
             });
         Some(panel.response.rect)

@@ -2100,6 +2100,7 @@ impl Toasts {
                         });
                     });
                 }
+                super::kit::surface::reveal_focus(ui);
             });
         // A row cut by the list's edge fades out, so it reads as "scroll for more".
         paint::scroll_fade(ui, &list, ground);

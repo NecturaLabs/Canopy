@@ -24,6 +24,7 @@ use crate::ui::kit::overlay::Popover;
 use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::range::Slider;
+use crate::ui::kit::row::Roving;
 use crate::ui::kit::surface::EmptyState;
 use crate::ui::kit::{Button, IconButton, Size, Tone, paint};
 use crate::ui::theme::{self, Palette, Syntax, palette};
@@ -694,8 +695,43 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         highlights: highlights.as_deref(),
         mono,
     };
+    // One Tab stop for the code: the arrows go through its lines, and through both halves.
+    let halves = if split { 2 } else { 1 };
+    let lines = Roving::new(
+        ui.ctx(),
+        (
+            "diff-lines",
+            scroll_key,
+            matches!(sel.source, DiffSource::Staged),
+        ),
+        layout.rows.len() * halves,
+        layout
+            .first_change
+            .map(|(row, _, line)| row * halves + usize::from(split && line >= line_id(0, 1))),
+    )
+    .columns(halves);
     let line_sel = &mut tab.line_sel;
     let scroll = egui::ScrollArea::both().hscroll(!split || content_w > pane_width);
+    // The line focus is moving to, when it is out of view.
+    let scroll = match lines.pending(ui.ctx()).map(|line| line / halves) {
+        Some(row) if row < layout.rows.len() => {
+            let id = ui.make_persistent_id(egui::IdSalt::new(scroll_key));
+            let offset = egui::scroll_area::State::load(ui.ctx(), id).map_or(0.0, |s| s.offset.y);
+            let view = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+            let (top, bottom) = (
+                layout.tops[row] - layout.line_h,
+                layout.tops[row + 1] + layout.line_h,
+            );
+            if top < offset {
+                scroll.vertical_scroll_offset(top.max(0.0))
+            } else if bottom > offset + view.height() {
+                scroll.vertical_scroll_offset(bottom - view.height())
+            } else {
+                scroll
+            }
+        }
+        _ => scroll,
+    };
     // Pixel offsets are not equivalent when several unified rows become one pair.
     let scroll = if let Some(offset) = anchor.and_then(|anchor| layout.offset_at(anchor)) {
         scroll.scroll_offset(vec2(0.0, offset))
@@ -755,12 +791,23 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             } else {
                 egui::Rangef::new(origin.x + viewport.min.x, origin.x + viewport.max.x)
             };
-            for i in layout.visible(viewport.min.y, viewport.max.y) {
+            let seen = layout.visible(viewport.min.y, viewport.max.y);
+            // The hunk before and the one after, out of sight, for Tab to reach their buttons.
+            let is_hunk = |row: &Row| matches!(row, Row::Hunk(_));
+            let before = layout.rows[..seen.start].iter().rposition(is_hunk);
+            let after = layout.rows[seen.end..]
+                .iter()
+                .position(is_hunk)
+                .map(|at| seen.end + at);
+            for i in before.into_iter().chain(seen).chain(after) {
                 let y = layout.tops[i];
                 let rh = layout.tops[i + 1] - y;
                 let rect = Rect::from_min_size(pos2(row_x, origin.y + y), vec2(row_w, rh));
                 match layout.rows[i] {
                     Row::Hunk(h) => {
+                        for half in 0..halves {
+                            lines.skip(ui.ctx(), i * halves + half);
+                        }
                         hunk_header(ui, &cx, &d, h, rect, visible_x, line_sel, actions);
                     }
                     Row::Line(h, l) => {
@@ -779,6 +826,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                             (show_old, show_new),
                             picked,
                             (h, l),
+                            (lines, i, visible_x),
                             None,
                         ) {
                             click_line(line_sel, hunk, h, l, m);
@@ -793,45 +841,66 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                             (0, left, lrect, (true, false)),
                             (1, right, rrect, (false, true)),
                         ] {
-                            match slot {
-                                Some(l) => {
-                                    let line = &hunk.lines[l];
-                                    let picked = line_sel
-                                        .as_ref()
-                                        .is_some_and(|s| s.hunk == h && s.lines.contains(&l));
-                                    let clip = ui.painter().clip_rect().intersect(r);
-                                    let mut cell = ui.new_child(UiBuilder::new().max_rect(r));
-                                    cell.set_clip_rect(clip);
-                                    if let Some(m) = line_cell(
-                                        &cell,
-                                        &cx,
-                                        line,
-                                        cx.spans(h, l),
-                                        r,
-                                        num_w,
-                                        nums,
-                                        picked,
-                                        (h, line_id(l, side)),
-                                        split_pan,
-                                    ) {
-                                        click_line(line_sel, hunk, h, l, m);
-                                    }
+                            if let Some(l) = slot {
+                                let line = &hunk.lines[l];
+                                let picked = line_sel
+                                    .as_ref()
+                                    .is_some_and(|s| s.hunk == h && s.lines.contains(&l));
+                                let clip = ui.painter().clip_rect().intersect(r);
+                                let mut cell = ui.new_child(UiBuilder::new().max_rect(r));
+                                cell.set_clip_rect(clip);
+                                if let Some(m) = line_cell(
+                                    &cell,
+                                    &cx,
+                                    line,
+                                    cx.spans(h, l),
+                                    r,
+                                    num_w,
+                                    nums,
+                                    picked,
+                                    (h, line_id(l, side)),
+                                    (lines, i * 2 + side, r.x_range()),
+                                    split_pan,
+                                ) {
+                                    click_line(line_sel, hunk, h, l, m);
                                 }
-                                None => {
-                                    // Filler for the shorter side of a change block.
-                                    ui.painter().rect_filled(
-                                        r,
-                                        CornerRadius::ZERO,
-                                        p.hover_strong(),
-                                    );
-                                }
+                            } else {
+                                lines.skip(ui.ctx(), i * 2 + side);
+                                // Filler for the shorter side of a change block.
+                                ui.painter()
+                                    .rect_filled(r, CornerRadius::ZERO, p.hover_strong());
                             }
                         }
                         paint::seam_v(ui.painter(), rrect.left(), rect.y_range(), s.border);
                     }
                 }
             }
+            if !lines.has_focus(ui.ctx()) {
+                crate::ui::kit::surface::reveal_focus(ui);
+            }
         });
+    // Shift with an arrow picks the lines it passes, as Shift-click does.
+    if let Some(moved) = lines.moved(ui.ctx())
+        && ui.input(|i| i.modifiers.shift)
+    {
+        for at in <[usize; 2]>::from(moved) {
+            let line = match layout.rows.get(at / halves) {
+                Some(&Row::Line(h, l)) => Some((h, l)),
+                Some(&Row::Pair(h, left, right)) => {
+                    if at % 2 == 0 { left } else { right }.map(|l| (h, l))
+                }
+                _ => None,
+            };
+            if let Some((h, l)) = line
+                && cx.selectable(&d.hunks[h].lines[l])
+                && !line_sel
+                    .as_ref()
+                    .is_some_and(|sel| sel.hunk == h && sel.lines.contains(&l))
+            {
+                click_line(line_sel, &d.hunks[h], h, l, egui::Modifiers::SHIFT);
+            }
+        }
+    }
 }
 
 /// Which line-number columns a diff shows: a new file has no old numbers and a deleted one no new
@@ -851,10 +920,10 @@ const SPLIT_MIN_WIDTH: f32 = 760.0;
 /// How many characters a jump keeps visible on either side of the first one that differs.
 const JUMP_LEAD: usize = 8;
 
-/// Whether a diff in a pane `width` wide shows side by side: the user's choice, which a narrow
-/// pane follows only when it was made there.
-fn shows_split(tab: &RepoTab, width: f32) -> bool {
-    tab.split_diff && (width >= SPLIT_MIN_WIDTH || tab.split_anyway)
+/// Whether a diff in a pane `width` wide shows side by side ([`RepoTab::shows_split_diff`]).
+fn shows_split(tab: &mut RepoTab, width: f32) -> bool {
+    tab.split_has_room = width >= SPLIT_MIN_WIDTH;
+    tab.shows_split_diff()
 }
 
 /// From this width the diff header's buttons keep their labels.
@@ -1185,6 +1254,7 @@ fn line_cell(
     (show_old, show_new): (bool, bool),
     picked: bool,
     id: (usize, usize),
+    (list, index, seen): (Roving, usize, egui::Rangef),
     code_pan: Option<f32>,
 ) -> Option<egui::Modifiers> {
     let p = cx.p;
@@ -1205,27 +1275,24 @@ fn line_cell(
         LineKind::Context => (None, Color32::TRANSPARENT, p.text_faint, " "),
     };
     let selectable = cx.selectable(line);
-    let resp = selectable.then(|| {
-        ui.interact(rect, ui.id().with(("line", id)), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-    });
+    // The part in view, so that moving to a long line does not pan the code.
+    let shown = Rect::from_x_y_ranges(seen.intersection(rect.x_range()), rect.y_range());
+    let resp = list.interact(ui, shown, ui.id().with(("line", id)), index);
+    let resp = if selectable {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
     // The code is painted, so each visible line is also a node a screen reader reads: a line
     // that can be picked as a toggle (picked or not), the others as text.
-    match &resp {
-        Some(r) => r.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::WidgetType::SelectableLabel,
-                true,
-                picked,
-                spoken_line(line, marker),
-            )
-        }),
-        None => ui
-            .interact(rect, ui.id().with(("line", id)), Sense::hover())
-            .widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, spoken_line(line, marker))
-            }),
-    }
+    resp.widget_info(|| {
+        let spoken = spoken_line(line, marker);
+        if selectable {
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, picked, spoken)
+        } else {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, spoken)
+        }
+    });
     let painter = ui.painter();
     if let Some(bg) = bg {
         // The line numbers sit on the stronger gutter tint. A whole new or deleted file keeps
@@ -1244,7 +1311,7 @@ fn line_cell(
             gutter,
         );
     }
-    if !picked && resp.as_ref().is_some_and(egui::Response::hovered) {
+    if !picked && selectable && resp.hovered() {
         painter.rect_filled(rect, CornerRadius::ZERO, p.hover());
     }
     // The picked line's wash lies on the change's own tint: its numbers take the main ink there.
@@ -1313,7 +1380,6 @@ fn line_cell(
         };
         fade_edge(code_painter, rect.y_range(), edge, under);
     }
-    let resp = resp?;
     let reveal = cx
         .focus_line
         .filter(|(line, _)| *line == id && resp.interact_rect.is_positive());
@@ -1335,7 +1401,7 @@ fn line_cell(
         }
     }
     // A key already used to choose the palette command must not pick the line.
-    if reveal.is_none() && resp.clicked() {
+    if reveal.is_none() && selectable && resp.clicked() {
         return Some(ui.input(|i| i.modifiers));
     }
     None
@@ -3449,13 +3515,33 @@ mod tests {
                 })
             };
             assert!(!has_ring(&first.shapes, bounds), "no keyboard focus yet");
-            let focused = (0..24)
-                .find_map(|_| {
-                    let output = frame(&mut tab, Some(egui::Key::Tab));
+            // The code is one Tab stop (#176): Tab lands on its first change, the arrows go on.
+            let mut focus = egui::accesskit::NodeId(0);
+            let mut line_has_it = false;
+            for _ in 0..24 {
+                let tree = frame(&mut tab, Some(egui::Key::Tab)).platform_output;
+                let tree = tree.accesskit_update.expect("a tree");
+                focus = tree.focus;
+                line_has_it = tree.nodes.iter().any(|(id, node)| {
+                    *id == focus && node.label().is_some_and(|l| l.contains(" line "))
+                });
+                if line_has_it {
+                    break;
+                }
+            }
+            assert!(line_has_it, "Tab reaches the code");
+            assert_ne!(focus, target, "its first change");
+            let focused = [egui::Key::ArrowDown, egui::Key::ArrowRight]
+                .into_iter()
+                .cycle()
+                .take(6)
+                .find_map(|key| {
+                    frame(&mut tab, Some(key));
+                    let output = frame(&mut tab, None);
                     let at = output.platform_output.accesskit_update.as_ref()?.focus;
                     (at == target).then_some(output)
                 })
-                .expect("Tab reaches the wanted line");
+                .expect("the arrows reach the wanted line");
             assert!(
                 has_ring(&focused.shapes, bounds),
                 "the wanted line has visible focus, split={split}"
@@ -3600,6 +3686,7 @@ mod tests {
                         label: "Focus first changed line".into(),
                         detail: "Changes".into(),
                         shortcut: String::new(),
+                        command: None,
                     },
                     FocusChangedLine::for_tab(&tab).expect("a selectable working diff"),
                 )],

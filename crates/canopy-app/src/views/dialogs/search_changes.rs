@@ -10,7 +10,7 @@ use super::{
 use crate::action::Action;
 use crate::tab::RepoTab;
 use crate::ui::kit::overlay::{Layer, ground};
-use crate::ui::kit::row::{ListRow, RowKind};
+use crate::ui::kit::row::{ListRow, Roving, RowKind};
 use crate::ui::kit::toggle::Checkbox;
 use crate::ui::theme::palette;
 use crate::ui::widgets::{absolute_date, split_path};
@@ -114,6 +114,8 @@ fn list(ui: &mut Ui, found: &ChangeSearch) -> Option<ChangeHit> {
     }
     let ground = ground(ui.ctx(), Layer::Dialog);
     let mut chosen = None;
+    // One Tab stop: the arrows go through the commits.
+    let list = Roving::new(ui.ctx(), "search-changes", found.hits.len(), None);
     egui::ScrollArea::vertical()
         .id_salt("search-changes")
         .max_height(LIST_HEIGHT)
@@ -123,6 +125,7 @@ fn list(ui: &mut Ui, found: &ChangeSearch) -> Option<ChangeHit> {
                 // The file name and date stay whole; the folder and author are in the tooltip.
                 let (name, _) = split_path(&hit.path);
                 let row = ListRow::new(("search-changes", hit.oid, &hit.path))
+                    .roving(list, i)
                     .kind(RowKind::File)
                     .icon(icon::GIT_COMMIT)
                     .label(&hit.summary)

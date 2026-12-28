@@ -22,6 +22,7 @@ use crate::action::Action;
 use crate::hosting::HostJob;
 use crate::keymap::Command;
 use crate::number_format::{self, NumberFormat};
+use crate::panes::{self, Pane};
 use crate::request_view::{
     self, ChecksChoice, DraftChoice, RequestDensity, RequestSort, RequestView, ReviewChoice,
     Standing,
@@ -245,6 +246,7 @@ pub fn show(
         }))
         .show(ui, |ui| {
             let r = ui.max_rect();
+            panes::mark(ui.ctx(), Pane::List, r);
             if !deeper {
                 paint::seam_v(ui.painter(), r.right() - 0.5, r.y_range(), s.border);
             }
@@ -255,7 +257,10 @@ pub fn show(
             left: half_gutter,
             ..Margin::ZERO
         }))
-        .show(ui, |ui| detail(ui, tab, kind, actions));
+        .show(ui, |ui| {
+            panes::mark(ui.ctx(), Pane::Detail, ui.max_rect());
+            detail(ui, tab, kind, actions);
+        });
     // Shown over both panes, so their scrolling cannot take the drag from it.
     let rect = list_panel.response.rect;
     let handle = SplitHandle::new(LIST_SPLIT, &mut width, SplitAxis::Columns)
@@ -2242,6 +2247,7 @@ fn detail(ui: &mut Ui, tab: &mut RepoTab, kind: ForgeKind, actions: &mut Vec<Act
                 });
             kit::surface::reveal_focus(ui);
         });
+    kit::surface::scroll_stop(ui, &out, "Request");
     paint::scroll_fade(ui, &out, ground);
 }
 

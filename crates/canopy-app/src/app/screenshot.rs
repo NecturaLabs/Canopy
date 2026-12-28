@@ -312,7 +312,7 @@ impl MenuShot {
 impl CanopyApp {
     /// Makes the active tab show the `--demo-requests` scenario (see `demo_requests`), and the
     /// settings the requests view needs to draw it. Whether the picture may be taken yet.
-    fn show_demo_requests(
+    pub(super) fn show_demo_requests(
         &mut self,
         ctx: &egui::Context,
         scenario: demo_requests::Scenario,

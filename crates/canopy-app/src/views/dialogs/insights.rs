@@ -354,7 +354,7 @@ fn branch_table(
         |rows| (m.row_height + m.item_spacing.y) * crate::ui::count_f32(rows) - m.item_spacing.y;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = m.item_spacing;
-        egui::ScrollArea::vertical()
+        let out = egui::ScrollArea::vertical()
             .id_salt("insights-branches")
             .max_height(height_for(TABLE_ROWS))
             .min_scrolled_height(height_for((branches.len() + 1).min(TABLE_ROWS)))
@@ -381,6 +381,7 @@ fn branch_table(
                         }
                     });
             });
+        crate::ui::kit::surface::scroll_stop(ui, &out, "Branches");
     });
 }
 

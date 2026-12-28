@@ -7,7 +7,7 @@ use crate::action::Action;
 use crate::tab::RepoTab;
 use crate::ui::kit::git::ChangeBadge;
 use crate::ui::kit::overlay::{Layer, ground};
-use crate::ui::kit::row::{ListRow, RowKind};
+use crate::ui::kit::row::{ListRow, Roving, RowKind};
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets::absolute_date;
 use crate::views::commit_detail::{ROW_GAP, virtual_rows};
@@ -78,6 +78,8 @@ fn list(
     }
     let ground = ground(ui.ctx(), Layer::Dialog);
     let mut chosen = None;
+    // One Tab stop: the arrows go through the commits.
+    let list = Roving::new(ui.ctx(), "file-history", history.entries.len(), None);
     egui::ScrollArea::vertical()
         .id_salt("file-history")
         .max_height(LIST_HEIGHT)
@@ -94,6 +96,7 @@ fn list(
                         None => entry.path.clone(),
                     };
                     let row = ListRow::new(("file-history", entry.oid))
+                        .roving(list, i)
                         .kind(RowKind::File)
                         // What the commit did to the file, as a letter in the lists' column.
                         .indent(ChangeBadge::width() + ROW_GAP)

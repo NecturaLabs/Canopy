@@ -760,7 +760,7 @@ impl CanopyApp {
                 }
                 Action::Command(c) => {
                     let mut more = Vec::new();
-                    self.command(ctx, c, 0, &mut more);
+                    self.command(ctx, c, &mut more);
                     self.apply(ctx, more);
                 }
                 Action::CheckUpdates => {
@@ -873,6 +873,9 @@ impl CanopyApp {
                 Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Action::SetSplitDiff(split) => {
                     self.settings.split_diff = split;
+                    if let Some(tab) = self.tab() {
+                        tab.split_anyway = split && !tab.split_has_room;
+                    }
                     for t in &mut self.tabs {
                         t.split_diff = split;
                     }

@@ -12,6 +12,7 @@ use crate::highlight::Highlights;
 use crate::tab::{BlameRead, FileSelection, RepoTab};
 use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::progress::Spinner;
+use crate::ui::kit::row::Roving;
 use crate::ui::kit::surface::EmptyState;
 use crate::ui::kit::{Button, Size, paint};
 use crate::ui::theme::{self, palette};
@@ -207,6 +208,8 @@ fn lines(
     let uncommitted = crate::ui::widgets::change_style(p, canopy_core::ChangeKind::Modified);
     // Rows touch: the height `show_rows` lays them out by is the row's alone.
     ui.spacing_mut().item_spacing.y = 0.0;
+    // One Tab stop: the arrows go through the lines.
+    let list = Roving::new(ui.ctx(), ("blame-lines", path), blame.lines.len(), None);
     egui::ScrollArea::both()
         .auto_shrink([false, false])
         .id_salt(("blame", path))
@@ -231,15 +234,8 @@ fn lines(
                     rect.min,
                     vec2(TEXT_INSET + ID_W + AUTHOR_W + DATE_W, row_h),
                 );
-                let response = ui.interact(
-                    commit_cell,
-                    ui.id().with(("blame-line", i)),
-                    if commit.is_uncommitted() {
-                        Sense::hover()
-                    } else {
-                        Sense::click()
-                    },
-                );
+                let id = ui.id().with(("blame-line", i));
+                let response = list.interact(ui, commit_cell, id, i);
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::WidgetType::Button,
@@ -261,11 +257,17 @@ fn lines(
                 } else {
                     egui::CursorIcon::PointingHand
                 });
+                let focused = response.has_focus();
                 // Once for a run of lines, and again on the line being pointed at.
-                let named = starts || continues || response.hovered() || response.has_focus();
-                let lit = response.hovered() || response.has_focus();
+                let named = starts || continues || response.hovered() || focused;
+                let lit = response.hovered() || focused;
                 if response.hovered() {
                     response.kit_tooltip(tooltip(commit, iso)).show();
+                }
+
+                if focused && crate::ui::kit::focus_visible(ui.ctx()) {
+                    let cell = commit_cell.intersect(ui.clip_rect());
+                    paint::inset_ring(ui.painter(), cell, egui::CornerRadius::ZERO, p.focus);
                 }
 
                 let painter = ui.painter();

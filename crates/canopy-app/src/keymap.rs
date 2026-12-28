@@ -26,8 +26,8 @@ pub enum Command {
     CloseTab,
     NextTab,
     PrevTab,
-    /// Jump to tab N (the matched chord's index, 0-based).
-    JumpTab,
+    /// Go to tab N, counted from 1.
+    JumpTab(u8),
     Refresh,
     Fetch,
     Pull,
@@ -90,6 +90,63 @@ pub enum Command {
     PlanDrop,
     PlanLater,
     PlanEarlier,
+    NextPane,
+    PrevPane,
+    CreateHosted,
+    NextTheme,
+    CheckUpdates,
+    WhatsNew,
+    About,
+    OpenLogs,
+    SplitDiff,
+    BranchHere,
+    CheckOutCommit,
+    CherryPick,
+    RevertCommit,
+    ResetSoft,
+    ResetMixed,
+    ResetHard,
+    EditCommits,
+    CopyMessage,
+    ExportPatches,
+    FileHistory,
+    Blame,
+    OpenFile,
+    CopyPath,
+    IgnoreFile,
+    StopTracking,
+    DiscardAll,
+    RebaseDialog,
+    NewWorktree,
+    RenameBranch,
+    UndoLast,
+    CreateRequest,
+    OpenTerminal,
+    OpenFolder,
+    OpenRepositoryOnForge,
+    RepositorySettings,
+    Insights,
+    Reflog,
+    Publish,
+    ForcePush,
+    AddRemote,
+    UpdateFromBase,
+    CleanMerged,
+    CleanStale,
+    ForgetWorktrees,
+    ApplyPatch,
+    IgnoreRules,
+    AddSubmodule,
+    UpdateSubmodules,
+    FlowInit,
+    FlowStart,
+    FlowFinish,
+    LfsDownload,
+    LfsFetch,
+    LfsFiles,
+    LfsLocks,
+    ContinueOperation,
+    AbortOperation,
     /// Shift+F10 on a focused row: its context menu. The row opens it itself
     /// (`ui/kit/menu.rs`); the table lists the key and never dispatches it.
     ContextMenu,
@@ -240,8 +297,9 @@ pub struct Binding {
     pub chords: &'static [Chord],
     /// A macOS-only default that yields to existing custom shortcuts.
     mac_alias: Option<Chord>,
-    /// What the cheatsheet shows for the keys; derived from `chords` when empty.
-    pub keys_label: &'static str,
+    /// The defaults give way to a key the user chose for another row: they were added after keys
+    /// could be changed, and a saved choice must not stop working because of a new default.
+    yields: bool,
     pub description: &'static str,
     pub section: Section,
     /// Fires again while the key is held.
@@ -260,7 +318,7 @@ const fn b(
         command,
         chords,
         mac_alias: None,
-        keys_label: "",
+        yields: false,
         description,
         section,
         repeat: false,
@@ -281,17 +339,23 @@ const fn held(
     }
 }
 
-const JUMP: [Chord; 9] = [
-    ctrl(Key::Num1),
-    ctrl(Key::Num2),
-    ctrl(Key::Num3),
-    ctrl(Key::Num4),
-    ctrl(Key::Num5),
-    ctrl(Key::Num6),
-    ctrl(Key::Num7),
-    ctrl(Key::Num8),
-    ctrl(Key::Num9),
-];
+/// A binding whose defaults give way to a key the user already chose ([`Binding::yields`]).
+const fn added(
+    section: Section,
+    command: Command,
+    chords: &'static [Chord],
+    description: &'static str,
+) -> Binding {
+    Binding {
+        yields: true,
+        ..b(section, command, chords, description)
+    }
+}
+
+/// A command with no key until the user gives it one.
+const fn unset(section: Section, command: Command, description: &'static str) -> Binding {
+    b(section, command, &[], description)
+}
 
 use Command as C;
 use Section as S;
@@ -350,10 +414,60 @@ pub const BINDINGS: &[Binding] = &[
         mac_alias: Some(ctrl_shift(Key::CloseBracket)),
         ..b(S::Anywhere, C::NextTab, &[ctrl(Key::Tab)], "Next tab")
     },
-    Binding {
-        keys_label: "Ctrl+1…9",
-        ..b(S::Anywhere, C::JumpTab, &JUMP, "Go to tab 1–9")
-    },
+    b(
+        S::Anywhere,
+        C::JumpTab(1),
+        &[ctrl(Key::Num1)],
+        "Go to tab 1",
+    ),
+    b(
+        S::Anywhere,
+        C::JumpTab(2),
+        &[ctrl(Key::Num2)],
+        "Go to tab 2",
+    ),
+    b(
+        S::Anywhere,
+        C::JumpTab(3),
+        &[ctrl(Key::Num3)],
+        "Go to tab 3",
+    ),
+    b(
+        S::Anywhere,
+        C::JumpTab(4),
+        &[ctrl(Key::Num4)],
+        "Go to tab 4",
+    ),
+    b(
+        S::Anywhere,
+        C::JumpTab(5),
+        &[ctrl(Key::Num5)],
+        "Go to tab 5",
+    ),
+    b(
+        S::Anywhere,
+        C::JumpTab(6),
+        &[ctrl(Key::Num6)],
+        "Go to tab 6",
+    ),
+    b(
+        S::Anywhere,
+        C::JumpTab(7),
+        &[ctrl(Key::Num7)],
+        "Go to tab 7",
+    ),
+    b(
+        S::Anywhere,
+        C::JumpTab(8),
+        &[ctrl(Key::Num8)],
+        "Go to tab 8",
+    ),
+    b(
+        S::Anywhere,
+        C::JumpTab(9),
+        &[ctrl(Key::Num9)],
+        "Go to tab 9",
+    ),
     b(
         S::Anywhere,
         C::Refresh,
@@ -426,6 +540,28 @@ pub const BINDINGS: &[Binding] = &[
         &[bare(Key::Escape)],
         "Close what is open",
     ),
+    added(
+        S::Anywhere,
+        C::NextPane,
+        &[bare(Key::F6)],
+        "Go to the next pane",
+    ),
+    added(
+        S::Anywhere,
+        C::PrevPane,
+        &[shifted(Key::F6)],
+        "Go to the previous pane",
+    ),
+    unset(
+        S::Anywhere,
+        C::CreateHosted,
+        "Create a repository on GitHub or GitLab",
+    ),
+    unset(S::Anywhere, C::NextTheme, "Switch to the next theme"),
+    unset(S::Anywhere, C::CheckUpdates, "Check for updates"),
+    unset(S::Anywhere, C::WhatsNew, "See what's new in Canopy"),
+    unset(S::Anywhere, C::About, "About Canopy"),
+    unset(S::Anywhere, C::OpenLogs, "Open the log folder"),
     // Lists and views.
     b(
         S::Navigate,
@@ -467,7 +603,6 @@ pub const BINDINGS: &[Binding] = &[
     ),
     Binding {
         double: true,
-        keys_label: "gg  ·  Home",
         ..b(
             S::Navigate,
             C::First,
@@ -493,6 +628,11 @@ pub const BINDINGS: &[Binding] = &[
         C::ContextMenu,
         &[shifted(Key::F10)],
         "Open the menu of the focused row",
+    ),
+    unset(
+        S::Navigate,
+        C::SplitDiff,
+        "Show diffs side by side or in one column",
     ),
     // History.
     b(
@@ -531,6 +671,55 @@ pub const BINDINGS: &[Binding] = &[
         &[],
         "Bisect: the selected commit works",
     ),
+    added(
+        S::History,
+        C::EditCommits,
+        &[bare(Key::I)],
+        "Edit the commits after the selected one",
+    ),
+    unset(
+        S::History,
+        C::BranchHere,
+        "Create a branch at the selected commit",
+    ),
+    unset(
+        S::History,
+        C::CheckOutCommit,
+        "Check out the selected commit",
+    ),
+    unset(S::History, C::CherryPick, "Cherry-pick the selected commit"),
+    unset(S::History, C::RevertCommit, "Revert the selected commit"),
+    unset(
+        S::History,
+        C::ResetSoft,
+        "Reset to the selected commit, keep changes staged",
+    ),
+    unset(
+        S::History,
+        C::ResetMixed,
+        "Reset to the selected commit, keep changes unstaged",
+    ),
+    unset(
+        S::History,
+        C::ResetHard,
+        "Hard reset to the selected commit (asks first)",
+    ),
+    unset(
+        S::History,
+        C::CopyMessage,
+        "Copy the selected commit's message",
+    ),
+    unset(S::History, C::ExportPatches, "Export commits as patches"),
+    unset(
+        S::History,
+        C::FileHistory,
+        "Show the history of the selected file",
+    ),
+    unset(
+        S::History,
+        C::Blame,
+        "Show who last changed each line of the selected file",
+    ),
     // Changes.
     b(
         S::Changes,
@@ -567,6 +756,24 @@ pub const BINDINGS: &[Binding] = &[
         C::Discard,
         &[bare(Key::D)],
         "Discard the selected file (asks first)",
+    ),
+    added(
+        S::Changes,
+        C::OpenFile,
+        &[shifted(Key::E)],
+        "Open the selected file in your editor",
+    ),
+    unset(S::Changes, C::CopyPath, "Copy the selected file's path"),
+    unset(S::Changes, C::IgnoreFile, "Ignore the selected file"),
+    unset(
+        S::Changes,
+        C::StopTracking,
+        "Stop tracking the selected file (asks first)",
+    ),
+    unset(
+        S::Changes,
+        C::DiscardAll,
+        "Discard all changes (asks first)",
     ),
     // Conflict resolver.
     b(
@@ -671,6 +878,102 @@ pub const BINDINGS: &[Binding] = &[
         &[shifted(Key::S)],
         "Pop the latest stash",
     ),
+    added(
+        S::Repository,
+        C::RebaseDialog,
+        &[bare(Key::R)],
+        "Rebase the current branch",
+    ),
+    added(
+        S::Repository,
+        C::NewWorktree,
+        &[bare(Key::W)],
+        "Create a worktree",
+    ),
+    added(
+        S::Repository,
+        C::OpenTerminal,
+        &[bare(Key::T)],
+        "Open a terminal here",
+    ),
+    added(
+        S::Repository,
+        C::CreateRequest,
+        &[shifted(Key::O)],
+        "Create a pull / merge request",
+    ),
+    added(
+        S::Repository,
+        C::UndoLast,
+        &[shifted(Key::Z)],
+        "Undo the last operation (asks first)",
+    ),
+    unset(S::Repository, C::RenameBranch, "Rename the current branch"),
+    unset(
+        S::Repository,
+        C::UpdateFromBase,
+        "Update the current branch from its base",
+    ),
+    unset(
+        S::Repository,
+        C::ContinueOperation,
+        "Continue the merge, rebase or other operation",
+    ),
+    unset(
+        S::Repository,
+        C::AbortOperation,
+        "Abort the merge, rebase or other operation (asks first)",
+    ),
+    unset(
+        S::Repository,
+        C::ForcePush,
+        "Force push with lease (asks first)",
+    ),
+    unset(S::Repository, C::Publish, "Publish the repository"),
+    unset(S::Repository, C::AddRemote, "Add a remote"),
+    unset(
+        S::Repository,
+        C::OpenRepositoryOnForge,
+        "Open the repository on GitHub / GitLab",
+    ),
+    unset(
+        S::Repository,
+        C::OpenFolder,
+        "Show the repository in the file manager",
+    ),
+    unset(
+        S::Repository,
+        C::RepositorySettings,
+        "Open repository settings",
+    ),
+    unset(S::Repository, C::Insights, "Show repository insights"),
+    unset(S::Repository, C::Reflog, "Show the reflog"),
+    unset(S::Repository, C::CleanMerged, "Clean up merged branches"),
+    unset(
+        S::Repository,
+        C::CleanStale,
+        "Clean up old branches and worktrees",
+    ),
+    unset(
+        S::Repository,
+        C::ForgetWorktrees,
+        "Forget missing worktrees",
+    ),
+    unset(S::Repository, C::ApplyPatch, "Apply a patch"),
+    unset(S::Repository, C::IgnoreRules, "Edit the ignore rules"),
+    unset(S::Repository, C::AddSubmodule, "Add a submodule"),
+    unset(S::Repository, C::UpdateSubmodules, "Update submodules"),
+    unset(S::Repository, C::FlowInit, "Set up git-flow"),
+    unset(S::Repository, C::FlowStart, "Start a git-flow branch"),
+    unset(S::Repository, C::FlowFinish, "Finish a git-flow branch"),
+    unset(S::Repository, C::LfsDownload, "Download Git LFS files"),
+    unset(S::Repository, C::LfsFetch, "Fetch Git LFS objects only"),
+    unset(
+        S::Repository,
+        C::LfsFiles,
+        "Show Git LFS files and tracked patterns",
+    ),
+    unset(S::Repository, C::LfsLocks, "Show Git LFS locks"),
     // The commit editor. Last: its dialog has the keys to itself, so they may repeat the views'.
     held(
         S::Plan,
@@ -771,6 +1074,15 @@ fn key_name(key: Key) -> &'static str {
     }
 }
 
+/// The keys macOS keeps with the Control key: Mission Control, App Exposé and the other spaces, and
+/// switching input sources. Cmd with them is free.
+const fn mission_control(key: Key) -> bool {
+    matches!(
+        key,
+        Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::Space
+    )
+}
+
 /// A Chord can represent either macOS command modifier, not both together.
 const fn mixed_mac_modifiers(modifiers: Modifiers, macos: bool) -> bool {
     macos && modifiers.ctrl && modifiers.mac_cmd
@@ -813,6 +1125,9 @@ impl Chord {
         if macos && key == Key::Tab {
             // Cmd+Tab belongs to the system, even when the event reaches Canopy.
             return self.ctrl && m.ctrl && !m.mac_cmd && !m.alt && m.shift == self.shift;
+        }
+        if macos && self.ctrl && mission_control(key) && !m.mac_cmd {
+            return false;
         }
         // Ctrl on Linux and Windows; Cmd, or the Control key, on macOS.
         let ctrl = m.command || m.ctrl;
@@ -861,68 +1176,65 @@ impl Binding {
     }
 
     fn current_chords_for(&self, macos: bool) -> Vec<Chord> {
-        if let Some(choice) = custom(self) {
-            return choice.chord().into_iter().collect();
-        }
+        custom(self).unwrap_or_else(|| self.default_chords(macos))
+    }
+
+    /// The table's keys, less those a yielding row gives up to the user's choices.
+    fn default_chords(&self, macos: bool) -> Vec<Chord> {
         self.chords
             .iter()
             .copied()
+            .filter(|chord| !self.yields || !chosen_elsewhere(*chord, self.section))
             .chain(self.available_mac_alias(macos))
             .collect()
+    }
+
+    /// The chord that must be pressed twice in a row.
+    fn is_double(&self, chord: Chord) -> bool {
+        self.double && self.chords.first() == Some(&chord)
     }
 
     // A new alternate must not invalidate a legal saved chord or make its label misleading.
     fn available_mac_alias(&self, macos: bool) -> Option<Chord> {
         self.mac_alias.filter(|alias| {
             macos
-                && !CUSTOM.with_borrow(|settings| {
-                    let shifted = Chord {
-                        key: alias.shifted_bracket(),
-                        ..*alias
-                    };
-                    settings.remaps.iter().any(|(_, _, choice)| {
-                        choice.chord().is_some_and(|chord| {
-                            chord.same_key_as(*alias) || chord.same_key_as(shifted)
-                        })
-                    })
+                && !chosen_anywhere(*alias)
+                && !chosen_anywhere(Chord {
+                    key: alias.shifted_bracket(),
+                    ..*alias
                 })
         })
     }
 
-    fn matching_chord(&self, key: Key, m: Modifiers, macos: bool) -> Option<(usize, Chord)> {
-        if let Some(choice) = custom(self) {
-            let chord = choice.chord()?;
-            return chord.matches_for(key, m, macos).then_some((0, chord));
-        }
-        self.chords
-            .iter()
-            .copied()
-            .enumerate()
-            .find(|(_, chord)| chord.matches_for(key, m, macos))
-            .or_else(|| {
-                let alias = self.available_mac_alias(macos)?;
-                alias
-                    .matches_mac_alias(key, m)
-                    .then_some((self.chords.len(), alias))
-            })
+    fn matching_chord(&self, key: Key, m: Modifiers, macos: bool) -> Option<Chord> {
+        self.current_chords_for(macos).into_iter().find(|chord| {
+            if macos && self.mac_alias == Some(*chord) {
+                chord.matches_mac_alias(key, m)
+            } else {
+                chord.matches_for(key, m, macos)
+            }
+        })
     }
 
-    /// Keys as the cheatsheet and menus show them, e.g. `Ctrl+K  ·  Ctrl+Shift+P`.
-    pub fn keys(&self) -> String {
+    /// Each key as the cheatsheet, Settings and menus show it, e.g. `Ctrl+K` and `Ctrl+P`.
+    pub fn keys(&self) -> Vec<String> {
         self.keys_for(cfg!(target_os = "macos"))
     }
 
-    fn keys_for(&self, macos: bool) -> String {
-        if !self.keys_label.is_empty() && custom(self).is_none() {
-            return self
-                .keys_label
-                .replace("Ctrl+", &format!("{}+", mod_label_for(macos)));
-        }
+    fn keys_for(&self, macos: bool) -> Vec<String> {
         self.current_chords_for(macos)
             .into_iter()
-            .map(|chord| chord.label_for(macos))
-            .collect::<Vec<_>>()
-            .join("  ·  ")
+            .map(|chord| self.chord_label(chord, macos))
+            .collect()
+    }
+
+    fn chord_label(&self, chord: Chord, macos: bool) -> String {
+        let label = chord.label_for(macos);
+        if self.is_double(chord) {
+            label.repeat(2)
+        } else {
+            label
+        }
     }
 }
 
@@ -933,19 +1245,7 @@ pub fn hint(command: Command) -> String {
         BINDINGS
             .iter()
             .find(|b| b.command == command && b.section.is_bare() == bare)
-            .and_then(|b| {
-                if b.keys_label.is_empty() || custom(b).is_some() {
-                    b.current_chords().first().copied().map(Chord::label)
-                } else {
-                    Some(
-                        b.keys_label
-                            .split("  ·  ")
-                            .next()
-                            .unwrap_or_default()
-                            .to_owned(),
-                    )
-                }
-            })
+            .and_then(|b| b.keys().into_iter().next())
     };
     [first(false), first(true)]
         .into_iter()
@@ -954,28 +1254,12 @@ pub fn hint(command: Command) -> String {
         .join(" · ")
 }
 
-/// A command that fired, with the index of the chord that matched (for [`Command::JumpTab`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Fired {
-    pub command: Command,
-    pub chord: usize,
-}
-
 /// Every key for `command` across sections, the always-available chords first, for the
 /// cheatsheet's one row per command.
 pub fn all_keys(command: Command) -> Vec<String> {
     let mut bindings: Vec<&Binding> = BINDINGS.iter().filter(|b| b.command == command).collect();
     bindings.sort_by_key(|b| b.section.is_bare());
-    bindings
-        .into_iter()
-        .flat_map(|b| {
-            b.keys()
-                .split("  ·  ")
-                .filter(|key| !key.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .collect()
+    bindings.into_iter().flat_map(Binding::keys).collect()
 }
 
 /// Whether the cheatsheet lists `binding`'s command under its section: a command with a bare
@@ -1021,22 +1305,11 @@ pub fn consume(input: &mut egui::InputState, command: Command) -> bool {
 /// A kept settings entry that explicitly removes the shortcut instead of resetting it.
 pub const UNBOUND: &str = "unbound";
 
-#[derive(Debug, Clone, Copy)]
-enum Assignment {
-    Key(Chord),
-    Unbound,
-}
+/// The most keys one row can have.
+pub const MAX_KEYS: usize = 4;
 
-impl Assignment {
-    fn chord(self) -> Option<Chord> {
-        match self {
-            Self::Key(chord) => Some(chord),
-            Self::Unbound => None,
-        }
-    }
-}
-
-type Remap = (Command, Section, Assignment);
+/// A row the user changed and its keys; none when the shortcut is removed.
+type Remap = (Command, Section, Vec<Chord>);
 
 /// What the user changed in Settings → Keyboard, for the UI thread (the only one that draws or
 /// dispatches keys): the saved text as the settings hold it, and the chords it came to.
@@ -1050,16 +1323,29 @@ thread_local! {
     static CUSTOM: RefCell<Custom> = RefCell::new(Custom::default());
 }
 
-/// The user's replacement shortcut or explicit unbinding, if any.
-fn custom(binding: &Binding) -> Option<Assignment> {
+/// The keys the user chose for this row, if any; empty when they removed its shortcut.
+fn custom(binding: &Binding) -> Option<Vec<Chord>> {
     CUSTOM.with_borrow(|c| {
         c.remaps
             .iter()
             .find(|(command, section, _)| {
                 *command == binding.command && *section == binding.section
             })
-            .map(|(_, _, chord)| *chord)
+            .map(|(_, _, chords)| chords.clone())
     })
+}
+
+/// Whether the user gave `chord` to a row that works in `section` too.
+fn chosen_elsewhere(chord: Chord, section: Section) -> bool {
+    CUSTOM.with_borrow(|c| {
+        c.remaps.iter().any(|(_, other, chords)| {
+            other.overlaps(section) && chords.iter().any(|key| key.same_key_as(chord))
+        })
+    })
+}
+
+fn chosen_anywhere(chord: Chord) -> bool {
+    chosen_elsewhere(chord, Section::Anywhere)
 }
 
 /// Whether the user changed `binding`'s key.
@@ -1069,18 +1355,13 @@ pub fn is_customised(binding: &Binding) -> bool {
 
 /// What `Settings::keybindings` calls a row: its command and where it applies.
 pub fn binding_id(binding: &Binding) -> String {
-    format!("{:?}.{:?}", binding.command, binding.section)
+    // The tab jumps carry their number: `JumpTab1.Anywhere`.
+    format!("{:?}.{:?}", binding.command, binding.section).replace(['(', ')'], "")
 }
 
 /// The row [`binding_id`] names.
 pub fn binding_by_id(id: &str) -> Option<&'static Binding> {
     BINDINGS.iter().find(|b| binding_id(b) == id)
-}
-
-/// Whether the key of `binding` can be changed: every row but the tab jumps, whose digits
-/// are positions.
-pub fn is_remappable(binding: &Binding) -> bool {
-    binding.command != Command::JumpTab
 }
 
 /// Whether the row may be left without a key: closing a dialog and opening a row's menu have no
@@ -1089,37 +1370,62 @@ pub fn is_clearable(binding: &Binding) -> bool {
     !matches!(binding.command, Command::Dismiss | Command::ContextMenu)
 }
 
-/// The assignments that stand: `saved` maps a row ([`binding_id`]) to a chord or [`UNBOUND`].
-/// An entry that is not a row, does not read as a chord, breaks a rule of [`shape_problem`] or
-/// would share its key with another row does not.
+/// The text the settings keep for a row's keys: the chords ([`Chord::to_text`]) apart by a space, or
+/// [`UNBOUND`].
+pub fn keys_to_text(chords: &[Chord]) -> String {
+    if chords.is_empty() {
+        return UNBOUND.to_owned();
+    }
+    chords
+        .iter()
+        .map(|chord| chord.to_text())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The keys a text from [`keys_to_text`] says; `None` when it is anything else, repeats a key or
+/// has more than [`MAX_KEYS`].
+fn keys_from_text(text: &str) -> Option<Vec<Chord>> {
+    if text == UNBOUND {
+        return Some(Vec::new());
+    }
+    let mut chords: Vec<Chord> = Vec::new();
+    for part in text.split(' ') {
+        let chord = Chord::from_text(part)?;
+        if chords.len() == MAX_KEYS || chords.iter().any(|c| c.same_key_as(chord)) {
+            return None;
+        }
+        chords.push(chord);
+    }
+    Some(chords)
+}
+
+/// The assignments that stand: `saved` maps a row ([`binding_id`]) to its keys
+/// ([`keys_to_text`]). An entry that is not a row, does not read as keys, breaks a rule of
+/// [`shape_problem`] or would share a key with another row does not.
 fn usable(saved: &BTreeMap<String, String>) -> Vec<Remap> {
     let mut remaps: Vec<Remap> = BINDINGS
         .iter()
-        .filter(|b| is_remappable(b))
         .filter_map(|b| {
-            let text = saved.get(&binding_id(b))?;
-            if text == UNBOUND {
-                return is_clearable(b).then_some((b.command, b.section, Assignment::Unbound));
+            let chords = keys_from_text(saved.get(&binding_id(b))?)?;
+            if chords.is_empty() && !is_clearable(b) {
+                return None;
             }
-            let chord = Chord::from_text(text)?;
-            shape_problem(b.section, chord).is_none().then_some((
-                b.command,
-                b.section,
-                Assignment::Key(chord),
-            ))
+            chords
+                .iter()
+                .all(|chord| key_problem(b, *chord).is_none())
+                .then_some((b.command, b.section, chords))
         })
         .collect();
     // Drop the changes that collide until none do; a swap of two keys is not a collision.
     while let Some(clash) = (0..remaps.len()).find(|i| {
-        let (command, section, assignment) = remaps[*i];
-        assignment.chord().is_some_and(|chord| {
-            BINDINGS.iter().any(|other| {
-                (other.command, other.section) != (command, section)
-                    && other.section.overlaps(section)
-                    && effective(other, &remaps)
-                        .iter()
-                        .any(|c| c.same_key_as(chord))
-            })
+        let (command, section, chords) = &remaps[*i];
+        BINDINGS.iter().any(|other| {
+            (other.command, other.section) != (*command, *section)
+                && other.section.overlaps(*section)
+                && effective(other, &remaps)
+                    .iter()
+                    .any(|c| chords.iter().any(|chord| c.same_key_as(*chord)))
         })
     }) {
         remaps.remove(clash);
@@ -1154,15 +1460,245 @@ pub fn drop_ignored(saved: &mut BTreeMap<String, String>) -> usize {
     before - saved.len()
 }
 
-/// The shortcuts that are active given the user's assignments.
+/// The keys that no other row may take, given the user's assignments: a yielding row's defaults
+/// are not among them.
 fn effective(binding: &Binding, remaps: &[Remap]) -> Vec<Chord> {
     remaps
         .iter()
         .find(|(command, section, _)| *command == binding.command && *section == binding.section)
         .map_or_else(
-            || binding.chords.to_vec(),
-            |(_, _, choice)| choice.chord().into_iter().collect(),
+            || {
+                if binding.yields {
+                    Vec::new()
+                } else {
+                    binding.chords.to_vec()
+                }
+            },
+            |(_, _, chords)| chords.clone(),
         )
+}
+
+/// [`shape_problem`] for a row: a key the table itself gives it is always one it can have.
+fn key_problem(binding: &Binding, chord: Chord) -> Option<&'static str> {
+    if binding.chords.contains(&chord) {
+        return None;
+    }
+    shape_problem(binding.section, chord)
+}
+
+/// A desktop whose own shortcuts Canopy's defaults leave alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Desktop {
+    Gnome,
+    Kde,
+    /// Hyprland as Omarchy sets it up.
+    Omarchy,
+    MacOs,
+    Windows,
+}
+
+impl Desktop {
+    #[cfg(test)]
+    const ALL: [Self; 5] = [
+        Self::Gnome,
+        Self::Kde,
+        Self::Omarchy,
+        Self::MacOs,
+        Self::Windows,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Gnome => "GNOME",
+            Self::Kde => "KDE Plasma",
+            Self::Omarchy => "Omarchy",
+            Self::MacOs => "macOS",
+            Self::Windows => "Windows",
+        }
+    }
+
+    /// Whether this desktop may be the one Canopy runs on.
+    fn is_possible_here(self) -> bool {
+        match self {
+            Self::MacOs => cfg!(target_os = "macos"),
+            Self::Windows => cfg!(windows),
+            Self::Gnome | Self::Kde | Self::Omarchy => cfg!(all(unix, not(target_os = "macos"))),
+        }
+    }
+}
+
+/// A shortcut a desktop keeps for itself.
+#[derive(Debug, Clone, Copy)]
+struct Reserved {
+    desktop: Desktop,
+    key: Key,
+    held: Modifiers,
+    /// What the desktop does with it, after "to".
+    does: &'static str,
+}
+
+const NONE: Modifiers = Modifiers::NONE;
+const ALT: Modifiers = Modifiers::ALT;
+const SHIFT: Modifiers = Modifiers::SHIFT;
+/// Ctrl as egui reports it on Linux and Windows.
+const CTRL: Modifiers = Modifiers::CTRL.plus(Modifiers::COMMAND);
+/// The Control key on macOS.
+const MAC_CONTROL: Modifiers = Modifiers::CTRL;
+const MAC_CMD: Modifiers = Modifiers::MAC_CMD.plus(Modifiers::COMMAND);
+
+const fn kept(desktop: Desktop, held: Modifiers, key: Key, does: &'static str) -> Reserved {
+    Reserved {
+        desktop,
+        key,
+        held,
+        does,
+    }
+}
+
+/// The shortcuts each desktop ships with that an application must not take, reviewed 2026-12-28
+/// against the pages `docs/keybindings.md` links. Super (the Windows key) is not listed: Canopy
+/// reads nothing while it is held. No default binds one of these
+/// (`no_default_binds_a_chord_the_system_keeps`); a key the user chooses may, and Settings says so.
+const RESERVED: &[Reserved] = {
+    use Desktop::{Gnome, Kde, MacOs, Omarchy, Windows};
+    &[
+        kept(Gnome, ALT, Key::Tab, "switch windows"),
+        kept(Gnome, ALT.plus(SHIFT), Key::Tab, "switch windows"),
+        kept(Gnome, ALT, Key::Escape, "switch windows"),
+        kept(Gnome, ALT, Key::F2, "run a command"),
+        kept(Gnome, ALT, Key::F4, "close the window"),
+        kept(Gnome, ALT, Key::Space, "open the window menu"),
+        kept(Gnome, CTRL.plus(ALT), Key::Tab, "reach the top bar"),
+        kept(
+            Gnome,
+            CTRL.plus(ALT).plus(SHIFT),
+            Key::Tab,
+            "reach the top bar",
+        ),
+        kept(Gnome, CTRL.plus(ALT), Key::Delete, "log out"),
+        kept(Gnome, CTRL.plus(ALT), Key::T, "open a terminal"),
+        kept(Gnome, CTRL.plus(ALT), Key::ArrowLeft, "switch workspaces"),
+        kept(Gnome, CTRL.plus(ALT), Key::ArrowRight, "switch workspaces"),
+        kept(Gnome, CTRL.plus(ALT), Key::ArrowUp, "switch workspaces"),
+        kept(Gnome, CTRL.plus(ALT), Key::ArrowDown, "switch workspaces"),
+        kept(Gnome, CTRL, Key::Space, "switch input methods"),
+        kept(Kde, ALT, Key::Tab, "switch windows"),
+        kept(Kde, ALT.plus(SHIFT), Key::Tab, "switch windows"),
+        kept(Kde, ALT, Key::F2, "open KRunner"),
+        kept(Kde, ALT, Key::F3, "open the window menu"),
+        kept(Kde, ALT, Key::F4, "close the window"),
+        kept(Kde, ALT, Key::Space, "open KRunner"),
+        kept(Kde, CTRL, Key::Escape, "show the running programs"),
+        kept(Kde, CTRL.plus(ALT), Key::Escape, "force a window to quit"),
+        kept(Kde, CTRL.plus(ALT), Key::Delete, "log out"),
+        kept(Kde, CTRL.plus(ALT), Key::T, "open a terminal"),
+        kept(Kde, CTRL, Key::F1, "switch desktops"),
+        kept(Kde, CTRL, Key::F2, "switch desktops"),
+        kept(Kde, CTRL, Key::F3, "switch desktops"),
+        kept(Kde, CTRL, Key::F4, "switch desktops"),
+        kept(Kde, CTRL, Key::F7, "show the windows of a program"),
+        kept(Kde, CTRL, Key::F9, "show the windows of a desktop"),
+        kept(Kde, CTRL, Key::F10, "show every window"),
+        kept(Kde, CTRL, Key::Space, "switch input methods"),
+        kept(Omarchy, ALT, Key::Tab, "switch windows"),
+        kept(Omarchy, ALT.plus(SHIFT), Key::Tab, "switch windows"),
+        kept(Omarchy, ALT, Key::Space, "open its menu"),
+        kept(Omarchy, CTRL.plus(ALT), Key::Tab, "switch monitors"),
+        kept(
+            Omarchy,
+            CTRL.plus(ALT).plus(SHIFT),
+            Key::Tab,
+            "switch monitors",
+        ),
+        kept(Omarchy, CTRL.plus(ALT), Key::Delete, "close every window"),
+        kept(Omarchy, NONE, Key::F9, "dictate"),
+        kept(Omarchy, CTRL, Key::Space, "switch input methods"),
+        kept(MacOs, MAC_CMD, Key::Tab, "switch programs"),
+        kept(MacOs, MAC_CMD.plus(SHIFT), Key::Tab, "switch programs"),
+        kept(
+            MacOs,
+            MAC_CMD.plus(MAC_CONTROL),
+            Key::Tab,
+            "switch programs",
+        ),
+        kept(MacOs, MAC_CMD, Key::Backtick, "switch windows"),
+        kept(MacOs, MAC_CMD, Key::Space, "open Spotlight"),
+        kept(MacOs, MAC_CMD.plus(ALT), Key::Space, "search in Finder"),
+        kept(MacOs, MAC_CONTROL, Key::Space, "switch input sources"),
+        kept(
+            MacOs,
+            MAC_CONTROL.plus(ALT),
+            Key::Space,
+            "switch input sources",
+        ),
+        kept(MacOs, MAC_CMD.plus(MAC_CONTROL), Key::Space, "insert emoji"),
+        kept(MacOs, MAC_CONTROL, Key::ArrowUp, "open Mission Control"),
+        kept(
+            MacOs,
+            MAC_CONTROL,
+            Key::ArrowDown,
+            "show the windows of a program",
+        ),
+        kept(MacOs, MAC_CONTROL, Key::ArrowLeft, "switch spaces"),
+        kept(MacOs, MAC_CONTROL, Key::ArrowRight, "switch spaces"),
+        kept(MacOs, MAC_CMD, Key::H, "hide the program"),
+        kept(MacOs, MAC_CMD.plus(ALT), Key::H, "hide the other programs"),
+        kept(MacOs, MAC_CMD, Key::M, "minimize the window"),
+        kept(MacOs, MAC_CMD.plus(MAC_CONTROL), Key::Q, "lock the screen"),
+        kept(MacOs, MAC_CMD.plus(SHIFT), Key::Q, "log out"),
+        kept(MacOs, MAC_CMD.plus(MAC_CONTROL), Key::F, "fill the screen"),
+        kept(MacOs, MAC_CMD.plus(SHIFT), Key::Num3, "take a screenshot"),
+        kept(MacOs, MAC_CMD.plus(SHIFT), Key::Num4, "take a screenshot"),
+        kept(MacOs, MAC_CMD.plus(SHIFT), Key::Num5, "take a screenshot"),
+        kept(
+            MacOs,
+            MAC_CMD.plus(ALT),
+            Key::Escape,
+            "force a program to quit",
+        ),
+        kept(MacOs, NONE, Key::F11, "show the desktop"),
+        kept(Windows, ALT, Key::Tab, "switch windows"),
+        kept(Windows, ALT.plus(SHIFT), Key::Tab, "switch windows"),
+        kept(Windows, CTRL.plus(ALT), Key::Tab, "switch windows"),
+        kept(Windows, ALT, Key::Escape, "switch windows"),
+        kept(Windows, ALT, Key::F4, "close the window"),
+        kept(Windows, ALT, Key::Space, "open the window menu"),
+        kept(Windows, CTRL, Key::Escape, "open the Start menu"),
+        kept(Windows, CTRL.plus(SHIFT), Key::Escape, "open Task Manager"),
+        kept(
+            Windows,
+            CTRL.plus(ALT),
+            Key::Delete,
+            "show the security screen",
+        ),
+        kept(Windows, CTRL, Key::Space, "switch input methods"),
+    ]
+};
+
+/// What a desktop Canopy may be running on does with `chord`, in words for the user: the key is
+/// theirs to choose, but it may never arrive.
+pub fn system_use(chord: Chord) -> Option<String> {
+    RESERVED
+        .iter()
+        .filter(|kept| kept.desktop.is_possible_here())
+        .find(|kept| chord.matches_for(kept.key, kept.held, kept.desktop == Desktop::MacOs))
+        .map(|kept| {
+            format!(
+                "{} uses {} to {}, so it may not reach Canopy.",
+                kept.desktop.name(),
+                chord.label(),
+                kept.does
+            )
+        })
+}
+
+/// The keys that write nothing in a text field, so they work while one has focus.
+fn types_nothing(key: Key) -> bool {
+    use Key::{Escape, F1, F2, F3, F4, F5, F6, F7, F8, F10, F11, F12};
+    matches!(
+        key,
+        Escape | F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F10 | F11 | F12
+    )
 }
 
 /// Why `chord` cannot be a key of a row in `section`, in words for the user.
@@ -1181,43 +1717,63 @@ pub fn shape_problem(section: Section, chord: Chord) -> Option<&'static str> {
             "A single key works without Ctrl; Ctrl keys are for the shortcuts that also work while typing.",
         );
     }
-    if !section.is_bare() && !chord.ctrl && !matches!(chord.key, Key::F5 | Key::Escape) {
-        return Some("This shortcut also works while typing, so it needs Ctrl.");
+    if !section.is_bare() && !chord.ctrl && !types_nothing(chord.key) {
+        return Some("This shortcut also works while typing, so it needs Ctrl or a function key.");
     }
     None
 }
 
-/// Whether `binding` could take `chord` as its key: the rows other than itself must not
-/// already use it. The error says what does.
-pub fn rebind_problem(binding: &Binding, chord: Chord) -> Option<String> {
-    if let Some(why) = shape_problem(binding.section, chord) {
-        return Some(why.to_owned());
-    }
+/// The row that has `chord` where `binding` works too, and is not `binding` itself.
+fn owner(binding: &Binding, chord: Chord) -> Option<&'static Binding> {
     BINDINGS
         .iter()
         .filter(|other| (other.command, other.section) != (binding.command, binding.section))
         .filter(|other| other.section.overlaps(binding.section))
-        .find(|other| match custom(other) {
-            None => other.chords.iter().any(|c| c.same_key_as(chord)),
-            Some(choice) => choice.chord().is_some_and(|key| key.same_key_as(chord)),
+        .find(|other| {
+            other
+                .current_chords_for(false)
+                .iter()
+                .any(|key| key.same_key_as(chord))
         })
-        .map(|other| format!("{} already uses {}.", other.description, chord.label()))
+}
+
+fn already_uses(other: &Binding, chord: Chord) -> String {
+    format!("{} already uses {}.", other.description, chord.label())
+}
+
+/// Why `binding` cannot take `chord`, in words for the user: a rule it breaks, or the row that
+/// already uses it.
+pub fn rebind_problem(binding: &Binding, chord: Chord) -> Option<String> {
+    if let Some(why) = key_problem(binding, chord) {
+        return Some(why.to_owned());
+    }
+    owner(binding, chord).map(|other| already_uses(other, chord))
+}
+
+/// Why `binding` cannot take `chord` beside the keys it has.
+pub fn add_problem(binding: &Binding, chord: Chord) -> Option<String> {
+    let keys = binding.current_chords();
+    if keys.iter().any(|key| key.same_key_as(chord)) {
+        return Some(format!("This shortcut already has {}.", chord.label()));
+    }
+    if keys.len() >= MAX_KEYS {
+        return Some(format!("A shortcut can have {MAX_KEYS} keys at most."));
+    }
+    rebind_problem(binding, chord)
 }
 
 /// Why resetting this row would take a shortcut that another row now owns.
 pub fn reset_problem(binding: &Binding) -> Option<String> {
-    // The shipped defaults already coexist, including some chords the remapper cannot assign.
+    // Only the user's own choices count: the shipped defaults already coexist.
     BINDINGS
         .iter()
         .filter(|other| (other.command, other.section) != (binding.command, binding.section))
         .filter(|other| other.section.overlaps(binding.section))
         .find_map(|other| {
-            let chord = custom(other)?.chord()?;
-            binding
-                .chords
-                .iter()
-                .any(|key| key.same_key_as(chord))
-                .then(|| format!("{} already uses {}.", other.description, chord.label()))
+            let chord = custom(other)?
+                .into_iter()
+                .find(|chord| binding.chords.iter().any(|key| key.same_key_as(*chord)))?;
+            Some(already_uses(other, chord))
         })
 }
 
@@ -1456,7 +2012,7 @@ const DOUBLE_PRESS_SECONDS: f64 = 1.0;
 /// chord. The caller turns bare-key sections off while a text field has focus, keeps the keys a
 /// focused widget needs, and turns most bindings off while a dialog is open; keys of inactive
 /// bindings reach the widgets untouched.
-pub fn dispatch(ctx: &egui::Context, active: impl Fn(&Binding, &Chord) -> bool) -> Vec<Fired> {
+pub fn dispatch(ctx: &egui::Context, active: impl Fn(&Binding, &Chord) -> bool) -> Vec<Command> {
     dispatch_for(ctx, active, cfg!(target_os = "macos"))
 }
 
@@ -1464,7 +2020,7 @@ fn dispatch_for(
     ctx: &egui::Context,
     active: impl Fn(&Binding, &Chord) -> bool,
     macos: bool,
-) -> Vec<Fired> {
+) -> Vec<Command> {
     let mut fired = Vec::new();
     // Outside macOS egui's modifiers do not carry Super, so a window-manager shortcut such as
     // Super+H would also arrive as a bare `h`. Super belongs to the window manager: while it is
@@ -1493,13 +2049,13 @@ fn dispatch_for(
                 if *repeat && !binding.repeat {
                     continue;
                 }
-                let Some((index, chord)) = binding.matching_chord(*key, *modifiers, macos) else {
+                let Some(chord) = binding.matching_chord(*key, *modifiers, macos) else {
                     continue;
                 };
                 if !active(binding, &chord) {
                     continue;
                 }
-                if binding.double && index == 0 && custom(binding).is_none() {
+                if binding.is_double(chord) {
                     let second =
                         waiting.is_some_and(|(k, t)| k == *key && now - t <= DOUBLE_PRESS_SECONDS);
                     if !second {
@@ -1508,10 +2064,7 @@ fn dispatch_for(
                         return false;
                     }
                 }
-                fired.push(Fired {
-                    command: binding.command,
-                    chord: index,
-                });
+                fired.push(binding.command);
                 return false;
             }
             true
@@ -1528,7 +2081,7 @@ fn dispatch_for(
     if fired.iter().any(|f| {
         BINDINGS
             .iter()
-            .any(|b| b.command == f.command && b.section.is_bare())
+            .any(|b| b.command == *f && b.section.is_bare())
     }) || pending.is_some()
     {
         ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
@@ -1597,7 +2150,7 @@ mod tests {
                     );
                 } else {
                     assert!(
-                        c.ctrl || matches!(c.key, Key::F5 | Key::Escape),
+                        c.ctrl || types_nothing(c.key),
                         "{} would fire while typing",
                         c.label()
                     );
@@ -1722,7 +2275,7 @@ mod tests {
         assert_eq!(left, 1, "the bare F10 press is left alone");
     }
 
-    fn platform_press(key: Key, modifiers: Modifiers, macos: bool) -> (Vec<Fired>, bool) {
+    fn platform_press(key: Key, modifiers: Modifiers, macos: bool) -> (Vec<Command>, bool) {
         let ctx = egui::Context::default();
         let press = egui::Event::Key {
             key,
@@ -1745,12 +2298,6 @@ mod tests {
         output.textures_delta.clear();
         result
     }
-
-    const MAC_CMD: Modifiers = Modifiers {
-        mac_cmd: true,
-        command: true,
-        ..Modifiers::NONE
-    };
 
     /// A finite default corpus, not a claim about arbitrary desktop or input-method settings.
     /// Inject events only; the OS normally intercepts many of these before Canopy receives them.
@@ -1788,57 +2335,9 @@ mod tests {
             .drop_without_applying_deltas();
             receipt
         };
-        let alt = Modifiers::ALT;
-        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
-        let shift = Modifiers::SHIFT;
-        // The absence of a modified Space default is Canopy's policy across profiles.
-        let desktop = [
-            (Key::Tab, alt),
-            (Key::Tab, alt | shift),
-            (Key::F4, alt),
-            (Key::Tab, ctrl | alt),
-            (Key::Tab, ctrl | alt | shift),
-            (Key::Delete, ctrl | alt),
-            (Key::ArrowLeft, ctrl | alt),
-            (Key::ArrowRight, ctrl | alt),
-            (Key::ArrowUp, ctrl | alt),
-            (Key::ArrowDown, ctrl | alt),
-            (Key::Space, ctrl),
-        ];
-        // The Ctrl+Alt arrows above are protected by Canopy's policy even where a
-        // current desktop doesn't ship them. None of these cases models an AltGr symbol.
-        let gnome: &[(Key, Modifiers)] = &[(Key::F2, alt)];
-        let kde: &[(Key, Modifiers)] = &[(Key::F2, alt), (Key::Space, alt), (Key::Escape, ctrl)];
-        let omarchy: &[(Key, Modifiers)] = &[
-            (Key::Space, alt),
-            (Key::F9, Modifiers::NONE), // Legacy optional Omarchy dictation binding.
-        ];
-        let windows: &[(Key, Modifiers)] = &[
-            (Key::Space, alt),
-            (Key::Escape, ctrl),
-            (Key::Escape, ctrl | shift),
-        ];
-        let mac_ctrl = Modifiers::CTRL;
-        let mac_system = [
-            (Key::Tab, MAC_CMD),
-            (Key::Tab, MAC_CMD | shift),
-            (Key::Tab, MAC_CMD | mac_ctrl),
-            (Key::Tab, MAC_CMD | mac_ctrl | shift),
-            (Key::Space, MAC_CMD),
-            (Key::Space, mac_ctrl),
-            (Key::Space, mac_ctrl | alt),
-            (Key::Space, MAC_CMD | mac_ctrl),
-            (Key::H, MAC_CMD),
-            (Key::M, MAC_CMD),
-            (Key::Q, MAC_CMD | mac_ctrl), // Lock Screen, unlike plain Cmd+Q.
-            (Key::Q, MAC_CMD | shift),
-            (Key::Num3, MAC_CMD | shift),
-            (Key::Num4, MAC_CMD | shift),
-            (Key::Num5, MAC_CMD | shift),
-            (Key::Escape, MAC_CMD | alt),
-            (Key::F11, Modifiers::NONE), // Keep Show Desktop free if forwarded as F11.
-        ];
-
+        let ctrl = CTRL;
+        let shift = SHIFT;
+        let mac_ctrl = MAC_CONTROL;
         let mut conflicts = Vec::new();
         let mut leaves_alone = |profile, key, modifiers, macos, super_key| {
             let (fired, retained) = dispatch(key, modifiers, macos, super_key);
@@ -1846,31 +2345,28 @@ mod tests {
                 conflicts.push(format!("{profile}: {super_key:?} {modifiers:?}+{key:?} -> {fired:?}; event retained: {retained}"));
             }
         };
-        for (profile, cases) in [
-            ("GNOME", gnome),
-            ("KDE", kde),
-            ("Hyprland/Omarchy", omarchy),
-            ("Windows", windows),
-        ] {
-            for &(key, modifiers) in desktop.iter().chain(cases) {
-                leaves_alone(profile, key, modifiers, false, None);
+        for desktop in Desktop::ALL {
+            let macos = desktop == Desktop::MacOs;
+            let kept = RESERVED.iter().filter(|kept| kept.desktop == desktop);
+            assert!(kept.clone().count() > 5, "{desktop:?} keeps shortcuts too");
+            for kept in kept {
+                leaves_alone(desktop.name(), kept.key, kept.held, macos, None);
             }
             // egui reports the Super key itself, not a Super bit in Modifiers.
             for side in [Key::SuperLeft, Key::SuperRight] {
                 for key in [Key::J, Key::Space, Key::Tab] {
-                    leaves_alone(profile, key, Modifiers::NONE, false, Some(side));
+                    if !macos {
+                        leaves_alone(desktop.name(), key, Modifiers::NONE, false, Some(side));
+                    }
                 }
             }
-        }
-        for (key, modifiers) in mac_system {
-            leaves_alone("macOS", key, modifiers, true, None);
         }
 
         let allows = |key, modifiers, macos, command| {
             let (fired, retained) = dispatch(key, modifiers, macos, None);
             assert!(!retained, "{key:?} should be consumed");
             assert!(
-                fired.len() == 1 && fired[0].command == command,
+                fired == [command],
                 "{modifiers:?}+{key:?} should fire {command:?}: {fired:?}"
             );
         };
@@ -1973,13 +2469,7 @@ mod tests {
             let command = Modifiers { shift, ..MAC_CMD };
             assert_eq!(
                 platform_press(Key::Tab, control, true),
-                (
-                    vec![Fired {
-                        command: expected,
-                        chord: 0
-                    }],
-                    false
-                ),
+                (vec![expected], false),
             );
             assert_eq!(platform_press(Key::Tab, command, true), (Vec::new(), true));
             assert_eq!(
@@ -1988,21 +2478,15 @@ mod tests {
             );
             assert_eq!(
                 platform_press(Key::Tab, control | Modifiers::COMMAND, false),
-                (
-                    vec![Fired {
-                        command: expected,
-                        chord: 0
-                    }],
-                    false
-                ),
+                (vec![expected], false),
             );
         }
         let next = binding_by_id("NextTab.Anywhere").expect("next tab");
         let prev = binding_by_id("PrevTab.Anywhere").expect("previous tab");
-        assert_eq!(next.keys_for(true), "Ctrl+Tab  ·  Cmd+Shift+]");
-        assert_eq!(prev.keys_for(true), "Ctrl+Shift+Tab  ·  Cmd+Shift+[");
-        assert_eq!(next.keys_for(false), "Ctrl+Tab");
-        assert_eq!(prev.keys_for(false), "Ctrl+Shift+Tab");
+        assert_eq!(next.keys_for(true), ["Ctrl+Tab", "Cmd+Shift+]"]);
+        assert_eq!(prev.keys_for(true), ["Ctrl+Shift+Tab", "Cmd+Shift+["]);
+        assert_eq!(next.keys_for(false), ["Ctrl+Tab"]);
+        assert_eq!(prev.keys_for(false), ["Ctrl+Shift+Tab"]);
     }
 
     #[test]
@@ -2015,13 +2499,7 @@ mod tests {
             for key in [bracket, brace] {
                 assert_eq!(
                     platform_press(key, cmd_shift, true),
-                    (
-                        vec![Fired {
-                            command: expected,
-                            chord: 1
-                        }],
-                        false
-                    ),
+                    (vec![expected], false),
                 );
                 for ignored in [
                     MAC_CMD,
@@ -2054,17 +2532,11 @@ mod tests {
         assert_eq!(drop_ignored(&mut round_trip), 0);
         assert_eq!(round_trip, saved);
         apply_saved(&round_trip);
-        assert_eq!(next.keys_for(true), "Ctrl+Tab");
-        assert_eq!(prev.keys_for(true), "Cmd+Shift+F2");
+        assert_eq!(next.keys_for(true), ["Ctrl+Tab"]);
+        assert_eq!(prev.keys_for(true), ["Cmd+Shift+F2"]);
         assert_eq!(
             platform_press(Key::CloseCurlyBracket, cmd_shift, true),
-            (
-                vec![Fired {
-                    command: C::Settings,
-                    chord: 0
-                }],
-                false
-            ),
+            (vec![C::Settings], false),
         );
         assert_eq!(
             platform_press(Key::OpenBracket, cmd_shift, true),
@@ -2136,7 +2608,7 @@ mod tests {
         }
     }
 
-    fn fire(events: Vec<egui::Event>) -> Vec<Fired> {
+    fn fire(events: Vec<egui::Event>) -> Vec<Command> {
         let ctx = egui::Context::default();
         let mut fired = Vec::new();
         let raw = egui::RawInput {
@@ -2170,13 +2642,7 @@ mod tests {
             for key in [Key::K, Key::P] {
                 let fired = fire(vec![key_press(key)]);
                 assert!(
-                    matches!(
-                        fired.as_slice(),
-                        [Fired {
-                            command: Command::Palette,
-                            ..
-                        }]
-                    ),
+                    fired == [Command::Palette],
                     "{key:?} should open the palette with {modifiers:?}: {fired:?}"
                 );
             }
@@ -2199,7 +2665,7 @@ mod tests {
         let fired = fire(vec![press(Key::G)]);
         assert!(fired.is_empty(), "{fired:?}");
         let both = fire(vec![press(Key::G), release(Key::G), press(Key::G)]);
-        assert_eq!(both.first().map(|f| f.command), Some(Command::First));
+        assert_eq!(both, [Command::First]);
         // Held down, the key repeats: that is not a double press.
         let fired = fire(vec![press(Key::G), press(Key::G)]);
         assert!(fired.is_empty(), "{fired:?}");
@@ -2211,10 +2677,10 @@ mod tests {
                 press(Key::G)
             ])
             .iter()
-            .all(|f| f.command != Command::First)
+            .all(|f| *f != Command::First)
         );
         let home = fire(vec![press(Key::Home)]);
-        assert_eq!(home.first().map(|f| f.command), Some(Command::First));
+        assert_eq!(home, [Command::First]);
     }
 
     #[test]
@@ -2259,7 +2725,7 @@ mod tests {
         let v = || {
             fire(vec![press(Key::V)])
                 .into_iter()
-                .any(|key| key.command == Command::BisectReset)
+                .any(|key| key == Command::BisectReset)
         };
         assert!(!v());
         apply_saved(&BTreeMap::from([(
@@ -2280,11 +2746,7 @@ mod tests {
         assert_eq!(fetch.chords, [bare(Key::F)]);
         let saved = BTreeMap::from([("Fetch.Repository".to_owned(), bare(Key::V).to_text())]);
         apply_saved(&saved);
-        let fired = |key| {
-            fire(vec![press(key)])
-                .iter()
-                .any(|f| f.command == Command::Fetch)
-        };
+        let fired = |key| fire(vec![press(key)]).contains(&Command::Fetch);
         assert!(fired(Key::V), "the new key fires it");
         assert!(!fired(Key::F), "the old key does not");
         assert_eq!(hint(Command::Fetch), format!("{}+Shift+F · v", mod_label()));
@@ -2368,7 +2830,7 @@ mod tests {
             entry("PopStash.Repository", ctrl(Key::V)),
             ("Nothing.Anywhere".to_owned(), text(bare(Key::V))),
             ("Tag.History".to_owned(), "nonsense".to_owned()),
-            // The tab jumps are positions: a key for them is never taken.
+            // The tab jumps shared one row before each had its own: it names none now.
             entry("JumpTab.Anywhere", ctrl(Key::V)),
             // Another row's key.
             entry("Up.Navigate", bare(Key::J)),
@@ -2415,11 +2877,7 @@ mod tests {
         assert!(is_customised(fetch));
         assert_eq!(fetch.current_chords(), Vec::<Chord>::new());
         assert!(!all_keys(Command::Fetch).iter().any(|label| label == "f"));
-        assert!(
-            !fire(vec![press(Key::F)])
-                .iter()
-                .any(|key| key.command == Command::Fetch)
-        );
+        assert!(!fire(vec![press(Key::F)]).contains(&Command::Fetch));
         assert_eq!(rebind_problem(stage, bare(Key::F)), None);
 
         saved.insert(binding_id(stage), bare(Key::F).to_text());
@@ -2469,6 +2927,127 @@ mod tests {
             row.current_chords(),
             vec![bare(Key::PageDown), ctrl(Key::D)]
         );
+    }
+
+    /// #176: a row can have several keys, up to a limit; each fires it, none twice, and one key
+    /// that another row uses drops the whole entry.
+    #[test]
+    fn a_row_can_have_several_keys() {
+        let fetch = binding_by_id("Fetch.Repository").expect("a row");
+        let keys = [bare(Key::F), bare(Key::V)];
+        let saved = |chords: &[Chord]| BTreeMap::from([(binding_id(fetch), keys_to_text(chords))]);
+        assert_eq!(add_problem(fetch, bare(Key::V)), None);
+        assert!(add_problem(fetch, bare(Key::F)).is_some_and(|why| why.contains("already has f")));
+        assert!(
+            add_problem(fetch, bare(Key::J)).is_some_and(|why| why.ends_with("already uses j."))
+        );
+        apply_saved(&saved(&keys));
+        assert_eq!(fetch.current_chords(), keys);
+        assert_eq!(fetch.keys(), ["f", "v"]);
+        for key in [Key::F, Key::V] {
+            assert_eq!(fire(vec![press(key)]), [Command::Fetch]);
+        }
+        let four = [Key::F, Key::V, Key::X, Key::Q].map(bare);
+        apply_saved(&saved(&four));
+        assert_eq!(fetch.current_chords(), four);
+        assert!(add_problem(fetch, bare(Key::F2)).is_some_and(|why| why.contains("at most")));
+        for bad in ["F V X Q F2", "F F", "F  V", "F J", " F", "", "F unbound"] {
+            let mut file = BTreeMap::from([(binding_id(fetch), bad.to_owned())]);
+            assert_eq!(drop_ignored(&mut file), 1, "{bad:?} is not taken");
+        }
+        apply_saved(&BTreeMap::new());
+    }
+
+    /// Adding a key to a row keeps what its own keys do: `gg` still takes two presses, and Ctrl+D
+    /// stays with Down a page, which could not be given it.
+    #[test]
+    fn adding_a_key_keeps_the_rows_own_keys() {
+        let first = binding_by_id("First.Navigate").expect("a row");
+        let page = binding_by_id("PageDown.Navigate").expect("a row");
+        let with = |row: &Binding, key| {
+            let mut chords = row.current_chords();
+            chords.push(bare(key));
+            (binding_id(row), keys_to_text(&chords))
+        };
+        let mut saved = BTreeMap::from([with(first, Key::V), with(page, Key::X)]);
+        assert_eq!(drop_ignored(&mut saved), 0, "{saved:?}");
+        apply_saved(&saved);
+        assert_eq!(first.keys(), ["gg", "Home", "v"]);
+        assert!(
+            fire(vec![press(Key::G)]).is_empty(),
+            "one press only arms it"
+        );
+        assert_eq!(
+            fire(vec![press(Key::G), release(Key::G), press(Key::G)]),
+            [Command::First]
+        );
+        assert_eq!(fire(vec![press(Key::V)]), [Command::First]);
+        assert_eq!(page.current_chords().len(), 3);
+        assert!(page.current_chords().contains(&ctrl(Key::D)));
+        apply_saved(&BTreeMap::new());
+    }
+
+    /// Each tab jump is a row of its own: its key can be changed and cleared like any other.
+    #[test]
+    fn the_tab_jumps_can_be_changed_and_cleared() {
+        let ctrl_press = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: CTRL,
+        };
+        assert_eq!(fire(vec![ctrl_press(Key::Num3)]), [Command::JumpTab(3)]);
+        let third = binding_by_id("JumpTab3.Anywhere").expect("a row");
+        assert_eq!(third.command, Command::JumpTab(3));
+        apply_saved(&BTreeMap::from([
+            (binding_id(third), ctrl(Key::G).to_text()),
+            ("JumpTab9.Anywhere".to_owned(), UNBOUND.to_owned()),
+        ]));
+        assert_eq!(fire(vec![ctrl_press(Key::G)]), [Command::JumpTab(3)]);
+        for old in [Key::Num3, Key::Num9] {
+            let fired = fire(vec![ctrl_press(old)]);
+            assert!(fired.is_empty(), "{old:?} fires {fired:?}");
+        }
+        apply_saved(&BTreeMap::new());
+    }
+
+    /// A default added after keys could be changed gives way to the key someone already chose.
+    #[test]
+    fn a_new_default_yields_to_a_saved_choice() {
+        let fetch = binding_by_id("Fetch.Repository").expect("a row");
+        for row in BINDINGS.iter().filter(|row| row.yields) {
+            let [chord] = row.chords else {
+                panic!("{:?} has one default", row.command);
+            };
+            assert_eq!(row.current_chords(), [*chord]);
+            let mut saved = BTreeMap::from([(binding_id(fetch), chord.to_text())]);
+            assert_eq!(drop_ignored(&mut saved), 0, "{} stays", chord.label());
+            apply_saved(&saved);
+            assert_eq!(fetch.current_chords(), [*chord]);
+            assert!(
+                row.current_chords().is_empty(),
+                "{:?} gave way",
+                row.command
+            );
+            assert!(!is_customised(row));
+            apply_saved(&BTreeMap::new());
+            // Chosen now, in Settings, the key is refused and the row that has it is named.
+            assert!(rebind_problem(fetch, *chord).is_some());
+        }
+    }
+
+    /// A key the desktop keeps can be chosen, with a warning that names the desktop.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_chosen_key_the_desktop_uses_is_pointed_out() {
+        let palette = binding_by_id("Palette.Anywhere").expect("a row");
+        assert_eq!(rebind_problem(palette, ctrl(Key::Space)), None);
+        assert_eq!(
+            system_use(ctrl(Key::Space)).as_deref(),
+            Some("GNOME uses Ctrl+Space to switch input methods, so it may not reach Canopy.")
+        );
+        assert_eq!(system_use(ctrl(Key::K)), None);
     }
 
     #[test]

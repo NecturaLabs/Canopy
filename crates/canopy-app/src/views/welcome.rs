@@ -158,6 +158,7 @@ pub fn show(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
                 ui.ctx().data_mut(|d| d.insert_temp(height_id, used));
                 ui.ctx().request_repaint();
             }
+            crate::ui::kit::surface::reveal_focus(ui);
         });
 }
 

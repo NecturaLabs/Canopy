@@ -219,6 +219,8 @@ pub struct ChangesLayout {
     pub pane: ChangesPane,
     /// Gives the open file's row the keyboard once: Escape leads back to it.
     pub focus_file: bool,
+    /// The file the keyboard opened is scrolled into view when the lists are next drawn.
+    pub reveal_file: bool,
 }
 
 impl ChangesLayout {
@@ -1501,6 +1503,8 @@ pub struct RepoTab {
     pub split_diff: bool,
     /// Side by side was chosen in a pane too narrow for it, so it shows there too.
     pub split_anyway: bool,
+    /// The diff's pane was wide enough for two columns when it was last drawn.
+    pub split_has_room: bool,
     pub highlight_diff: bool,
     /// Comfortable or dense request list items (from the settings).
     pub request_density: RequestDensity,
@@ -1780,6 +1784,7 @@ impl RepoTab {
             parked_resolvers: Vec::new(),
             split_diff: false,
             split_anyway: false,
+            split_has_room: true,
             request_density: RequestDensity::default(),
             highlight_diff: true,
             check_message: true,
@@ -2057,6 +2062,12 @@ impl RepoTab {
             query,
             regex,
         });
+    }
+
+    /// Whether the diff shows in two columns: the user's choice, which a narrow pane follows only
+    /// when it was made there.
+    pub fn shows_split_diff(&self) -> bool {
+        self.split_diff && (self.split_has_room || self.split_anyway)
     }
 
     /// Expands the selected commit's details over the list, or puts them back below it.
@@ -3390,6 +3401,30 @@ impl RepoTab {
         v
     }
 
+    /// Where the open file is among [`Self::change_rows`].
+    pub fn open_change_row(&self) -> Option<usize> {
+        let open = self.file.as_ref()?;
+        let st = &self.snap.as_ref()?.status;
+        let (before, list) = match (&open.source, open.conflicted) {
+            (_, true) => (0, &st.conflicted),
+            (DiffSource::Unstaged, _) => (st.conflicted.len(), &st.unstaged),
+            (DiffSource::Staged, _) => (st.conflicted.len() + st.unstaged.len(), &st.staged),
+            (DiffSource::Commit(_), _) => return None,
+        };
+        let at = list.iter().position(|f| f.path == open.entry.path)?;
+        Some(before + at)
+    }
+
+    /// Opens the file at `row` of [`Self::change_rows`] and brings it into view.
+    pub fn open_change(&mut self, row: usize) {
+        let Some(file) = self.change_rows().into_iter().nth(row) else {
+            return;
+        };
+        self.marked.clear();
+        self.changes_layout.reveal_file = true;
+        self.select_file(file);
+    }
+
     /// Moves the file selection in Changes.
     pub fn move_file(&mut self, delta: isize) {
         let rows = self.change_rows();
@@ -3405,6 +3440,7 @@ impl RepoTab {
             None => 0,
             Some(p) => p.saturating_add_signed(delta).min(last),
         };
+        self.changes_layout.reveal_file = true;
         self.select_file(rows[next].clone());
     }
 

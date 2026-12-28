@@ -11,6 +11,7 @@ use canopy_core::forge::Forge;
 
 use crate::action::Action;
 use crate::keymap::Command;
+use crate::panes::{self, Pane};
 use crate::settings::Settings;
 use crate::tab::{RepoTab, RepoTrust};
 use crate::ui::kit::a11y;
@@ -809,6 +810,7 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     // One Tab stop for the commits: the selected one; the arrows move the selection and focus.
     let roving = Roving::new(ui.ctx(), ("history-rows", &tab.path), row_count, None);
     let list_bounds = outer.with_min_y(hdr.bottom()).with_max_x(list_right);
+    panes::mark(ui.ctx(), Pane::List, list_bounds);
     let mut list_ui = ui.new_child(
         UiBuilder::new()
             .id(viewport_parent(&tab.path))
@@ -1335,7 +1337,7 @@ fn row_key(oid: Oid) -> egui::Id {
 }
 
 /// The confirmation before what is checked out is hard reset to `oid`.
-fn hard_reset(head: &canopy_core::HeadInfo, oid: Oid) -> Action {
+pub(crate) fn hard_reset(head: &canopy_core::HeadInfo, oid: Oid) -> Action {
     let head = head_name(head);
     Action::Confirm {
         title: format!("Hard reset {head} to {}?", short_id(oid)),
@@ -1391,17 +1393,18 @@ pub(crate) fn start_bisect(
 pub(crate) fn checkout_items(m: &mut Menu<'_>, oid: Oid, keys: bool, actions: &mut Vec<Action>) {
     let mut branch = m.item(icon::GIT_BRANCH, "New branch here…");
     if keys {
-        branch = branch.shortcut(Command::NewBranch);
+        branch = branch.shortcut(Command::BranchHere);
     }
     if branch.show(m.ui).clicked() {
         actions.push(Action::OpenDialog(Dialog::new_branch_at(
             crate::views::dialogs::Start::Commit(oid),
         )));
     }
-    if m.item(icon::SIGN_IN, "Check out this commit (detached HEAD)")
-        .show(m.ui)
-        .clicked()
-    {
+    let mut check_out = m.item(icon::SIGN_IN, "Check out this commit (detached HEAD)");
+    if keys {
+        check_out = check_out.shortcut(Command::CheckOutCommit);
+    }
+    if check_out.show(m.ui).clicked() {
         actions.push(Action::Op(Op::CheckoutDetached(oid)));
     }
 }
@@ -1450,6 +1453,7 @@ pub(crate) fn reset_menu(
 /// A way into the commit editor from a commit's menu.
 pub struct EditItem {
     label: &'static str,
+    command: Option<Command>,
     action: Action,
     /// Why it cannot open now.
     refused: Option<String>,
@@ -1475,6 +1479,7 @@ fn edit_items(
     if snap.head.oid != Some(commit.oid) {
         items.push(EditItem {
             label: "Edit commits after this…",
+            command: Some(Command::EditCommits),
             action: open(canopy_core::RangeStart::After(commit.oid)),
             refused: refused.map(str::to_owned),
         });
@@ -1484,6 +1489,7 @@ fn edit_items(
         let upstream = head.and_then(|branch| branch.upstream.as_deref());
         items.push(EditItem {
             label: "Edit commits from this one…",
+            command: None,
             action: open(canopy_core::RangeStart::Root),
             refused: refused
                 .map(str::to_owned)
@@ -1516,10 +1522,15 @@ pub fn commit_menu(
         }));
     }
     m.separator();
-    if m.item(icon::CHERRIES, "Cherry-pick").show(m.ui).clicked() {
+    if m.item(icon::CHERRIES, "Cherry-pick")
+        .shortcut(Command::CherryPick)
+        .show(m.ui)
+        .clicked()
+    {
         actions.push(Action::Op(Op::CherryPick(oid)));
     }
     if m.item(icon::ARROW_COUNTER_CLOCKWISE, "Revert")
+        .shortcut(Command::RevertCommit)
         .show(m.ui)
         .clicked()
     {
@@ -1528,6 +1539,7 @@ pub fn commit_menu(
     reset_menu(m, head, oid, actions);
     for EditItem {
         label,
+        command,
         action,
         refused,
     } in edits
@@ -1535,6 +1547,9 @@ pub fn commit_menu(
         let mut item = m.item(icon::LIST_CHECKS, label).enabled(refused.is_none());
         if let Some(why) = &refused {
             item = item.disabled_reason(why.as_str());
+        }
+        if let Some(command) = command {
+            item = item.shortcut(command);
         }
         if item.show(m.ui).clicked() && refused.is_none() {
             actions.push(action);
@@ -1549,6 +1564,7 @@ pub fn commit_menu(
         actions.push(Action::Copy(oid.to_string()));
     }
     if m.item(icon::TEXT_ALIGN_LEFT, "Copy message")
+        .shortcut(Command::CopyMessage)
         .show(m.ui)
         .clicked()
     {
@@ -1568,6 +1584,7 @@ pub fn commit_menu(
     m.separator();
     // Git writes no patch for a merge commit, so a context menu leaves the item out for one.
     if m.item(icon::FILE_ARROW_UP, "Export commits as patches…")
+        .shortcut(Command::ExportPatches)
         .enabled(commit.parents.len() < 2)
         .disabled_reason("A merge commit cannot be exported as a patch")
         .show(m.ui)
@@ -1788,7 +1805,10 @@ mod tests {
                 .nodes
                 .iter()
                 .find(|(id, _)| *id == update.focus)
-                .map(|(id, n)| (*id, n.role(), n.label().unwrap_or("").to_owned()))
+                .map(|(id, n)| {
+                    let name = n.label().or(n.value()).unwrap_or("");
+                    (*id, n.role(), name.to_owned())
+                })
         };
         for _ in 0..3 {
             step(Vec::new());
@@ -1828,6 +1848,8 @@ mod tests {
                 (Role::Button, "Diff options".into()),
                 (Role::RadioButton, "Unified".into()),
                 (Role::Button, "Blame".into()),
+                // The code itself, to scroll and read with the arrows (#176).
+                (Role::Label, "Added line 1: contents 0".into()),
                 (Role::Splitter, "Resize the commit info".into()),
                 (Role::Splitter, "Resize the commit details".into()),
             ],

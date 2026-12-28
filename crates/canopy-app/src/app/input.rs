@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::tab::{ChangesPane, RepoTrust, RequestPane};
+use crate::ui::kit::row::{Roving, step_focused};
 use crate::views::diff::FocusChangedLine;
 
 /// What [`InputFixes::apply`] remembers between frames.
@@ -111,6 +112,8 @@ impl CanopyApp {
     /// Runs the keyboard table for this frame.
     pub(super) fn keyboard(&mut self, ui: &egui::Ui, actions: &mut Vec<Action>) {
         let ctx = ui.ctx();
+        // Follow key presses from the first frame on: the first Tab of a session shows its ring.
+        crate::ui::kit::focus_visible(ctx);
         let sidebar_focused = self.tabs.get(self.active).is_some()
             && ctx.content_rect().width() >= theme::COMPACT_WIDTH
             && ctx.memory(|m| m.has_focus(SplitHandle::id_in(ui, SIDEBAR_SPLIT)));
@@ -202,16 +205,15 @@ impl CanopyApp {
             !(typing || (widget_focused && keymap::widget_key(chord.key)))
         });
         for f in fired {
-            self.command(ctx, f.command, f.chord, actions);
+            self.command(ctx, f, actions);
         }
     }
 
-    /// Turns a command into actions. `chord` is the matched chord's index (for tab jumps).
+    /// Turns a command into actions.
     pub(super) fn command(
         &mut self,
         ctx: &egui::Context,
         command: Command,
-        chord: usize,
         actions: &mut Vec<Action>,
     ) {
         use Command as C;
@@ -273,6 +275,62 @@ impl CanopyApp {
                 apply_zoom(ctx, self.settings.zoom);
             }
             C::Quit => actions.push(Action::Quit),
+            // What the palette lists for it now, with the same conditions; nothing when it does not.
+            C::CreateHosted
+            | C::NextTheme
+            | C::CheckUpdates
+            | C::WhatsNew
+            | C::About
+            | C::OpenLogs
+            | C::SplitDiff
+            | C::BranchHere
+            | C::CheckOutCommit
+            | C::CherryPick
+            | C::RevertCommit
+            | C::ResetSoft
+            | C::ResetMixed
+            | C::ResetHard
+            | C::EditCommits
+            | C::CopyMessage
+            | C::ExportPatches
+            | C::FileHistory
+            | C::Blame
+            | C::OpenFile
+            | C::CopyPath
+            | C::IgnoreFile
+            | C::StopTracking
+            | C::DiscardAll
+            | C::RebaseDialog
+            | C::NewWorktree
+            | C::RenameBranch
+            | C::UndoLast
+            | C::CreateRequest
+            | C::OpenTerminal
+            | C::OpenFolder
+            | C::OpenRepositoryOnForge
+            | C::RepositorySettings
+            | C::Insights
+            | C::Reflog
+            | C::Publish
+            | C::ForcePush
+            | C::AddRemote
+            | C::UpdateFromBase
+            | C::CleanMerged
+            | C::CleanStale
+            | C::ForgetWorktrees
+            | C::ApplyPatch
+            | C::IgnoreRules
+            | C::AddSubmodule
+            | C::UpdateSubmodules
+            | C::FlowInit
+            | C::FlowStart
+            | C::FlowFinish
+            | C::LfsDownload
+            | C::LfsFetch
+            | C::LfsFiles
+            | C::LfsLocks
+            | C::ContinueOperation
+            | C::AbortOperation => actions.extend(self.listed_action(command)),
             C::PlanNext
             | C::PlanPrev
             | C::PlanPick
@@ -299,11 +357,14 @@ impl CanopyApp {
             C::PrevTab => actions.push(Action::SwitchTab(
                 (self.active + self.tabs.len() - 1) % self.tabs.len(),
             )),
-            C::JumpTab => {
-                if chord < self.tabs.len() {
-                    actions.push(Action::SwitchTab(chord));
+            C::JumpTab(tab) => {
+                let tab = usize::from(tab) - 1;
+                if tab < self.tabs.len() {
+                    actions.push(Action::SwitchTab(tab));
                 }
             }
+            C::NextPane => crate::panes::step(ctx, true),
+            C::PrevPane => crate::panes::step(ctx, false),
             C::Refresh => actions.push(Action::Refresh),
             C::Fetch => actions.push(Action::Fetch),
             C::Pull => actions.push(Action::Pull),
@@ -404,6 +465,16 @@ impl CanopyApp {
                     C::First => isize::MIN,
                     _ => isize::MAX,
                 };
+                // The view's own list moves its selection. Another list or text that has focus (the
+                // sidebar, a diff, a commit's files) moves in itself instead.
+                let own = self.tabs.get(self.active).map(|tab| match tab.view {
+                    View::History => Roving::list_id(("history-rows", &tab.path)),
+                    View::Changes => Roving::list_id(("change-files", &tab.path)),
+                    View::Requests => Roving::list_id(("request-rows", &tab.path)),
+                });
+                if own != Roving::focused_list(ctx) && step_focused(ctx, delta) {
+                    return;
+                }
                 if let Some(t) = self.tab() {
                     match t.view {
                         View::History => t.move_commit(delta),
@@ -632,7 +703,7 @@ mod tests {
     fn run(app: &mut CanopyApp, command: Command) -> Vec<Action> {
         let ctx = egui::Context::default();
         let mut actions = Vec::new();
-        app.command(&ctx, command, 0, &mut actions);
+        app.command(&ctx, command, &mut actions);
         actions
     }
 
@@ -1509,7 +1580,6 @@ mod tests {
 
         let id = "FocusChangedLine.Changes";
         let row = keymap::binding_by_id(id).expect("Settings keyboard row");
-        assert!(keymap::is_remappable(row));
         assert!(keymap::listed_here(row), "one cheatsheet row");
         assert!(row.current_chords().is_empty(), "no shipped key");
         let palette_hint = |app: &CanopyApp| {

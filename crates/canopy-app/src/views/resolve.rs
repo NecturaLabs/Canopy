@@ -121,7 +121,10 @@ fn page(ui: &mut Ui, path: &str, content: impl FnOnce(&mut Ui)) {
         .auto_shrink([false, false])
         .min_scrolled_height(0.0)
         .id_salt(("resolve", path))
-        .show(ui, content);
+        .show(ui, |ui| {
+            content(ui);
+            crate::ui::kit::surface::reveal_focus(ui);
+        });
 }
 
 fn rebase_note(ui: &mut Ui) {
@@ -753,6 +756,11 @@ fn code_lines(
     });
     let room = (width - gutter).max(0.0);
     let clip = ui.clip_rect();
+    if resp.has_focus() && crate::ui::kit::focus_visible(ui.ctx()) {
+        let seen = rect.intersect(clip);
+        let focus = palette(ui.ctx()).focus;
+        paint::inset_ring(ui.painter(), seen, egui::CornerRadius::ZERO, focus);
+    }
     let hover = resp.hover_pos();
     for i in commit_detail::visible_rows(lines.len(), pitch, rect.min.y, clip.min.y, clip.max.y) {
         let mut text = shown_line(&lines[i], indent);

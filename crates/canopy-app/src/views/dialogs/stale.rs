@@ -107,7 +107,8 @@ fn candidate_row(
                     p.text_dim
                 }))
                 .truncate()
-                .sense(egui::Sense::click()),
+                // The checkbox before it is the control; a click on its words ticks it too.
+                .sense(egui::Sense::CLICK),
             )
             .kit_tooltip(&label)
             .show();

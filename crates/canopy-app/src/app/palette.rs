@@ -42,6 +42,7 @@ impl CanopyApp {
                     label,
                     detail: "Appearance".to_owned(),
                     shortcut: String::new(),
+                    command: None,
                 },
                 Action::SetAppearance(choice),
             )
@@ -116,14 +117,24 @@ impl CanopyApp {
         h.finish()
     }
 
+    /// What `command` does now: the action its palette entry runs, so a key and the palette never
+    /// differ. `None` while the palette does not offer it.
+    pub(super) fn listed_action(&self, command: Command) -> Option<Action> {
+        self.palette_entries()
+            .into_iter()
+            .find(|(entry, _)| entry.command == Some(command))
+            .map(|(_, action)| action)
+    }
+
     pub(super) fn palette_entries(&self) -> Vec<(Entry, Action)> {
         use Command as C;
 
-        let e = |icon: &'static str, label: &str, detail: &str, cmd: Option<Command>| Entry {
+        let e = |icon: &'static str, label: &str, detail: &str, command: Option<Command>| Entry {
             icon,
             label: label.to_owned(),
             detail: detail.to_owned(),
-            shortcut: cmd.map(keymap::hint).unwrap_or_default(),
+            shortcut: command.map(keymap::hint).unwrap_or_default(),
+            command,
         };
         let mut v = vec![
             (
@@ -153,12 +164,17 @@ impl CanopyApp {
                     icon::PLUS,
                     "Create repository on GitHub or GitLab…",
                     "Repository",
-                    None,
+                    Some(C::CreateHosted),
                 ),
                 Action::CreateRepository { publish: false },
             ),
             (
-                e(icon::PALETTE, "Next theme", "Appearance", None),
+                e(
+                    icon::PALETTE,
+                    "Next theme",
+                    "Appearance",
+                    Some(C::NextTheme),
+                ),
                 Action::NextTheme,
             ),
             (
@@ -175,19 +191,34 @@ impl CanopyApp {
                 Action::Cheatsheet,
             ),
             (
-                e(icon::ARROW_CIRCLE_UP, "Check for updates", "Canopy", None),
+                e(
+                    icon::ARROW_CIRCLE_UP,
+                    "Check for updates",
+                    "Canopy",
+                    Some(C::CheckUpdates),
+                ),
                 Action::CheckUpdates,
             ),
             (
-                e(icon::SPARKLE, "What's new in Canopy", "Help", None),
+                e(
+                    icon::SPARKLE,
+                    "What's new in Canopy",
+                    "Help",
+                    Some(C::WhatsNew),
+                ),
                 Action::WhatsNew,
             ),
             (
-                e(icon::INFO, "About Canopy", "Help", None),
+                e(icon::INFO, "About Canopy", "Help", Some(C::About)),
                 Action::OpenDialog(Dialog::About),
             ),
             (
-                e(icon::FILE_TEXT, "Open log folder", "Help", None),
+                e(
+                    icon::FILE_TEXT,
+                    "Open log folder",
+                    "Help",
+                    Some(C::OpenLogs),
+                ),
                 Action::OpenLogs,
             ),
             (
@@ -212,6 +243,15 @@ impl CanopyApp {
                 ),
                 Action::Command(C::ZoomOut),
             ),
+            (
+                e(
+                    icon::MAGNIFYING_GLASS,
+                    "Reset zoom",
+                    "Appearance",
+                    Some(C::ZoomReset),
+                ),
+                Action::Command(C::ZoomReset),
+            ),
         ];
         for t in ThemeId::ALL {
             v.push((
@@ -229,7 +269,12 @@ impl CanopyApp {
         let mut v = Vec::new();
         if let Some(tab) = self.tabs.get(self.active) {
             v.push((
-                e(icon::CHART_BAR, "Repository insights", "Repository", None),
+                e(
+                    icon::CHART_BAR,
+                    "Repository insights",
+                    "Repository",
+                    Some(C::Insights),
+                ),
                 Action::RepositoryInsights(tab.path.clone()),
             ));
             if let Some(last) = &tab.undo {
@@ -238,7 +283,7 @@ impl CanopyApp {
                         icon::ARROW_COUNTER_CLOCKWISE,
                         &format!("Undo last operation: {}…", last.what),
                         "Repository",
-                        None,
+                        Some(C::UndoLast),
                     ),
                     Action::UndoLast {
                         repo: tab.path.clone(),
@@ -255,7 +300,7 @@ impl CanopyApp {
                         icon::LIST_CHECKS,
                         &format!("Edit commits after {}…", canopy_core::short_id(oid)),
                         "Repository",
-                        None,
+                        Some(C::EditCommits),
                     ),
                     Action::ReviewCommitRange {
                         repo: tab.path.clone(),
@@ -266,8 +311,14 @@ impl CanopyApp {
                     },
                 ));
             }
+            v.extend(Self::commit_entries(tab, &e));
             v.push((
-                e(icon::CLOCK_COUNTER_CLOCKWISE, "Reflog…", "Repository", None),
+                e(
+                    icon::CLOCK_COUNTER_CLOCKWISE,
+                    "Reflog…",
+                    "Repository",
+                    Some(C::Reflog),
+                ),
                 Action::Reflog(None),
             ));
             if let Some(action) = tab.file.as_ref().and_then(file_history_action)
@@ -275,14 +326,21 @@ impl CanopyApp {
             {
                 let label = format!("File history: {path}…");
                 v.push((
-                    e(icon::CLOCK_COUNTER_CLOCKWISE, &label, "Repository", None),
+                    e(
+                        icon::CLOCK_COUNTER_CLOCKWISE,
+                        &label,
+                        "Repository",
+                        Some(C::FileHistory),
+                    ),
                     action,
                 ));
             }
             if tab.lfs.in_use() {
                 // Offered only where the repository stores files with Git LFS; they say why when
                 // git-lfs is missing instead of failing.
-                let lfs_entry = |icon: &'static str, label: &str| e(icon, label, "Git LFS", None);
+                let lfs_entry = |icon: &'static str, label: &str, command: Command| {
+                    e(icon, label, "Git LFS", Some(command))
+                };
                 // Without git-lfs the dialog opens instead and says what to install.
                 let lfs_op = |op: Op| {
                     if tab.lfs.unavailable().is_some() {
@@ -293,19 +351,27 @@ impl CanopyApp {
                 };
                 v.extend([
                     (
-                        lfs_entry(icon::DOWNLOAD_SIMPLE, "Download LFS files"),
+                        lfs_entry(icon::DOWNLOAD_SIMPLE, "Download LFS files", C::LfsDownload),
                         lfs_op(Op::LfsPull),
                     ),
                     (
-                        lfs_entry(icon::CLOUD_ARROW_DOWN, "Fetch LFS objects only"),
+                        lfs_entry(
+                            icon::CLOUD_ARROW_DOWN,
+                            "Fetch LFS objects only",
+                            C::LfsFetch,
+                        ),
                         lfs_op(Op::LfsFetch),
                     ),
                     (
-                        lfs_entry(icon::HARD_DRIVES, "LFS files and tracked patterns…"),
+                        lfs_entry(
+                            icon::HARD_DRIVES,
+                            "LFS files and tracked patterns…",
+                            C::LfsFiles,
+                        ),
                         Action::Lfs(dialogs::LfsPage::Patterns),
                     ),
                     (
-                        lfs_entry(icon::LOCK_SIMPLE, "LFS locks…"),
+                        lfs_entry(icon::LOCK_SIMPLE, "LFS locks…", C::LfsLocks),
                         Action::Lfs(dialogs::LfsPage::Locks),
                     ),
                 ]);
@@ -317,13 +383,23 @@ impl CanopyApp {
                     .is_some_and(crate::tab::FileSelection::can_blame)
             {
                 v.push((
-                    e(icon::USER_LIST, "Blame selected file", "File", None),
+                    e(
+                        icon::USER_LIST,
+                        "Blame selected file",
+                        "File",
+                        Some(C::Blame),
+                    ),
                     Action::BlameFile,
                 ));
             }
             if let Some(s) = tab.snap.as_ref() {
                 v.push((
-                    e(icon::GIT_MERGE, "Clean up merged branches…", "Branch", None),
+                    e(
+                        icon::GIT_MERGE,
+                        "Clean up merged branches…",
+                        "Branch",
+                        Some(C::CleanMerged),
+                    ),
                     Action::CleanMerged,
                 ));
                 // Removing a linked working folder: each one that is here, not open in this tab
@@ -359,7 +435,12 @@ impl CanopyApp {
                     .any(|w| w.state == canopy_core::WorktreeState::Missing && w.locked.is_none())
                 {
                     v.push((
-                        e(icon::TRASH, "Forget missing worktrees…", "Worktree", None),
+                        e(
+                            icon::TRASH,
+                            "Forget missing worktrees…",
+                            "Worktree",
+                            Some(C::ForgetWorktrees),
+                        ),
                         Action::ForgetWorktrees,
                     ));
                 }
@@ -369,14 +450,19 @@ impl CanopyApp {
                             icon::ARROW_FAT_LINES_DOWN,
                             &format!("Update {} from {base}…", head_name(&s.head)),
                             "Branch",
-                            None,
+                            Some(C::UpdateFromBase),
                         ),
                         Action::UpdateFromBase,
                     ));
                 }
                 match &s.workflow.flow {
                     None => v.push((
-                        e(icon::TREE_STRUCTURE, "Set up git-flow…", "Branch", None),
+                        e(
+                            icon::TREE_STRUCTURE,
+                            "Set up git-flow…",
+                            "Branch",
+                            Some(C::FlowInit),
+                        ),
                         Action::FlowInit,
                     )),
                     Some(flow) => {
@@ -385,7 +471,7 @@ impl CanopyApp {
                                 icon::TREE_STRUCTURE,
                                 "Start a git-flow branch…",
                                 "Branch",
-                                None,
+                                Some(C::FlowStart),
                             ),
                             Action::FlowStart(None),
                         ));
@@ -395,7 +481,7 @@ impl CanopyApp {
                                     icon::FLAG_CHECKERED,
                                     "Finish a git-flow branch…",
                                     "Branch",
-                                    None,
+                                    Some(C::FlowFinish),
                                 ),
                                 Action::FlowFinish(None),
                             ));
@@ -448,16 +534,28 @@ impl CanopyApp {
                             ));
                         }
                     }
+                    v.extend(self.file_entries(tab, &e));
                 }
-                View::History => v.push((
-                    e(
-                        icon::FUNNEL_SIMPLE,
-                        "Search history",
-                        "History",
-                        Some(C::Filter),
+                View::History => v.extend([
+                    (
+                        e(
+                            icon::FUNNEL_SIMPLE,
+                            "Search history",
+                            "History",
+                            Some(C::Filter),
+                        ),
+                        Action::Command(C::Filter),
                     ),
-                    Action::Command(C::Filter),
-                )),
+                    (
+                        e(
+                            icon::FILE_MAGNIFYING_GLASS,
+                            "Search history for changed text…",
+                            "History",
+                            Some(C::SearchChanges),
+                        ),
+                        Action::Command(C::SearchChanges),
+                    ),
+                ]),
                 View::Requests => {
                     let request = tab
                         .forge()
@@ -479,6 +577,15 @@ impl CanopyApp {
                             Some(C::MergeRequest),
                         ),
                         Action::Command(C::MergeRequest),
+                    ));
+                    v.push((
+                        e(
+                            icon::FUNNEL_SIMPLE,
+                            &format!("Filter {request}s"),
+                            "Requests",
+                            Some(C::Filter),
+                        ),
+                        Action::Command(C::Filter),
                     ));
                 }
             }
@@ -515,7 +622,12 @@ impl CanopyApp {
                     Action::OpenDialog(Dialog::new_branch_at(Start::Head)),
                 ),
                 (
-                    e(icon::FOLDERS, "New worktree…", "Branch", None),
+                    e(
+                        icon::FOLDERS,
+                        "New worktree…",
+                        "Branch",
+                        Some(C::NewWorktree),
+                    ),
                     Action::OpenDialog(Dialog::new_worktree()),
                 ),
                 (
@@ -528,7 +640,12 @@ impl CanopyApp {
                     }),
                 ),
                 (
-                    e(icon::GIT_PULL_REQUEST, "Rebase…", "Branch", None),
+                    e(
+                        icon::GIT_PULL_REQUEST,
+                        "Rebase…",
+                        "Branch",
+                        Some(C::RebaseDialog),
+                    ),
                     Action::OpenDialog(Dialog::Merge {
                         repo: tab.path.clone(),
                         target: String::new(),
@@ -570,7 +687,7 @@ impl CanopyApp {
                     changes::unstage_all(tab),
                 ),
                 (
-                    e(icon::CLOUD, "Add remote…", "Remote", None),
+                    e(icon::CLOUD, "Add remote…", "Remote", Some(C::AddRemote)),
                     Action::AddRemoteDialog,
                 ),
                 (
@@ -578,16 +695,26 @@ impl CanopyApp {
                         icon::TRASH,
                         "Clean up old branches and worktrees…",
                         "Repository",
-                        None,
+                        Some(C::CleanStale),
                     ),
                     Action::CleanStale,
                 ),
                 (
-                    e(icon::FILE_ARROW_DOWN, "Apply patch…", "Repository", None),
+                    e(
+                        icon::FILE_ARROW_DOWN,
+                        "Apply patch…",
+                        "Repository",
+                        Some(C::ApplyPatch),
+                    ),
                     Action::OpenDialog(Dialog::ApplyPatches { path: "~/".into() }),
                 ),
                 (
-                    e(icon::PACKAGE, "Add submodule…", "Repository", None),
+                    e(
+                        icon::PACKAGE,
+                        "Add submodule…",
+                        "Repository",
+                        Some(C::AddSubmodule),
+                    ),
                     Action::OpenDialog(Dialog::AddSubmodule {
                         url: String::new(),
                         path: String::new(),
@@ -595,7 +722,12 @@ impl CanopyApp {
                     }),
                 ),
                 (
-                    e(icon::EYE_SLASH, "Ignore rules…", "Changes", None),
+                    e(
+                        icon::EYE_SLASH,
+                        "Ignore rules…",
+                        "Changes",
+                        Some(C::IgnoreRules),
+                    ),
                     Action::OpenDialog(Dialog::Ignore(Box::new(dialogs::IgnoreForm::new(
                         tab.path.clone(),
                         None,
@@ -606,7 +738,7 @@ impl CanopyApp {
                         icon::SLIDERS_HORIZONTAL,
                         "Repository settings…",
                         "Repository",
-                        None,
+                        Some(C::RepositorySettings),
                     ),
                     Action::RepositorySettings(tab.path.clone()),
                 ),
@@ -615,7 +747,7 @@ impl CanopyApp {
                         icon::TERMINAL_WINDOW,
                         "Open terminal here",
                         "Repository",
-                        None,
+                        Some(C::OpenTerminal),
                     ),
                     Action::OpenTerminal(tab.path.clone()),
                 ),
@@ -624,7 +756,7 @@ impl CanopyApp {
                         icon::FOLDER_OPEN,
                         "Show in file manager",
                         "Repository",
-                        None,
+                        Some(C::OpenFolder),
                     ),
                     Action::OpenPath(tab.path.clone()),
                 ),
@@ -632,10 +764,60 @@ impl CanopyApp {
                     e(icon::X, "Close repository", "Repository", Some(C::CloseTab)),
                     Action::CloseTab(self.active),
                 ),
+                (
+                    e(
+                        icon::COLUMNS,
+                        if tab.shows_split_diff() {
+                            "Show diffs in one column"
+                        } else {
+                            "Show diffs side by side"
+                        },
+                        "View",
+                        Some(C::SplitDiff),
+                    ),
+                    Action::SetSplitDiff(!tab.shows_split_diff()),
+                ),
             ]);
+            if self.tabs.len() > 1 {
+                v.extend([
+                    (
+                        e(icon::ARROW_RIGHT, "Next tab", "Tab", Some(C::NextTab)),
+                        Action::Command(C::NextTab),
+                    ),
+                    (
+                        e(icon::ARROW_LEFT, "Previous tab", "Tab", Some(C::PrevTab)),
+                        Action::Command(C::PrevTab),
+                    ),
+                ]);
+            }
+            if let Some(name) = tab.snap.as_ref().and_then(|s| s.head.branch.as_ref()) {
+                let upstream = tab
+                    .snap
+                    .as_ref()
+                    .and_then(|s| s.current_branch())
+                    .and_then(|b| b.upstream.clone());
+                v.push((
+                    e(
+                        icon::PENCIL_SIMPLE,
+                        &format!("Rename {name}…"),
+                        "Branch",
+                        Some(C::RenameBranch),
+                    ),
+                    Action::OpenDialog(Dialog::Rename {
+                        old: name.clone(),
+                        new: name.clone(),
+                        upstream,
+                    }),
+                ));
+            }
             if local_only {
                 v.push((
-                    e(icon::CLOUD_ARROW_UP, "Publish repository…", "Remote", None),
+                    e(
+                        icon::CLOUD_ARROW_UP,
+                        "Publish repository…",
+                        "Remote",
+                        Some(C::Publish),
+                    ),
                     Action::Publish,
                 ));
             } else {
@@ -658,7 +840,12 @@ impl CanopyApp {
                         Action::Push,
                     ),
                     (
-                        e(icon::WARNING, "Force push (with lease)…", "Remote", None),
+                        e(
+                            icon::WARNING,
+                            "Force push (with lease)…",
+                            "Remote",
+                            Some(C::ForcePush),
+                        ),
                         Action::ForcePush,
                     ),
                 ]);
@@ -681,7 +868,7 @@ impl CanopyApp {
                         forge_icon(kind),
                         &format!("Open repository on {}", kind.name()),
                         "Remote",
-                        None,
+                        Some(C::OpenRepositoryOnForge),
                     ),
                     Action::OpenUrl(forge.web_url()),
                 ));
@@ -702,7 +889,7 @@ impl CanopyApp {
                             icon::GIT_PULL_REQUEST,
                             &format!("Create {} for {}…", kind.request_noun(), b.name),
                             "Remote",
-                            None,
+                            Some(C::CreateRequest),
                         ),
                         Action::CreateRequest {
                             source: b.name.clone(),
@@ -764,7 +951,7 @@ impl CanopyApp {
                             icon::PLAY,
                             &format!("Continue {}", op.label().to_lowercase()),
                             "Repository",
-                            None,
+                            Some(C::ContinueOperation),
                         ),
                         Action::Op(Op::ContinueOrAbort {
                             state: op,
@@ -781,14 +968,19 @@ impl CanopyApp {
                                 crate::views::state_banner::noun(s.state, command)
                             ),
                             "Repository",
-                            None,
+                            Some(C::AbortOperation),
                         ),
                         crate::views::state_banner::abort(s.state, command),
                     ));
                 }
                 if !s.submodules.is_empty() {
                     v.push((
-                        e(icon::PACKAGE, "Update submodules", "Repository", None),
+                        e(
+                            icon::PACKAGE,
+                            "Update submodules",
+                            "Repository",
+                            Some(C::UpdateSubmodules),
+                        ),
                         Action::Op(Op::SubmoduleUpdate {
                             path: None,
                             init: true,
@@ -854,7 +1046,7 @@ impl CanopyApp {
                     icon::FOLDER_SIMPLE,
                     &format!("Switch to {}", t.name),
                     "Tab",
-                    None,
+                    u8::try_from(i + 1).ok().filter(|n| *n <= 9).map(C::JumpTab),
                 ),
                 Action::SwitchTab(i),
             ));
@@ -875,6 +1067,247 @@ impl CanopyApp {
             ));
         }
         v.extend(app_entries);
+        v
+    }
+}
+
+/// Makes a palette entry from an icon, a label, a group and the command it stands for.
+type NewEntry<'a> = dyn Fn(&'static str, &str, &str, Option<Command>) -> Entry + 'a;
+
+impl CanopyApp {
+    /// What can be done with the commit selected in History: its row's menu, as commands.
+    fn commit_entries(tab: &RepoTab, e: &NewEntry<'_>) -> Vec<(Entry, Action)> {
+        use Command as C;
+        use canopy_core::ResetMode;
+
+        let Some((oid, snap)) = tab
+            .commit_in_reach()
+            .filter(|_| tab.view == View::History)
+            .zip(tab.snap.as_ref())
+        else {
+            return Vec::new();
+        };
+        let id = canopy_core::short_id(oid);
+        let head = head_name(&snap.head);
+        let reset = |mode| Action::Op(Op::Reset { oid, mode });
+        let mut v = Vec::new();
+        let mut add = |glyph, label: String, command, action| {
+            v.push((e(glyph, &label, "Commit", Some(command)), action));
+        };
+        add(
+            icon::GIT_BRANCH,
+            format!("New branch at {id}…"),
+            C::BranchHere,
+            Action::OpenDialog(Dialog::new_branch_at(Start::Commit(oid))),
+        );
+        add(
+            icon::TAG,
+            format!("New tag at {id}…"),
+            C::Tag,
+            Action::Command(C::Tag),
+        );
+        add(
+            icon::SIGN_IN,
+            format!("Check out {id} (detached HEAD)"),
+            C::CheckOutCommit,
+            Action::Op(Op::CheckoutDetached(oid)),
+        );
+        add(
+            icon::CHERRIES,
+            format!("Cherry-pick {id}"),
+            C::CherryPick,
+            Action::Op(Op::CherryPick(oid)),
+        );
+        add(
+            icon::ARROW_COUNTER_CLOCKWISE,
+            format!("Revert {id}"),
+            C::RevertCommit,
+            Action::Op(Op::Revert(oid)),
+        );
+        add(
+            icon::CLOCK_COUNTER_CLOCKWISE,
+            format!("Reset {head} to {id}, keep changes staged"),
+            C::ResetSoft,
+            reset(ResetMode::Soft),
+        );
+        add(
+            icon::CLOCK_COUNTER_CLOCKWISE,
+            format!("Reset {head} to {id}, keep changes unstaged"),
+            C::ResetMixed,
+            reset(ResetMode::Mixed),
+        );
+        add(
+            icon::WARNING,
+            format!("Hard reset {head} to {id}…"),
+            C::ResetHard,
+            history::hard_reset(&snap.head, oid),
+        );
+        add(
+            icon::COPY,
+            format!("Copy the ID of {id}"),
+            C::CopySha,
+            Action::Command(C::CopySha),
+        );
+        if let Some(commit) = snap.commits.iter().find(|commit| commit.oid == oid) {
+            add(
+                icon::TEXT_ALIGN_LEFT,
+                format!("Copy the message of {id}"),
+                C::CopyMessage,
+                Action::Copy(commit.summary.clone()),
+            );
+            // Git writes no patch for a merge commit.
+            if commit.parents.len() < 2 {
+                add(
+                    icon::FILE_ARROW_UP,
+                    format!("Export {id} and earlier commits as patches…"),
+                    C::ExportPatches,
+                    Action::OpenDialog(Dialog::ExportPatches {
+                        oid,
+                        folder: "~".into(),
+                        count: 1,
+                    }),
+                );
+            }
+        }
+        if let Some((_, forge)) = tab.forge() {
+            add(
+                forge_icon(forge.kind),
+                format!("Open {id} on {}", forge.kind.name()),
+                C::OpenOnForge,
+                Action::Command(C::OpenOnForge),
+            );
+        }
+        // Offered while the command has something to start from.
+        for (command, label) in [
+            (C::BisectStartFromGood, format!("Start bisect: {id} works…")),
+            (C::BisectFirstGood, format!("Bisect: {id} works")),
+        ] {
+            let ready = if command == C::BisectFirstGood {
+                tab.bisect_first_good_action(oid).is_some()
+            } else {
+                tab.trust == RepoTrust::Trusted
+                    && tab.running.is_none()
+                    && snap.state == canopy_core::RepoState::Clean
+                    && snap.head.oid != Some(oid)
+                    && history::start_bisect(&tab.path, &snap.head, Some(oid)).is_some()
+            };
+            if ready {
+                add(icon::GIT_BRANCH, label, command, Action::Command(command));
+            }
+        }
+        v
+    }
+
+    /// What can be done with the file selected in Changes, or with its conflict.
+    fn file_entries(&self, tab: &RepoTab, e: &NewEntry<'_>) -> Vec<(Entry, Action)> {
+        use Command as C;
+
+        let mut v = Vec::new();
+        let unstaged = tab.snap.as_ref().map(|s| &s.status.unstaged);
+        if let Some(files) = unstaged.filter(|files| !files.is_empty()) {
+            v.push((
+                e(
+                    icon::ARROW_COUNTER_CLOCKWISE,
+                    "Discard all changes…",
+                    "Changes",
+                    Some(C::DiscardAll),
+                ),
+                changes::discard_all(
+                    self.settings.number_format,
+                    files,
+                    changes::delete_untracked(tab),
+                ),
+            ));
+        }
+        let Some(file) = &tab.file else {
+            return v;
+        };
+        let path = &file.entry.path;
+        if file.conflicted {
+            if tab.resolver.as_ref().is_some_and(|r| r.path == *path) {
+                for (glyph, label, command) in [
+                    (icon::CARET_DOWN, "Next conflict", C::NextConflict),
+                    (icon::CARET_UP, "Previous conflict", C::PrevConflict),
+                    (icon::CHECK, "Accept the current version", C::TakeOurs),
+                    (icon::CHECK, "Accept the incoming version", C::TakeTheirs),
+                    (icon::CHECKS, "Accept both, current first", C::TakeBoth),
+                    (
+                        icon::CHECKS,
+                        "Accept both, incoming first",
+                        C::TakeBothTheirsFirst,
+                    ),
+                    (icon::CHECK, "Accept the common ancestor", C::TakeBase),
+                    (
+                        icon::PENCIL_SIMPLE,
+                        "Edit the conflict by hand",
+                        C::EditConflict,
+                    ),
+                    (
+                        icon::ARROW_COUNTER_CLOCKWISE,
+                        "Undo the choice for this conflict",
+                        C::ClearChoice,
+                    ),
+                ] {
+                    v.push((
+                        e(glyph, label, "Conflict", Some(command)),
+                        Action::Command(command),
+                    ));
+                }
+            }
+        } else if file.source == canopy_core::DiffSource::Unstaged {
+            v.push((
+                e(
+                    icon::ARROW_COUNTER_CLOCKWISE,
+                    &format!("Discard changes to {path}…"),
+                    "File",
+                    Some(C::Discard),
+                ),
+                Action::Command(C::Discard),
+            ));
+        }
+        v.extend([
+            (
+                e(
+                    icon::ARROW_SQUARE_OUT,
+                    &format!("Open {path} in your editor"),
+                    "File",
+                    Some(C::OpenFile),
+                ),
+                Action::OpenInEditor(tab.path.join(path)),
+            ),
+            (
+                e(
+                    icon::COPY,
+                    &format!("Copy the path of {path}"),
+                    "File",
+                    Some(C::CopyPath),
+                ),
+                Action::Copy(path.clone()),
+            ),
+            (
+                e(
+                    icon::EYE_SLASH,
+                    &format!("Ignore {path}…"),
+                    "File",
+                    Some(C::IgnoreFile),
+                ),
+                Action::OpenDialog(Dialog::Ignore(Box::new(dialogs::IgnoreForm::new(
+                    tab.path.clone(),
+                    Some(path.clone()),
+                )))),
+            ),
+        ]);
+        if file.entry.kind != canopy_core::ChangeKind::Untracked && !file.conflicted {
+            v.push((
+                e(
+                    icon::MINUS_CIRCLE,
+                    &format!("Stop tracking {path}…"),
+                    "File",
+                    Some(C::StopTracking),
+                ),
+                changes::stop_tracking(path),
+            ));
+        }
         v
     }
 }

@@ -25,13 +25,17 @@ pub struct Entry {
     pub detail: String,
     /// Keyboard shortcut hint (from the keymap).
     pub shortcut: String,
+    /// The command this entry stands for: a key for it does what the entry does.
+    pub command: Option<crate::keymap::Command>,
 }
 
 fn category(entry: &Entry) -> Option<&str> {
     match entry.detail.as_str() {
         "Requests" | "History" | "Repository" | "Appearance" | "Canopy" | "Help" | "View"
         | "Branch" | "Stash" | "Changes" | "Git LFS" | "Remote" | "Remote branch" | "Tab"
-        | "pull request" | "merge request" => Some(&entry.detail),
+        | "pull request" | "merge request" | "Commit" | "Conflict" | "File" | "Worktree" => {
+            Some(&entry.detail)
+        }
         _ => None,
     }
 }
@@ -542,6 +546,7 @@ mod tests {
             label: label.into(),
             detail: detail.into(),
             shortcut: String::new(),
+            command: None,
         }
     }
 

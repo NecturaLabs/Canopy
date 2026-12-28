@@ -174,7 +174,7 @@ pub(crate) fn show(ui: &mut Ui, preview: &Preview, textures: &mut Textures) {
     // Keep room for padding and a caption that wraps in a narrow History pane.
     let caption_room = theme::MD + theme::MD + theme::metrics().lead_size * 2.0 + theme::SM;
     let max_height = (viewport - caption_room).max(theme::SM);
-    egui::ScrollArea::vertical().show(ui, |ui| {
+    let out = egui::ScrollArea::vertical().show(ui, |ui| {
         egui::Frame::new()
             .inner_margin(egui::Margin::same(crate::ui::points_i8(theme::MD)))
             .show(ui, |ui| {
@@ -192,6 +192,7 @@ pub(crate) fn show(ui: &mut Ui, preview: &Preview, textures: &mut Textures) {
                 }
             });
     });
+    crate::ui::kit::surface::scroll_stop(ui, &out, "Picture");
 }
 
 fn show_side(

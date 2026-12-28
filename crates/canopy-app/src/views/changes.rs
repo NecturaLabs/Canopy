@@ -10,6 +10,7 @@ use canopy_core::{DiffSource, FileEntry};
 
 use crate::action::Action;
 use crate::keymap::Command;
+use crate::panes::{self, Pane};
 use crate::tab::{ChangesPane, FileSelection, RepoTab};
 use crate::ui::art;
 use crate::ui::kit::anim::Flip;
@@ -18,7 +19,7 @@ use crate::ui::kit::chip::CountBadge;
 use crate::ui::kit::choice::Segmented;
 use crate::ui::kit::field::{TextArea, TextField};
 use crate::ui::kit::progress::Spinner;
-use crate::ui::kit::row::{PAD, RowKind, Selection};
+use crate::ui::kit::row::{PAD, Roving, RowKind, Selection};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::toggle::Checkbox;
 use crate::ui::kit::{Button, IconButton, Size, Tone, menu, paint};
@@ -139,6 +140,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
                                 flip.end(ui, |key| listed(&snap.status, key));
                                 ui.add_space(theme::MD);
                                 composer(ui, tab, &snap, ComposerPlace::InPage, actions);
+                                crate::ui::kit::surface::reveal_focus(ui);
                             });
                     });
                 return;
@@ -171,12 +173,14 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
             egui::CentralPanel::default()
                 .frame(list_frame)
                 .show(ui, |ui| {
+                    panes::mark(ui.ctx(), Pane::List, ui.max_rect());
                     let lists = egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             let mut flip = list_motion(ui, tab);
                             lists(ui, tab, &snap, actions, &mut flip);
                             flip.end(ui, |key| listed(&snap.status, key));
+                            crate::ui::kit::surface::reveal_focus(ui);
                         });
                     // No line over the form: its fields part it from the lists, which fade out where
                     // they go on under it.
@@ -190,6 +194,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
             );
             // Focus rings are drawn in the padding.
             composer_ui.set_clip_rect(composer_rect.expand(margin).intersect(ui.clip_rect()));
+            panes::mark(ui.ctx(), Pane::Commit, composer_rect);
             let place = ComposerPlace::Pinned { margin };
             composer(&mut composer_ui, tab, &snap, place, actions);
         });
@@ -240,6 +245,7 @@ fn file_pane(
     snap: &canopy_core::RepoSnapshot,
     actions: &mut Vec<Action>,
 ) {
+    panes::mark(ui.ctx(), Pane::Detail, ui.max_rect());
     if snap.status_unavailable.is_none() && snap.status.is_clean() {
         clean_home(ui, tab, snap, actions);
     } else if tab.resolver.is_some() && tab.file.as_ref().is_some_and(|f| f.conflicted) {
@@ -299,7 +305,10 @@ fn one_pane(
             egui::ScrollArea::vertical()
                 .id_salt(id)
                 .auto_shrink([false, false])
-                .show(ui, |ui| add(ui));
+                .show(ui, |ui| {
+                    add(ui);
+                    crate::ui::kit::surface::reveal_focus(ui);
+                });
         });
     };
     match tab.changes_layout.pane {
@@ -574,16 +583,56 @@ fn lists(
         });
     } else if !st.is_clean() {
         let (conflicts, unstaged, staged) = visible_lists(st);
+        // One Tab stop for all three, in the order of `change_rows`: the arrows move through the
+        // files and open each one.
+        let count = st.conflicted.len() + st.unstaged.len() + st.staged.len();
+        let rows = Roving::new(ui.ctx(), ("change-files", &tab.path), count, None);
+        if rows.has_focus(ui.ctx())
+            && ui.input_mut(|i| crate::keymap::consume(i, Command::ToggleStage))
+        {
+            // Not the row's own click: the key stages wherever focus is in the lists.
+            actions.push(Action::Command(Command::ToggleStage));
+        }
+        let open = tab.open_change_row();
+        if let Some(open) = open.filter(|_| tab.marked.is_empty()) {
+            rows.follow(ui.ctx(), open);
+        }
+        let reveal = open.filter(|_| std::mem::take(&mut tab.changes_layout.reveal_file));
+        let place = |first| Place {
+            rows,
+            first,
+            reveal,
+        };
         if conflicts {
-            list(ui, tab, List::Conflicted, &st.conflicted, actions, flip);
+            let place = place(0);
+            list(
+                ui,
+                tab,
+                List::Conflicted,
+                &st.conflicted,
+                place,
+                actions,
+                flip,
+            );
             ui.add_space(LIST_GAP);
         }
         if unstaged {
-            list(ui, tab, List::Unstaged, &st.unstaged, actions, flip);
+            let place = place(st.conflicted.len());
+            list(ui, tab, List::Unstaged, &st.unstaged, place, actions, flip);
             ui.add_space(LIST_GAP);
         }
         if staged {
-            list(ui, tab, List::Staged, &st.staged, actions, flip);
+            let place = place(st.conflicted.len() + st.unstaged.len());
+            list(ui, tab, List::Staged, &st.staged, place, actions, flip);
+        }
+        if let Some((_, to)) = rows.moved(ui.ctx()) {
+            let shift = ui.input(|i| i.modifiers.shift);
+            let unstaged = to.checked_sub(st.conflicted.len());
+            match unstaged.filter(|to| shift && *to < st.unstaged.len()) {
+                // Shift marks the files from the open one to here, as Shift-click does.
+                Some(to) => pick(tab, &st.unstaged, to, egui::Modifiers::SHIFT),
+                None => tab.open_change(to),
+            }
         }
         if !st.untracked_dirs.is_empty() {
             ui.add_space(LIST_GAP);
@@ -1143,8 +1192,26 @@ pub(crate) fn unstage_all(tab: &RepoTab) -> Action {
     }
 }
 
+/// The confirmation before git forgets a file that stays on disk.
+pub(crate) fn stop_tracking(path: &str) -> Action {
+    Action::Confirm {
+        title: format!("Stop tracking {path}?"),
+        body: "The file stays on this computer. Its removal from Git is staged; once it is \
+               committed, others lose the file when they pull. To keep it out of later commits, \
+               add an ignore rule too."
+            .into(),
+        confirm: "Stop tracking".into(),
+        danger: true,
+        op: Op::StopTracking(path.to_owned()),
+    }
+}
+
 /// The confirmation before every unstaged change in `files` is thrown away.
-fn discard_all(ui: &Ui, files: &[FileEntry], delete_untracked: bool) -> Action {
+pub(crate) fn discard_all(
+    numbers: crate::number_format::NumberFormat,
+    files: &[FileEntry],
+    delete_untracked: bool,
+) -> Action {
     let n = files.len();
     Action::Confirm {
         title: if n == 1 {
@@ -1152,7 +1219,7 @@ fn discard_all(ui: &Ui, files: &[FileEntry], delete_untracked: bool) -> Action {
         } else {
             format!(
                 "Discard changes to all {} files?",
-                crate::number_format::count(ui, n)
+                numbers.integer(n as i128)
             )
         },
         body: if !files.iter().any(FileEntry::is_submodule) {
@@ -1178,6 +1245,7 @@ fn list(
     tab: &mut RepoTab,
     which: List,
     files: &[FileEntry],
+    place: Place,
     actions: &mut Vec<Action>,
     flip: &mut Flip,
 ) {
@@ -1209,6 +1277,7 @@ fn list(
                     .show(ui);
                 menu::menu(&more, |m| {
                     if m.item(icon::EYE_SLASH, "Ignore rules…")
+                        .shortcut(Command::IgnoreRules)
                         .show(m.ui)
                         .clicked()
                     {
@@ -1216,11 +1285,13 @@ fn list(
                     }
                     m.separator();
                     if m.item(icon::ARROW_COUNTER_CLOCKWISE, "Discard all changes…")
+                        .shortcut(Command::DiscardAll)
                         .danger()
                         .show(m.ui)
                         .clicked()
                     {
-                        actions.push(discard_all(ui, files, delete_untracked(tab)));
+                        let numbers = crate::number_format::in_view(ui);
+                        actions.push(discard_all(numbers, files, delete_untracked(tab)));
                     }
                 });
                 // Discarding everything lives in an overflow menu, a gap away from Stage.
@@ -1307,7 +1378,17 @@ fn list(
         });
         return;
     }
-    commit_detail::virtual_rows(ui, files.len(), RowKind::File.height(), |ui, i| {
+    let row_height = RowKind::File.height();
+    if let Some(at) = place
+        .reveal
+        .and_then(|at| at.checked_sub(place.first))
+        .filter(|at| *at < files.len())
+    {
+        let top = ui.cursor().top() + crate::ui::count_f32(at) * row_height;
+        let row = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + row_height);
+        ui.scroll_to_rect(row, None);
+    }
+    commit_detail::virtual_rows(ui, files.len(), row_height, |ui, i| {
         let f = &files[i];
         let source = if which == List::Staged {
             DiffSource::Staged
@@ -1352,7 +1433,7 @@ fn list(
             file_row(
                 ui,
                 f,
-                selected,
+                (selected, (place.rows, place.first + i)),
                 missing,
                 ("change", which as u8, &f.path),
                 action,
@@ -1439,12 +1520,17 @@ fn list(
             }
             m.separator();
             if m.item(icon::ARROW_SQUARE_OUT, "Open file")
+                .shortcut(Command::OpenFile)
                 .show(m.ui)
                 .clicked()
             {
                 actions.push(Action::OpenInEditor(tab.path.join(&entry.path)));
             }
-            if m.item(icon::COPY, "Copy path").show(m.ui).clicked() {
+            if m.item(icon::COPY, "Copy path")
+                .shortcut(Command::CopyPath)
+                .show(m.ui)
+                .clicked()
+            {
                 actions.push(Action::Copy(entry.path.clone()));
             }
             // A working-tree rename is in `HEAD` under its old name.
@@ -1452,6 +1538,7 @@ fn list(
                 && entry.kind != canopy_core::ChangeKind::Added
                 && !conflicted
                 && m.item(icon::CLOCK_COUNTER_CLOCKWISE, "File history…")
+                    .shortcut(Command::FileHistory)
                     .show(m.ui)
                     .clicked()
             {
@@ -1461,7 +1548,11 @@ fn list(
                 });
             }
             m.separator();
-            if m.item(icon::EYE_SLASH, "Ignore…").show(m.ui).clicked() {
+            if m.item(icon::EYE_SLASH, "Ignore…")
+                .shortcut(Command::IgnoreFile)
+                .show(m.ui)
+                .clicked()
+            {
                 actions.push(Action::OpenDialog(crate::views::dialogs::Dialog::Ignore(
                     Box::new(crate::views::dialogs::IgnoreForm::new(
                         tab.path.clone(),
@@ -1487,16 +1578,12 @@ fn list(
             if entry.kind != canopy_core::ChangeKind::Untracked
                 && !conflicted
                 && m.item(icon::MINUS_CIRCLE, "Stop tracking…")
+                    .shortcut(Command::StopTracking)
                     .danger()
                     .show(m.ui)
                     .clicked()
             {
-                actions.push(Action::Confirm {
-                    title: format!("Stop tracking {}?", entry.path),
-                    body: "The file stays on this computer. Its removal from Git is staged; once it is committed, others lose the file when they pull. To keep it out of later commits, add an ignore rule too.".into(),
-                    confirm: "Stop tracking".into(), danger: true,
-                    op: Op::StopTracking(entry.path.clone()),
-                });
+                actions.push(stop_tracking(&entry.path));
             }
             if which == List::Unstaged {
                 m.separator();
@@ -1610,6 +1697,16 @@ fn pick(tab: &mut RepoTab, files: &[FileEntry], index: usize, modifiers: egui::M
         .collect();
 }
 
+/// Where a list's rows stand among the rows of all the lists.
+#[derive(Clone, Copy)]
+struct Place {
+    rows: Roving,
+    /// The first row of this list.
+    first: usize,
+    /// The row to scroll to.
+    reveal: Option<usize>,
+}
+
 /// The button a file row reveals at its right end.
 #[derive(Clone, Copy)]
 struct RowAction {
@@ -1628,7 +1725,7 @@ struct RowAction {
 fn file_row(
     ui: &mut Ui,
     f: &FileEntry,
-    selected: bool,
+    (selected, list): (bool, (Roving, usize)),
     not_downloaded: commit_detail::Missing,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     action: RowAction,
@@ -1640,7 +1737,8 @@ fn file_row(
         commit_detail::icon_actions_width()
     };
     let mut acted = false;
-    let row = commit_detail::file_list_row_with(ui, f, selected, not_downloaded, id, width, |ui| {
+    let state = (selected, Some(list));
+    let row = commit_detail::file_list_row_with(ui, f, state, not_downloaded, id, width, |ui| {
         let salt = ("file-row-action", &f.path);
         let r = if action.labelled {
             let mut label = RichText::new(action.tip);
@@ -1846,6 +1944,7 @@ fn composer(
             // the field.
             ui.add_space(FOCUS_ROOM);
             composer_fields(ui, tab, actions);
+            crate::ui::kit::surface::reveal_focus(ui);
         });
     #[cfg(test)]
     ui.data_mut(|d| {
@@ -2129,13 +2228,11 @@ mod tests {
     }
 
     fn discard_all_of(files: &[FileEntry], delete_untracked: bool) -> Action {
-        let mut action = None;
-        egui::Context::default()
-            .run_ui(egui::RawInput::default(), |ui| {
-                action = Some(discard_all(ui, files, delete_untracked));
-            })
-            .drop_without_applying_deltas();
-        action.expect("a confirmation")
+        discard_all(
+            crate::number_format::NumberFormat::default(),
+            files,
+            delete_untracked,
+        )
     }
 
     /// Mop-up D24: the titles ask a question naming what goes, the answers are verb + object.
@@ -4574,7 +4671,6 @@ mod tests {
                 (Role::ListItem, "src/main.rs".into()),
                 (Role::Button, "Stage src/main.rs".into()),
                 (Role::Button, "Unstage all".into()),
-                (Role::ListItem, "README.md".into()),
                 (Role::TextInput, "Commit subject".into()),
                 (Role::MultilineTextInput, "Commit body".into()),
                 (Role::CheckBox, "Amend last commit".into()),
@@ -4586,11 +4682,31 @@ mod tests {
                 (Role::Button, "Stage hunk".into()),
                 (Role::Button, "Discard hunk…".into()),
                 (Role::Button, "Removed line 2:     old();".into()),
-                (Role::Button, "Added line 2:     new();".into()),
                 (Role::Splitter, "Resize the file lists".into()),
             ],
             "unexpected Changes & composer Tab order"
         );
+        // The changed files are one Tab stop, and so are the lines of the diff (#176): the arrows
+        // reach the rest of each, from one list of files into the next.
+        for (from, to) in [
+            ("Removed line 2:     old();", "Added line 2:     new();"),
+            ("src/main.rs", "README.md"),
+        ] {
+            let mut at = None;
+            for _ in 0..40 {
+                step(crate::ui::kit::testkit::key(egui::Key::Tab));
+                at = step(Vec::new());
+                if at.as_ref().is_some_and(|(_, _, label)| label == from) {
+                    break;
+                }
+            }
+            assert!(at.is_some_and(|(_, _, label)| label == from), "{from}");
+            step(crate::ui::kit::testkit::key(egui::Key::ArrowDown));
+            let at = step(Vec::new());
+            assert_eq!(at.map(|(_, _, label)| label).as_deref(), Some(to));
+            step(crate::ui::kit::testkit::key(egui::Key::ArrowUp));
+            step(Vec::new());
+        }
     }
 
     /// The focus ring is drawn around its control, in the padding of the composer.

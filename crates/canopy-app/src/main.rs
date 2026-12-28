@@ -24,6 +24,7 @@ mod logging;
 #[cfg(test)]
 mod mangled;
 mod number_format;
+mod panes;
 mod platform;
 mod read_limit;
 mod rebase_editor;

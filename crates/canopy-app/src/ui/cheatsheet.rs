@@ -1,7 +1,7 @@
 //! The keyboard cheatsheet (`?` or Ctrl+/): every binding from [`crate::keymap::BINDINGS`],
 //! grouped by section and searchable, in an overlay styled like the command palette.
 
-use egui::{Align2, FontId, Id, LayerId, Order, RichText, Sense, vec2};
+use egui::{Align2, FontId, Id, Key, LayerId, Order, RichText, Sense, vec2};
 use egui_phosphor::regular as icon;
 
 use super::kit::a11y::{self, FocusReturn};
@@ -11,7 +11,10 @@ use super::kit::row::SectionHeader;
 use super::kit::{IconButton, Size};
 use super::palette::KEY_GAP;
 use super::theme::{self, palette};
-use crate::keymap::{self, BINDINGS, Section};
+use crate::keymap::{self, BINDINGS, Command, Section};
+
+/// Rows Page Up and Page Down scroll.
+const PAGE: f32 = 12.0;
 
 /// Cheatsheet state.
 #[derive(Debug, Default)]
@@ -47,6 +50,14 @@ impl Cheatsheet {
         }
         // Tab stays in the cheatsheet, and nothing behind it takes a key or a click.
         a11y::trap_focus(ctx, scrim_layer());
+        // The search keeps focus; the arrows and page keys scroll the list under it.
+        let lines = ctx.input_mut(|i| {
+            let mut pressed = |key| i.consume_key(egui::Modifiers::NONE, key);
+            let (down, up) = (pressed(Key::ArrowDown), pressed(Key::ArrowUp));
+            let (page_down, page_up) = (pressed(Key::PageDown), pressed(Key::PageUp));
+            f32::from(i8::from(down) - i8::from(up))
+                + PAGE * f32::from(i8::from(page_down) - i8::from(page_up))
+        });
         let p = palette(ctx);
         let m = theme::metrics();
         let screen = ctx.content_rect();
@@ -129,6 +140,16 @@ impl Cheatsheet {
                         edit.request_focus();
                         self.just_opened = false;
                     }
+                    ui.memory_mut(|m| {
+                        m.set_focus_lock_filter(
+                            edit.id,
+                            egui::EventFilter {
+                                horizontal_arrows: true,
+                                vertical_arrows: true,
+                                ..Default::default()
+                            },
+                        );
+                    });
                     let q = self.query.trim().to_lowercase();
                     let remaining = (height - (ui.cursor().min.y - content_top) - pad).max(0.0);
                     let ground = overlay::ground(ctx, Layer::Popover);
@@ -140,9 +161,12 @@ impl Cheatsheet {
                         })
                         .show(ui, |ui| {
                             let column = ui.available_width() - pad;
-                            overlay::scroll_body(ui, "cheatsheet-list", remaining, ground, |ui| {
+                            let out = overlay::scroll_body(ui, "cheatsheet-list", remaining, ground, |ui| {
                                     ui.set_max_width(column);
-                                    if !q.is_empty() && Section::ALL.iter().all(|&s| matching(s, &q).is_empty()) {
+                                    if !q.is_empty()
+                                        && unset(&q).is_empty()
+                                        && Section::ALL.iter().all(|&s| matching(s, &q).is_empty())
+                                    {
                                         ui.add_space(theme::MD);
                                         ui.vertical_centered(|ui| {
                                             ui.label(RichText::new("No matching shortcuts").color(p.text_dim));
@@ -152,6 +176,7 @@ impl Cheatsheet {
                                         for section in Section::ALL {
                                             rows(ui, section, &q);
                                         }
+                                        unset_rows(ui, 1, &q);
                                     } else {
                                         ui.columns(2, |cols| {
                                             let heights: Vec<f32> = Section::ALL
@@ -179,26 +204,104 @@ impl Cheatsheet {
                                                 );
                                             }
                                         });
+                                        unset_rows(ui, 2, &q);
                                     }
                             });
+                            if lines != 0.0 {
+                                let end = (out.content_size.y - out.inner_rect.height()).max(0.0);
+                                let mut state = out.state;
+                                state.offset.y =
+                                    (state.offset.y + lines * m.row_height).clamp(0.0, end);
+                                state.store(ctx, out.id);
+                                ctx.request_repaint();
+                            }
                         });
                 });
             });
     }
 }
 
-fn matching(section: Section, query: &str) -> Vec<(&'static keymap::Binding, Vec<String>)> {
+/// One row of the sheet: what it does and its keys.
+type Row = (&'static str, Vec<String>);
+
+fn matching(section: Section, query: &str) -> Vec<Row> {
+    // The tab jumps are one row while they are the digits they ship with.
+    let jumps = BINDINGS
+        .iter()
+        .filter(|b| matches!(b.command, Command::JumpTab(_)));
+    let one_row = !jumps.clone().any(keymap::is_customised);
     BINDINGS
         .iter()
         .filter(|b| b.section == section && keymap::listed_here(b))
-        .map(|b| (b, keymap::all_keys(b.command)))
+        .filter_map(|b| match b.command {
+            Command::JumpTab(1) if one_row => {
+                let first = b.keys().pop()?;
+                Some((ALL_JUMPS, vec![format!("{first}…9")]))
+            }
+            Command::JumpTab(_) if one_row => None,
+            command => Some((b.description, keymap::all_keys(command))),
+        })
         .filter(|(_, keys)| !keys.is_empty())
-        .filter(|(b, keys)| {
+        .filter(|(description, keys)| {
             query.is_empty()
-                || b.description.to_lowercase().contains(query)
+                || description.to_lowercase().contains(query)
                 || keys.iter().any(|k| k.to_lowercase().contains(query))
         })
         .collect()
+}
+
+const ALL_JUMPS: &str = "Go to tab 1 to 9";
+
+/// The commands without a key, which the palette runs.
+fn unset(query: &str) -> Vec<&'static str> {
+    BINDINGS
+        .iter()
+        .filter(|b| keymap::listed_here(b) && keymap::all_keys(b.command).is_empty())
+        .map(|b| b.description)
+        .filter(|description| query.is_empty() || description.to_lowercase().contains(query))
+        .collect()
+}
+
+/// The commands without a key: what each does, in as many columns as there is room for.
+fn unset_rows(ui: &mut egui::Ui, columns: usize, query: &str) {
+    let commands = unset(query);
+    if commands.is_empty() {
+        return;
+    }
+    let p = palette(ui.ctx());
+    let m = theme::metrics();
+    let _ = SectionHeader::new("Without a shortcut")
+        .first(true)
+        .show(ui);
+    ui.horizontal(|ui| {
+        ui.add_space(theme::XS);
+        let how = format!(
+            "Run these from the command palette ({}), or give them a key in Settings → Keyboard.",
+            keymap::hint(Command::Palette)
+        );
+        ui.label(RichText::new(how).size(m.meta_size).color(p.text_dim));
+    });
+    ui.add_space(theme::XS);
+    let rows = commands.len().div_ceil(columns);
+    ui.columns(columns, |cols| {
+        for (ui, commands) in cols.iter_mut().zip(commands.chunks(rows)) {
+            for command in commands {
+                let size = vec2(ui.available_width(), m.row_height);
+                ui.allocate_ui_with_layout(
+                    size,
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_size(size);
+                        ui.add_space(theme::XS);
+                        ui.add(
+                            egui::Label::new(RichText::new(*command).size(m.body_size)).truncate(),
+                        );
+                    },
+                );
+            }
+        }
+    });
+    ui.add_space(theme::MD);
 }
 
 /// A row's height: one line, or two when the keys do not fit beside the description.
@@ -218,9 +321,9 @@ fn section_height(ui: &egui::Ui, section: Section, query: &str) -> f32 {
         return 0.0;
     }
     let mut height = m.section_header_height + theme::MD;
-    for (binding, keys) in items {
+    for (description, keys) in items {
         let description = ui.painter().layout_no_wrap(
-            binding.description.to_owned(),
+            description.to_owned(),
             FontId::proportional(m.body_size),
             palette(ui.ctx()).text,
         );
@@ -232,8 +335,8 @@ fn section_height(ui: &egui::Ui, section: Section, query: &str) -> f32 {
 }
 
 /// One section of bindings: its header, then a row per binding with the description left and
-/// the keys as keycaps right (below it when the row is too narrow). Shared with Settings.
-pub(crate) fn rows(ui: &mut egui::Ui, section: Section, query: &str) {
+/// the keys as keycaps right (below it when the row is too narrow).
+fn rows(ui: &mut egui::Ui, section: Section, query: &str) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     let items = matching(section, query);
@@ -241,10 +344,10 @@ pub(crate) fn rows(ui: &mut egui::Ui, section: Section, query: &str) {
         return;
     }
     let _ = SectionHeader::new(section.title()).first(true).show(ui);
-    for (b, keys) in items {
+    for (description, keys) in items {
         let key_width = keycaps_width(ui, &keys);
         let description = ui.painter().layout_no_wrap(
-            b.description.to_owned(),
+            description.to_owned(),
             FontId::proportional(m.body_size),
             p.text,
         );
@@ -301,6 +404,46 @@ fn keycaps_width(ui: &egui::Ui, chords: &[String]) -> f32 {
 mod tests {
     use super::*;
 
+    /// The sheet is longer than the window: the arrows and page keys scroll it from the search.
+    #[test]
+    fn the_keys_scroll_the_sheet_while_the_search_has_focus() {
+        use crate::ui::kit::testkit::{ctx, key};
+        let ctx = ctx();
+        let mut sheet = Cheatsheet::default();
+        sheet.toggle();
+        let mut top = |events: Vec<egui::Event>| {
+            for events in [events, Vec::new()] {
+                let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(960.0, 600.0));
+                let input = egui::RawInput {
+                    screen_rect: Some(window),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| sheet.show(ui.ctx()));
+                out.textures_delta.clear();
+                let row = out.shapes.iter().find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Open the command palette" => {
+                        Some(t.pos.y)
+                    }
+                    _ => None,
+                });
+                if row.is_some() {
+                    ctx.data_mut(|d| d.insert_temp(Id::new("row"), row));
+                }
+            }
+            ctx.data(|d| d.get_temp::<Option<f32>>(Id::new("row")))
+                .flatten()
+        };
+        top(Vec::new());
+        let start = top(Vec::new()).expect("the first row");
+        let after = top(key(Key::ArrowDown)).expect("still drawn");
+        assert!(
+            (start - after - theme::metrics().row_height).abs() < 1.0,
+            "{start} to {after}"
+        );
+        assert_eq!(top(key(Key::ArrowUp)), Some(start));
+    }
+
     #[test]
     fn an_unmatched_search_explains_the_empty_sheet() {
         let ctx = crate::ui::kit::testkit::ctx();
@@ -319,12 +462,48 @@ mod tests {
         );
     }
 
+    /// #176: every command is on the sheet, those without a key too, and the tab jumps are one row
+    /// until one of them changes.
+    #[test]
+    fn every_command_is_on_the_sheet_once() {
+        let listed = || {
+            let mut all: Vec<&str> = Section::ALL
+                .iter()
+                .flat_map(|section| matching(*section, ""))
+                .map(|(description, _)| description)
+                .collect();
+            all.extend(unset(""));
+            all
+        };
+        let all = listed();
+        for b in BINDINGS.iter().filter(|b| keymap::listed_here(b)) {
+            let wanted = if matches!(b.command, Command::JumpTab(_)) {
+                ALL_JUMPS
+            } else {
+                b.description
+            };
+            let times = all.iter().filter(|d| **d == wanted).count();
+            assert_eq!(times, 1, "{wanted}");
+        }
+        assert!(unset("cherry-pick").len() == 1, "the search finds them");
+        keymap::apply_saved(&std::collections::BTreeMap::from([(
+            "JumpTab2.Anywhere".to_owned(),
+            keymap::UNBOUND.to_owned(),
+        )]));
+        let changed = listed();
+        for tab in ["Go to tab 1", "Go to tab 2", "Go to tab 9"] {
+            assert!(changed.contains(&tab), "{tab}: {changed:?}");
+        }
+        assert!(!changed.contains(&ALL_JUMPS));
+        keymap::apply_saved(&std::collections::BTreeMap::new());
+    }
+
     #[test]
     fn alternative_shortcuts_have_separate_keycaps() {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
         theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
-        let chords = keymap::all_keys(keymap::Command::Palette);
+        let chords = keymap::all_keys(Command::Palette);
         let modifier = if cfg!(target_os = "macos") {
             "Cmd"
         } else {
@@ -378,7 +557,7 @@ mod tests {
         let mut sheet = Cheatsheet::default();
         let tab = || {
             vec![egui::Event::Key {
-                key: egui::Key::Tab,
+                key: Key::Tab,
                 physical_key: None,
                 pressed: true,
                 repeat: false,

@@ -336,7 +336,10 @@ impl Browser {
                 f.cancel_label("Close");
             })
             .show(ctx);
-        if (host, source) != (self.host, self.source) && !self.fixture {
+        if self.fixture {
+            (self.host, self.source) = (host, source);
+        }
+        if (host, source) != (self.host, self.source) {
             // Another list: picking it is asking for it.
             self.reset();
             (self.host, self.source) = (host, source);
@@ -460,6 +463,7 @@ impl Browser {
                         *action = Some(Action::MoreAccountRepositories);
                     }
                 }
+                crate::ui::kit::surface::reveal_focus(ui);
             });
         if self.truncated {
             let most = crate::number_format::count(ui, MAX_LISTED);

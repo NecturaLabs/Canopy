@@ -146,6 +146,7 @@ fn files(ui: &mut Ui, tab: &RepoTab, can: bool, why: &str, actions: &mut Vec<Act
                     .tooltip(&f.path)
                     .show(ui);
             }
+            crate::ui::kit::surface::reveal_focus(ui);
         });
     if missing > LISTED_FILES {
         note(
@@ -244,6 +245,7 @@ fn patterns(
                             );
                         });
                     }
+                    crate::ui::kit::surface::reveal_focus(ui);
                 });
         }
     }
@@ -355,6 +357,7 @@ fn locks(
                             );
                         });
                     }
+                    crate::ui::kit::surface::reveal_focus(ui);
                 });
         }
     }

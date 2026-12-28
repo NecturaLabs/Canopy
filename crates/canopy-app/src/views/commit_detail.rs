@@ -9,13 +9,14 @@ use canopy_core::forge::Forge;
 use canopy_core::{CommitDetails, DiffSource, FileEntry, SignatureStatus, short_id};
 
 use crate::action::Action;
+use crate::panes::{self, Pane};
 use crate::tab::{DetailsError, FileSelection, RepoTab};
 use crate::ui::kit::avatar::{Avatar, AvatarSize, Person};
 use crate::ui::kit::button::LinkButton;
 use crate::ui::kit::git::{ChangeBadge, diff_counts_galley};
 use crate::ui::kit::overlay::{Popover, TooltipExt};
 use crate::ui::kit::progress::Spinner;
-use crate::ui::kit::row::{ListRow, PAD, RowKind};
+use crate::ui::kit::row::{ListRow, PAD, Roving, RowKind};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::{Button, IconButton, Size, menu, paint};
 use crate::ui::theme::{self, Style, palette};
@@ -74,6 +75,7 @@ pub fn show(
         .show_separator_line(false)
         .frame(egui::Frame::new().fill(s.pane).inner_margin(pad))
         .show(ui, |ui| {
+            panes::mark(ui.ctx(), Pane::Files, ui.max_rect());
             ui.spacing_mut().scroll = theme::solid_scroll();
             ui.spacing_mut().item_spacing.y = if tab.history_layout.compact {
                 theme::CONTROL_INSET
@@ -118,7 +120,10 @@ pub fn show(
         });
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(s.pane))
-        .show(ui, |ui| diff::show(ui, tab, actions));
+        .show(ui, |ui| {
+            panes::mark(ui.ctx(), Pane::Detail, ui.max_rect());
+            diff::show(ui, tab, actions);
+        });
     let rect = meta.response.rect;
     let handle = SplitHandle::new("detail-meta", &mut width, SplitAxis::Columns)
         .range(lo..=hi)
@@ -218,6 +223,7 @@ fn header(
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
             let row = ui.max_rect();
+            panes::mark(ui.ctx(), Pane::Commit, row);
             paint_header_strip(ui, row);
             let top = Rect::from_min_max(
                 pos2(row.left() + PANE_HEADER_PAD.0, row.top()),
@@ -612,6 +618,7 @@ fn message_block(ui: &mut Ui, room: f32, body: impl FnOnce(&mut Ui)) {
                 .show(ui, body);
         });
     paint::scroll_fade(ui, &out, s.pane);
+    crate::ui::kit::surface::scroll_stop(ui, &out, "Commit message");
 }
 
 /// The commit message after its summary line, trimmed.
@@ -943,6 +950,20 @@ fn file_stats(ui: &mut Ui, d: &CommitDetails) {
 }
 
 fn files(ui: &mut Ui, d: &CommitDetails, tab: &mut RepoTab, actions: &mut Vec<Action>) {
+    // One Tab stop: the arrows move through the files and show each one's diff.
+    let open = tab
+        .file
+        .as_ref()
+        .and_then(|open| d.files.iter().position(|f| f.path == open.entry.path));
+    let list = Roving::new(
+        ui.ctx(),
+        ("commit-files", &tab.path, d.oid),
+        d.files.len(),
+        None,
+    );
+    if let Some(open) = open {
+        list.follow(ui.ctx(), open);
+    }
     virtual_rows(ui, d.files.len(), file_row_height(), |ui, i| {
         let f = &d.files[i];
         let selected = tab.file.as_ref().is_some_and(|s| s.entry.path == f.path);
@@ -950,7 +971,7 @@ fn files(ui: &mut Ui, d: &CommitDetails, tab: &mut RepoTab, actions: &mut Vec<Ac
         let missing = tab
             .not_downloaded
             .contains(&(DiffSource::Commit(d.oid), f.path.clone()));
-        let row = file_list_row(ui, f, selected, missing, id);
+        let row = file_list_row(ui, f, selected, missing, id, Some((list, i)));
         if row.clicked() {
             tab.select_file(FileSelection {
                 source: DiffSource::Commit(d.oid),
@@ -970,6 +991,15 @@ fn files(ui: &mut Ui, d: &CommitDetails, tab: &mut RepoTab, actions: &mut Vec<Ac
             }
         });
     });
+    if let Some((_, to)) = list.moved(ui.ctx())
+        && let Some(f) = d.files.get(to)
+    {
+        tab.select_file(FileSelection {
+            source: DiffSource::Commit(d.oid),
+            entry: f.clone(),
+            conflicted: false,
+        });
+    }
 }
 
 /// The details could not be loaded: git's reason and, when downloading can fix it (a partial
@@ -1074,12 +1104,18 @@ pub fn visible_rows(n: usize, row_h: f32, top: f32, min_y: f32, max_y: f32) -> R
 /// Draws a list of `n` rows of height `row_h` at the cursor, calling `row` only for the rows in
 /// view and reserving the space of the others, so a list of thousands costs only its visible
 /// rows. Rows must allocate exactly `row_h` and give themselves ids that do not depend on their
-/// position (they come and go while scrolling).
+/// position (they come and go while scrolling). One more row is drawn past each edge, out of
+/// sight, so Tab finds the next one there and it scrolls into view.
 pub fn virtual_rows(ui: &mut Ui, n: usize, row_h: f32, mut row: impl FnMut(&mut Ui, usize)) {
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     let clip = ui.clip_rect();
-    let range = visible_rows(n, row_h, ui.cursor().min.y, clip.min.y, clip.max.y);
+    let seen = visible_rows(n, row_h, ui.cursor().min.y, clip.min.y, clip.max.y);
+    let range = if seen.is_empty() {
+        seen
+    } else {
+        seen.start.saturating_sub(1)..(seen.end + 1).min(n)
+    };
     let width = ui.available_width();
     if range.start > 0 {
         ui.allocate_space(vec2(width, crate::ui::count_f32(range.start) * row_h));
@@ -1090,6 +1126,7 @@ pub fn virtual_rows(ui: &mut Ui, n: usize, row_h: f32, mut row: impl FnMut(&mut 
     if range.end < n {
         ui.allocate_space(vec2(width, crate::ui::count_f32(n - range.end) * row_h));
     }
+    crate::ui::kit::surface::reveal_focus(ui);
     ui.spacing_mut().item_spacing.y = spacing;
 }
 
@@ -1102,15 +1139,25 @@ pub fn file_row_height() -> f32 {
 /// [`ListRow`] (selection is the wash, with no side bar). `id` identifies the row across frames
 /// (for hover and its context menu). Lists of these are [`file_row_height`] apart.
 ///
-/// `not_downloaded` marks a file a partial clone could not download.
+/// `not_downloaded` marks a file a partial clone could not download. `list` is the row's place in a
+/// list with one Tab stop.
 pub fn file_list_row(
     ui: &mut Ui,
     f: &FileEntry,
     selected: bool,
     not_downloaded: impl Into<Missing>,
     id: egui::Id,
+    list: Option<(Roving, usize)>,
 ) -> egui::Response {
-    file_list_row_inner(ui, f, selected, not_downloaded.into(), id, 0.0, None)
+    file_list_row_inner(
+        ui,
+        f,
+        (selected, list),
+        not_downloaded.into(),
+        id,
+        0.0,
+        None,
+    )
 }
 
 /// [`file_list_row`] with actions revealed at its right end while it is hovered, selected or
@@ -1120,7 +1167,7 @@ pub fn file_list_row(
 pub fn file_list_row_with<'a>(
     ui: &mut Ui,
     f: &FileEntry,
-    selected: bool,
+    (selected, list): (bool, Option<(Roving, usize)>),
     not_downloaded: impl Into<Missing>,
     id: egui::Id,
     actions_width: f32,
@@ -1129,7 +1176,7 @@ pub fn file_list_row_with<'a>(
     file_list_row_inner(
         ui,
         f,
-        selected,
+        (selected, list),
         not_downloaded.into(),
         id,
         actions_width,
@@ -1170,7 +1217,7 @@ type RowActions<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
 fn file_list_row_inner(
     ui: &mut Ui,
     f: &FileEntry,
-    selected: bool,
+    (selected, list): (bool, Option<(Roving, usize)>),
     missing: Missing,
     id: egui::Id,
     actions_width: f32,
@@ -1205,6 +1252,9 @@ fn file_list_row_inner(
         .kind(RowKind::File)
         .selected(selected)
         .tooltip(tip);
+    if let Some((list, index)) = list {
+        row = row.roving(list, index);
+    }
     if let Some(add) = actions {
         row = row.actions(add);
     }
@@ -1401,7 +1451,7 @@ mod tests {
             let mut drawn = 0.0;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 assert_eq!(file_row_height(), height, "{density:?}");
-                drawn = file_list_row(ui, &entry(), false, false, egui::Id::new("row"))
+                drawn = file_list_row(ui, &entry(), false, false, egui::Id::new("row"), None)
                     .rect
                     .height();
             });
@@ -1415,7 +1465,7 @@ mod tests {
         let ctx = ctx(Density::Comfortable);
         let f = entry();
         let nodes = spoken(&ctx, |ui| {
-            file_list_row(ui, &f, true, false, egui::Id::new("row"));
+            file_list_row(ui, &f, true, false, egui::Id::new("row"), None);
         });
         assert!(
             nodes.contains(&("src/views/history.rs".to_owned(), true)),
@@ -1833,11 +1883,19 @@ mod tests {
         for _ in 0..2 {
             nodes = spoken(&ctx, |ui| {
                 let width = super::icon_actions_width();
-                file_list_row_with(ui, &f, true, false, egui::Id::new("row"), width, |ui| {
-                    IconButton::new(icon::PLUS, "Stage file")
-                        .size(Size::Sm)
-                        .show(ui);
-                });
+                file_list_row_with(
+                    ui,
+                    &f,
+                    (true, None),
+                    false,
+                    egui::Id::new("row"),
+                    width,
+                    |ui| {
+                        IconButton::new(icon::PLUS, "Stage file")
+                            .size(Size::Sm)
+                            .show(ui);
+                    },
+                );
             });
         }
         assert!(

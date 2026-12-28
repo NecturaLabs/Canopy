@@ -217,6 +217,10 @@ pub struct SettingsScreen {
     default_clone_parent: Option<String>,
     /// The keyboard row waiting for its new key (`keymap::binding_id`).
     rebinding: Option<String>,
+    /// The key it waits for joins the row's keys instead of replacing them.
+    adding_key: bool,
+    /// The keyboard row whose Change button takes focus back once its new key is in.
+    refocus_key: Option<String>,
     /// Why the last key was refused, with the row it was for.
     key_note: Option<(String, String)>,
 }
@@ -447,9 +451,7 @@ impl SettingsScreen {
     /// Keyboard after the first row was given `j`, a single key, which an Anywhere row cannot
     /// take (the settings-keyboard-refused screenshot).
     pub fn refused_a_key() -> Self {
-        let first = crate::keymap::BINDINGS
-            .iter()
-            .find(|b| crate::keymap::is_remappable(b));
+        let first = crate::keymap::BINDINGS.first();
         let why = first
             .zip(crate::keymap::Chord::from_text("J"))
             .and_then(|(binding, chord)| crate::keymap::rebind_problem(binding, chord))
@@ -468,11 +470,18 @@ impl SettingsScreen {
         Self {
             section: Section::Keyboard,
             rebinding: crate::keymap::BINDINGS
-                .iter()
-                .find(|b| crate::keymap::is_remappable(b))
+                .first()
                 .map(crate::keymap::binding_id),
             ..Self::default()
         }
+    }
+
+    /// Takes the next key press for the keyboard row `id`: its only key, or one more (`add`).
+    fn listen_for_key(&mut self, ctx: &egui::Context, id: &str, add: bool) {
+        crate::keymap::start_capture(ctx);
+        self.rebinding = Some(id.to_owned());
+        self.adding_key = add;
+        self.key_note = None;
     }
 
     /// A repository page that stays selected while the screenshot fixture opens its tab.
@@ -7098,18 +7107,26 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
         && let Some(id) = screen.rebinding.take()
         && let Some(binding) = keymap::binding_by_id(&id)
     {
+        screen.refocus_key = Some(id.clone());
         match taken {
             keymap::Captured::Cancelled => {}
             keymap::Captured::Refused(reason) => screen.key_note = Some((id, reason.to_owned())),
             keymap::Captured::Key(chord) => {
-                if let Some(why) = keymap::rebind_problem(binding, chord) {
+                let (why, chords) = if screen.adding_key {
+                    let mut chords = binding.current_chords();
+                    chords.push(chord);
+                    (keymap::add_problem(binding, chord), chords)
+                } else {
+                    (keymap::rebind_problem(binding, chord), vec![chord])
+                };
+                if let Some(why) = why {
                     screen.key_note = Some((id, why));
                 } else {
-                    screen.key_note = None;
-                    if binding.chords == [chord] {
+                    screen.key_note = keymap::system_use(chord).map(|why| (id.clone(), why));
+                    if binding.chords == chords {
                         s.keybindings.remove(&id);
                     } else {
-                        s.keybindings.insert(id, chord.to_text());
+                        s.keybindings.insert(id, keymap::keys_to_text(&chords));
                     }
                 }
             }
@@ -7127,7 +7144,7 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                 ui,
                 concat!(
                     "Anywhere keys also work while typing; single keys only outside text fields. ",
-                    "Set or Change records the key you press; Esc cancels."
+                    "Set, Change and + record the key you press; Esc cancels."
                 ),
             );
         });
@@ -7151,11 +7168,12 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                     .filter(|(row, _)| *row == id)
                     .map(|(_, why)| why.clone());
                 let keys = b.keys();
+                let searched = keys.join(" ");
                 noted_row_layout(
                     ui,
                     b.description,
                     None,
-                    &keys,
+                    &searched,
                     &|ui| {
                         if let Some(why) = &refused {
                             ui.add(
@@ -7171,18 +7189,11 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                     "",
                     None,
                     |ui| {
-                        if !keymap::is_remappable(b) {
-                            Keycap::new(keys.clone()).show(ui);
-                            return;
-                        }
-                        let shortcut_button = |ui: &mut Ui, button: Button, action: &str| {
-                            let response = button.show(ui);
+                        let named = |ui: &Ui, response: Response, action: &str| {
                             ui.ctx().accesskit_node_builder(response.id, |node| {
                                 let description = b.description;
                                 let shared = keymap::BINDINGS.iter().any(|other| {
-                                    other.section != b.section
-                                        && other.description == description
-                                        && keymap::is_remappable(other)
+                                    other.section != b.section && other.description == description
                                 });
                                 node.set_label(if shared {
                                     format!("{action}: {description} ({})", section.title())
@@ -7191,6 +7202,10 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                                 });
                             });
                             response
+                        };
+                        let shortcut_button = |ui: &mut Ui, button: Button, action: &str| {
+                            let response = button.show(ui);
+                            named(ui, response, action)
                         };
                         // Right to left: Change is rightmost.
                         if waiting {
@@ -7203,11 +7218,16 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                             {
                                 keymap::cancel_capture();
                                 screen.rebinding = None;
+                                screen.refocus_key = Some(id.clone());
                             }
                             ui.label(
-                                RichText::new("Press the new shortcut")
-                                    .size(theme::metrics().meta_size)
-                                    .color(p.accent),
+                                RichText::new(if screen.adding_key {
+                                    "Press another shortcut"
+                                } else {
+                                    "Press the new shortcut"
+                                })
+                                .size(theme::metrics().meta_size)
+                                .color(p.accent),
                             );
                             return;
                         }
@@ -7223,10 +7243,12 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                                 .id_salt(("keys-change", &id)),
                             accessible_action,
                         );
+                        if screen.refocus_key.as_ref() == Some(&id) {
+                            screen.refocus_key = None;
+                            change.request_focus();
+                        }
                         if change.clicked() {
-                            keymap::start_capture(ui.ctx());
-                            screen.rebinding = Some(id.clone());
-                            screen.key_note = None;
+                            screen.listen_for_key(ui.ctx(), &id, false);
                         }
                         // Closing a dialog and opening a row's menu have no other way in from the
                         // keyboard.
@@ -7270,8 +7292,19 @@ fn keyboard(ui: &mut Ui, screen: &mut SettingsScreen, s: &mut Settings) {
                                     .color(p.text_dim),
                             );
                         } else {
-                            for key in keys.rsplit("  ·  ") {
-                                Keycap::new(key.to_owned()).show(ui);
+                            // A row with every key it can have keeps the button's place.
+                            let full = keys.len() >= keymap::MAX_KEYS;
+                            let add = IconButton::new(icon::PLUS, "Add another shortcut")
+                                .size(Size::Sm)
+                                .enabled(!full)
+                                .disabled_reason("This action has as many shortcuts as it can")
+                                .id_salt(("keys-add", &id))
+                                .show(ui);
+                            if named(ui, add, "Add shortcut").clicked() {
+                                screen.listen_for_key(ui.ctx(), &id, true);
+                            }
+                            for key in keys.iter().rev() {
+                                Keycap::new(key.clone()).show(ui);
                             }
                         }
                     },
