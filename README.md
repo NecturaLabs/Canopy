@@ -57,8 +57,9 @@ graph and command palette of GitKraken, and the breadth of operations of Sourcet
 - **Tags and stashes**: lightweight and annotated tags with push and delete; stash save (with a
   message, optionally including untracked files), apply, pop and drop.
 - **Commit actions**: checkout (detached), new branch or tag here, cherry-pick, revert, reset the
-  current branch here (soft, mixed or hard), copy SHA or message.
-- **In-progress operations**: a banner for merge, rebase and cherry-pick with continue and abort.
+  current branch to it (soft, mixed or hard), copy the commit ID or message.
+- **In-progress operations**: a banner for merge, rebase and cherry-pick with abort, and continue
+  where a commit does not finish it.
 - **GitHub and GitLab**: open a commit, branch or remote on its host, and list, read, create,
   check out, comment on, approve, merge and close pull and merge requests (self-hosted GitLab
   included) through the host's API (REST, and one GraphQL query for the list's checks and

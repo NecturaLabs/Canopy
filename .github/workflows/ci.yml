@@ -2,13 +2,14 @@ name: CI
 
 # Every push to one of this repository's branches runs CI, whether or not it has a pull request,
 # so working branches are tested on their own and a pull request shows the run of its head commit.
-# Dependabot's branches are pushes too. A pull request from a fork runs CI through the
-# pull_request trigger (no secrets, a read-only token); a pull request from a branch of this
-# repository is already covered by that branch's push run, so its pull_request run does nothing.
+# Dependabot's branches are pushes too. A pull request from a fork has no push here: ci-fork.yml
+# calls this workflow for it. There is no pull_request trigger here on purpose: a pull request from a
+# branch of this repository would start a second run that tests nothing, and its skipped checks, which
+# GitHub counts as passed, could let it merge untested.
 on:
   push:
     branches: ["**"]
-  pull_request:
+  workflow_call:
 
 permissions: {}
 
@@ -36,9 +37,6 @@ jobs:
   # runs.
   changes:
     name: What changed
-    # Every other job needs this one, so a pull request from a branch of this repository skips
-    # the whole run.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -243,8 +241,8 @@ jobs:
           cargo +1.95 check --workspace --locked
 
   # The rulesets require one check for the test matrix and the MSRV check. It runs even when a
-  # dependency was cancelled, since a skipped job satisfies a required check. A documentation-only
-  # push or a pull request already covered by its push can skip either dependency.
+  # dependency was cancelled, since a skipped job satisfies a required check. Both dependencies are
+  # skipped when no code changed or CI already passed the same tree.
   tests:
     name: Tests
     runs-on: ubuntu-latest
@@ -253,16 +251,21 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Tests and the MSRV check passed or were skipped
+      - name: Tests and the MSRV check passed, or no code changed
         env:
           CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
           RESULT: ${{ needs.test.result }}
           MSRV: ${{ needs.msrv.result }}
         run: |
-          echo "What changed: $CHANGES; test jobs: $RESULT; MSRV: $MSRV"
-          for r in "$CHANGES" "$RESULT" "$MSRV"; do
-            [[ $r == success || $r == skipped ]] || exit 1
-          done
+          echo "What changed: $CHANGES; code changed: $CODE; test jobs: $RESULT; MSRV: $MSRV"
+          [[ $CHANGES == success ]] || exit 1
+          case $CODE in
+            true) expected=success ;;
+            false) expected=skipped ;;
+            *) exit 1 ;;
+          esac
+          [[ $RESULT == "$expected" && $MSRV == "$expected" ]]
 
   # The quick checks share one job, so a run starts fewer jobs. Every check runs even when an earlier one failed, so one
   # run reports them all. A documentation-only change runs only the documentation check.

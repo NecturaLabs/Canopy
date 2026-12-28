@@ -482,7 +482,7 @@ fn values_shown_but_not_offered_are_no_choices() {
             .to_string();
         assert_eq!(
             error,
-            format!("Canopy does not write push.default = {value}, though git accepts it.")
+            format!("Canopy does not write push.default = {value}, though Git accepts it.")
         );
     }
     for setting in Setting::ALL {

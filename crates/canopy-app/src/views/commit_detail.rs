@@ -465,7 +465,7 @@ fn commit_ids(ui: &mut Ui, d: &CommitDetails, tab: &mut RepoTab, actions: &mut V
         .plain_text()
         .size(Size::Xs)
         .show(ui)
-        .kit_tooltip("Copy the commit id")
+        .kit_tooltip("Copy the commit ID")
         .detail(d.oid.to_string())
         .show();
     parts.push(copy.rect.width());

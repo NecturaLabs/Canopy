@@ -304,7 +304,7 @@ impl Offer {
 
 /// The help for a git operation the host refused to sign in: the user name and password or token
 /// come from git's credential helper or Canopy's prompt, neither of which Canopy's settings hold.
-const GIT_SIGN_IN_REFUSED: &str = "The host did not accept the user name and password git sent. \
+const GIT_SIGN_IN_REFUSED: &str = "The host did not accept the user name and password Git sent. \
                                    GitHub and GitLab take an access token as the password.";
 
 fn error_help(
@@ -2512,7 +2512,7 @@ mod tests {
             .expect("the stack")
     }
 
-    /// #253: a row of actions at the bottom of a view (the resolver's Save resolved file) stays
+    /// #253: a row of actions at the bottom of a view (the resolver's Mark resolved) stays
     /// clickable while a card shows: the stack rises above it, only while the row is there and
     /// only when it would cover it.
     #[test]

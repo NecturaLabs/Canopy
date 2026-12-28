@@ -108,6 +108,33 @@ pub fn text_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 {
         .x
 }
 
+/// What a label calls the commit that is checked out: its branch, or that `HEAD` is detached.
+pub fn head_name(head: &canopy_core::HeadInfo) -> &str {
+    head.branch.as_deref().unwrap_or("detached HEAD")
+}
+
+/// The most room two branch names in one menu entry take together. A menu is as wide as its
+/// widest entry, and nothing shortens one that is wider than the window.
+const MENU_NAMES_WIDTH: f32 = 240.0;
+
+/// A menu entry about two branches, such as "Merge topic into main": `lead`, `first`, `link`,
+/// `second`. Long names are cut in the middle; a short one leaves its room to the other.
+pub fn two_names(ui: &egui::Ui, lead: &str, first: &str, link: &str, second: &str) -> String {
+    let font = egui::FontId::proportional(super::theme::metrics().body_size);
+    let (a, b) = (text_width(ui, first, &font), text_width(ui, second, &font));
+    let half = MENU_NAMES_WIDTH / 2.0;
+    let first = elide_middle(ui, first, &font, (MENU_NAMES_WIDTH - b).max(half));
+    let second = elide_middle(ui, second, &font, (MENU_NAMES_WIDTH - a).max(half));
+    format!("{lead} {first} {link} {second}")
+}
+
+/// A menu entry about one branch, such as "Reset main to here", its name cut like [`two_names`]'.
+pub fn menu_name(ui: &egui::Ui, lead: &str, name: &str, tail: &str) -> String {
+    let font = egui::FontId::proportional(super::theme::metrics().body_size);
+    let name = elide_middle(ui, name, &font, MENU_NAMES_WIDTH);
+    format!("{lead} {name} {tail}")
+}
+
 /// `text` cut in its middle with an ellipsis until it fits in `max_width` when drawn in
 /// `font`: a path or branch name keeps its start and its end, the parts that name it.
 pub fn elide_middle(ui: &egui::Ui, text: &str, font: &egui::FontId, max_width: f32) -> String {
@@ -160,6 +187,48 @@ pub fn wrapped_fact(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A long branch name in a menu entry is cut in its middle.
+    #[test]
+    fn a_menu_entry_keeps_both_ends_of_a_long_branch_name() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        crate::ui::theme::apply(
+            &ctx,
+            crate::ui::theme::ThemeId::Midnight,
+            crate::ui::theme::Appearance::STILL,
+        );
+        let long = format!("feature/{}-end", "long-".repeat(30));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert_eq!(
+                two_names(ui, "Merge", "topic", "into", "main"),
+                "Merge topic into main"
+            );
+            assert_eq!(
+                menu_name(ui, "Reset", "main", "to here"),
+                "Reset main to here"
+            );
+            let font = egui::FontId::proportional(crate::ui::theme::metrics().body_size);
+            for (first, second) in [(&*long, "main"), ("main", &*long), (&*long, &*long)] {
+                let label = two_names(ui, "Merge", first, "into", second);
+                assert!(text_width(ui, &label, &font) < 340.0, "{label}");
+                assert!(label.contains("feature/"), "{label}");
+                assert!(label.contains("-end"), "{label}");
+                if [first, second].contains(&"main") {
+                    assert!(label.contains("main"), "{label}");
+                }
+            }
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_detached_head_has_a_name_in_labels() {
+        let mut head = canopy_core::HeadInfo::default();
+        assert_eq!(head_name(&head), "detached HEAD");
+        head.branch = Some("main".into());
+        assert_eq!(head_name(&head), "main");
+    }
 
     /// F12: "· updated …" moves to the next line as one unit and drops its separator there.
     #[test]

@@ -83,7 +83,7 @@ impl Swept {
                 topic: Topic::Attention,
                 title: "Install folder locked",
                 body: format!(
-                    "{} is held by an install or update that may have been stopped.\nCanopy cannot tell whether it is still running.\nRemove it if none is.",
+                    "An earlier update may not have finished.\nIf no Canopy installer is running, delete this file:\n{}",
                     lock.display()
                 ),
             });
@@ -506,7 +506,9 @@ mod tests {
             "Canopy was stopped while updating /opt/canopy.\nThe previous version is back on disk."
         );
         assert!(
-            notices[2].body.starts_with("/opt/canopy/.lock is held by"),
+            notices[2]
+                .body
+                .ends_with("delete this file:\n/opt/canopy/.lock"),
             "{}",
             notices[2].body
         );

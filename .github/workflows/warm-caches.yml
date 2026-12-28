@@ -40,7 +40,8 @@ env:
 
 jobs:
   clippy:
-    name: Clippy
+    # Not "Clippy": the rulesets require a check of that name, and this one only fills the cache.
+    name: Warm Clippy cache
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

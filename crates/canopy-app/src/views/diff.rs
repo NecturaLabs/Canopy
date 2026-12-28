@@ -958,7 +958,7 @@ fn header(
                         .size(Size::Sm)
                         .icon(icon::USER_LIST)
                         .enabled(sel.can_blame())
-                        .disabled_reason("Git has no history for this file yet")
+                        .disabled_reason("This file has no commits yet")
                         .tooltip("Show who last changed each line")
                         .id_salt("diff-blame")
                         .show(ui)

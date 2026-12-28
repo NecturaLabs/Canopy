@@ -98,7 +98,7 @@ impl RepositorySection {
         match self {
             Self::Overview => (icon::FOLDER_SIMPLE, "Overview"),
             Self::Remotes => (icon::CLOUD, "Remotes and hosting"),
-            Self::Git => (icon::GIT_BRANCH, "Git behavior"),
+            Self::Git => (icon::GIT_BRANCH, "Pull, push and commit"),
             Self::Diffs => (icon::FILE_TEXT, "Diffs"),
             Self::Configuration => (icon::SLIDERS_HORIZONTAL, "Git configuration"),
         }
@@ -1138,20 +1138,21 @@ fn synonyms(title: &str) -> &'static str {
         "Author avatars" | "Download profile pictures" => {
             "avatar picture photo gravatar image profile"
         }
-        "Name" | "Email" | "Apply identity" | "Save to" | "Committer" => {
+        "Name" | "Email" | "Save name and email" | "Save to" | "Committer" => {
             "identity user author git config user.name user.email"
         }
         "Pull strategy" | "Fast-forward when pulling" => {
             "pull strategy rebase merge fast-forward ff only pull.ff"
         }
-        "Follow my git config" => "pull rebase pull.rebase pull.ff configuration follow default",
-        "Edit my git config" => "write change global config gitconfig recommended permission",
+        "Follow my Git config" => "pull rebase pull.rebase pull.ff configuration follow default",
+        "Edit my Git config" => "write change global config gitconfig recommended permission",
         "Prune on fetch" => "prune stale remote branches delete",
         "Update submodules" => "submodule recurse pull checkout clone recursive",
         "Discard in a submodule" => "submodule discard untracked clean delete reset",
         "Recurse into submodules" => "submodule.recurse submodule recursive git config",
         "Fetch in the background" => "auto fetch automatic interval minutes",
         "Remove deleted branches" => "prune gone stale merged local branches delete cleanup",
+        "A branch is old after (days)" => "stale cleanup clean up inactive worktree",
         "Add Signed-off-by" => "signoff sign-off dco trailer",
         "Check commit messages" => {
             "message lint linting summary subject length 72 wrap description"
@@ -1892,7 +1893,7 @@ struct Note {
 }
 
 /// How a note opens when git's own configuration decides a choice.
-const DECIDES: &str = "Your git configuration decides";
+const DECIDES: &str = "Your Git configuration decides";
 
 /// `key = value (where it is set)`, for a note.
 fn config_phrase(v: &ConfigValue) -> String {
@@ -1982,20 +1983,20 @@ fn pull_note(facts: &GitFacts, choice: PullChoice) -> Option<Note> {
     Some(if choice.follow_config {
         Note {
             text: format!(
-                "Your git configuration decides: {described}, so pulls use {}.",
+                "Your Git configuration decides: {described}, so pulls use {}.",
                 lowercase_label(configured.label())
             ),
             warn: false,
         }
     } else if configured == ours {
         Note {
-            text: format!("Matches your git configuration: {described}."),
+            text: format!("Matches your Git configuration: {described}."),
             warn: false,
         }
     } else {
         Note {
             text: format!(
-                "Canopy's pulls use this choice instead of your git configuration: {described}."
+                "Canopy's pulls use this choice instead of your Git configuration: {described}."
             ),
             warn: true,
         }
@@ -2075,7 +2076,7 @@ fn prune_tags_note(facts: &GitFacts, prune_tags: bool, follow: bool) -> Option<N
 
 /// What Canopy's Message cleanup row says under its title.
 const MESSAGE_CLEANUP_HELP: &str =
-    "What git removes from commit messages. Spaces and blank lines keeps # lines.";
+    "What Git removes from commit messages. Spaces and blank lines keeps # lines.";
 
 /// What the Conflict style row says under its title; one line even at zoom 1.6, also in the
 /// smallest window (`help_fits_on_one_line`).
@@ -2146,13 +2147,13 @@ fn config_note(
     let differ: Vec<&ConfigValue> = values.iter().copied().filter(|v| !ours(v)).collect();
     Some(if differ.is_empty() {
         Note {
-            text: format!("Matches your git configuration: {}.", phrases(values)),
+            text: format!("Matches your Git configuration: {}.", phrases(values)),
             warn: false,
         }
     } else {
         Note {
             text: format!(
-                "Canopy's {what} use this choice instead of your git configuration: {}.",
+                "Canopy's {what} use this choice instead of your Git configuration: {}.",
                 phrases(&differ),
             ),
             warn: true,
@@ -2586,7 +2587,7 @@ fn fixed_width(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> Response) -
 fn initial_branch_problem(text: &str) -> Option<&'static str> {
     let name = text.trim();
     (!name.is_empty() && !crate::views::dialogs::valid_ref_name(name)).then_some(
-        "Not a valid branch name: git refuses spaces, .., ~ ^ : ? * [ \\ and a leading -",
+        "Not a valid branch name: Git refuses spaces, .., ~ ^ : ? * [ \\ and a leading -",
     )
 }
 
@@ -3031,7 +3032,7 @@ fn tooltips(ui: &mut Ui, s: &mut Settings) {
     row_explained(
         ui,
         "Show tooltips",
-        "Helpful explains only what the screen doesn't show. All also describes every control.",
+        "Helpful: names, shortcuts and cut-off text. All: every control.",
         "Helpful shows an icon's name, why something is unavailable, cut-off text, shortcuts, full dates and addresses. Off still says why something is unavailable.",
         |ui| {
             revert(ui, &mut s.tooltips, &DEFAULTS.tooltips, "Show tooltips");
@@ -3432,7 +3433,7 @@ pub(crate) fn source_label(source: Option<&Source>) -> String {
 fn source_label_in(source: Option<&Source>, home: &Path) -> String {
     match source {
         Some(Source::Environment(key)) => format!("the {key} environment variable"),
-        Some(Source::Config { scope, .. }) if scope == "command" => "the git command line".into(),
+        Some(Source::Config { scope, .. }) if scope == "command" => "the Git command line".into(),
         Some(Source::Config { scope, origin }) => {
             let file = origin.strip_prefix("file:").unwrap_or(origin);
             // The usual files are named by what they cover, then by path; an included file by its
@@ -3451,8 +3452,8 @@ fn source_label_in(source: Option<&Source>, home: &Path) -> String {
             let covers = match scope.as_str() {
                 "local" if usual => "this repository",
                 "worktree" if usual => "this worktree",
-                "global" if usual => "your global git config",
-                "system" if usual => "the system git config",
+                "global" if usual => "your global Git config",
+                "system" if usual => "the system Git config",
                 _ => return path,
             };
             format!("{covers} ({path})")
@@ -3544,7 +3545,7 @@ fn identity_group(
         screen.identity_name = identity.map_or_else(String::new, |i| chosen(&i.author.name));
         screen.identity_email = identity.map_or_else(String::new, |i| chosen(&i.author.email));
     }
-    heading(ui, "Identity for future commits");
+    heading(ui, "Your name and email");
     // Status lines are not settings: a search shows only the rows.
     if !Filter::searching(ui.ctx()) {
         identity_status(ui, identity, error);
@@ -3556,7 +3557,7 @@ fn identity_group(
         identity
             .map(pick)
             .filter(|f| !f.explicit() && !f.value.is_empty())
-            .map_or_else(String::new, |f| format!("{} (guessed by git)", f.value))
+            .map_or_else(String::new, |f| format!("{} (guessed by Git)", f.value))
     };
     noted_row_layout(
         ui,
@@ -3633,8 +3634,8 @@ fn identity_group(
         !screen.identity_name.trim().is_empty() && !screen.identity_email.trim().is_empty();
     row(
         ui,
-        "Apply identity",
-        "Existing commits keep their authors.",
+        "Save name and email",
+        "Applies to new commits only.",
         |ui| {
             // Right to left: the primary action is rightmost.
             if Button::new("Save identity")
@@ -3701,10 +3702,10 @@ fn git_config_editor(
             ui,
             match (editable, scope) {
                 (false, Scope::Global) => {
-                    "Read only. Turn on Edit my git config above to change these."
+                    "Read only. Turn on Edit my Git config above to change these."
                 }
                 (false, _) => {
-                    "Read only. Turn on Edit my git config in Settings → Git to change these."
+                    "Read only. Turn on Edit my Git config in Settings → Git to change these."
                 }
                 (true, Scope::Global) => "Changes apply to Git everywhere, not only in Canopy.",
                 (true, _) => "Changes apply to this repository everywhere, not only in Canopy.",
@@ -3974,34 +3975,34 @@ fn git(
     let f = facts.as_deref();
     let follow = s.follow_git_config;
     // While Canopy follows the git configuration, a choice it sets is not Canopy's to make.
-    heading(ui, "Your git configuration");
+    heading(ui, "Your Git configuration");
     facts_error(ui, f);
     row(
         ui,
-        "Follow my git config",
-        "Where your git configuration sets one of these choices, it wins over Canopy's.",
+        "Follow my Git config",
+        "Where your Git configuration sets a choice below, it overrides Canopy's.",
         |ui| {
             revert(
                 ui,
                 &mut s.follow_git_config,
                 &DEFAULTS.follow_git_config,
-                "Follow my git config",
+                "Follow my Git config",
             );
-            switch(ui, &mut s.follow_git_config, "Follow my git config");
+            switch(ui, &mut s.follow_git_config, "Follow my Git config");
         },
     );
     row(
         ui,
-        "Edit my git config",
-        "Lets Canopy write the git settings you choose here. Canopy works without it.",
+        "Edit my Git config",
+        "Lets Canopy write the Git settings you choose here. Canopy works without it.",
         |ui| {
             revert(
                 ui,
                 &mut s.edit_git_config,
                 &DEFAULTS.edit_git_config,
-                "Edit my git config",
+                "Edit my Git config",
             );
-            switch(ui, &mut s.edit_git_config, "Edit my git config");
+            switch(ui, &mut s.edit_git_config, "Edit my Git config");
         },
     );
     let editable = s.edit_git_config;
@@ -4009,7 +4010,7 @@ fn git(
         row(
             ui,
             "Recommended settings",
-            "Writes the recommended values to your global git config. Signing and line endings stay.",
+            "Writes the recommended values to your global Git config. Signing and line endings stay.",
             |ui| {
                 let reason = git_config_disabled_reason(f.is_some(), screen.git_config_pending);
                 if confirm_button(
@@ -4200,14 +4201,14 @@ fn git(
     heading(ui, "Cleanup");
     row(
         ui,
-        "Stale cleanup after (days)",
-        "Clean up stale… lists worktrees and branches idle this long, and asks before removing any.",
+        "A branch is old after (days)",
+        "Clean up old branches and worktrees… lists those idle this long and asks before removing any.",
         |ui| {
             revert(
                 ui,
                 &mut s.stale_inactivity_days,
                 &DEFAULTS.stale_inactivity_days,
-                "Stale cleanup after (days)",
+                "A branch is old after (days)",
             );
             stale_days(ui, s);
         },
@@ -4561,7 +4562,7 @@ fn git_differences(
         if facts.error.is_some() {
             help_label(
                 ui,
-                "Some Git settings couldn't be read. This list may be incomplete.",
+                "Could not read some Git settings. This list may be incomplete.",
             );
         } else if lines.is_empty() {
             help_label(ui, "No differences from Canopy's recommendations.");
@@ -4586,14 +4587,14 @@ fn repo_git_behavior(
     let pull = s.pull_for(path);
     repo_row(
         ui,
-        "Follow my git config for pulls",
-        "Pulls use this repository's git configuration when it sets a strategy.",
+        "Follow my Git config for pulls",
+        "Pulls use this repository's Git configuration when it sets a strategy.",
         facts.and_then(|f| pull_note(f, pull)).as_ref(),
         |ui| {
             override_select(
                 ui,
                 "repo-pull-follow",
-                "Follow my git config for pulls",
+                "Follow my Git config for pulls",
                 &mut own.pull_follow_config,
                 s.follow_git_config,
                 DEFAULTS.follow_git_config,
@@ -4835,7 +4836,7 @@ fn repo_remotes(
         let problem = if typed.is_empty() {
             Some("Enter the remote's URL.")
         } else if canopy_core::ops::url_has_credentials(&typed) {
-            Some("Remove the user name and password: git asks for them when it needs them.")
+            Some("Remove the user name and password: Git asks for them when it needs them.")
         } else {
             None
         };
@@ -4928,7 +4929,7 @@ fn facts_error(ui: &mut Ui, facts: Option<&GitFacts>) {
     {
         Callout::new(
             Tone::Warning,
-            format!("Could not read your git configuration: {e}"),
+            format!("Could not read your Git configuration: {e}"),
         )
         .show(ui);
         ui.add_space(theme::SM);
@@ -5049,7 +5050,7 @@ fn signing_look(facts: &GitFacts) -> SigningLook {
             if signing.problem == Some(SigningProblem::KeyFileMissing) {
                 "the configured key file".to_owned()
             } else {
-                "git's default key for your committer identity".to_owned()
+                "Git's default key for your committer identity".to_owned()
             }
         },
         |k| {
@@ -5067,16 +5068,16 @@ fn signing_look(facts: &GitFacts) -> SigningLook {
     let problem = signing.problem.map(|problem| Note {
         text: match problem {
             SigningProblem::ProgramMissing => format!(
-                "{program} is not installed or not on the PATH, so every commit will fail. Install it, or set another signing program in your git configuration."
+                "{program} is not installed or not on the PATH, so every commit will fail. Install it, or set another signing program in your Git configuration."
             ),
-            SigningProblem::KeyNotSet => "SSH signing needs a signing key and none is set, so every commit will fail. Set your public key file as the signing key in your git configuration.".to_owned(),
+            SigningProblem::KeyNotSet => "SSH signing needs a signing key and none is set, so every commit will fail. Set your public key file as the signing key in your Git configuration.".to_owned(),
             SigningProblem::KeyFileMissing => {
                 let file = signing.key.as_deref().filter(|key| *key != "an SSH key")
                     .unwrap_or("of the signing key");
-                format!("The key file {file} does not exist, so every commit will fail. Correct the signing key in your git configuration.")
+                format!("The key file {file} does not exist, so every commit will fail. Correct the signing key in your Git configuration.")
             },
             SigningProblem::UnknownFormat => format!(
-                "\"{}\" is not a signing format git knows (OpenPGP, SSH or X.509), so every commit will fail. Choose one under Signing format.",
+                "\"{}\" is not a signing format Git knows (OpenPGP, SSH or X.509), so every commit will fail. Choose one under Signing format.",
                 signing.format
             ),
         },
@@ -5106,7 +5107,7 @@ fn signing_row(ui: &mut Ui, facts: &GitFacts, actions: &mut Vec<Action>) {
         // Right to left.
         Badge::new(look.badge).tone(look.tone).show(ui);
         if let Some(file) = file
-            && Button::new("Open git configuration")
+            && Button::new("Open Git configuration")
                 .ghost()
                 .size(Size::Sm)
                 .tooltip(format!("Edit {}", file.display()))
@@ -5263,7 +5264,7 @@ fn hosting_remote_row(ui: &mut Ui, s: &mut Settings, tab: &crate::tab::RepoTab) 
     repo_row(
         ui,
         "Hosting remote",
-        "Sets where requests, author pictures and links come from. Automatic follows the branch’s upstream, then origin, then the first eligible remote.",
+        "Sets where requests, author pictures and links come from. Automatic follows the branch's upstream, then origin, then the first eligible remote.",
         None,
         |ui| {
             if Select::new(&mut selected, &options)
@@ -5506,8 +5507,8 @@ fn repo_identity(
     let can_save = !screen.local_name.trim().is_empty() && !screen.local_email.trim().is_empty();
     row(
         ui,
-        "Apply identity",
-        "Saves the name and email for this repository only.",
+        "Save name and email",
+        "Applies to new commits in this repository only.",
         |ui| {
             if Button::new("Save to this repository")
                 .primary()
@@ -5547,7 +5548,7 @@ fn stale_days(ui: &mut Ui, s: &mut Settings) {
     if fixed_width(ui, COUNT_FIELD_WIDTH, |ui| {
         KitNumber::new(&mut days, STALE_DAYS)
             .step(1.0)
-            .name("Stale cleanup after (days)")
+            .name("A branch is old after (days)")
             .width(COUNT_FIELD_WIDTH)
             .id_salt("stale-inactivity-days")
             .show(ui)
@@ -6603,7 +6604,7 @@ fn privacy(
         ui,
         "Trusted folders",
         "A repository inside one of these folders is trusted, and so is everything below each folder.",
-        "A repository's hooks and settings can run programs on this computer, and git follows them when it downloads a partial clone's missing files. Canopy opens a repository outside these folders read-only and asks before trusting it. Trusting a folder trusts every repository inside it, linked worktrees and ones you clone later included, so the list keeps only the outer folder. Trust a folder only if everything in it comes from you or people you trust.",
+        "A repository's hooks and settings can run programs on this computer, and Git follows them when it downloads a partial clone's missing files. Canopy opens a repository outside these folders read-only and asks before trusting it. Trusting a folder trusts every repository inside it, linked worktrees and ones you clone later included, so the list keeps only the outer folder. Trust a folder only if everything in it comes from you or people you trust.",
         |ui| {
             if let Some(dir) = picker.show_labelled(
                 ui,
@@ -6627,7 +6628,7 @@ fn privacy(
         ui,
         "Trust safety",
         "Asks before a repository can change anything or run programs. Off, every repository is trusted.",
-        "With it on, a repository outside the trusted folders opens read-only: Canopy shows its history and diffs but stages, commits, fetches and downloads nothing, because those run git with the repository's own hooks and settings. Turning it off asks first, applies to every open repository at once, and keeps your trusted folders for when you turn it back on.",
+        "With it on, a repository outside the trusted folders opens read-only: Canopy shows its history and diffs but stages, commits, fetches and downloads nothing, because those run Git with the repository's own hooks and settings. Turning it off asks first, applies to every open repository at once, and keeps your trusted folders for when you turn it back on.",
         |ui| {
             switch(ui, &mut safe, "Trust safety");
         },
@@ -6680,8 +6681,8 @@ fn privacy(
     row_more(
         ui,
         "Log detail",
-        "Normal records operations and problems; Detailed adds every git command and API call.",
-        "Normal: start-up, each operation and its outcome, warnings and errors.\nDetailed: also every git command, API call and repository job, with timings.\nEverything: also the libraries' own messages, which Canopy does not filter.\n\nCanopy never logs tokens, passwords or answers to prompts, and removes URL credentials and commit messages from the git commands it logs.\n\nThe CANOPY_LOG or RUST_LOG environment variable overrides this setting.",
+        "Normal records operations and problems; Detailed adds every Git command and API call.",
+        "Normal: start-up, each operation and its outcome, warnings and errors.\nDetailed: also every Git command, API call and repository job, with timings.\nEverything: also the libraries' own messages, which Canopy does not filter.\n\nCanopy never logs tokens, passwords or answers to prompts, and removes URL credentials and commit messages from the Git commands it logs.\n\nThe CANOPY_LOG or RUST_LOG environment variable overrides this setting.",
         |ui| {
             revert(ui, &mut s.log_level, &DEFAULTS.log_level, "Log detail");
             let before = s.log_level;
@@ -9377,7 +9378,7 @@ mod tests {
                 .flatten()
                 .collect();
             assert!(
-                texts.contains(&"Some Git settings couldn't be read. This list may be incomplete.")
+                texts.contains(&"Could not read some Git settings. This list may be incomplete.")
             );
             assert!(expected.iter().all(|line| texts.contains(&line.as_str())));
             assert!(!texts.iter().any(|line| {
@@ -9622,16 +9623,16 @@ mod tests {
         assert!(!followed.warn);
         assert_eq!(
             followed.text,
-            "Your git configuration decides: Rebase when pulling set to rebase in your global \
-             git config (/home/me/.gitconfig), so pulls use rebase."
+            "Your Git configuration decides: Rebase when pulling set to rebase in your global \
+             Git config (/home/me/.gitconfig), so pulls use rebase."
         );
         assert!(!pull_note(&facts, own(PullMode::Rebase)).unwrap().warn);
         let overridden = pull_note(&facts, own(PullMode::Merge)).unwrap();
         assert!(overridden.warn);
         assert_eq!(
             overridden.text,
-            "Canopy's pulls use this choice instead of your git configuration: Rebase when \
-             pulling set to rebase in your global git config (/home/me/.gitconfig)."
+            "Canopy's pulls use this choice instead of your Git configuration: Rebase when \
+             pulling set to rebase in your global Git config (/home/me/.gitconfig)."
         );
     }
 
@@ -10051,7 +10052,7 @@ mod tests {
         assert!(
             recommended
                 .text
-                .starts_with("Your git configuration decides: Prune remote branches set to on")
+                .starts_with("Your Git configuration decides: Prune remote branches set to on")
                 && !recommended.text.contains("Recommended"),
             "{}",
             recommended.text
@@ -10174,7 +10175,7 @@ mod tests {
         assert!(!note.warn);
         assert!(
             note.text
-                .starts_with("Sign commits set to off in your global git config"),
+                .starts_with("Sign commits set to off in your global Git config"),
             "{}",
             note.text
         );
@@ -10226,7 +10227,7 @@ mod tests {
             (SigningProblem::KeyFileMissing, "id.pub does not exist"),
             (
                 SigningProblem::UnknownFormat,
-                "is not a signing format git knows",
+                "is not a signing format Git knows",
             ),
         ] {
             let look = signing_look(&signing("ssh", Some("id.pub"), Some(problem)));
@@ -10257,7 +10258,7 @@ mod tests {
             off.text
         );
         assert!(
-            off.text.contains("instead of your git configuration"),
+            off.text.contains("instead of your Git configuration"),
             "{}",
             off.text
         );
@@ -10616,7 +10617,7 @@ mod tests {
                 scope: "command".into(),
                 origin: "command line:".into(),
             }),
-            "the git command line"
+            "the Git command line"
         );
         assert_eq!(label(&local_source()), "this repository (.git/config)");
         assert_eq!(
@@ -10624,14 +10625,14 @@ mod tests {
                 scope: "global".into(),
                 origin: "file:/home/ada/.gitconfig".into(),
             }),
-            "your global git config (~/.gitconfig)"
+            "your global Git config (~/.gitconfig)"
         );
         assert_eq!(
             label(&Source::Config {
                 scope: "system".into(),
                 origin: "file:/etc/gitconfig".into(),
             }),
-            "the system git config (/etc/gitconfig)"
+            "the system Git config (/etc/gitconfig)"
         );
         assert_eq!(
             label(&Source::Config {
@@ -10711,7 +10712,7 @@ mod tests {
             "without a repository only the global configuration can be written"
         );
     }
-    /// The Git page drawn with `facts` as the global configuration and Edit my git config on (the
+    /// The Git page drawn with `facts` as the global configuration and Edit my Git config on (the
     /// read-only page: `the_git_configuration_is_read_only_until_editing_is_turned_on`); the
     /// AccessKit nodes it spoke.
     fn git_page(facts: GitFacts, follow: bool) -> Vec<crate::ui::kit::testkit::Spoken> {
@@ -10829,7 +10830,7 @@ mod tests {
             nodes
                 .iter()
                 .filter_map(|node| node.value.as_deref())
-                .any(|text| text.contains("your global git config")),
+                .any(|text| text.contains("your global Git config")),
             "the source is available: {nodes:?}"
         );
     }
@@ -10929,21 +10930,21 @@ mod tests {
                 PullStrategy::Rebase,
                 "pull.rebase",
                 "true",
-                "Rebase when pulling set to rebase in your global git config",
+                "Rebase when pulling set to rebase in your global Git config",
                 "Recommended: Don't rebase.",
             ),
             (
                 PullStrategy::Rebase,
                 "branch.main.rebase",
                 "true",
-                "Rebase when pulling for main set to rebase in your global git config",
+                "Rebase when pulling for main set to rebase in your global Git config",
                 "Recommended: Don't rebase.",
             ),
             (
                 PullStrategy::Merge,
                 "pull.ff",
                 "true",
-                "Fast-forward when pulling set to allow fast-forward in your global git config",
+                "Fast-forward when pulling set to allow fast-forward in your global Git config",
                 "Recommended: Fast-forward only.",
             ),
         ] {
@@ -11223,7 +11224,7 @@ mod tests {
         assert!(
             note.description
                 .as_deref()
-                .is_some_and(|d| d.starts_with("Set in your global git config")),
+                .is_some_and(|d| d.starts_with("Set in your global Git config")),
             "{note:?}"
         );
         assert!(
@@ -11246,7 +11247,7 @@ mod tests {
             ..GitFacts::default()
         };
         let row = format!("{:?}", git_page(facts, true));
-        assert!(row.contains("your global git config"), "{row}");
+        assert!(row.contains("your global Git config"), "{row}");
         assert!(!row.contains("file:/home/me/.gitconfig"), "{row}");
     }
 
@@ -11293,7 +11294,7 @@ mod tests {
         assert!(!local[0].disabled, "{local:?}");
     }
 
-    /// Edit my git config is off by default; until it is on, the editor shows its values as text
+    /// Edit my Git config is off by default; until it is on, the editor shows its values as text
     /// with no control and the caption says how to change that, at both scopes.
     #[test]
     fn the_git_configuration_is_read_only_until_editing_is_turned_on() {
@@ -11686,7 +11687,7 @@ mod tests {
                 .and_then(|n| n.description.clone())
                 .expect("the row says where the value is set");
             assert!(
-                note.starts_with("Set in your global git config"),
+                note.starts_with("Set in your global Git config"),
                 "{value}: {note}"
             );
             assert_eq!(
@@ -11795,8 +11796,8 @@ mod tests {
         }
     }
 
-    /// Canopy's Pull strategy follows the repository's own "Follow my git config for pulls" and its
-    /// Prune on fetch the global Follow my git config: a row is offered exactly when Canopy's choice,
+    /// Canopy's Pull strategy follows the repository's own "Follow my Git config for pulls" and its
+    /// Prune on fetch the global Follow my Git config: a row is offered exactly when Canopy's choice,
     /// not git's configuration, decides what the operation does (#230).
     #[test]
     fn canopys_pull_and_prune_choices_show_only_where_canopy_decides() {
@@ -12228,7 +12229,7 @@ mod tests {
             assert!(
                 lines
                     .iter()
-                    .any(|line| line.contains(key) && line.contains("your global git config")),
+                    .any(|line| line.contains(key) && line.contains("your global Git config")),
                 "missing {key}: {lines:?}"
             );
         }
@@ -12271,7 +12272,7 @@ mod tests {
         let lines = against_recommendation(&facts, &Settings::default(), Path::new("fixture"));
         assert_eq!(lines.len(), 1);
         assert!(
-            lines[0].starts_with("Sign commits set to on in your global git config"),
+            lines[0].starts_with("Sign commits set to on in your global Git config"),
             "{lines:?}"
         );
         assert!(lines[0].ends_with("Recommended before setting up a signing key: Off. Use recommended leaves it unchanged."), "{lines:?}");
