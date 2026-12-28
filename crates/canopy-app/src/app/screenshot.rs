@@ -277,8 +277,13 @@ impl CanopyApp {
             );
             return false;
         }
-        let primary = demo_forges[0].1.clone();
         tab.forges = demo_forges.into();
+        // The one the tab itself picks (the branch may track either): an offline host for any
+        // other would be replaced by a real one on the next frame.
+        let Some((_, primary)) = tab.forge().cloned() else {
+            tracing::error!("settings-repository-hosting-* needs hosting on Automatic");
+            return false;
+        };
         self.settings.download_avatars = false;
         if state == HostingShot::Off {
             self.settings.hosting_api = false;
@@ -1263,5 +1268,74 @@ mod tests {
             assert_eq!(HostingShot::of(name), Some(expected), "{name}");
         }
         assert_eq!(HostingShot::of("settings-repository-hosting"), None);
+    }
+
+    #[test]
+    fn a_staged_hosting_state_never_asks_for_a_real_host() {
+        let states = [
+            HostingShot::Off,
+            HostingShot::Rejected,
+            HostingShot::RateLimited,
+            HostingShot::Working,
+            HostingShot::NoCredential,
+            HostingShot::Unknown,
+        ];
+        // The branch tracks nothing, either demo remote's name, or a remote of its own.
+        for remote in [None, Some("origin"), Some("upstream"), Some("other")] {
+            for state in states {
+                let ctx = egui::Context::default();
+                let mut app = test_app();
+                app.tabs.push(test_tab(canopy_core::RepoSnapshot {
+                    branches: vec![canopy_core::BranchInfo {
+                        name: "topic".into(),
+                        target: None,
+                        is_head: true,
+                        upstream: remote.map(|remote| format!("{remote}/topic")),
+                        ahead: 0,
+                        behind: 0,
+                        worktree: None,
+                    }],
+                    branch_upstreams: remote
+                        .map(|remote| {
+                            let upstream = canopy_core::BranchUpstream {
+                                remote: remote.into(),
+                                branch: "topic".into(),
+                            };
+                            ("topic".to_owned(), upstream)
+                        })
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                }));
+                assert!(app.show_demo_hosting(&ctx, state), "{state:?}, {remote:?}");
+                let on = state != HostingShot::Off;
+                assert_eq!(app.settings.hosting_api, on, "{state:?}");
+                let tab = &app.tabs[app.active];
+                // What `RepoTab::ensure_host` compares before it starts a host.
+                assert_eq!(
+                    tab.host.as_ref().map(|host| &host.forge),
+                    tab.forge().map(|(_, forge)| forge).filter(|_| on),
+                    "{state:?}, {remote:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_hosting_state_is_not_staged_over_a_real_remote() {
+        let mut app = test_app();
+        let mut tab = test_tab(canopy_core::RepoSnapshot::default());
+        let real = canopy_core::forge::Forge {
+            path: "someone/project".to_owned(),
+            ..HostingShot::forges()[0].1.clone()
+        };
+        tab.forges = vec![("origin".to_owned(), real.clone())];
+        app.tabs.push(tab);
+        let before = app.settings.hosting_api;
+        assert!(!app.show_demo_hosting(&egui::Context::default(), HostingShot::Working));
+        let tab = &app.tabs[app.active];
+        assert!(tab.host.is_none());
+        assert_eq!(tab.forges[0].1, real);
+        assert_eq!(app.settings.hosting_api, before);
     }
 }
