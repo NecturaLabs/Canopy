@@ -179,11 +179,7 @@ impl MenuShot {
                 View::Requests,
                 egui::PointerButton::Primary,
             ),
-            "request-sort" => (
-                "Sort requests",
-                View::Requests,
-                egui::PointerButton::Primary,
-            ),
+            "request-sort" => ("Sort ", View::Requests, egui::PointerButton::Primary),
             _ => return None,
         };
         Some(Self {
