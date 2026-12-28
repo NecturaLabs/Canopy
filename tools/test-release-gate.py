@@ -255,13 +255,20 @@ class ReleaseGateTests(unittest.TestCase):
         # run of ci.yml for a branch's pull request, which skipped everything, let #461 merge while
         # the push run was still testing it.
         required = ["What changed", "Clippy", "Format, docs, tooling and dependencies", "Tests"]
-        triggers = re.search(r"(?ms)^on:\n(.*?)^\S", (ROOT / ".github/workflows/ci.yml").read_text())[1]
-        self.assertEqual(re.findall(r"(?m)^  ([\w-]+):", triggers), ["push", "workflow_call"])
+        for workflow, triggers in {
+            "ci.yml": '  push:\n    branches: ["**"]\n  workflow_call:\n',
+            "ci-fork.yml": "  pull_request:\n",
+        }.items():
+            with self.subTest(workflow=workflow):
+                text = (ROOT / ".github/workflows" / workflow).read_text()
+                self.assertEqual(re.search(r"(?ms)^on:\n(.*?)\n(?=\S)", text)[1], triggers)
         names = {name: job("ci.yml", name) for name in ("changes", "clippy", "checks", "tests")}
         self.assertEqual([re.match(r"    name: (.+)\n", body)[1] for body in names.values()], required)
         # A fork has no push run here, so its pull request reports them, from the result of all of CI.
         fork = "github.event.pull_request.head.repo.full_name != github.repository"
-        self.assertIn(f"\n    if: {fork}\n", job("ci-fork.yml", "ci"))
+        call = job("ci-fork.yml", "ci")
+        self.assertIn(f"\n    if: {fork}\n", call)
+        self.assertIn("\n    uses: ./.github/workflows/ci.yml\n", call)
         report = job("ci-fork.yml", "required")
         self.assertIn(f"\n    if: always() && {fork}\n", report)
         self.assertIn("name: ${{ matrix.check }}\n    needs: ci\n", report)
@@ -271,7 +278,8 @@ class ReleaseGateTests(unittest.TestCase):
         for path in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
             if path.name != "ci.yml":
                 with self.subTest(workflow=path.name):
-                    self.assertFalse(set(re.findall(r"(?m)^    name: (.+)$", path.read_text())) & set(required))
+                    names = re.findall(r"(?m)^    name:\s*(.+?)\s*$", path.read_text())
+                    self.assertFalse({name.strip("\"'") for name in names} & set(required))
 
     def test_every_step_that_needs_rust_comes_after_the_pin_is_installed(self):
         # cargo and rustup read rust-toolchain.toml and would install the toolchain unverified and
