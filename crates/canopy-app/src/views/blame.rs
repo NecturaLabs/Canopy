@@ -224,6 +224,8 @@ fn lines(
         .id_salt(("blame", path))
         .show_rows(ui, row_h, blame.lines.len(), |ui, rows| {
             ui.set_min_width(content_w);
+            let view_top = ui.clip_rect().top() - 0.5;
+            let mut first_whole = None;
             for i in rows {
                 let line = &blame.lines[i];
                 let commit = &blame.commits[line.commit];
@@ -232,6 +234,11 @@ fn lines(
                     Sense::hover(),
                 );
                 let starts = i == 0 || blame.lines[i - 1].commit != line.commit;
+                // The run's first line whole in view, when the run began above it.
+                let continues = first_whole.is_none() && rect.top() >= view_top;
+                if rect.top() >= view_top {
+                    first_whole.get_or_insert(i);
+                }
                 let commit_cell =
                     Rect::from_min_size(rect.min, vec2(ID_W + AUTHOR_W + DATE_W, row_h));
                 let response = ui.interact(
@@ -264,6 +271,8 @@ fn lines(
                 } else {
                     egui::CursorIcon::PointingHand
                 });
+                // Once for a run of lines, and again on the line being pointed at.
+                let named = starts || continues || response.hovered() || response.has_focus();
                 if response.hovered() {
                     response.kit_tooltip(tooltip(commit, iso)).show();
                 }
@@ -274,48 +283,44 @@ fn lines(
                 }
                 let cy = rect.center().y;
                 let mut x = rect.min.x + theme::SM;
-                if commit.is_uncommitted() {
-                    if starts {
-                        painter.text(
-                            pos2(x, cy),
-                            Align2::LEFT_CENTER,
-                            UNCOMMITTED,
-                            small.clone(),
-                            p.warning,
-                        );
-                    }
-                } else {
+                if named && commit.is_uncommitted() {
+                    painter.text(
+                        pos2(x, cy),
+                        Align2::LEFT_CENTER,
+                        UNCOMMITTED,
+                        small.clone(),
+                        p.warning,
+                    );
+                } else if named {
                     painter.text(
                         pos2(x, cy),
                         Align2::LEFT_CENTER,
                         short_id(commit.oid),
                         small.clone(),
-                        if starts { p.accent } else { p.text_faint },
+                        p.accent,
                     );
-                    if starts {
-                        let author = painter.layout(
-                            commit.author.clone(),
-                            FontId::proportional(m.meta_size),
-                            p.text,
-                            AUTHOR_W - theme::SM,
-                        );
-                        let clip = painter.with_clip_rect(Rect::from_min_size(
-                            pos2(rect.min.x + ID_W, rect.top()),
-                            vec2(AUTHOR_W - theme::XS, row_h),
-                        ));
-                        clip.galley(
-                            pos2(rect.min.x + ID_W, cy - author.size().y / 2.0),
-                            author,
-                            p.text,
-                        );
-                        painter.text(
-                            pos2(rect.min.x + ID_W + AUTHOR_W, cy),
-                            Align2::LEFT_CENTER,
-                            date(commit, iso),
-                            small.clone(),
-                            p.text_dim,
-                        );
-                    }
+                    let author = painter.layout(
+                        commit.author.clone(),
+                        FontId::proportional(m.meta_size),
+                        p.text,
+                        AUTHOR_W - theme::SM,
+                    );
+                    let clip = painter.with_clip_rect(Rect::from_min_size(
+                        pos2(rect.min.x + ID_W, rect.top()),
+                        vec2(AUTHOR_W - theme::XS, row_h),
+                    ));
+                    clip.galley(
+                        pos2(rect.min.x + ID_W, cy - author.size().y / 2.0),
+                        author,
+                        p.text,
+                    );
+                    painter.text(
+                        pos2(rect.min.x + ID_W + AUTHOR_W, cy),
+                        Align2::LEFT_CENTER,
+                        date(commit, iso),
+                        small.clone(),
+                        p.text_dim,
+                    );
                 }
                 x = rect.min.x + ID_W + AUTHOR_W + DATE_W + NUMBER_W;
                 painter.text(
@@ -421,6 +426,132 @@ mod tests {
         let read = tab.blame.as_ref().expect("still open");
         assert!(read.result.is_none(), "Retry reads the blame again");
         assert_ne!(tab.blame_serial(), serial, "a new request was sent");
+    }
+
+    /// A run of lines from one commit says so once, on its first line in view and under the
+    /// pointer; every line still opens the commit and names it to a screen reader.
+    #[test]
+    fn a_run_names_its_commit_once_and_again_under_the_pointer() {
+        use crate::ui::kit::testkit::{ctx, spoken};
+
+        let commit = |id: u8, author: &str| BlameCommit {
+            oid: git2::Oid::from_bytes(&[id; 20]).expect("an id"),
+            author: author.into(),
+            email: "a@example.com".into(),
+            time: 1_786_708_800,
+            summary: "Add metrics".into(),
+        };
+        let blame = Blame {
+            commits: vec![commit(1, "Ada"), commit(2, "Lin")],
+            lines: (0..100)
+                .map(|i| canopy_core::BlameLine {
+                    commit: usize::from((4..90).contains(&i)),
+                    text: format!("line {i}"),
+                })
+                .collect(),
+        };
+        let row_h = theme::metrics().diff_line_height;
+        let paint = |ctx: &egui::Context, pointer: Option<egui::Pos2>| {
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(900.0, 20.0 * row_h),
+                        )),
+                        events: pointer.map(egui::Event::PointerMoved).into_iter().collect(),
+                        ..Default::default()
+                    },
+                    |ui| lines(ui, "a.txt", &blame, 10, None, false, &mut Vec::new()),
+                );
+                out.textures_delta.clear();
+                texts = out
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::Shape::Text(t)
+                            if c.clip_rect.contains(t.visual_bounding_rect().center()) =>
+                        {
+                            Some((
+                                t.galley.text().to_owned(),
+                                t.visual_bounding_rect().center().y,
+                            ))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+            texts
+        };
+        let at = |texts: &[(String, f32)], what: &str| -> Vec<f32> {
+            texts
+                .iter()
+                .filter(|(t, _)| t == what)
+                .map(|(_, y)| *y)
+                .collect()
+        };
+        let (ada, lin) = ("0101010", "0202020");
+        let day = date(&blame.commits[0], false);
+        let ctx_ = ctx();
+        let still = paint(&ctx_, None);
+        assert_eq!(at(&still, ada).len(), 1, "{still:?}");
+        assert_eq!(at(&still, lin).len(), 1, "{still:?}");
+        assert_eq!(at(&still, &day).len(), 2);
+
+        // Under the pointer the run's commit is said again on that line, whole.
+        let top = at(&still, ada)[0];
+        let hovered = paint(&ctx_, Some(pos2(20.0, 2.0f32.mul_add(row_h, top))));
+        for (what, times) in [
+            (ada, 2),
+            ("Ada", 2),
+            (lin, 1),
+            ("Lin", 1),
+            (day.as_str(), 3),
+        ] {
+            assert_eq!(at(&hovered, what).len(), times, "{what}: {hovered:?}");
+        }
+
+        // Scrolled into the middle of a run, its first line in view names it.
+        let id = std::rc::Rc::new(std::cell::Cell::new(None));
+        let ctx_ = ctx();
+        for _ in 0..2 {
+            let mut out = ctx_.run_ui(egui::RawInput::default(), |ui| {
+                id.set(Some(
+                    ui.make_persistent_id(egui::IdSalt::new(("blame", "a.txt"))),
+                ));
+            });
+            out.textures_delta.clear();
+        }
+        let mut state = egui::scroll_area::State::default();
+        state.offset.y = 30.5 * row_h;
+        state.store(&ctx_, id.get().expect("the scroll area's id"));
+        let inside = paint(&ctx_, None);
+        assert!(
+            inside.iter().any(|(t, _)| t == "line 40"),
+            "scrolled: {inside:?}"
+        );
+        assert_eq!(at(&inside, lin).len(), 1, "{inside:?}");
+        let (name, first) = (at(&inside, lin)[0], at(&inside, "line 31")[0]);
+        assert!(
+            (name - first).abs() < 3.0,
+            "not on the first whole line: {inside:?}"
+        );
+
+        let nodes = spoken(&ctx(), |ui| {
+            lines(ui, "a.txt", &blame, 10, None, false, &mut Vec::new());
+        });
+        for line in 1..=4 {
+            assert!(
+                nodes.iter().any(|n| {
+                    n.role == egui::accesskit::Role::Button
+                        && n.label
+                            .as_deref()
+                            .is_some_and(|l| l.starts_with(&format!("Line {line}, {ada} by Ada")))
+                }),
+                "line {line} is not named"
+            );
+        }
     }
 
     /// #194: blame writes dates in Settings' calendar format, in the column, the hover and what
