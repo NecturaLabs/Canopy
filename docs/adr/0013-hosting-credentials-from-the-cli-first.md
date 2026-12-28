@@ -74,8 +74,9 @@ source, and the requests view says why when no source gave a token (`HostEvent::
 - **Bad:** the token is read once per hosting thread; a CLI sign-in renewed later is picked up when
   the tab's hosting thread restarts.
 - The CLIs' output formats are not a stable interface; the parser reads the lines it needs and
-  everything else is ignored. `glab auth status --show-token` and its `Token found:` line are as
-  of recent releases and unverified against every version.
+  everything else is ignored. `glab auth status --show-token` was read from two real releases,
+  1.53.0 and 1.141.0, on 2026-12-28; the tests hold what they printed. Releases in between and
+  after are unverified.
 
 ## Related
 

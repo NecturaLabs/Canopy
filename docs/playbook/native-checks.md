@@ -292,3 +292,28 @@ Checked on Linux (private Xvfb, 1440×900), build 2210 at `8df64c7`:
 the first attempt left both repositories unchanged; after the first commit, Canopy pushed
 `main` and showed “Up to date with origin/main.” This does not verify publishing to GitHub or
 GitLab, or links that open a page on either provider.
+
+## The real GitLab CLI without a GitLab account
+
+`glab` can be checked without an account: it signs in to whatever its configuration names. Download
+two releases (an old one and the current one) from the
+[GitLab CLI releases](https://gitlab.com/gitlab-org/cli/-/releases), verify the checksums, and start
+`tools/mock-hosting.py 8793 --gitlab`. Give `glab` a disposable `HOME` whose
+`~/.config/glab-cli/config.yml` (mode 600) lists `localhost:8793` under `hosts:` with a made-up
+`token`, `api_host: localhost:8793` and `api_protocol: http`, and turn `check_update` and `telemetry`
+off.
+
+1. Run `glab auth status --hostname localhost:8793 --show-token` and compare it with the fixtures in
+   `crates/canopy-hosting/src/cli_token.rs`. Run it for a host it does not know, with a name of 70 to
+   90 characters too: current releases break that message into lines anywhere. Stop the mock and run
+   it again for the failure.
+2. Start Canopy with that `glab` on its PATH, `CANOPY_HOSTING_API_BASE=http://127.0.0.1:8793`,
+   `localhost:8793` under Settings → Integrations → Self-hosted GitLab, and a repository whose remote
+   is `https://localhost:8793/team/demo.git`. Merge requests should list four rows, and Settings →
+   Accounts should name the account.
+
+On Linux with `glab` 1.141.0 and 1.53.0 (2026-12-28) both signed-in reports parsed, and the app
+listed the merge requests of a self-hosted host with the CLI's sign-in, with no token in its log. The
+check found that a long host name made Canopy show "ERROR" instead of the sign-in command; it no
+longer does. This is the real CLI against a stand-in server: a signed-in account on gitlab.com was
+not checked.
