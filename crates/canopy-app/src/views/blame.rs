@@ -2,7 +2,7 @@
 //! it, in place of the file's diff. A line's commit opens in History. Rows are virtualised so a
 //! long file stays fast.
 
-use egui::{Align, Align2, FontId, Layout, Rect, RichText, Sense, Ui, pos2, vec2};
+use egui::{Align2, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 
 use canopy_core::{Blame, BlameCommit, short_id};
@@ -15,6 +15,7 @@ use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::surface::EmptyState;
 use crate::ui::kit::{Button, Size, paint};
 use crate::ui::theme::{self, palette};
+use crate::views::diff;
 
 /// Column widths: the commit id, the author, the date and the line number.
 const ID_W: f32 = 76.0;
@@ -99,59 +100,38 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, sel: &FileSelection, actions: &mut V
     }
 }
 
-/// The title row: what is blamed, and the way back to the diff. True when that was chosen.
+/// The title row, the diff header's with another tail: the file, what its blame is of, and the way
+/// back to the diff. True when that was chosen.
 fn header(ui: &mut Ui, sel: &FileSelection, rev: Option<canopy_core::Oid>) -> bool {
     let p = palette(ui.ctx());
     let m = theme::metrics();
     let mut back = false;
-    let frame = egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(
-            crate::ui::points_i8(theme::MD),
-            crate::ui::points_i8(((m.file_header_height - m.control_sm) / 2.0).max(0.0)),
-        ))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            let row = vec2(ui.available_width(), m.control_sm);
-            ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-                back = Button::new("Show diff")
-                    .secondary()
-                    .size(Size::Sm)
-                    .icon(icon::ARROW_LEFT)
-                    .id_salt("blame-back")
-                    .show(ui)
-                    .clicked();
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.label(RichText::new(icon::USER_LIST).color(p.text_dim));
-                    ui.label(
-                        RichText::new("Blame")
-                            .font(FontId::new(m.lead_size, theme::semibold()))
-                            .color(p.text),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&sel.entry.path)
-                                .size(m.meta_size)
-                                .color(p.text_dim),
-                        )
-                        .truncate(),
-                    )
-                    .kit_tooltip(&sel.entry.path)
-                    .show();
-                    let at = rev.map_or_else(
-                        || "with uncommitted changes".to_owned(),
-                        |oid| format!("at {}", short_id(oid)),
-                    );
-                    ui.label(RichText::new(at).size(m.meta_size).color(p.text_faint));
-                });
-            });
-        });
-    let rect = frame.response.rect;
-    paint::seam_h(
-        ui.painter(),
-        rect.x_range(),
-        rect.bottom() - paint::SEAM * 0.5,
-        p.s().border,
+    let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
+    diff::code_header(
+        ui,
+        "blame",
+        |ui| {
+            diff::file_identity(ui, &sel.entry);
+            let of = rev.map_or_else(
+                || "Blame, uncommitted changes included".to_owned(),
+                |oid| format!("Blame at {}", short_id(oid)),
+            );
+            if ui.available_width() > diff::DIR_MIN_WIDTH {
+                let of = RichText::new(of).size(m.meta_size).color(p.text_faint);
+                ui.add(egui::Label::new(of).truncate());
+            }
+        },
+        |ui| {
+            back = Button::new("Show diff")
+                .secondary()
+                .size(Size::Sm)
+                .icon(icon::ARROW_LEFT)
+                .id_salt("blame-back")
+                .show(ui)
+                .clicked();
+        },
     );
+    ui.spacing_mut().item_spacing.y = gap;
     back
 }
 
@@ -195,10 +175,13 @@ fn tooltip(commit: &BlameCommit, iso: bool) -> String {
     )
 }
 
-/// The rail beside a run of lines from one commit: its inset, width, and gap to the next run's.
-const RAIL_INSET: f32 = 2.0;
+/// The rail beside a run of lines from one commit: its inset (in line with the header above it, clear
+/// of the pane's own edge), width, and gap to the next run's.
+const RAIL_INSET: f32 = theme::MD;
 const RAIL_W: f32 = 2.0;
 const RAIL_GAP: f32 = 2.0;
+/// Where the commit's id starts, after the rail.
+const TEXT_INSET: f32 = RAIL_INSET + RAIL_W + theme::SM;
 
 fn lines(
     ui: &mut Ui,
@@ -219,8 +202,9 @@ fn lines(
         .layout_no_wrap("M".into(), mono.clone(), p.text)
         .size()
         .x;
-    let gutter = ID_W + AUTHOR_W + DATE_W + NUMBER_W + CODE_GAP;
+    let gutter = TEXT_INSET + ID_W + AUTHOR_W + DATE_W + NUMBER_W + CODE_GAP;
     let content_w = gutter + crate::ui::count_f32(longest) * char_w + theme::XL;
+    let uncommitted = crate::ui::widgets::change_style(p, canopy_core::ChangeKind::Modified);
     // Rows touch: the height `show_rows` lays them out by is the row's alone.
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::both()
@@ -243,8 +227,10 @@ fn lines(
                 if rect.top() >= view_top {
                     first_whole.get_or_insert(i);
                 }
-                let commit_cell =
-                    Rect::from_min_size(rect.min, vec2(ID_W + AUTHOR_W + DATE_W, row_h));
+                let commit_cell = Rect::from_min_size(
+                    rect.min,
+                    vec2(TEXT_INSET + ID_W + AUTHOR_W + DATE_W, row_h),
+                );
                 let response = ui.interact(
                     commit_cell,
                     ui.id().with(("blame-line", i)),
@@ -277,12 +263,14 @@ fn lines(
                 });
                 // Once for a run of lines, and again on the line being pointed at.
                 let named = starts || continues || response.hovered() || response.has_focus();
+                let lit = response.hovered() || response.has_focus();
                 if response.hovered() {
                     response.kit_tooltip(tooltip(commit, iso)).show();
                 }
 
                 let painter = ui.painter();
-                if starts {
+                // Between runs only: the first one starts at the header's seam.
+                if starts && i > 0 {
                     paint::seam_h(painter, rect.x_range(), rect.top(), p.s().border);
                 }
                 let cy = rect.center().y;
@@ -303,52 +291,53 @@ fn lines(
                     ),
                 );
                 let color = if commit.is_uncommitted() {
-                    p.warning
+                    uncommitted
                 } else {
                     p.lane(u16::try_from(line.commit % p.lanes.len()).unwrap_or(0))
                 };
                 painter.rect_filled(rail, egui::CornerRadius::ZERO, color);
-                let mut x = rect.min.x + theme::SM;
+                let left = rect.min.x + TEXT_INSET;
                 if named && commit.is_uncommitted() {
                     painter.text(
-                        pos2(x, cy),
+                        pos2(left, cy),
                         Align2::LEFT_CENTER,
                         UNCOMMITTED,
-                        small.clone(),
-                        p.warning,
+                        FontId::proportional(m.meta_size),
+                        uncommitted,
                     );
                 } else if named {
                     painter.text(
-                        pos2(x, cy),
+                        pos2(left, cy),
                         Align2::LEFT_CENTER,
                         short_id(commit.oid),
                         small.clone(),
-                        p.accent,
+                        // The code is what is read here: the id turns to a link under the pointer.
+                        if lit { p.accent } else { p.text_faint },
                     );
                     let author = painter.layout(
                         commit.author.clone(),
                         FontId::proportional(m.meta_size),
-                        p.text,
+                        p.text_dim,
                         AUTHOR_W - theme::SM,
                     );
                     let clip = painter.with_clip_rect(Rect::from_min_size(
-                        pos2(rect.min.x + ID_W, rect.top()),
+                        pos2(left + ID_W, rect.top()),
                         vec2(AUTHOR_W - theme::XS, row_h),
                     ));
                     clip.galley(
-                        pos2(rect.min.x + ID_W, cy - author.size().y / 2.0),
+                        pos2(left + ID_W, cy - author.size().y / 2.0),
                         author,
-                        p.text,
-                    );
-                    painter.text(
-                        pos2(rect.min.x + ID_W + AUTHOR_W, cy),
-                        Align2::LEFT_CENTER,
-                        date(commit, iso),
-                        small.clone(),
                         p.text_dim,
                     );
+                    painter.text(
+                        pos2(left + ID_W + AUTHOR_W, cy),
+                        Align2::LEFT_CENTER,
+                        date(commit, iso),
+                        FontId::proportional(m.meta_size),
+                        p.text_faint,
+                    );
                 }
-                x = rect.min.x + ID_W + AUTHOR_W + DATE_W + NUMBER_W;
+                let x = left + ID_W + AUTHOR_W + DATE_W + NUMBER_W;
                 painter.text(
                     pos2(x - theme::SM, cy),
                     Align2::RIGHT_CENTER,
@@ -361,10 +350,16 @@ fn lines(
                     .and_then(|h| h.lines.first())
                     .and_then(|lines| lines.get(i))
                     .map_or(&[][..], Vec::as_slice);
-                let code = painter.layout_job(crate::views::diff::code_job(
-                    &line.text, spans, p.text, &p.syntax, &mono,
-                ));
-                painter.galley(pos2(x + CODE_GAP, cy - code.size().y / 2.0), code, p.text);
+                let code =
+                    painter.layout_job(diff::code_job(&line.text, spans, p.text, &p.syntax, &mono));
+                let code_x = x + CODE_GAP;
+                let end = code_x + code.size().x;
+                painter.galley(pos2(code_x, cy - code.size().y / 2.0), code, p.text);
+                // A line that goes on past the pane fades out there, as in the diff.
+                let edge = painter.clip_rect().max.x;
+                if end > edge + 0.5 {
+                    diff::fade_edge(painter, rect.y_range(), edge, p.s().pane);
+                }
             }
         });
 }

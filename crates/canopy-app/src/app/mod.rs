@@ -2093,7 +2093,8 @@ fn content_pane(
             let wide = ui.painter().clone();
             let below = wide.add(egui::Shape::Noop);
             let radius = egui::CornerRadius::same(m.pane_radius);
-            // Content stays inside the rounded card.
+            // Content stays inside the rounded card (a panel clips to itself: its square corners are
+            // masked below).
             let clip = card.shrink(f32::from(radius.nw) * 0.3);
             ui.set_clip_rect(clip.intersect(ui.clip_rect()));
             let gap = m.pane_gutter;
@@ -2151,8 +2152,8 @@ fn content_pane(
                 }
                 split_gutter(ui, &wide, &cards, radius, split);
             }
-            // The card that holds the keyboard (the table or list) gets the focus edge and a lit
-            // top.
+            outer_corners(&wide, card, &cards, radius, p);
+            // The card that holds the keyboard (the table or list) gets the focus ring.
             if focus_edge {
                 crate::ui::kit::paint::pane_focus(&wide, cards[0], radius, p.focus, 1.0);
             }
@@ -2230,6 +2231,34 @@ fn split_gutter(
             Split::Horizontal(y) => painter.hline(band.x_range().shrink(r), y, stroke),
             Split::Vertical(x) => painter.vline(x, band.y_range().shrink(r), stroke),
         };
+    }
+}
+
+/// Rounds the four corners of `area`, which holds `cards`: the panes' fills are square and reached
+/// past the cards' arcs, as white specks on a light ground. The ground goes back over them, then the
+/// cards' edges.
+fn outer_corners(
+    painter: &egui::Painter,
+    area: egui::Rect,
+    cards: &[egui::Rect],
+    radius: egui::CornerRadius,
+    p: &theme::Palette,
+) {
+    let s = p.surfaces(theme::Style::Deeper);
+    let r = f32::from(radius.nw);
+    let quarter = std::f32::consts::FRAC_PI_2;
+    for (at, dx, dy, from) in [
+        (area.left_top(), r, r, 2.0 * quarter),
+        (area.right_top(), -r, r, 3.0 * quarter),
+        (area.right_bottom(), -r, -r, 0.0),
+        (area.left_bottom(), r, -r, quarter),
+    ] {
+        corner_mask(painter, at, at + egui::vec2(dx, dy), r, from, s.bg);
+    }
+    if let Some(edge) = s.pane_edge {
+        for card in cards {
+            crate::ui::kit::paint::rim(painter, *card, radius, edge);
+        }
     }
 }
 

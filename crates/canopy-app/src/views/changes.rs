@@ -10,14 +10,15 @@ use canopy_core::{DiffSource, FileEntry};
 
 use crate::action::Action;
 use crate::keymap::Command;
-use crate::tab::{FileSelection, RepoTab};
+use crate::tab::{ChangesPane, FileSelection, RepoTab};
 use crate::ui::art;
 use crate::ui::kit::anim::Flip;
-use crate::ui::kit::button::{LinkButton, Operation};
+use crate::ui::kit::button::Operation;
 use crate::ui::kit::chip::CountBadge;
+use crate::ui::kit::choice::Segmented;
 use crate::ui::kit::field::{TextArea, TextField};
 use crate::ui::kit::progress::Spinner;
-use crate::ui::kit::row::{RowKind, SectionHeader, Selection, caps_galley};
+use crate::ui::kit::row::{PAD, RowKind, Selection};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::EmptyAction;
 use crate::ui::kit::toggle::Checkbox;
@@ -91,6 +92,13 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
         return None;
     }
 
+    let window = ui.ctx().content_rect().size();
+    tab.changes_layout.compact = window.x < COMPACT_WINDOW.x || window.y < COMPACT_WINDOW.y;
+    if tab.changes_layout.compact {
+        one_pane(ui, tab, &snap, actions);
+        return None;
+    }
+
     let pane_max = (ui.available_width() * 0.4).max(160.0);
     let (lo, hi, default_width) = (
         pane_max.min(220.0),
@@ -113,7 +121,8 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
         .exact_size(width)
         .frame(egui::Frame::new().fill(s.pane))
         .show(ui, |ui| {
-            let list_frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 8));
+            let list_frame =
+                egui::Frame::new().inner_margin(egui::Margin::same(crate::ui::points_i8(theme::SM)));
             let column = ui.available_height();
             let notice = identity_notice(tab.identity.as_ref(), tab.identity_error.is_some());
             if column < pinned_column_min(notice.is_some()) {
@@ -146,23 +155,31 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
             let composer_rect = egui::Panel::bottom(composer_id)
                 .exact_size(default.clamp(min, max))
                 .resizable(false)
+                // The composer draws the seam itself.
+                .show_separator_line(false)
                 .frame(
                     egui::Frame::new()
                         .fill(s.pane)
-                        .inner_margin(egui::Margin::same(crate::ui::points_i8(margin))),
+                        .inner_margin(egui::Margin::symmetric(
+                            crate::ui::points_i8(theme::SM),
+                            crate::ui::points_i8(margin),
+                        )),
                 )
                 .show(ui, |ui| ui.max_rect())
                 .inner;
             egui::CentralPanel::default()
                 .frame(list_frame)
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
+                    let lists = egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             let mut flip = list_motion(ui, tab);
                             lists(ui, tab, &snap, actions, &mut flip);
                             flip.end(ui, |key| listed(&snap.status, key));
                         });
+                    // No line over the form: its fields part it from the lists, which fade out where
+                    // they go on under it.
+                    paint::scroll_fade(ui, &lists, s.pane);
                 });
             let mut composer_ui = ui.new_child(
                 UiBuilder::new()
@@ -177,15 +194,7 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
         });
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(s.pane))
-        .show(ui, |ui| {
-            if snap.status_unavailable.is_none() && snap.status.is_clean() {
-                clean_home(ui, tab, &snap, actions);
-            } else if tab.resolver.is_some() && tab.file.as_ref().is_some_and(|f| f.conflicted) {
-                resolve::show(ui, tab, actions);
-            } else {
-                diff::show(ui, tab, actions);
-            }
-        });
+        .show(ui, |ui| file_pane(ui, tab, &snap, actions));
     // Shown over both panes, so their scrolling cannot take the drag from it. The seam to the diff
     // runs beside the composer too, whose panel has a ground of its own.
     let rect = list.response.rect;
@@ -211,6 +220,97 @@ pub fn show(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) -> Option
         ui.ctx().request_repaint();
     }
     Some((rect, handle.id))
+}
+
+/// A window narrower or shorter than this (in points) shows one part of Changes at a time: beside
+/// each other they were one row, one field and two lines of a diff.
+const COMPACT_WINDOW: egui::Vec2 = vec2(640.0, 400.0);
+
+/// What is open beside the lists: the diff, the resolver, or the clean page.
+fn file_pane(
+    ui: &mut Ui,
+    tab: &mut RepoTab,
+    snap: &canopy_core::RepoSnapshot,
+    actions: &mut Vec<Action>,
+) {
+    if snap.status_unavailable.is_none() && snap.status.is_clean() {
+        clean_home(ui, tab, snap, actions);
+    } else if tab.resolver.is_some() && tab.file.as_ref().is_some_and(|f| f.conflicted) {
+        resolve::show(ui, tab, actions);
+    } else {
+        diff::show(ui, tab, actions);
+    }
+}
+
+/// Changes in a very small window: the files, the diff or the commit form, with History's kind of
+/// switch over them. The diff's header shares the switch's strip.
+fn one_pane(
+    ui: &mut Ui,
+    tab: &mut RepoTab,
+    snap: &canopy_core::RepoSnapshot,
+    actions: &mut Vec<Action>,
+) {
+    let s = palette(ui.ctx()).s();
+    if tab.focus_summary {
+        tab.changes_layout.pane = ChangesPane::Commit;
+    }
+    egui::Panel::top("changes-panes")
+        .exact_size(theme::XL + theme::SM)
+        .resizable(false)
+        // The strip draws its own seam.
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| {
+            let strip = ui.max_rect();
+            commit_detail::paint_header_strip(ui, strip);
+            let mut row = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(strip.shrink2(vec2(theme::SM, 0.0)))
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            let switch = Segmented::new(
+                &mut tab.changes_layout.pane,
+                &[
+                    (ChangesPane::Files, "Files"),
+                    (ChangesPane::Diff, "Diff"),
+                    (ChangesPane::Commit, "Commit"),
+                ],
+            )
+            // With its track it leaves the strip some air above and below.
+            .size(Size::Xs)
+            .label("Changes pane")
+            .id_salt("changes-pane")
+            .show(&mut row);
+            if tab.changes_layout.pane == ChangesPane::Diff {
+                diff::offer_header(ui.ctx(), strip.with_min_x(switch.rect.right()));
+            }
+        });
+    let frame = egui::Frame::new().fill(s.pane);
+    let inset = frame.inner_margin(egui::Margin::same(crate::ui::points_i8(theme::SM)));
+    let page = |ui: &mut Ui, id: &str, add: &mut dyn FnMut(&mut Ui)| {
+        egui::CentralPanel::default().frame(inset).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(id)
+                .auto_shrink([false, false])
+                .show(ui, |ui| add(ui));
+        });
+    };
+    match tab.changes_layout.pane {
+        ChangesPane::Files => page(ui, "changes-files", &mut |ui| {
+            let mut flip = list_motion(ui, tab);
+            lists(ui, tab, snap, actions, &mut flip);
+            flip.end(ui, |key| listed(&snap.status, key));
+        }),
+        ChangesPane::Diff => {
+            egui::CentralPanel::default()
+                .frame(frame)
+                .show(ui, |ui| file_pane(ui, tab, snap, actions));
+            diff::withdraw_header(ui.ctx());
+        }
+        ChangesPane::Commit => page(ui, "changes-commit", &mut |ui| {
+            composer(ui, tab, snap, ComposerPlace::Alone, actions);
+        }),
+    }
 }
 
 /// The usual minimum for the composer: the commit button and a little of the scrolling fields.
@@ -242,12 +342,13 @@ fn pinned_composer_sizes(available: f32, lists: f32, cap: f32) -> (f32, f32, f32
     (default, max.min(250.0), max)
 }
 
-/// Padding around the composer in a column `available` points tall: less where every line counts.
+/// Padding over and under the composer in a column `available` points tall: less where every line counts.
 fn composer_margin(available: f32) -> f32 {
     if available < FIRST_FILE_SPACE + PINNED_COMPOSER_MIN {
         theme::SM
     } else {
-        theme::MD
+        // The fields add the room of the subject's focus ring at the top.
+        theme::MD - FOCUS_ROOM
     }
 }
 
@@ -297,20 +398,25 @@ fn lists_height(st: &canopy_core::WorkingStatus) -> f32 {
 /// What a focused field's ring takes outside it.
 const FOCUS_ROOM: f32 = 3.0;
 
-/// Height of the composer as `composer` lays it out, its fields unscrolled.
+/// Height of the composer with its fields unscrolled: what it took when last drawn, so it always
+/// fits what it holds (a body that grew, a hint that wrapped, a larger control). The first frame
+/// has only an estimate, settled in a discarded pass.
 fn composer_height(ui: &Ui, tab: &RepoTab) -> f32 {
-    let short = ui.ctx().content_rect().height() < 600.0;
-    // Laid out for 28 point controls: the subject and the button grow with taller ones.
-    let taller = 2.0 * (theme::metrics().control - 28.0).max(0.0);
-    let mut h = if short { 171.0 } else { 187.0 } + FOCUS_ROOM + taller;
-    if identity_notice(tab.identity.as_ref(), tab.identity_error.is_some()).is_some() {
-        h += IDENTITY_NOTICE_HEIGHT;
+    if let Some(needed) = ui.data(|d| d.get_temp::<f32>(composer_height_id())) {
+        return needed;
     }
-    h += message_hints(tab)
-        .iter()
-        .map(|_| MESSAGE_HINT_HEIGHT)
-        .sum::<f32>();
-    h + 24.0 + theme::SM
+    let m = theme::metrics();
+    let notice = if identity_notice(tab.identity.as_ref(), tab.identity_error.is_some()).is_some() {
+        IDENTITY_NOTICE_HEIGHT
+    } else {
+        0.0
+    };
+    let hints = crate::ui::count_f32(message_hints(tab).len()) * MESSAGE_HINT_HEIGHT;
+    m.control * 6.0 + theme::SM * 6.0 + notice + hints
+}
+
+fn composer_height_id() -> egui::Id {
+    egui::Id::new("composer-needed-height")
 }
 
 /// What the identity notice takes above the commit button: two lines and Edit identity.
@@ -332,27 +438,60 @@ fn message_hints(tab: &RepoTab) -> Vec<String> {
         .collect()
 }
 
-/// A list's header: the uppercase title, its count in a badge beside it, and `trailing`
-/// controls laid out left to right at its right edge so Tab visits them in reading order.
-fn list_header(ui: &mut Ui, title: &str, count: usize, tone: Tone, trailing: impl FnOnce(&mut Ui)) {
+/// How a list's header shows its count.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeaderCount {
+    Plain,
+    Conflicts,
+}
+
+/// A list's header: its title, how many files it holds, and `trailing` controls laid out left to
+/// right at its right edge so Tab visits them in reading order. The count is a quiet number: how
+/// many files changed is neither a warning nor a success. Conflicts alone keep a red badge.
+fn list_header(
+    ui: &mut Ui,
+    title: &str,
+    count: usize,
+    kind: HeaderCount,
+    trailing: impl FnOnce(&mut Ui),
+) {
     let p = palette(ui.ctx());
-    let rect = SectionHeader::new(title).first(true).show(ui).response.rect;
-    // The section header insets its title by 6.
-    let title_w = caps_galley(ui, title, p.text_faint).size().x;
-    let mut badge = ui.new_child(
-        UiBuilder::new()
-            .max_rect(Rect::from_min_max(
-                pos2(rect.left() + 6.0 + title_w + theme::SM, rect.top()),
-                rect.max,
-            ))
-            .layout(Layout::left_to_right(Align::Center)),
+    let m = theme::metrics();
+    let size = vec2(ui.available_width(), m.section_header_height);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
+    let cy = rect.center().y;
+    let name = commit_detail::list_title(ui, title);
+    let after = rect.left() + PAD + name.size().x + theme::SM;
+    ui.painter().galley(
+        pos2(rect.left() + PAD, cy - name.size().y / 2.0),
+        name,
+        p.text,
     );
-    CountBadge::new(count).tone(tone).show(&mut badge);
+    if kind == HeaderCount::Conflicts {
+        let mut badge = ui.new_child(
+            UiBuilder::new()
+                .max_rect(Rect::from_min_max(pos2(after, rect.top()), rect.max))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        CountBadge::new(count).tone(Tone::Danger).show(&mut badge);
+    } else {
+        let format = crate::number_format::in_view(ui);
+        let count = ui.painter().layout_no_wrap(
+            format.integer(count as i128),
+            FontId::proportional(m.lead_size),
+            p.text_faint,
+        );
+        ui.painter()
+            .galley(pos2(after, cy - count.size().y / 2.0), count, p.text_faint);
+    }
     let width_id = ui.id().with(("list-header-trailing-width", title));
     let known: f32 = ui.ctx().data(|d| d.get_temp(width_id)).unwrap_or(0.0);
+    // In line with the actions of the rows under it.
+    let end = rect.right() - (RowKind::File.height() - m.control_sm).max(0.0) / 2.0;
     let place = Rect::from_min_max(
-        pos2((rect.right() - known).max(rect.left()), rect.top()),
-        rect.max,
+        pos2((end - known).max(rect.left()), rect.top()),
+        pos2(end, rect.bottom()),
     );
     let mut end = ui.new_child(
         UiBuilder::new()
@@ -440,7 +579,13 @@ fn lists(
 fn untracked_folders(ui: &mut Ui, dirs: &[canopy_core::UntrackedDir], actions: &mut Vec<Action>) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
-    list_header(ui, "Untracked folders", dirs.len(), Tone::Warning, |_| {});
+    list_header(
+        ui,
+        "Untracked folders",
+        dirs.len(),
+        HeaderCount::Plain,
+        |_| {},
+    );
     ui.add_space(theme::XS);
     for d in dirs {
         let id = ui.id().with(("untracked-folder", &d.path));
@@ -646,8 +791,9 @@ impl CleanPage<'_> {
         if button.show(&mut child).clicked() {
             clicked = Some(EmptyAction::Primary);
         }
+        // It does something here, so it is a button like the one above it, a quiet one.
         if let Some(link) = self.link
-            && LinkButton::new(link).show(&mut child).clicked()
+            && Button::new(link).ghost().show(&mut child).clicked()
         {
             clicked = Some(EmptyAction::Link);
         }
@@ -677,6 +823,12 @@ fn clean_home(
         .as_ref()
         .and_then(|name| snap.branches.iter().find(|b| b.is_head && &b.name == name));
     let (status, label, action) = match (branch, snap.remotes.is_empty()) {
+        // Nothing to publish yet: what is missing is a file.
+        (_, true) if snap.head.oid.is_none() => (
+            "Files you add to this folder show up here.".to_owned(),
+            "Open folder",
+            Action::OpenPath(tab.path.clone()),
+        ),
         (_, true) => (
             "Local only, no remote".to_owned(),
             "Publish…",
@@ -744,10 +896,10 @@ fn clean_home(
         ),
     };
     // Nothing waits here that a fetch would finish, so the page does not call for one.
-    let button = if matches!(action, Action::Fetch) {
-        Button::new(label).ghost()
-    } else {
-        Button::new(label).primary()
+    let button = match action {
+        Action::Fetch => Button::new(label).ghost(),
+        Action::OpenPath(_) => Button::new(label).secondary(),
+        _ => Button::new(label).primary(),
     };
     let amendable =
         snap.head.oid.is_some() && snap.state == canopy_core::RepoState::Clean && !tab.amend;
@@ -947,16 +1099,15 @@ fn list(
 ) {
     let p = palette(ui.ctx());
     let m = theme::metrics();
-    let (title, tone) = match which {
-        List::Conflicted => ("Conflicts", Tone::Danger),
-        List::Unstaged => ("Unstaged", Tone::Warning),
-        List::Staged => ("Staged", Tone::Success),
+    let title = match which {
+        List::Conflicted => "Conflicts",
+        List::Unstaged => "Unstaged",
+        List::Staged => "Staged",
     };
-    // An empty list is not news: its count stays neutral instead of taking the section colour.
-    let tone = if files.is_empty() {
-        Tone::Neutral
+    let kind = if which == List::Conflicted && !files.is_empty() {
+        HeaderCount::Conflicts
     } else {
-        tone
+        HeaderCount::Plain
     };
     // Narrower columns drop the labels; the buttons keep their tooltips.
     let compact = ui.available_width() < 280.0;
@@ -965,7 +1116,7 @@ fn list(
     let staging = tab.stage_targets();
     let picked = staging.len() > 1;
     flip.item(ui, header_key(which), None, |ui| {
-        list_header(ui, title, files.len(), tone, |ui| match which {
+        list_header(ui, title, files.len(), kind, |ui| match which {
             List::Unstaged if !files.is_empty() => {
                 // Laid out left to right at the header's right edge: More actions, a gap, Stage
                 // all, and (when several files are picked) Stage N files at the far right.
@@ -1160,6 +1311,8 @@ fn list(
             } else {
                 // A plain click is one file again, also when it is the one already open.
                 tab.marked.clear();
+                // Only a very small window has panes to go to.
+                tab.changes_layout.pane = ChangesPane::Diff;
                 tab.select_file(FileSelection {
                     source,
                     entry: f.clone(),
@@ -1455,6 +1608,8 @@ enum ComposerPlace {
     Pinned { margin: f32 },
     /// Under the lists in one scrolling page.
     InPage,
+    /// A page of its own.
+    Alone,
 }
 
 /// The commit composer: the message fields, then the identity notice and the commit button.
@@ -1543,19 +1698,26 @@ fn composer(
             actions.push(Action::Commit);
         }
     };
+    ui.spacing_mut().item_spacing.y = theme::SM;
     let margin = match place {
         ComposerPlace::Pinned { margin } => margin,
+        ComposerPlace::Alone => {
+            ui.add_space(FOCUS_ROOM);
+            composer_fields(ui, tab, actions);
+            footer(ui, actions);
+            return;
+        }
         ComposerPlace::InPage => {
             // A panel or a scroll area of its own would paint and take clicks past the page's edge.
             let area = ui.available_rect_before_wrap();
             paint::seam_h(ui.painter(), area.x_range(), area.min.y, s.border);
             ui.add_space(theme::MD);
             composer_fields(ui, tab, actions);
-            ui.add_space(theme::SM);
             footer(ui, actions);
             return;
         }
     };
+    let column = ui.max_rect().height();
     // The button and the identity warning sit at the bottom; the fields take the rest, so a
     // warning that wraps never pushes the button out of the panel. The footer reserves its height
     // first and is drawn after the fields so Tab moves Subject -> Body -> Amend -> Commit.
@@ -1584,12 +1746,6 @@ fn composer(
         .min_scrolled_height(0.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            paint::seam_h(
-                ui.painter(),
-                ui.max_rect().x_range(),
-                ui.max_rect().min.y - margin,
-                s.border,
-            );
             // The scroll area clips at its top edge, where the subject's focus ring reaches past
             // the field.
             ui.add_space(FOCUS_ROOM);
@@ -1600,8 +1756,17 @@ fn composer(
         let over = fields.content_size.y - fields.inner_rect.height();
         d.insert_temp(egui::Id::new("commit-fields-over"), over);
     });
-    #[cfg(not(test))]
-    let _ = fields;
+    // What everything takes with nothing scrolled away: the panel's height from now on.
+    let over = fields.content_size.y - fields.inner_rect.height();
+    let needed = column + 2.0 * margin + over;
+    if ui
+        .data(|d| d.get_temp::<f32>(composer_height_id()))
+        .is_none_or(|known| (known - needed).abs() > 0.5)
+    {
+        ui.data_mut(|d| d.insert_temp(composer_height_id(), needed));
+        ui.ctx()
+            .request_discard("the commit composer changed height");
+    }
     let mut footer_ui = ui.new_child(
         UiBuilder::new()
             .id_salt("commit-footer-content")
@@ -1749,7 +1914,6 @@ fn composer_fields(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     if !hints.is_empty() {
         let p = palette(ui.ctx());
         let m = theme::metrics();
-        ui.add_space(theme::XS);
         for hint in &hints {
             commit_detail::without_icons(
                 ui.add(
@@ -1763,7 +1927,6 @@ fn composer_fields(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             );
         }
     }
-    ui.add_space(theme::SM);
     let was = tab.amend;
     let clean = tab
         .snap
@@ -1779,7 +1942,6 @@ fn composer_fields(ui: &mut Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     } else if was && !tab.amend {
         tab.restore_message();
     }
-    ui.add_space(theme::SM);
 }
 
 /// Why the commit button is disabled, when its label does not already say ("Stage files
@@ -2620,7 +2782,7 @@ mod tests {
             .filter(|(_, n)| n.label() == Some("Amend last commit"))
             .collect::<Vec<_>>();
         assert_eq!(amend.len(), 1);
-        assert_eq!(amend[0].1.role(), egui::accesskit::Role::Link);
+        assert_eq!(amend[0].1.role(), egui::accesskit::Role::Button);
         let mut reached = false;
         for _ in 0..10 {
             let (update, _) = draw(crate::ui::kit::testkit::key(egui::Key::Tab));
@@ -2692,7 +2854,8 @@ mod tests {
             worker,
         );
         tab.running = Some("Fetching".into());
-        let snap = canopy_core::RepoSnapshot::default();
+        let mut snap = canopy_core::RepoSnapshot::default();
+        snap.head.oid = Some(oid(1));
         let nodes = spoken(&ctx, |ui| clean_home(ui, &mut tab, &snap, &mut Vec::new()));
         assert!(
             nodes.iter().any(|node| {
@@ -2789,6 +2952,105 @@ mod tests {
         }
     }
 
+    /// A repository without a commit has nothing to publish: its page says where files come from
+    /// and opens that folder.
+    #[test]
+    fn an_empty_repository_points_to_its_folder() {
+        use crate::ui::kit::testkit::{click, ctx, spoken};
+
+        let ctx = ctx();
+        let (worker, _, _) = crate::worker::Worker::detached();
+        let prefs = crate::settings::DiffPrefs::default();
+        let mut tab = RepoTab::with_worker("fixture".into(), 100, prefs, worker);
+        let snap = canopy_core::RepoSnapshot::default();
+        let mut actions = Vec::new();
+        let mut open = None;
+        for _ in 0..3 {
+            let nodes = spoken(&ctx, |ui| clean_home(ui, &mut tab, &snap, &mut actions));
+            let named = |name: &str| nodes.iter().find(|n| n.label.as_deref() == Some(name));
+            assert!(named("Publish…").is_none(), "{nodes:?}");
+            open = named("Open folder").and_then(|n| n.bounds);
+        }
+        let at = open.expect("the page's button").center();
+        click(&ctx, at, |ui| clean_home(ui, &mut tab, &snap, &mut actions));
+        assert!(
+            matches!(actions.as_slice(), [Action::OpenPath(p)] if *p == tab.path),
+            "{actions:?}"
+        );
+    }
+
+    /// #464: a very small window shows the files, the diff or the commit form, one at a time. A
+    /// file opens its diff, with the file's name on the switch's own row and room for at least
+    /// five lines under it; a larger window has every part again, with the same file and draft.
+    #[test]
+    fn a_very_small_window_shows_one_part_at_a_time() {
+        use crate::ui::kit::testkit::{ctx, press, release};
+
+        let ctx = ctx();
+        let mut tab = crate::app::test_tab(unstaged_snapshot());
+        tab.commit_summary = "A draft".into();
+        let small = vec2(450.0, 166.0);
+        let file = "src/main.rs";
+        ctx.enable_accesskit();
+        // Clicks `at`, then lets the view settle; where each named part is, if it shows.
+        let look = |tab: &mut RepoTab, size: egui::Vec2, at: Option<egui::Pos2>| {
+            let mut frames = at.map_or_else(Vec::new, |at| vec![press(at), release(at)]);
+            frames.extend([Vec::new(), Vec::new(), Vec::new()]);
+            let mut tree = None;
+            for events in frames {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    show(ui, tab, &mut Vec::new());
+                });
+                out.textures_delta.clear();
+                tree = out.platform_output.accesskit_update;
+            }
+            let nodes = tree.expect("an accessible tree").nodes;
+            let at = |name: &str| {
+                let is = |n: &&egui::accesskit::Node| n.label().or(n.value()) == Some(name);
+                let bounds = nodes
+                    .iter()
+                    .map(|(_, n)| n)
+                    .find(is)
+                    .and_then(|n| n.bounds());
+                bounds.map(|b| {
+                    let point = |x, y| pos2(nectura_ui::to_f32(x), nectura_ui::to_f32(y));
+                    Rect::from_min_max(point(b.x0, b.y0), point(b.x1, b.y1))
+                })
+            };
+            [file, "Diff options", "Commit subject", "Diff", "Commit"].map(at)
+        };
+        let [row, diff, subject, ..] = look(&mut tab, small, None);
+        assert!(diff.is_none() && subject.is_none(), "the files alone");
+        let row = row.expect("the file's row").center();
+        let [_, diff, subject, switch, commit] = look(&mut tab, small, Some(row));
+        let (diff, switch) = (
+            diff.expect("the diff's controls"),
+            switch.expect("the switch"),
+        );
+        assert!(subject.is_none(), "the diff alone");
+        assert!(
+            (diff.center().y - switch.center().y).abs() < 2.0 && diff.bottom() <= 32.0,
+            "one row for the switch and the file: {diff:?} {switch:?}"
+        );
+        assert!(tab.changes_layout.can_go_back());
+        let commit = commit.expect("the commit form's tab").center();
+        let [_, diff, subject, ..] = look(&mut tab, small, Some(commit));
+        assert!(diff.is_none() && subject.is_some(), "the commit form alone");
+        let [row, diff, subject, ..] = look(&mut tab, vec2(1200.0, 800.0), None);
+        assert!(
+            row.is_some() && diff.is_some() && subject.is_some(),
+            "all of it"
+        );
+        assert_eq!(tab.commit_summary, "A draft");
+        assert_eq!(tab.file.as_ref().map(|f| f.entry.path.as_str()), Some(file));
+        assert!(!tab.changes_layout.can_go_back());
+    }
+
     #[test]
     fn compact_clean_summary_keeps_publish_reachable_by_scrolling() {
         let ctx = egui::Context::default();
@@ -2801,7 +3063,8 @@ mod tests {
             crate::settings::DiffPrefs::default(),
             worker,
         );
-        let snap = canopy_core::RepoSnapshot::default();
+        let mut snap = canopy_core::RepoSnapshot::default();
+        snap.head.oid = Some(oid(1));
         let mut publish_visible = false;
         for frame in 0..40 {
             let mut events = vec![egui::Event::PointerMoved(pos2(180.0, 100.0))];
@@ -3187,6 +3450,8 @@ mod tests {
             100,
             crate::settings::DiffPrefs::default(),
         );
+        // A very small window shows the form by itself (#464).
+        tab.changes_layout.pane = ChangesPane::Commit;
         let unusable = identity("", "", None, false);
         let warning = unusable.warning().expect("identity warning");
         tab.identity = Some(unusable);
@@ -3376,6 +3641,8 @@ mod tests {
                 .map_err(str::to_owned),
         );
         tab.resolver = Some(resolver);
+        // A very small window shows the file's conflicts by themselves (#464).
+        tab.changes_layout.pane = ChangesPane::Diff;
         tab
     }
 
@@ -3628,6 +3895,8 @@ mod tests {
             crate::settings::DiffPrefs::default(),
             worker,
         );
+        // A very small window shows the form by itself (#464).
+        tab.changes_layout.pane = ChangesPane::Commit;
         let summary = "Rework the commit composer so that it reports every long line it finds";
         let summary = format!("{summary} before the commit");
         let body = format!("Short.\n{}", "word ".repeat(20));
@@ -3830,6 +4099,8 @@ mod tests {
                 100,
                 crate::settings::DiffPrefs::default(),
             );
+            // A very small window shows the form by itself (#464).
+            tab.changes_layout.pane = ChangesPane::Commit;
             tab.snap = Some(std::sync::Arc::new(unstaged_snapshot()));
             let mut visible = false;
             for _ in 0..3 {
@@ -4176,7 +4447,7 @@ mod tests {
                 (Role::MultilineTextInput, "Commit body".into()),
                 (Role::CheckBox, "Amend last commit".into()),
                 (Role::Button, "Commit 1 file to main".into()),
-                (Role::Button, "3 lines".into()),
+                (Role::Button, "Diff options".into()),
                 (Role::RadioButton, "Unified".into()),
                 (Role::Button, "Blame".into()),
                 (Role::Button, "Stage file".into()),

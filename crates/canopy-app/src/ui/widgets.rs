@@ -13,9 +13,10 @@ pub use nectura_ui::text::{dismiss_underlying_tooltips, layout_tidy, single_line
 pub fn change_style(p: &Palette, kind: ChangeKind) -> Color32 {
     match kind {
         ChangeKind::Added | ChangeKind::Untracked => p.success,
-        ChangeKind::Modified | ChangeKind::Typechange => p.warning,
+        // Not amber: a change is no warning, and amber small and dim is brown.
+        ChangeKind::Modified | ChangeKind::Typechange => p.accent2,
         ChangeKind::Deleted | ChangeKind::Conflicted => p.danger,
-        ChangeKind::Renamed => p.accent2,
+        ChangeKind::Renamed => p.text_dim,
     }
 }
 

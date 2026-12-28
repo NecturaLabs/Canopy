@@ -1,7 +1,7 @@
 //! Keyboard handling: bare keys, chords and the commands they run.
 
 use super::*;
-use crate::tab::RepoTrust;
+use crate::tab::{ChangesPane, RepoTrust};
 use crate::views::diff::FocusChangedLine;
 
 /// What [`InputFixes::apply`] remembers between frames.
@@ -123,9 +123,11 @@ impl CanopyApp {
             && self.dialogs.current().is_none()
             && !self.palette.open
             && !self.cheatsheet.open;
-        // What Escape closes in History when nothing is on top: an expanded commit or the search.
+        // What Escape closes when nothing is on top: in History an expanded commit or the search,
+        // in a very small window's Changes the diff or the commit form.
         let history_open = self.tabs.get(self.active).is_some_and(|tab| {
-            tab.view == View::History && (tab.history_filter_open || tab.history_layout.expanded)
+            (tab.view == View::History && (tab.history_filter_open || tab.history_layout.expanded))
+                || (tab.view == View::Changes && tab.changes_layout.can_go_back())
         });
         // Only a text field, or an open list's type-ahead, takes letters; any other focused widget
         // (a button the pointer or Tab left focus on, after Esc closed its menu) keeps just Space,
@@ -223,6 +225,10 @@ impl CanopyApp {
                     if !screen.dismiss_search() {
                         self.settings_screen = None;
                     }
+                } else if let Some(tab) = self.tab()
+                    && tab.view == View::Changes
+                {
+                    tab.changes_layout.pane = ChangesPane::Files;
                 } else if let Some(tab) = self.tab()
                     && tab.view == View::History
                 {

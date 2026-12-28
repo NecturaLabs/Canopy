@@ -56,7 +56,7 @@ fn column_width_for(x0: f32, lane: f32, count: u16) -> f32 {
     2.0 * x0 + f32::from(count.max(1) - 1) * lane
 }
 
-/// The graph column's width for `count` lanes: `history_columns[0]` (76 / 66), growing with the
+/// The graph column's width for `count` lanes: `history_columns[0]` (64 / 56), growing with the
 /// lanes up to [`MAX_WIDTH`].
 pub fn column_width(count: u16) -> f32 {
     let m = theme::metrics();
@@ -490,11 +490,11 @@ mod tests {
         let l = Lanes::new(3);
         assert_eq!((l.x0, l.pitch), (18.0, 16.0));
         assert_eq!(l.x(100.0, 2), 100.0 + 18.0 + 32.0);
-        assert_eq!(column_width(1), 76.0);
+        assert_eq!(column_width(1), 64.0);
         theme::with_look(Style::Standard, Density::Dense, || {
             let l = Lanes::new(3);
             assert_eq!((l.x0, l.pitch), (15.0, 12.0));
-            assert_eq!(column_width(1), 66.0);
+            assert_eq!(column_width(1), 56.0);
         });
     }
 
@@ -505,7 +505,7 @@ mod tests {
         let l = Lanes::new(40);
         assert!(l.pitch < 14.0);
         assert!((l.x(0.0, 39) + l.x0 - MAX_WIDTH).abs() < 1e-3);
-        assert!(column_width(4) > 76.0 && column_width(4) < MAX_WIDTH);
+        assert!(column_width(4) > 64.0 && column_width(4) < MAX_WIDTH);
     }
 
     #[test]

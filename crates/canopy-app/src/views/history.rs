@@ -23,7 +23,7 @@ use crate::ui::kit::graph::{self, Lanes, Marks};
 use crate::ui::kit::menu::{self, Menu};
 use crate::ui::kit::overlay::TooltipExt;
 use crate::ui::kit::progress::Spinner;
-use crate::ui::kit::row::{ListRow, Roving, RowKind, caps_galley};
+use crate::ui::kit::row::{ListRow, Roving, RowKind, label_galley};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{EmptyState, HeaderKind, PaneHeader};
 use crate::ui::kit::{Button, Tone, paint};
@@ -99,8 +99,6 @@ pub(super) fn scroll_id(path: &std::path::Path) -> egui::Id {
 const MAX_LANES: u16 = 18;
 /// Left inset of a table cell's content (concept 1's `.h-row > span`).
 const CELL_PAD: f32 = 10.0;
-/// Left inset of the graph column's header label.
-const GRAPH_LABEL_X: f32 = 12.0;
 /// Gap between ref pills, and between the last pill and the summary.
 const PILL_GAP: f32 = 6.0;
 /// The widest one ref pill gets; a longer name is cut with an ellipsis.
@@ -182,13 +180,15 @@ pub fn show(
         egui::Panel::top("history-detail-controls")
             .exact_size(theme::XL + theme::SM)
             .resizable(false)
+            // The strip draws its own seam.
+            .show_separator_line(false)
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 let strip = ui.max_rect();
                 commit_detail::paint_header_strip(ui, strip);
                 let mut row = ui.new_child(
                     UiBuilder::new()
-                        .max_rect(strip.shrink2(vec2(theme::MD, 0.0)))
+                        .max_rect(strip.shrink2(vec2(theme::SM, 0.0)))
                         .layout(Layout::left_to_right(Align::Center)),
                 );
                 let before = if layout.compact_details && selected {
@@ -204,6 +204,8 @@ pub fn show(
                         (CompactPane::Details, "Commit details"),
                     ],
                 )
+                // With its track it leaves the strip some air above and below.
+                .size(crate::ui::kit::Size::Xs)
                 .label("History pane")
                 .id_salt("history-compact-pane")
                 .enabled(selected)
@@ -723,7 +725,8 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     let graph_w = if show_graph {
         graph::column_width(lanes)
     } else {
-        0.0
+        // The rows' own inset, which the graph column holds otherwise.
+        theme::SM
     };
     let geometry = Lanes::new(lanes);
     let show_author = full.width() >= 560.0;
@@ -761,14 +764,19 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
     header.paint(ui.painter(), hdr);
     let header_clip = hdr.intersect(ui.clip_rect());
     for (x, t, shown) in [
-        (full.min.x + GRAPH_LABEL_X, "Graph", show_graph),
+        // Over the first lane's nodes.
+        (
+            full.min.x + m.graph_x0 - m.graph_node_r,
+            "Graph",
+            show_graph,
+        ),
         (desc_x + CELL_PAD, "Description", true),
         (author_x + CELL_PAD, "Author", show_author),
         (date_x + CELL_PAD, "Date", show_date),
         (sha_x + CELL_PAD, "Commit", show_sha),
     ] {
         if shown {
-            let g = caps_galley(ui, t, p.text_faint);
+            let g = label_galley(ui, t, p.text_faint);
             ui.painter()
                 .galley(pos2(x, hdr.center().y - g.size().y / 2.0), g, p.text_faint);
         }
@@ -1730,7 +1738,7 @@ mod tests {
                 ),
                 (Role::Button, "Expand".into()),
                 (Role::ListItem, "file.rs".into()),
-                (Role::Button, "3 lines".into()),
+                (Role::Button, "Diff options".into()),
                 (Role::RadioButton, "Unified".into()),
                 (Role::Button, "Blame".into()),
                 (Role::Splitter, "Resize the commit info".into()),
