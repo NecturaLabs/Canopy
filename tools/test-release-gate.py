@@ -251,9 +251,8 @@ class ReleaseGateTests(unittest.TestCase):
                 self.assertEqual(run.returncode == 0, case in passing)
 
     def test_only_a_run_that_tests_the_code_reports_the_required_checks(self):
-        # GitHub counts a skipped check as passed and judges a workflow by its latest run. A second
-        # run of ci.yml for a branch's pull request, which skipped everything, let #461 merge while
-        # the push run was still testing it.
+        # GitHub counts a skipped check as passed. A second run of ci.yml for a branch's pull request,
+        # which tested nothing, let #461 merge while the push run was still testing it.
         required = ["What changed", "Clippy", "Format, docs, tooling and dependencies", "Tests"]
         for workflow, triggers in {
             "ci.yml": '  push:\n    branches: ["**"]\n  workflow_call:\n',

@@ -4,8 +4,8 @@ name: CI
 # so working branches are tested on their own and a pull request shows the run of its head commit.
 # Dependabot's branches are pushes too. A pull request from a fork has no push here: ci-fork.yml
 # calls this workflow for it. There is no pull_request trigger here on purpose: a pull request from a
-# branch of this repository would start a second run that skips everything, and GitHub, which counts
-# skipped checks as passed and judges a workflow by its latest run, would let it merge untested.
+# branch of this repository would start a second run that tests nothing, and its skipped checks, which
+# GitHub counts as passed, could let it merge untested.
 on:
   push:
     branches: ["**"]
@@ -241,8 +241,8 @@ jobs:
           cargo +1.95 check --workspace --locked
 
   # The rulesets require one check for the test matrix and the MSRV check. It runs even when a
-  # dependency was cancelled, since a skipped job satisfies a required check. A documentation-only
-  # push can skip either dependency.
+  # dependency was cancelled, since a skipped job satisfies a required check. Both dependencies are
+  # skipped when no code changed or CI already passed the same tree.
   tests:
     name: Tests
     runs-on: ubuntu-latest
