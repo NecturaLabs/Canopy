@@ -165,6 +165,7 @@ Requirements:
   Building with a distribution's own `rustc` (which ignores that file) needs Rust 1.95 or newer.
 - `git` 2.30 or newer on `PATH` at runtime.
 - A C compiler (libgit2 is built from source by the `git2` crate). No OpenSSL or libssh2 is needed.
+- A graphics driver with OpenGL. A virtual machine or remote desktop needs 3D acceleration.
 - Linux: a Wayland or X11 session with OpenGL 3.3 or OpenGL ES 3.0, plus an XDG desktop portal for
   the folder picker (installed by default on GNOME, KDE and most other desktops; on Hyprland,
   whose own portal has no file chooser, install `xdg-desktop-portal-gtk`).
