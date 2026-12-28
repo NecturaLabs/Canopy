@@ -323,6 +323,8 @@ fn body(
     messages: &mut MessageEditor,
 ) -> Option<MessageRequest> {
     let p = palette(ui.ctx());
+    // Room for the whole list of actions above or below any row, however few commits there are.
+    ui.set_min_height(MIN_BODY_HEIGHT);
     let problem = match range {
         None => {
             working(ui, "Reading local commits…");
@@ -428,6 +430,9 @@ const PLAN_ACTIONS: [(PlanAction, &str); 6] = [
     (PlanAction::Fixup, "Fixup"),
     (PlanAction::Drop, "Drop"),
 ];
+
+/// The least height of the dialog's body: the open list of six actions stays inside the dialog.
+const MIN_BODY_HEIGHT: f32 = 264.0;
 
 /// How wide a row's action select is: its longest name, with the caret.
 const ACTION_WIDTH: f32 = 96.0;
@@ -965,7 +970,6 @@ impl MessageEditor {
                 draft,
                 ("reword-message", oid),
                 &format!("Commit message for {}", short_id(oid)),
-                "Restore original",
                 &mut self.focus_once,
             ) {
                 self.revision += 1;
@@ -976,26 +980,19 @@ impl MessageEditor {
         } else if self.reply.is_some() {
             working(ui, "Reading the original local message…");
         }
-        ui.horizontal_wrapped(|ui| {
-            if Button::new("Close editor (keep draft)")
-                .secondary()
-                .size(Size::Sm)
-                .show(ui)
-                .clicked()
-            {
-                self.close();
-            }
-            if self.drafts.contains_key(&oid)
-                && Button::new("Discard message draft")
-                    .secondary()
-                    .size(Size::Sm)
-                    .show(ui)
-                    .clicked()
-            {
-                self.drafts.remove(&oid);
-                self.close();
-            }
-        });
+        let ask = editor_buttons(ui, self.drafts.get_mut(&oid));
+        if ask.changed
+            && let Some(draft) = self.drafts.get_mut(&oid)
+        {
+            self.revision += 1;
+            draft.revision = self.revision;
+        }
+        if ask.discard {
+            self.drafts.remove(&oid);
+        }
+        if ask.close || ask.discard {
+            self.close();
+        }
     }
 }
 
@@ -1004,7 +1001,6 @@ fn message_field(
     draft: &mut MessageDraft,
     salt: impl std::hash::Hash + std::fmt::Debug,
     label: &str,
-    restore: &str,
     focus_once: &mut bool,
 ) -> bool {
     let mut edit = MessageBuffer::new(&draft.text);
@@ -1027,6 +1023,7 @@ fn message_field(
                 egui::TextEdit::multiline(&mut edit)
                     .id(id)
                     .desired_rows(3)
+                    .margin(crate::ui::theme::SM)
                     .desired_width(ui.available_width())
                     .font(egui::FontId::proportional(m.body_size))
                     .text_color(p.text)
@@ -1048,17 +1045,42 @@ fn message_field(
     if let Some(problem) = draft.rejected {
         note(ui, problem, p.warning);
     }
-    if Button::new(restore)
-        .secondary()
-        .size(Size::Sm)
-        .enabled(draft.text != draft.original || draft.rejected.is_some())
-        .show(ui)
-        .clicked()
-    {
-        draft.text.clone_from(&draft.original);
-        draft.rejected = None;
-    }
     draft.text != before
+}
+
+/// What the row under a message asked for.
+#[derive(Default)]
+struct EditorAsk {
+    close: bool,
+    discard: bool,
+    changed: bool,
+}
+
+/// The one row of buttons under a message: done with it, back to the original, or without it.
+fn editor_buttons(ui: &mut Ui, draft: Option<&mut MessageDraft>) -> EditorAsk {
+    let mut ask = EditorAsk::default();
+    ui.horizontal_wrapped(|ui| {
+        let button = |text: &str| Button::new(text).size(Size::Sm);
+        ask.close = button("Done")
+            .secondary()
+            .tooltip("Close the message and keep it for the plan")
+            .show(ui)
+            .clicked();
+        let Some(draft) = draft else { return };
+        if button("Restore original")
+            .ghost()
+            .enabled(draft.text != draft.original || draft.rejected.is_some())
+            .disabled_reason("The message is as it was.")
+            .show(ui)
+            .clicked()
+        {
+            ask.changed = draft.text != draft.original;
+            draft.text.clone_from(&draft.original);
+            draft.rejected = None;
+        }
+        ask.discard = button("Discard draft").ghost().show(ui).clicked();
+    });
+    ask
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -1285,7 +1307,6 @@ impl CombinedEditor {
                 &mut stored.draft,
                 ("combined-message", key),
                 &format!("Combined message for {receiver}"),
-                "Restore combined message",
                 &mut self.focus_once,
             ) {
                 stored.draft.revision += 1;
@@ -1302,25 +1323,16 @@ impl CombinedEditor {
                 ),
             );
         }
-        let mut close = false;
-        ui.horizontal_wrapped(|ui| {
-            close = Button::new("Close editor (keep draft)")
-                .secondary()
-                .size(Size::Sm)
-                .show(ui)
-                .clicked();
-            if self.drafts.contains_key(key)
-                && Button::new("Discard combined draft")
-                    .secondary()
-                    .size(Size::Sm)
-                    .show(ui)
-                    .clicked()
-            {
-                self.drafts.remove(key);
-                close = true;
-            }
-        });
-        if close {
+        let ask = editor_buttons(ui, self.drafts.get_mut(key).map(|stored| &mut stored.draft));
+        if ask.changed
+            && let Some(stored) = self.drafts.get_mut(key)
+        {
+            stored.draft.revision += 1;
+        }
+        if ask.discard {
+            self.drafts.remove(key);
+        }
+        if ask.close || ask.discard {
             self.close();
         }
     }
