@@ -3053,6 +3053,21 @@ impl RepoTab {
         self.worker.send(Job::Diff(key));
     }
 
+    /// Whether the open file's diff is still on its way.
+    pub fn diff_loading(&self) -> bool {
+        self.file.is_some()
+            && self.diff_error.is_none()
+            && (self.diff.is_none() || !self.diff_patch_options_match())
+    }
+
+    /// Whether the selected commit, or the file it opens with, is still on its way.
+    pub fn details_loading(&self) -> bool {
+        match &self.details {
+            None => self.selected_commit.is_some() && self.details_error.is_none(),
+            Some(d) => self.diff_loading() || (self.file.is_none() && !d.files.is_empty()),
+        }
+    }
+
     /// Whether the current context and whitespace match the open diff's request.
     pub fn diff_patch_options_match(&self) -> bool {
         self.pending_diff.as_ref().is_none_or(|key| {

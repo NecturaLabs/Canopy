@@ -325,6 +325,10 @@ kit's helpers in `nectura-ui/src/kit/anim.rs`.
 | (kit) | 200ms | Another theme or contrast: the window's last picture fades out over the new look (`kit::crossfade`). A slow frame moves it on by a thirtieth of a second at most (`motion::step`) |
 | `LOADING_DELAY` / `LOADING_MIN` | 150 / 400ms | Passive loading (skeleton rows, a field checking its value) appears late and stays a minimum time. A button's own operation (Fetch, Pull) is the user's action: its spinner starts at the click and crossfades in over `BASE` |
 
+A pane whose content is read off the UI thread (the commit details, a file's diff) keeps its last
+picture until the new content is there, for `LOADING_DELAY` at most (`views::steady`), so a walk
+through a list does not flash an empty pane at every step.
+
 In Changes, History and the sidebar's branch, remote branch, tag, stash and submodule lists, row
 motion starts only when repository data changes. The unfiltered History graph slides as a block,
 with its labels and hit targets, so adjacent lane segments stay joined. Other lists keep their

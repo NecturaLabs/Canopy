@@ -54,8 +54,11 @@ pub(crate) fn show_diff_counts(
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
     if ui.is_rect_visible(rect) {
+        // Beside a name in the lead face.
+        let font = FontId::new(theme::metrics().lead_size, theme::semibold());
+        let y = widgets::level_with(ui.painter(), &galley, font, rect.center().y);
         ui.painter()
-            .galley(rect.left_top(), galley, theme::palette(ui.ctx()).text);
+            .galley(pos2(rect.left(), y), galley, theme::palette(ui.ctx()).text);
     }
     let format = crate::number_format::in_view(ui);
     let label = format!(
