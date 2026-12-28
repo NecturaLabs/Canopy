@@ -13,8 +13,8 @@
 //! Started programs are reaped on a background thread, so none is left as a zombie.
 //!
 //! It also asks the operating system for settings Canopy follows: reduced motion
-//! ([`prefers_reduced_motion`]), reduced transparency ([`prefers_reduced_transparency`]) and
-//! high contrast ([`prefers_high_contrast`]).
+//! ([`prefers_reduced_motion`]), reduced transparency ([`prefers_reduced_transparency`]), high
+//! contrast ([`prefers_high_contrast`]) and dark mode ([`prefers_dark`]).
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -432,6 +432,180 @@ pub fn prefers_reduced_transparency() -> Option<bool> {
     }
 }
 
+/// Asks the system whether it is in dark mode. Blocks while a helper program answers, so call it
+/// off the UI thread. `None` when the system does not say, and on Windows, where the window
+/// toolkit always knows.
+#[cfg_attr(
+    any(target_os = "linux", target_os = "macos"),
+    expect(
+        clippy::disallowed_methods,
+        reason = "asks the platform's settings tools, never git"
+    )
+)]
+pub fn prefers_dark() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        // Set once the portal has answered: gsettings is not asked after that, since its unset
+        // default reads as light on a desktop that does not use it.
+        static PORTAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let ask = |method: &str| {
+            let mut portal = Command::new("gdbus");
+            portal.args([
+                "call",
+                "--session",
+                "--timeout",
+                "2",
+                "--dest",
+                "org.freedesktop.portal.Desktop",
+                "--object-path",
+                "/org/freedesktop/portal/desktop",
+                "--method",
+                method,
+                "org.freedesktop.appearance",
+                "color-scheme",
+            ]);
+            output_within(portal, QUERY_TIMEOUT).and_then(|out| parse_portal_scheme(&out))
+        };
+        // The desktop portal works across GNOME, KDE and others; before 1.17.1 it has only Read.
+        // Older GNOME only has gsettings.
+        let portal = ask("org.freedesktop.portal.Settings.ReadOne")
+            .or_else(|| ask("org.freedesktop.portal.Settings.Read"));
+        if portal.is_some() {
+            PORTAL.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if portal.is_some() || PORTAL.load(std::sync::atomic::Ordering::Relaxed) {
+            return portal;
+        }
+        let mut gsettings = Command::new("gsettings");
+        gsettings.args(["get", "org.gnome.desktop.interface", "color-scheme"]);
+        let gnome = std::env::var("XDG_CURRENT_DESKTOP")
+            .is_ok_and(|names| names.split(':').any(|name| name == "GNOME"));
+        output_within(gsettings, QUERY_TIMEOUT).and_then(|out| parse_gsettings_scheme(&out, gnome))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // The key exists only in dark mode, whether chosen or switched to by Auto.
+        let mut cmd = Command::new("/usr/bin/osascript");
+        cmd.args([
+            "-l",
+            "JavaScript",
+            "-e",
+            "ObjC.import('Foundation'); String(ObjC.unwrap(\
+             $.NSUserDefaults.standardUserDefaults.stringForKey('AppleInterfaceStyle')) === 'Dark')",
+        ]);
+        output_within(cmd, QUERY_TIMEOUT).and_then(|out| parse_contrast_bool(&out))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+/// Starts a program that prints a line for each of the desktop portal's change notices
+/// ([`parse_scheme_notice`] reads them), as [`while_canopy_runs`] runs one. `None` when it cannot
+/// start.
+#[cfg(target_os = "linux")]
+pub fn monitor_dark() -> Option<std::process::Child> {
+    while_canopy_runs(&[
+        "gdbus",
+        "monitor",
+        "--session",
+        "--dest",
+        "org.freedesktop.portal.Desktop",
+        "--object-path",
+        "/org/freedesktop/portal/desktop",
+    ])
+}
+
+/// Starts `program` so that it lives no longer than the pipe to the returned process's standard
+/// input, which closes when it is dropped and when Canopy ends, killed or not. The returned
+/// process is a shell that waits for that. Its output ends when the program does.
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "listens to the desktop portal, never git"
+)]
+pub fn while_canopy_runs(program: &[&str]) -> Option<std::process::Child> {
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        // Ctrl-C in the terminal Canopy was started from reaches the shell too, but not the
+        // program, which a shell shields from it: the shell stays to end it.
+        "trap '' INT QUIT; \"$@\" & exec >/dev/null; read -r _; kill $! 2>/dev/null; wait",
+        "sh",
+    ]);
+    cmd.args(program);
+    for var in crate::askpass::CLIENT_ENV {
+        cmd.env_remove(var);
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
+/// What a line of [`monitor_dark`]'s output says about dark mode.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemeNotice {
+    /// The system is now dark, or light.
+    Changed(bool),
+    /// The portal is there (now, or again): only a query says what the mode is.
+    PortalStarted,
+}
+
+/// Reads a line such as `/org/freedesktop/portal/desktop:
+/// org.freedesktop.portal.Settings.SettingChanged ('org.freedesktop.appearance', 'color-scheme',
+/// <uint32 1>)`, or `The name org.freedesktop.portal.Desktop is owned by :1.5`.
+#[cfg(any(target_os = "linux", test))]
+pub fn parse_scheme_notice(line: &str) -> Option<SchemeNotice> {
+    if line.starts_with("The name org.freedesktop.portal.Desktop is owned by ") {
+        return Some(SchemeNotice::PortalStarted);
+    }
+    let value = line
+        .strip_prefix(
+            "/org/freedesktop/portal/desktop: org.freedesktop.portal.Settings.SettingChanged \
+             ('org.freedesktop.appearance', 'color-scheme', <",
+        )?
+        .strip_suffix(">)")?;
+    scheme_is_dark(value).map(SchemeNotice::Changed)
+}
+
+/// `(<uint32 1>,)`, the portal's answer to `ReadOne` for `color-scheme`, or `(<<uint32 1>>,)`, its
+/// answer to `Read`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_portal_scheme(out: &str) -> Option<bool> {
+    let value = out.trim().strip_prefix("(<")?.strip_suffix(">,)")?;
+    let inner = value
+        .strip_prefix('<')
+        .and_then(|value| value.strip_suffix('>'));
+    scheme_is_dark(inner.unwrap_or(value))
+}
+
+/// The portal's `color-scheme`: 1 prefers dark, 2 prefers light, and 0, no preference, is what
+/// GNOME reports for its Light style.
+#[cfg(any(target_os = "linux", test))]
+fn scheme_is_dark(value: &str) -> Option<bool> {
+    match value {
+        "uint32 1" => Some(true),
+        "uint32 0" | "uint32 2" => Some(false),
+        _ => None,
+    }
+}
+
+/// `'prefer-dark'`, `'prefer-light'` or `'default'` for `color-scheme`. The last is GNOME's Light
+/// style, and says nothing on another desktop, where the key is only unset.
+#[cfg(any(target_os = "linux", test))]
+fn parse_gsettings_scheme(out: &str, gnome: bool) -> Option<bool> {
+    match out.trim().trim_matches('\'') {
+        "prefer-dark" => Some(true),
+        "prefer-light" => Some(false),
+        "default" if gnome => Some(false),
+        _ => None,
+    }
+}
+
 /// Reads the desktop's high-contrast preference. Call off the UI thread.
 #[cfg_attr(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
@@ -774,6 +948,65 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn the_desktop_colour_scheme_answers_are_read() {
+        assert_eq!(parse_portal_scheme("(<uint32 1>,)\n"), Some(true));
+        assert_eq!(parse_portal_scheme("(<uint32 2>,)"), Some(false));
+        assert_eq!(parse_portal_scheme("(<<uint32 1>>,)\n"), Some(true));
+        assert_eq!(parse_portal_scheme("(<<uint32 2>,)"), None);
+        // GNOME's Light style reports no preference.
+        assert_eq!(parse_portal_scheme("(<uint32 0>,)"), Some(false));
+        assert_eq!(parse_portal_scheme("Error: no such key"), None);
+        assert_eq!(parse_gsettings_scheme("'prefer-dark'\n", true), Some(true));
+        assert_eq!(parse_gsettings_scheme("'prefer-light'", true), Some(false));
+        assert_eq!(parse_gsettings_scheme("'default'", true), Some(false));
+        assert_eq!(parse_gsettings_scheme("No such key", true), None);
+        assert_eq!(parse_gsettings_scheme("'default'", false), None);
+        assert_eq!(parse_gsettings_scheme("'prefer-dark'", false), Some(true));
+    }
+
+    #[test]
+    fn the_desktop_change_notices_are_read() {
+        let changed = |rest: &str| {
+            parse_scheme_notice(&format!(
+                "/org/freedesktop/portal/desktop: \
+                 org.freedesktop.portal.Settings.SettingChanged ({rest})"
+            ))
+        };
+        let scheme = |value: &str| {
+            changed(&format!(
+                "'org.freedesktop.appearance', 'color-scheme', <{value}>"
+            ))
+        };
+        assert_eq!(scheme("uint32 1"), Some(SchemeNotice::Changed(true)));
+        assert_eq!(scheme("uint32 2"), Some(SchemeNotice::Changed(false)));
+        assert_eq!(scheme("uint32 0"), Some(SchemeNotice::Changed(false)));
+        assert_eq!(scheme("uint32 7"), None);
+        assert_eq!(
+            changed("'org.freedesktop.appearance', 'contrast', <uint32 1>"),
+            None
+        );
+        assert_eq!(
+            changed("'org.gnome.desktop.interface', 'color-scheme', <'prefer-dark'>"),
+            None
+        );
+        assert_eq!(
+            parse_scheme_notice("The name org.freedesktop.portal.Desktop is owned by :1.5"),
+            Some(SchemeNotice::PortalStarted)
+        );
+        assert_eq!(
+            parse_scheme_notice("The name org.freedesktop.portal.Desktop does not have an owner"),
+            None
+        );
+    }
+
+    /// macOS answers with or without the key, which exists only in dark mode.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_says_whether_it_is_dark() {
+        assert!(prefers_dark().is_some());
     }
 
     #[cfg(unix)]

@@ -1977,6 +1977,126 @@ mod tests {
         assert!(!theme::high_contrast());
         assert!(!palette(&ctx).strict);
     }
+
+    /// Match system from the palette or the theme menu shows the theme the system asks for on
+    /// the same frame; picking a theme by name turns it off, so the pick stays.
+    #[test]
+    fn match_system_follows_the_system_until_a_theme_is_picked() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.system = SystemMode::Fixed(Some(false));
+        app.apply(
+            &ctx,
+            vec![Action::SetAppearance(AppearanceChoice::MatchSystem(true))],
+        );
+        assert!(app.settings.match_system);
+        assert_eq!(app.settings.theme, ThemeId::Daylight);
+        assert_eq!(theme::active(), ThemeId::Daylight);
+
+        app.system = SystemMode::Fixed(Some(true));
+        app.apply_look(&ctx);
+        assert_eq!(theme::active(), ThemeId::Midnight);
+
+        app.apply(&ctx, vec![Action::SetTheme(ThemeId::Daylight)]);
+        assert!(!app.settings.match_system);
+        app.apply_look(&ctx);
+        assert_eq!(theme::active(), ThemeId::Daylight);
+    }
+
+    /// macOS and Windows say through the toolkit when the system's mode changes: the theme follows
+    /// on that frame, with the window unfocused throughout.
+    #[test]
+    fn match_system_follows_a_reported_change_without_focus() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.system = SystemMode::Live;
+        app.settings.match_system = true;
+        // Already following: the test starts no helper program.
+        app.following_system = true;
+        let mut frame = |system| {
+            let input = egui::RawInput {
+                system_theme: Some(system),
+                focused: false,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.apply_look(ui.ctx()));
+            out.textures_delta.clear();
+            theme::active()
+        };
+        assert_eq!(frame(egui::Theme::Light), ThemeId::Daylight);
+        assert_eq!(frame(egui::Theme::Dark), ThemeId::Midnight);
+        assert_eq!(frame(egui::Theme::Light), ThemeId::Daylight);
+    }
+
+    /// The window's frame has the theme's mode, except on macOS while the system is followed:
+    /// a window with a mode of its own is not told when the system's changes.
+    #[test]
+    fn a_followed_macos_window_keeps_the_system_mode() {
+        use egui::SystemTheme::{Dark, Light, SystemDefault};
+        assert_eq!(window_theme(true, true, true), SystemDefault);
+        assert_eq!(window_theme(false, true, true), SystemDefault);
+        assert_eq!(window_theme(true, false, true), Dark);
+        assert_eq!(window_theme(true, true, false), Dark);
+        assert_eq!(window_theme(false, true, false), Light);
+        // What egui heard before is good at launch, and old once the window had its own mode.
+        assert!(!misses_changes(None, true));
+        assert!(misses_changes(Some(Dark), true) && misses_changes(Some(Light), true));
+        assert!(!misses_changes(Some(SystemDefault), true));
+        assert!(!misses_changes(Some(Dark), false));
+    }
+
+    /// macOS announced nothing while the window had a mode of its own. Turning Match system on
+    /// then has to tell egui the system's mode, or the change back to the one it last heard of
+    /// would look like none.
+    #[test]
+    fn turning_match_system_on_hears_a_change_the_window_missed() {
+        /// `AppKit` and winit: the window's mode, and what egui was told last.
+        struct Window {
+            system: egui::Theme,
+            own: Option<egui::Theme>,
+            told: egui::Theme,
+        }
+        impl Window {
+            fn shown(&self) -> egui::Theme {
+                self.own.unwrap_or(self.system)
+            }
+            fn change(&mut self, change: impl FnOnce(&mut Self)) {
+                let before = self.shown();
+                change(self);
+                if self.own.is_none() && self.shown() != before {
+                    self.told = self.shown();
+                }
+            }
+        }
+        use egui::Theme::{Dark, Light};
+        for (launched, now) in [(Light, Dark), (Dark, Light), (Light, Light), (Dark, Dark)] {
+            let mut window = Window {
+                system: launched,
+                own: Some(Dark),
+                told: launched,
+            };
+            window.change(|w| w.system = now);
+            assert_eq!(
+                window.told, launched,
+                "a window of its own mode hears nothing"
+            );
+            for step in window_theme_steps(egui::SystemTheme::SystemDefault, Some(window.told)) {
+                window.change(|w| {
+                    w.own = match step {
+                        egui::SystemTheme::Dark => Some(Dark),
+                        egui::SystemTheme::Light => Some(Light),
+                        egui::SystemTheme::SystemDefault => None,
+                    };
+                });
+            }
+            assert_eq!(window.told, now, "{launched:?}, then {now:?}");
+        }
+        assert_eq!(
+            window_theme_steps(egui::SystemTheme::Dark, Some(Light)).collect::<Vec<_>>(),
+            [egui::SystemTheme::Dark]
+        );
+    }
+
     /// With an update installed, looking for another says what is waiting instead of checking.
     #[test]
     fn checking_for_updates_after_an_install_opens_its_page() {

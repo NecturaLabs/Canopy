@@ -34,6 +34,7 @@ pub fn tabs(
     tabs: &[RepoTab],
     active: usize,
     current_theme: ThemeId,
+    match_system: bool,
     contrast: crate::settings::ContrastPref,
     actions: &mut Vec<Action>,
 ) {
@@ -100,9 +101,9 @@ pub fn tabs(
                 actions.push(Action::Palette);
             }
             let theme_button = IconButton::new(icon::PALETTE, "Theme").show(ui);
-            if let Some(Some(action)) =
-                menu::menu(&theme_button, |m| theme_items(m, current_theme, contrast))
-            {
+            if let Some(Some(action)) = menu::menu(&theme_button, |m| {
+                theme_items(m, current_theme, match_system, contrast)
+            }) {
                 actions.push(action);
             }
             let settings = IconButton::new(icon::GEAR_SIX, "Settings")
@@ -175,10 +176,11 @@ fn doc_tabs(tabs: &[RepoTab]) -> Vec<DocTab<'_>> {
 }
 
 /// The theme menu: every theme with its swatch (ground and accent), the active one checked, then
-/// the high contrast choices.
+/// the Match system switch and the high contrast choices.
 fn theme_items(
     m: &mut menu::Menu<'_>,
     current: ThemeId,
+    match_system: bool,
     contrast: crate::settings::ContrastPref,
 ) -> Option<Action> {
     let metrics = theme::metrics();
@@ -205,6 +207,15 @@ fn theme_items(
         }
     }
     m.separator();
+    if m.item(icon::MONITOR, "Match system")
+        .checked(match_system)
+        .show(m.ui)
+        .clicked()
+    {
+        picked = Some(Action::SetAppearance(AppearanceChoice::MatchSystem(
+            !match_system,
+        )));
+    }
     for pref in crate::settings::ContrastPref::ALL {
         let label = format!("High contrast: {}", pref.label());
         if m.item(icon::CIRCLE_HALF, &label)
@@ -1709,6 +1720,7 @@ mod tests {
                 &tabs,
                 1,
                 ThemeId::Midnight,
+                false,
                 crate::settings::ContrastPref::System,
                 &mut actions,
             );
@@ -1744,6 +1756,7 @@ mod tests {
                 &tabs,
                 0,
                 ThemeId::Midnight,
+                false,
                 crate::settings::ContrastPref::System,
                 &mut Vec::new(),
             );
@@ -1802,6 +1815,7 @@ mod tests {
                             &repo,
                             0,
                             ThemeId::Midnight,
+                            false,
                             crate::settings::ContrastPref::System,
                             &mut actions,
                         );
@@ -1858,6 +1872,7 @@ mod tests {
                 &tabs,
                 0,
                 ThemeId::Midnight,
+                false,
                 crate::settings::ContrastPref::System,
                 &mut actions,
             );
