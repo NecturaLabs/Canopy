@@ -152,6 +152,9 @@ pub enum Offer {
     /// A force push was stopped because the remote is not where the last fetch saw it: fetch
     /// the repository at this path.
     Fetch(PathBuf),
+    /// Undo the operation with this ID in the repository at `repo`, after a question. Withdrawn
+    /// once it no longer applies ([`Toasts::retain_undo`]), and not kept between runs.
+    Undo { repo: PathBuf, id: u64 },
     /// The hosting API refused the CLI's sign-in: open Settings at Accounts.
     Accounts,
     /// Open global Git settings (including old notifications without a repository target).
@@ -282,11 +285,18 @@ impl Offer {
         matches!(self, Self::GitSettings | Self::GitReview(_))
     }
 
+    /// Whether something waits on the answer: a card for it stays longer, and one nobody answered
+    /// counts on the bell. An undo is only there to be taken.
+    fn waits(&self) -> bool {
+        !matches!(self, Self::Undo { .. })
+    }
+
     /// The buttons that ask for it, named for what they do.
     fn choice(&self) -> Choice<'static> {
         let (confirm, glyph, decline) = match self {
             Self::Pull(_) => ("Pull", icon::ARROW_DOWN, "Not now"),
             Self::Fetch(_) => ("Fetch", icon::ARROWS_CLOCKWISE, "Not now"),
+            Self::Undo { .. } => ("Undo…", icon::ARROW_COUNTER_CLOCKWISE, "Dismiss"),
             Self::Accounts => ("Open Accounts", icon::USER_CIRCLE, "Not now"),
             Self::GitSettings | Self::GitReview(_) => {
                 ("Open Git settings", icon::GIT_BRANCH, "Later")
@@ -876,7 +886,9 @@ impl Toasts {
                     Some(Offer::InstallGitLfs) => Some(SavedOffer::InstallGitLfs),
                     Some(Offer::InstallOpenSsh) => Some(SavedOffer::InstallOpenSsh),
                     Some(Offer::InstallGnuPg) => Some(SavedOffer::InstallGnuPg),
-                    Some(Offer::ReviewUpdate | Offer::Restart(_)) | None => None,
+                    Some(Offer::ReviewUpdate | Offer::Restart(_) | Offer::Undo { .. }) | None => {
+                        None
+                    }
                 },
                 git_review: match &e.offer {
                     Some(Offer::GitReview(review)) => Some(review.save()),
@@ -1116,6 +1128,56 @@ impl Toasts {
         );
     }
 
+    /// An operation that worked and can be undone: the card and the center offer that while it
+    /// applies. Nothing waits on the user, so it stays no longer than another outcome and is not
+    /// counted on the bell.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a notification about a repository, with the operation it offers to undo"
+    )]
+    pub fn push_undoable(
+        &mut self,
+        ctx: &egui::Context,
+        kind: ToastKind,
+        topic: Topic,
+        title: String,
+        body: String,
+        repo: &Path,
+        id: u64,
+    ) {
+        let source = repo
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let offer = Offer::Undo {
+            repo: repo.to_path_buf(),
+            id,
+        };
+        self.notify(
+            ctx,
+            kind,
+            topic,
+            title,
+            body,
+            None,
+            Some(offer),
+            source,
+            true,
+        );
+    }
+
+    /// Takes the undo offers back that `applies` (by repository and operation) says no to.
+    pub fn retain_undo(&mut self, applies: impl Fn(&Path, u64) -> bool) {
+        let withdraw = |offer: &mut Option<Offer>| {
+            offer.take_if(|offer| matches!(offer, Offer::Undo { repo, id } if !applies(repo, *id)));
+        };
+        for toast in &mut self.items {
+            withdraw(&mut toast.offer);
+        }
+        for entry in &mut self.history {
+            withdraw(&mut entry.offer);
+        }
+    }
+
     /// Keeps one missing-program notice while the center still holds it, including after restart.
     pub fn push_missing_tool(
         &mut self,
@@ -1218,10 +1280,15 @@ impl Toasts {
     ) {
         let left = lifetime(
             kind,
-            offer.is_some(),
+            offer.as_ref().is_some_and(Offer::waits),
             &title,
             card_text(kind, &body, help).body.as_deref(),
         );
+        // Long enough to notice a mistake and take it back.
+        let left = match offer {
+            Some(Offer::Undo { .. }) => left.max(INFO_SECONDS.1),
+            _ => left,
+        };
         self.next += 1;
         let at = jiff::Timestamp::now().as_second();
         // The same notice again, straight after itself and from the same repository (a fetch
@@ -1294,15 +1361,16 @@ impl Toasts {
             // Evict an older card, never the one that just arrived. Prefer an older routine
             // card to an error or what waits on the user, and those to an unanswered decision.
             let older = &self.items[..self.items.len() - 1];
+            let waits = |t: &Toast| t.offer.as_ref().is_some_and(Offer::waits);
             let oldest = older
                 .iter()
                 .position(|t| {
-                    t.offer.is_none() && !matches!(t.kind, ToastKind::Error | ToastKind::Attention)
+                    !waits(t) && !matches!(t.kind, ToastKind::Error | ToastKind::Attention)
                 })
-                .or_else(|| older.iter().position(|t| t.offer.is_none()))
+                .or_else(|| older.iter().position(|t| !waits(t)))
                 .unwrap_or(0);
             let gone = self.items.remove(oldest);
-            if gone.offer.is_some() {
+            if gone.offer.as_ref().is_some_and(Offer::waits) {
                 // Not made: it waits in the center, counted on the bell as when it runs out.
                 tracing::warn!(title = %gone.title, "a sixth decision pushed out the oldest card");
                 self.mark_unread(gone.id);
@@ -1350,7 +1418,7 @@ impl Toasts {
         let undecided: Vec<_> = self
             .items
             .iter()
-            .filter(|t| t.left <= 0.0 && t.offer.is_some())
+            .filter(|t| t.left <= 0.0 && t.offer.as_ref().is_some_and(Offer::waits))
             .map(|t| t.id)
             .collect();
         for id in undecided {
@@ -3110,6 +3178,49 @@ mod tests {
             let got = lifetime(kind, decision, title, body);
             assert!((got - expected).abs() < 1e-9, "{name}: {got} s");
         }
+    }
+
+    /// An undo offer is taken back once it no longer applies, waits on nobody and is not kept
+    /// between runs.
+    #[test]
+    fn an_undo_offer_goes_when_it_no_longer_applies() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        theme::apply(&ctx, theme::ThemeId::Midnight, theme::Appearance::STILL);
+        let mut toasts = Toasts::default();
+        toasts.set_prefs(NotificationPrefs {
+            finished: true,
+            ..Default::default()
+        });
+        let _ = frame_at(&ctx, &mut toasts, 0.0, None, true);
+        let repo = Path::new("/work/mote");
+        for (id, title) in [(1, "Committed"), (2, "Merged topic")] {
+            toasts.push_undoable(
+                &ctx,
+                ToastKind::Success,
+                Topic::Finished,
+                title.into(),
+                String::new(),
+                repo,
+                id,
+            );
+        }
+        let offered = |toasts: &Toasts| {
+            let cards: Vec<bool> = toasts.items.iter().map(|t| t.offer.is_some()).collect();
+            let rows: Vec<bool> = toasts.history.iter().map(|e| e.offer.is_some()).collect();
+            (cards, rows)
+        };
+        assert_eq!(offered(&toasts), (vec![true, true], vec![true, true]));
+        toasts.retain_undo(|at, id| at == repo && id == 2);
+        assert_eq!(offered(&toasts), (vec![false, true], vec![true, false]));
+        let mut restored = Toasts::default();
+        restored.restore_json(&toasts.to_json());
+        assert!(restored.history.iter().all(|entry| entry.offer.is_none()));
+        for n in 1..=120 {
+            let _ = frame_at(&ctx, &mut toasts, f64::from(n) * 0.1, None, true);
+        }
+        assert!(toasts.items.is_empty(), "both cards ran out");
+        assert_eq!(toasts.unread, 0, "nothing waits on the user");
     }
 
     /// A decision whose card ran out was not made: it waits in the center and the bell counts

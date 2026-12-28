@@ -26,7 +26,7 @@ use crate::ui::kit::progress::Spinner;
 use crate::ui::kit::row::{ListRow, Roving, RowKind, caps_galley};
 use crate::ui::kit::split::{self, SplitAxis, SplitHandle};
 use crate::ui::kit::surface::{EmptyState, HeaderKind, PaneHeader};
-use crate::ui::kit::{Button, Tone, paint};
+use crate::ui::kit::{Button, IconButton, Size, Tone, paint};
 use crate::ui::motion;
 use crate::ui::theme::{self, palette};
 use crate::ui::widgets::{forge_icon, head_name, menu_name};
@@ -1248,6 +1248,26 @@ fn table(ui: &mut Ui, tab: &mut RepoTab, settings: &Settings, actions: &mut Vec<
         );
     }
 
+    // After the rows: Tab meets the commits first.
+    let side = crate::ui::kit::button::icon_button_side(Size::Sm);
+    let reflog = Rect::from_center_size(
+        pos2(hdr.right() - theme::XS - side / 2.0, hdr.center().y),
+        egui::Vec2::splat(side),
+    );
+    let mut corner = ui.new_child(
+        UiBuilder::new()
+            .id_salt("history-reflog")
+            .max_rect(reflog)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    if IconButton::new(icon::CLOCK_COUNTER_CLOCKWISE, "Reflog…")
+        .size(Size::Sm)
+        .show(&mut corner)
+        .clicked()
+    {
+        actions.push(Action::Reflog(None));
+    }
+
     for (oid, email) in wanted_pictures {
         tab.request_avatar(oid, &email);
     }
@@ -1312,7 +1332,7 @@ fn hard_reset(head: &canopy_core::HeadInfo, oid: Oid) -> Action {
         title: format!("Hard reset {head} to {}?", short_id(oid)),
         body: format!(
             "Commits after it are no longer on {head}, and every uncommitted change is thrown \
-             away. This cannot be undone."
+             away. Uncommitted changes cannot be restored."
         ),
         confirm: "Hard reset".into(),
         danger: true,
@@ -1357,29 +1377,8 @@ pub(crate) fn start_bisect(
     }))
 }
 
-/// The context menu of a commit row.
-pub fn commit_menu(
-    m: &mut Menu<'_>,
-    head: &canopy_core::HeadInfo,
-    commit: &canopy_core::CommitSummary,
-    forge: Option<&Forge>,
-    edit: Option<Action>,
-    actions: &mut Vec<Action>,
-) {
-    let oid = commit.oid;
-    if let Some(f) = forge {
-        if m.item(
-            forge_icon(f.kind),
-            format!("Open commit on {}", f.kind.name()),
-        )
-        .shortcut(Command::OpenOnForge)
-        .show(m.ui)
-        .clicked()
-        {
-            actions.push(Action::OpenUrl(f.commit_url(&oid.to_string())));
-        }
-        m.separator();
-    }
+/// The menu items that go to a commit: check it out, or start a branch there.
+pub(crate) fn checkout_items(m: &mut Menu<'_>, oid: Oid, actions: &mut Vec<Action>) {
     if m.item(icon::SIGN_IN, "Check out this commit")
         .show(m.ui)
         .clicked()
@@ -1395,27 +1394,15 @@ pub fn commit_menu(
             crate::views::dialogs::Start::Commit(oid),
         )));
     }
-    if m.item(icon::TAG, "New tag here…")
-        .shortcut(Command::Tag)
-        .show(m.ui)
-        .clicked()
-    {
-        actions.push(Action::OpenDialog(Dialog::NewTag {
-            name: String::new(),
-            target: oid,
-            message: String::new(),
-        }));
-    }
-    m.separator();
-    if m.item(icon::CHERRIES, "Cherry-pick").show(m.ui).clicked() {
-        actions.push(Action::Op(Op::CherryPick(oid)));
-    }
-    if m.item(icon::ARROW_COUNTER_CLOCKWISE, "Revert")
-        .show(m.ui)
-        .clicked()
-    {
-        actions.push(Action::Op(Op::Revert(oid)));
-    }
+}
+
+/// The submenu that moves the checked-out branch to a commit.
+pub(crate) fn reset_menu(
+    m: &mut Menu<'_>,
+    head: &canopy_core::HeadInfo,
+    oid: Oid,
+    actions: &mut Vec<Action>,
+) {
     let reset = menu_name(m.ui, "Reset", head_name(head), "to here");
     m.submenu(icon::CLOCK_COUNTER_CLOCKWISE, &reset, |m| {
         if m.item("", "Soft")
@@ -1448,6 +1435,54 @@ pub fn commit_menu(
             actions.push(hard_reset(head, oid));
         }
     });
+}
+
+/// The context menu of a commit row.
+pub fn commit_menu(
+    m: &mut Menu<'_>,
+    head: &canopy_core::HeadInfo,
+    commit: &canopy_core::CommitSummary,
+    forge: Option<&Forge>,
+    edit: Option<Action>,
+    actions: &mut Vec<Action>,
+) {
+    let oid = commit.oid;
+    if let Some(f) = forge {
+        if m.item(
+            forge_icon(f.kind),
+            format!("Open commit on {}", f.kind.name()),
+        )
+        .shortcut(Command::OpenOnForge)
+        .show(m.ui)
+        .clicked()
+        {
+            actions.push(Action::OpenUrl(f.commit_url(&oid.to_string())));
+        }
+        m.separator();
+    }
+    checkout_items(m, oid, actions);
+    if m.item(icon::TAG, "New tag here…")
+        .shortcut(Command::Tag)
+        .show(m.ui)
+        .clicked()
+    {
+        actions.push(Action::OpenDialog(Dialog::NewTag {
+            name: String::new(),
+            target: oid,
+            message: String::new(),
+        }));
+    }
+    m.separator();
+    if m.item(icon::CHERRIES, "Cherry-pick").show(m.ui).clicked() {
+        actions.push(Action::Op(Op::CherryPick(oid)));
+    }
+    if m.item(icon::ARROW_COUNTER_CLOCKWISE, "Revert")
+        .show(m.ui)
+        .clicked()
+    {
+        actions.push(Action::Op(Op::Revert(oid)));
+    }
+    reset_menu(m, head, oid, actions);
     if let Some(edit) = edit
         && m.item(icon::LIST_CHECKS, "Edit commits after this…")
             .show(m.ui)
@@ -1708,6 +1743,7 @@ mod tests {
                     Role::ListItem,
                     "Commit 0101010, Commit 0, by Author, Jan 2, 2024".into()
                 ),
+                (Role::Button, "Reflog…".into()),
                 (Role::Button, "Author (commit identity card)".into()),
                 (
                     Role::Button,
@@ -2067,13 +2103,15 @@ mod tests {
         let _ = frame(&mut tab, vec![]);
         let (_, name) = frame(&mut tab, vec![]);
         assert!(name.is_some_and(|name| name.contains("Commit subject 3")));
-        let _ = frame(&mut tab, press(egui::Key::Tab));
-        let (_, name) = frame(&mut tab, vec![]);
-        assert_eq!(
-            name.as_deref(),
-            Some("After history"),
-            "no extra Tab stop in virtual rows"
-        );
+        // The button at the end of the header comes after the rows.
+        for (stop, why) in [
+            ("Reflog…", "no extra Tab stop in virtual rows"),
+            ("After history", "one button after the rows"),
+        ] {
+            let _ = frame(&mut tab, press(egui::Key::Tab));
+            let (_, name) = frame(&mut tab, vec![]);
+            assert_eq!(name.as_deref(), Some(stop), "{why}");
+        }
         let _ = frame(&mut tab, vec![]);
         assert_eq!(
             tab.selected_commit,

@@ -40,6 +40,7 @@ mod insights;
 mod lfs;
 mod merged;
 mod reader;
+mod reflog;
 mod search_changes;
 mod stack;
 mod stale;
@@ -60,6 +61,7 @@ pub use flow::{FlowFinishForm, FlowInitForm, FlowStartForm};
 pub use ignore::IgnoreForm;
 pub use lfs::{LfsForm, LfsPage};
 pub use merged::MergedForm;
+pub use reflog::ReflogForm;
 pub use stack::DialogStack;
 pub use stale::StaleForm;
 pub use start::Start;
@@ -169,6 +171,8 @@ pub enum Dialog {
         /// The commit the history was asked from (`HEAD` when `None`): newer commits are not listed.
         from: Option<Oid>,
     },
+    /// Where `HEAD` or a branch has pointed; what is shown is the tab's `reflog`.
+    Reflog(ReflogForm),
     /// Commits that added or removed some text; what is shown is the tab's `change_search`.
     SearchChanges {
         repo: std::path::PathBuf,
@@ -597,6 +601,7 @@ pub fn show(
         Dialog::FlowFinish(form) => return flow::show_finish(ctx, salt, form, tab),
         Dialog::Insights { .. } => return insights::show(ctx, dialog, tab),
         Dialog::FileHistory { .. } => return file_history::show(ctx, dialog, tab),
+        Dialog::Reflog(_) => return reflog::show(ctx, dialog, tab),
         Dialog::SearchChanges { .. } => return search_changes::show(ctx, dialog, tab),
         Dialog::Ignore(form) => return ignore::show(ctx, salt, form, tab),
         Dialog::Lfs(form) => return lfs::show(ctx, salt, form, tab),

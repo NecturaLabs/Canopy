@@ -37,6 +37,7 @@ mod system_theme;
 mod tab;
 mod trust;
 mod ui;
+mod undo;
 mod updater;
 mod views;
 mod watcher;
@@ -74,7 +75,7 @@ OPTIONS:
                               settings-repository-hosting-off, settings-repository-hosting-rejected,
                               settings-repository-hosting-rate-limited, settings-repository-hosting-working,
                               settings-repository-hosting-no-credential, settings-repository-hosting-unknown,
-                              settings-search, settings-search-none, about, repository-insights, file-history, file-history-commit, lfs, lfs-patterns, lfs-locks, search-changes, clean-stale, remove-worktree, remove-worktree-dirty, remove-worktree-delete, forget-worktrees, worktrees, menu-worktree, clean-merged, update-from-base, flow-init, flow-start, flow-finish, force-delete, edit-commits, author-card, request-filters, request-sort, commit-expanded, commit-compact, amend-commit, toasts, force-push-stopped, conflict-notice, git-errors, git-errors-center, notifications, branch-selected,
+                              settings-search, settings-search-none, about, repository-insights, file-history, file-history-commit, reflog, undo-offer, undo-commit, undo-hard-reset, lfs, lfs-patterns, lfs-locks, search-changes, clean-stale, remove-worktree, remove-worktree-dirty, remove-worktree-delete, forget-worktrees, worktrees, menu-worktree, clean-merged, update-from-base, flow-init, flow-start, flow-finish, force-delete, edit-commits, author-card, request-filters, request-sort, commit-expanded, commit-compact, amend-commit, toasts, force-push-stopped, conflict-notice, git-errors, git-errors-center, notifications, branch-selected,
                               long-message,
                               gallery, menu-branch, menu-commit, menu-file, menu-lfs-file, blame, open,
                               open-error, clone,

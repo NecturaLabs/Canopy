@@ -125,8 +125,8 @@ In a trusted repository git runs these as in a terminal.
 | Search the history for changed text (Shift+F in History, or the palette): the commits and files whose change added or removed a string (`git log -S`) or touched lines matching a regular expression (`-G`), newest first, up to 300 commits; a result opens that commit with the file's diff; reads blobs through the git CLI with lazy fetch off and no textconv or external diff, so a partial clone downloads nothing (an object it lacks fails the search with git's message) and a repository's own diff programs never run; the searched text is not logged | Done | Yes | ? | ? |
 | File history: the commits that changed a file, followed back through renames (`git log --follow`), from the Changes file menu, a commit's file menu or the command palette; choosing one opens that commit's diff of the file, leaving the working tree alone; each row keeps its author and date whole (the summary is cut first), a merge commit that lists no change to the file shows a merge glyph instead of a status, and the dialog says when it lists only the commits up to the one it was opened from | Done | Yes | Yes | Yes |
 | Blame: a file's lines with the short id, author and date of the commit that last changed each (follows renames); the Blame button in a file's diff header, or "Blame selected file" in the command palette, shows it in place of the diff, as of the commit being viewed or the working tree; lines in a row from one commit name it once, on the first of them in view, and again on the line under the pointer; clicking a line's commit opens it in History; changes not committed yet are marked | Done | Yes | Yes | Yes |
-| Reflog view | Planned | ? | ? | ? |
-| Undo last operation | Planned | ? | Yes | No |
+| Reflog view: where `HEAD` of the open working folder, or a branch you pick, has pointed, newest first, with the selector (`HEAD@{2}`), the commit, what Git recorded and when. From the clock button at the end of History's header or the palette ("Reflog…"). Choosing an entry opens its commit, also when no branch holds it any more; its menu checks it out, starts a branch there or resets the current branch to it. It reads the newest 1,000 entries, runs nothing and creates no log | Unreleased (#78) | ? | ? | ? |
+| Undo the last operation of a repository: a commit or amend, merge, pull, rebase, commit edit, cherry-pick, revert, applied patches, reset, checkout, a branch or tag created, deleted or renamed, a dropped stash. Offered on its notification (in the notification center unless cards for finished operations are on), beside the "Committed" receipt and in the palette ("Undo last operation"), until something else moves what it is about | Unreleased (#78) | ? | Yes | No |
 | History minimap: click or drag beside a long, unfiltered graph to scroll through loaded commits without changing the selection | Unreleased (#101) | No | ? | No |
 | Signature verification badges | Done: distinct verified, invalid, unavailable, untrusted and expired/revoked marks in commit details and the author card; only verified signatures use the trusted mark; checked by git in trusted folders only | ? | Yes | ? |
 | Commit identity card and parent links in commit details | Done: the author name opens a card (email, committer when different, signature, profile or forge search link, picture hint); parents select their commit | ? | Yes |
@@ -141,10 +141,22 @@ A merge has only Abort there: Commit merge in the composer finishes it, with the
 there. The banner names both branches, and turns to the success tone when every conflict is resolved.
 The merge composer names the conclusion and prefills Git's merge message without replacing a draft.
 
-Recovery currently uses explicit actions: History → Revert creates an inverse commit, Reset
-moves a branch with the chosen working-tree effect, and the conflict resolver can undo a choice
-while it is open. There is no universal Undo button: discarded unstaged or untracked content is
-not recoverable from Git's reflog. Operation-specific undo and the reflog view remain planned.
+Undo asks first and says what moves where ("main moves from a1b2c3d back to d4e5f6a. The commit's
+changes stay staged."). It runs only while the repository is as the operation left it, with nothing
+in progress, and never `git reset --hard`:
+
+- A commit or amend goes back with `git reset --soft`, so its changes stay staged; a new commit's
+  message returns to an empty composer. A commit that ended a merge is undone as the merge.
+- What brought commits in or rewrote them goes back with `git reset --keep`: uncommitted changes
+  stay in the files, though nothing stays staged, and Git refuses when one would be overwritten. A
+  file that is staged and has changed again since stops it, because its staged version would be lost.
+- A reset is undone the way it was made, but a hard reset's discarded changes do not come back.
+- A deleted branch comes back at its old commit without its upstream setting and reflog.
+
+There is one level: the last operation of each tab, kept in memory. Not offered: discards, staging,
+pushes and fetches, saving or applying a stash, git-flow, worktrees, submodules, remotes and ignore
+rules. For anything older there is the reflog, and History → Revert or Reset. Changes that were
+discarded before they were ever committed or stashed are not in the reflog and cannot be restored.
 
 ## Working copy and committing
 

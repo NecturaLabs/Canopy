@@ -29,9 +29,13 @@ fn notice_route(ok: bool, delivery: Delivery) -> (ToastKind, Topic) {
         (false, Delivery::Attention | Delivery::MissingTool(_)) => {
             (ToastKind::Attention, Topic::Attention)
         }
-        (false, Delivery::Card | Delivery::Quiet | Delivery::ForcePushStopped(_)) => {
-            (ToastKind::Error, Topic::Error)
-        }
+        (
+            false,
+            Delivery::Card
+            | Delivery::Undoable(_)
+            | Delivery::Quiet
+            | Delivery::ForcePushStopped(_),
+        ) => (ToastKind::Error, Topic::Error),
     }
 }
 
@@ -46,6 +50,7 @@ pub(super) fn announce_notice(toasts: &mut Toasts, ctx: &egui::Context, repo: &P
         Delivery::MissingTool(guide) => {
             toasts.push_missing_tool(ctx, n.title, n.body, repo, guide);
         }
+        Delivery::Undoable(id) => toasts.push_undoable(ctx, kind, topic, n.title, n.body, repo, id),
         Delivery::Card | Delivery::Attention => {
             toasts.push_for(ctx, kind, topic, n.title, n.body, Some(repo));
         }
@@ -561,6 +566,13 @@ impl CanopyApp {
                 });
             }
         }
+        // An operation that can no longer be undone is not offered any more.
+        let tabs = &self.tabs;
+        self.toasts.retain_undo(|repo, id| {
+            let tab = tabs.iter().find(|tab| tab.path == repo);
+            tab.and_then(|tab| tab.undo.as_ref())
+                .is_some_and(|last| last.id == id)
+        });
         // Start the pull/merge request thread for the active tab once its remotes are known, and
         // not before the start-up questions are answered: until then Canopy contacts no service
         // (the Privacy Policy promises this).

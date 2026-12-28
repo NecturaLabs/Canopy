@@ -85,7 +85,7 @@ impl HostingShot {
 const EDITED_COMMITS: usize = 4;
 
 /// The `--overlay` names of the dialogs that open from the repository's own state.
-const REPOSITORY_DIALOGS: [&str; 12] = [
+const REPOSITORY_DIALOGS: [&str; 13] = [
     "merge",
     "edit-commits",
     "remove-worktree",
@@ -98,6 +98,7 @@ const REPOSITORY_DIALOGS: [&str; 12] = [
     "flow-start",
     "flow-finish",
     "force-delete",
+    "undo-offer",
 ];
 
 impl Screenshot {
@@ -355,6 +356,14 @@ impl CanopyApp {
             }
             tab.read_file_history(*from, path.clone());
         }
+        if let Some(Dialog::Reflog(form)) = self.dialogs.current_mut()
+            && let Some(tab) = self.tabs.get_mut(self.active)
+            && form.repo.as_os_str().is_empty()
+            && tab.snap.is_some()
+        {
+            form.repo.clone_from(&tab.path);
+            tab.read_reflog(None);
+        }
         if let Some(Dialog::Lfs(form)) = self.dialogs.current_mut()
             && let Some(tab) = self.tabs.get_mut(self.active)
             && form.repo.as_os_str().is_empty()
@@ -399,6 +408,41 @@ impl CanopyApp {
                 if let Some(mut form) = form {
                     form.show_sample_plan();
                     self.dialogs.open(Dialog::ReviewCommitRange(Box::new(form)));
+                }
+            } else if name == "undo-offer" {
+                // The commit `HEAD` is at, as if it had just been made here.
+                if let Some(tab) = self.tabs.get_mut(self.active)
+                    && let Some(snap) = tab.snap.clone()
+                    && let Some(head) = snap.commits.first()
+                    && let Some(parent) = head.parents.first()
+                {
+                    let op = Op::Commit {
+                        message: head.summary.clone(),
+                        amend: false,
+                        signoff: false,
+                    };
+                    let step = canopy_core::undo::UndoStep::Move {
+                        branch: snap.head.branch.clone(),
+                        from: head.oid,
+                        to: *parent,
+                        kind: canopy_core::undo::MoveKind::Soft,
+                    };
+                    let last = crate::undo::Named::new(&op).finished(step);
+                    let id = canopy_core::short_id(head.oid);
+                    // Off by default: the center holds the offer then.
+                    self.settings.notifications.finished = true;
+                    self.toasts.set_prefs(self.settings.notifications);
+                    self.toasts.push_undoable(
+                        ctx,
+                        ToastKind::Success,
+                        Topic::Finished,
+                        "Committed".to_owned(),
+                        format!("{} ({id})", head.summary),
+                        &tab.path,
+                        last.id,
+                    );
+                    tab.committed = Some((id, Instant::now()));
+                    tab.undo = Some(last);
                 }
             } else if name == "force-delete" {
                 // Git refused a safe delete of a branch with unmerged commits: the app asks to
@@ -516,6 +560,11 @@ impl CanopyApp {
                 .tabs
                 .get(self.active)
                 .is_some_and(|t| t.file_history.is_some());
+        let reflog_ready = !self.dialogs.any(|d| matches!(d, Dialog::Reflog(_)))
+            || self
+                .tabs
+                .get(self.active)
+                .is_some_and(|t| t.reflog.is_some());
         let lfs_ready = !self.dialogs.any(|d| matches!(d, Dialog::Lfs(_)))
             || self
                 .tabs
@@ -558,6 +607,7 @@ impl CanopyApp {
             && base_ready
             && shot.pending_dialog.is_none()
             && file_history_ready
+            && reflog_ready
             && lfs_ready
             && search_ready
             && stale_ready
@@ -651,6 +701,8 @@ const DIALOG_OVERLAYS: &[&str] = &[
     "add-remote-refused",
     "publish",
     "new-request",
+    "undo-commit",
+    "undo-hard-reset",
     "confirm",
     "confirm-danger",
     "confirm-host",
@@ -691,6 +743,13 @@ impl CanopyApp {
                 // A placeholder: the selected commit replaces it once the tab has one.
                 from: (name == "file-history-commit").then_some(canopy_core::Oid::ZERO_SHA1),
             });
+            return;
+        }
+        if name == "reflog" {
+            self.dialogs.open(Dialog::Reflog(dialogs::ReflogForm {
+                repo: PathBuf::new(),
+                branch: None,
+            }));
             return;
         }
         if let Some(page) = match name {
@@ -950,6 +1009,33 @@ fn dialog_overlay(name: &str, settings: &Settings) -> Option<Dialog> {
                 force: false,
             },
         },
+        "undo-commit" | "undo-hard-reset" => {
+            let op = if name == "undo-commit" {
+                Op::Commit {
+                    message: "docs: add API reference".into(),
+                    amend: false,
+                    signoff: false,
+                }
+            } else {
+                Op::Reset {
+                    oid: commit,
+                    mode: canopy_core::ResetMode::Hard,
+                }
+            };
+            let step = canopy_core::undo::UndoStep::Move {
+                branch: Some("main".into()),
+                from: commit,
+                to: canopy_core::Oid::from_str("abd8bea0c2d9a4f61b0e5a7c3d2f1e0b9a8c7d6e").ok()?,
+                kind: if name == "undo-commit" {
+                    canopy_core::undo::MoveKind::Soft
+                } else {
+                    canopy_core::undo::MoveKind::Keep
+                },
+            };
+            crate::undo::Named::new(&op)
+                .finished(step)
+                .question(std::path::Path::new(""), None)
+        }
         "convert-partial-clone" => Dialog::ConvertPartialClone {
             path: "/home/ada/src/tidepool".into(),
             remote: "origin".into(),

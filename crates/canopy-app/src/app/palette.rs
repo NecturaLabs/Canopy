@@ -223,6 +223,24 @@ impl CanopyApp {
                 e(icon::CHART_BAR, "Repository insights", "Repository", None),
                 Action::RepositoryInsights(tab.path.clone()),
             ));
+            if let Some(last) = &tab.undo {
+                v.push((
+                    e(
+                        icon::ARROW_COUNTER_CLOCKWISE,
+                        &format!("Undo last operation: {}…", last.what),
+                        "Repository",
+                        None,
+                    ),
+                    Action::UndoLast {
+                        repo: tab.path.clone(),
+                        id: Some(last.id),
+                    },
+                ));
+            }
+            v.push((
+                e(icon::CLOCK_COUNTER_CLOCKWISE, "Reflog…", "Repository", None),
+                Action::Reflog(None),
+            ));
             if let Some(action) = tab.file.as_ref().and_then(file_history_action)
                 && let Action::FileHistory { path, .. } = &action
             {

@@ -341,6 +341,8 @@ pub enum Op {
         remote_ref: String,
         branch: String,
     },
+    /// Undo the operation this names, provided the repository is still as it left it.
+    Undo(Box<crate::undo::LastOperation>),
 }
 
 impl Op {
@@ -389,6 +391,7 @@ impl Op {
             | Self::LfsUntrack(_)
             | Self::LfsLock(_)
             | Self::LfsUnlock { .. } => OpKind::Lfs,
+            Self::Undo(last) => OpKind::Undo(last.message.clone()),
             _ => OpKind::Other,
         }
     }
@@ -525,6 +528,7 @@ impl Op {
             Self::SetRemoteUrl { name, .. } => format!("Changing the URL of {name}"),
             Self::DeleteRemoteBranch { remote, branch } => format!("Deleting {remote}/{branch}"),
             Self::CheckoutRequest { branch, .. } => format!("Checking out {branch}"),
+            Self::Undo(last) => format!("Undoing {}", last.what),
             Self::Resolve {
                 path, mark: true, ..
             } => format!("Resolving {path}"),
@@ -632,6 +636,11 @@ pub enum Job {
         serial: u64,
         from: Option<Oid>,
         path: String,
+    },
+    /// The reflog of `HEAD`, or of a local branch; the serial ties the reply to the newest request.
+    Reflog {
+        serial: u64,
+        branch: Option<String>,
     },
     /// The commits whose changes added or removed text (the pickaxe); the serial ties the reply to
     /// the newest search.
@@ -823,6 +832,10 @@ pub enum Event {
         serial: u64,
         result: Result<Arc<canopy_core::FileHistory>, String>,
     },
+    Reflog {
+        serial: u64,
+        result: Result<Arc<canopy_core::Reflog>, String>,
+    },
     ChangeSearch {
         serial: u64,
         result: Result<Arc<canopy_core::ChangeSearch>, String>,
@@ -929,6 +942,8 @@ pub enum Event {
         kind: OpKind,
     },
     Progress(String),
+    /// The operation whose [`Event::OpFinished`] comes next can be undone.
+    Undoable(Box<crate::undo::LastOperation>),
     OpFinished {
         label: String,
         kind: OpKind,
@@ -1127,6 +1142,8 @@ pub enum OpKind {
     FlowFinish(FlowFinishRequest),
     /// A Git LFS command: its lists (patterns, locks, files) are read again.
     Lfs,
+    /// An operation was undone; for a commit, with its message for an empty composer.
+    Undo(Option<String>),
     Other,
 }
 
@@ -1495,6 +1512,7 @@ impl Job {
             Self::PullConfig => "pull-config",
             Self::Insights(_) => "repository insights",
             Self::FileHistory { .. } => "file-history",
+            Self::Reflog { .. } => "reflog",
             Self::SearchChanges { .. } => "search-changes",
             Self::Tools => "tools",
             Self::Lfs { .. } => "lfs",
@@ -2040,6 +2058,16 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         result: result.map(Arc::new).map_err(|e| e.to_string()),
                     });
                 }
+                Job::Reflog { serial, branch } => {
+                    let result = repo.reflog(branch.as_deref(), REFLOG_LIMIT);
+                    if let Err(error) = &result {
+                        tracing::warn!(error = %redacted(error), "reflog failed");
+                    }
+                    emit(Event::Reflog {
+                        serial,
+                        result: result.map(Arc::new).map_err(|e| e.to_string()),
+                    });
+                }
                 Job::SearchChanges {
                     serial,
                     query,
@@ -2157,6 +2185,15 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         });
                         continue;
                     }
+                    // Named before an approved merge or rebase becomes one of an exact ref.
+                    let named = match &op {
+                        Op::ApprovedIntegration {
+                            choice,
+                            display_target,
+                            ..
+                        } => crate::undo::Named::new(&choice.ordinary_op(display_target.clone())),
+                        op => crate::undo::Named::new(op),
+                    };
                     if let Op::ApprovedIntegration { ticket, choice, .. } = &op {
                         match consume_integration(&mut integration_approval, *ticket, &path, &repo)
                         {
@@ -2220,6 +2257,7 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                         kind: kind.clone(),
                     });
                     let progress = |line: &str| emit(Event::Progress(line.to_owned()));
+                    let before = crate::undo::change(&op).and_then(|change| repo.before(change));
                     let decided = match &op {
                         Op::Pull {
                             strategy,
@@ -2370,6 +2408,11 @@ fn run(path: PathBuf, jobs: Receiver<Job>, events: Sender<Event>, ctx: egui::Con
                             }
                             kind => kind,
                         };
+                        if result.is_ok()
+                            && let Some(step) = before.and_then(|before| repo.undo_step(&before))
+                        {
+                            emit(Event::Undoable(Box::new(named.finished(step))));
+                        }
                         emit(Event::OpFinished {
                             label,
                             kind,
@@ -2465,6 +2508,7 @@ fn coalesce_reads(jobs: Vec<Job>) -> Vec<Job> {
     let mut ignore_seen = false;
     let mut file_history_seen = false;
     let mut change_search_seen = false;
+    let mut reflog_seen = false;
     let mut blame_seen = false;
     let mut lfs_seen = false;
     let mut lfs_locks_seen = false;
@@ -2479,6 +2523,7 @@ fn coalesce_reads(jobs: Vec<Job>) -> Vec<Job> {
             Job::SearchChanges { .. } => {
                 keep[i] = !std::mem::replace(&mut change_search_seen, true);
             }
+            Job::Reflog { .. } => keep[i] = !std::mem::replace(&mut reflog_seen, true),
             Job::Details(_) => keep[i] = !std::mem::replace(&mut details_seen, true),
             Job::Signature(_) => keep[i] = !std::mem::replace(&mut signature_seen, true),
             Job::Blame { .. } => keep[i] = !std::mem::replace(&mut blame_seen, true),
@@ -2593,6 +2638,9 @@ fn rebase_readiness(
 
 /// The most commits of one file's history a read returns; the dialog says when there are more.
 const FILE_HISTORY_LIMIT: usize = 500;
+
+/// The most entries of one reflog a read returns; the dialog says when there are more.
+const REFLOG_LIMIT: usize = 1000;
 
 /// The most commits one change search lists.
 const CHANGE_SEARCH_LIMIT: usize = 300;
@@ -2848,7 +2896,7 @@ fn perform_authorized(
             | Op::CheckoutRemote { .. }
             | Op::CheckoutDetached(_)
             | Op::CreateBranch { checkout: true, .. }
-    );
+    ) || matches!(&op, Op::Undo(last) if last.step.moves_files());
     // These can end with the rebase still stopped: the submodules follow once it is over.
     let continuing = matches!(
         op,
@@ -3134,6 +3182,7 @@ fn perform_op(
             remote_ref,
             branch,
         } => repo.checkout_request(&remote, &remote_ref, &branch, progress),
+        Op::Undo(last) => repo.undo(&last.step).map(|()| last.undone()),
         Op::Resolve {
             path,
             content,
@@ -4359,6 +4408,22 @@ mod read_tests {
     }
 
     #[test]
+    fn only_the_last_queued_reflog_is_read() {
+        let reflog = |serial| Job::Reflog {
+            serial,
+            branch: None,
+        };
+        let jobs = coalesce_reads(vec![reflog(1), Job::HeadMessage, reflog(2)]);
+        assert!(
+            matches!(
+                jobs.as_slice(),
+                [Job::HeadMessage, Job::Reflog { serial: 2, .. }]
+            ),
+            "{jobs:?}"
+        );
+    }
+
+    #[test]
     fn only_the_last_queued_file_history_runs() {
         let history = |serial| Job::FileHistory {
             serial,
@@ -5212,6 +5277,74 @@ mod read_tests {
             "{events:?}"
         );
         assert!(copy.join("later.txt").exists());
+    }
+
+    /// An operation that can be undone says how right before it ends, and undoing it through the
+    /// same thread puts the branch back; one that cannot be undone says nothing.
+    #[test]
+    fn an_operation_is_followed_by_how_to_undo_it() {
+        if !in_isolated_git_env("worker::read_tests::an_operation_is_followed_by_how_to_undo_it") {
+            return;
+        }
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(root.path().join("home")).expect("home");
+        std::fs::write(root.path().join("home").join("gitconfig"), "").expect("config");
+        let dir = root.path().join("work");
+        std::fs::create_dir(&dir).expect("work");
+        git(&dir, &["init", "-q", "-b", "main"]);
+        for (key, value) in [("user.name", "Ada"), ("user.email", "ada@example.com")] {
+            git(&dir, &["config", key, value]);
+        }
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let base = git(&dir, &["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("a.txt"), "a\n").expect("file");
+        let worker = worker_with_canopys_choices(trusted(dir.clone()));
+        let run = |op: Op| {
+            worker.send(Job::Op(op));
+            events_until(&worker, |e| matches!(e, Event::OpFinished { .. }))
+        };
+        let undoable = |events: &[Event]| match events {
+            [
+                ..,
+                Event::Undoable(last),
+                Event::OpFinished { result: Ok(_), .. },
+            ] => Some(last.clone()),
+            _ => None,
+        };
+        assert!(undoable(&run(Op::StageAll)).is_none(), "nothing to undo");
+        let last = undoable(&run(Op::Commit {
+            message: "Add a".into(),
+            amend: false,
+            signoff: false,
+        }))
+        .expect("a commit can be undone");
+        assert_eq!(last.what, "commit “Add a”");
+        let events = run(Op::Undo(last.clone()));
+        assert!(undoable(&events).is_none(), "an undo is not undone");
+        let Some(Event::OpFinished {
+            label,
+            result: Ok(said),
+            ..
+        }) = events.last()
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(label, "Undoing commit “Add a”");
+        assert_eq!(
+            *said,
+            format!(
+                "main is at {} again.",
+                canopy_core::short_id(Oid::from_str(&base).expect("oid"))
+            )
+        );
+        assert_eq!(git(&dir, &["rev-parse", "HEAD"]), base);
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "A  a.txt");
+        // The branch is no longer where the commit left it.
+        let events = run(Op::Undo(last));
+        assert!(
+            matches!(events.last(), Some(Event::OpFinished { result: Err(e), .. }) if e.contains("Nothing was undone")),
+            "{events:?}"
+        );
     }
 
     /// The upstream moved while the user decided, but to a commit the branch already has (it was

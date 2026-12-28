@@ -214,6 +214,35 @@ impl CanopyApp {
                         self.dialogs.open(Dialog::FileHistory { repo, path, from });
                     }
                 }
+                Action::Reflog(branch) => {
+                    if let Some(tab) = self.tab() {
+                        tab.read_reflog(branch.clone());
+                        let repo = tab.path.clone();
+                        // Choosing another branch in the dialog reads that one's log.
+                        if let Some(Dialog::Reflog(form)) = self.dialogs.current_mut()
+                            && form.repo == repo
+                        {
+                            form.branch = branch;
+                        } else {
+                            self.dialogs
+                                .open(Dialog::Reflog(dialogs::ReflogForm { repo, branch }));
+                        }
+                    }
+                }
+                Action::ShowReflogCommit(oid) => {
+                    if let Some(tab) = self.tab() {
+                        tab.show_reflog_commit(oid);
+                    }
+                }
+                Action::UndoLast { repo, id } => {
+                    if let Some(tab) = self.tab_at(&repo)
+                        && let Some(last) = tab.undo.as_ref()
+                        && id.is_none_or(|id| id == last.id)
+                    {
+                        let question = last.question(&repo, tab.snap.as_deref());
+                        self.dialogs.open(question);
+                    }
+                }
                 Action::Lfs(page) => {
                     if let Some(tab) = self.tab() {
                         tab.read_lfs_lists();
@@ -2157,6 +2186,69 @@ mod tests {
         app.dialogs.close();
         assert!(app.dialogs.current().is_none());
         assert_eq!(app.active, 0);
+    }
+
+    /// Undo asks first, in the repository it is about, and an offer for an operation that is no
+    /// longer the last one asks nothing.
+    #[test]
+    fn undoing_asks_first_and_only_about_the_last_operation() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_tab();
+        let repo = app.tabs[0].path.clone();
+        let undo = |id| {
+            vec![Action::UndoLast {
+                repo: repo.clone(),
+                id,
+            }]
+        };
+        app.apply(&ctx, undo(None));
+        assert!(app.dialogs.current().is_none(), "nothing to undo");
+        let op = Op::CreateBranch {
+            name: "topic".into(),
+            start: None,
+            checkout: false,
+        };
+        let step = canopy_core::undo::UndoStep::DeleteBranch {
+            name: "topic".into(),
+            tip: canopy_core::Oid::ZERO_SHA1,
+        };
+        let last = crate::undo::Named::new(&op).finished(step);
+        app.tabs[0].undo = Some(last.clone());
+        app.apply(&ctx, undo(Some(last.id + 1)));
+        assert!(app.dialogs.current().is_none(), "another operation");
+        app.apply(&ctx, undo(Some(last.id)));
+        assert!(
+            matches!(app.dialogs.current(), Some(Dialog::Confirm { title, repo: at, op: Op::Undo(asked), .. })
+                if title == "Undo new branch topic?" && *at == repo && **asked == last)
+        );
+        assert!(
+            app.palette_entries()
+                .iter()
+                .any(|(entry, _)| entry.label == "Undo last operation: new branch topic…")
+        );
+    }
+
+    #[test]
+    fn the_reflog_is_read_off_the_ui_thread_and_opens_one_dialog() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_tab();
+        let (worker, _, jobs) = crate::worker::Worker::detached();
+        app.tabs[0].worker = worker;
+        app.apply(&ctx, vec![Action::Reflog(None)]);
+        assert!(matches!(
+            jobs.try_recv(),
+            Ok(Job::Reflog { branch: None, .. })
+        ));
+        app.apply(&ctx, vec![Action::Reflog(Some("topic".into()))]);
+        assert!(matches!(
+            jobs.try_recv(),
+            Ok(Job::Reflog { branch: Some(name), .. }) if name == "topic"
+        ));
+        assert!(
+            matches!(app.dialogs.current(), Some(Dialog::Reflog(form)) if form.branch.as_deref() == Some("topic") && form.repo == app.tabs[0].path)
+        );
+        app.dialogs.close();
+        assert!(app.dialogs.current().is_none(), "one dialog");
     }
 
     #[test]

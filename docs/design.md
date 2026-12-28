@@ -468,6 +468,9 @@ in the density's metrics:
 - Review summaries name each reviewer's state in text as well as showing its icon and colour.
 - History hides date, author and SHA columns as space decreases; full metadata remains in
   commit details and row tooltips. Row content is clipped to the table's scroll viewport.
+- The table header ends in a Sm icon button with a clock, "Reflog…". The reflog is a Wide dialog:
+  a Select for `HEAD` or a branch, then two-line rows, the commit's subject over the selector
+  (monospace) and what Git recorded, with the short ID and the age at the right.
 - History search stays hidden until Ctrl+F or `/` opens it and focuses the field. The same
   shortcut, Esc or the Close search button hides it and clears the query; the field's own cross,
   the only one in the bar, clears the words. The number of results stands beside the field
@@ -568,6 +571,9 @@ in the density's metrics:
   the primary fill. When the commit button is disabled for a reason its label does not give, its
   tooltip and accessible description say so ("Write a subject to commit", "Resolve the conflicts
   to commit").
+- After a commit the button is its receipt: a tick and "Committed <ID>" on `success_tint` for
+  `OUTCOME_HOLD`. While the commit can be undone it stays 10 seconds with a Secondary "Undo…" beside
+  it. A new message, a staged file or Amend takes the button back at once.
 - The commit button shows no keys (Ctrl+Enter is in its tooltip) and never cuts its label in a
   narrow column (a small window at a large zoom): it drops the branch, then the file count
   ("Commit 2 files to main", "Commit 2 files", "Commit"); screen readers still hear the whole
@@ -600,7 +606,7 @@ in the density's metrics:
   `EmptyState`), with the clean illustration (the check icon in short panes), branch sync status
   and Publish, Push or Pull as the Primary. Up to date, it offers Fetch as a Ghost button:
   nothing needs doing. A local-only repository offers Publish…. Amend last commit is a quiet secondary link into
-  the composer; empty file lists and composer fields stay out of this state.
+  the composer, under "Undo commit…" while the commit just made can be undone; empty file lists and composer fields stay out of this state.
 
 - Short clean panes use the kit’s compact icon instead of the illustration, keeping the sync
   and amend actions reachable. The action has a minimum width (`CTA_MIN_WIDTH`) to keep
@@ -989,7 +995,9 @@ A decision (`ui::toast::Offer`) is labelled for what it does, with a tonal Prima
 Ghost Sm one beside it: a rejected push offers Pull / Not now for its repository, a force push
 Git stopped as stale Fetch / Not now, the hosting API refusing the GitHub or GitLab CLI's sign-in
 Open Accounts / Not now (git's own refused sign-in offers nothing: Settings does not hold git's
-credentials), git's missing identity Open Git settings / Later, a new build Review update / Later, an installed one Restart now / Later. Taking it closes the card and removes it from the center;
+credentials), git's missing identity Open Git settings / Later, a new build Review update / Later, an installed one Restart now / Later. An operation that can be undone offers Undo… / Dismiss; nothing
+waits on it, so its card stays 10 seconds, does not count on the bell, and loses its buttons once the
+operation can no longer be undone. Taking it closes the card and removes it from the center;
 declining only closes the card, and the center offers it until it is taken or cleared.
 
 A card lasts as long as its words take to read: two seconds to notice it plus a quarter second a
