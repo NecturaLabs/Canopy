@@ -653,8 +653,8 @@ Unfiltered History uses a focused header when scrolling hides the focused commit
 identity by SHA across refreshes. Its offscreen menu only copies that commit's SHA or message. Arrow keys
 reveal the selection, even at either end of the list.
 In a long, unfiltered History pane, the minimap sits in its own gutter. Its outline shows the
-visible range; the selected commit's mark stands inside it, clear of the outline, which nothing
-breaks. A click or drag scrolls without picking a commit or taking a Tab stop. The
+visible range, unbroken: the selected commit's mark stands clear of it, inside while the commit is
+in view and outside once it is scrolled out. A click or drag scrolls without picking a commit or taking a Tab stop. The
 miniature graph combines nearby rows to keep painting bounded even for large histories.
 
 Linux's adapter drops two states, so there the name carries them: a disclosure's ", expanded" or
